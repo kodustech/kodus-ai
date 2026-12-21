@@ -419,12 +419,77 @@ describe('buildFixPrompt: readers found by the reader check', () => {
         );
     });
 
-    it('leaves the section out when no reader was found', () => {
+    it('leaves the section out when the httpOnly rule judged it and no reader was found', () => {
         const prompt = withCheck(
-            { ...readerCheck, status: 'clear', readers: [] },
+            {
+                ...readerCheck,
+                status: 'clear',
+                judged: 'http-only',
+                readers: [],
+                totalReaders: 0,
+            },
             'abc',
         );
-        expect(prompt).not.toContain('literal search of the source only');
+        expect(prompt).not.toContain('literal search of the source');
+        expect(prompt).not.toContain('no rule');
+    });
+
+    it('lists unchecked readers and tells the agent to open each before changing the value', () => {
+        const prompt = withCheck(
+            {
+                ...readerCheck,
+                status: 'unchecked',
+                readers: [
+                    {
+                        file: 'apps/web/src/app/(auth)/sso-callback/page.tsx',
+                        line: 4,
+                        kind: 'production',
+                    },
+                ],
+                totalReaders: 1,
+            },
+            'abc',
+        );
+        expect(prompt).toContain(
+            'apps/web/src/app/(auth)/sso-callback/page.tsx:4 (production)',
+        );
+        expect(prompt).toContain(
+            'Kodus has no rule to tell whether this fix breaks them',
+        );
+        expect(prompt).toContain('open each one before you change the value');
+        expect(prompt).not.toContain('client script');
+    });
+
+    it('reads an older clear with no judging rule as unchecked', () => {
+        const prompt = withCheck(
+            {
+                ...readerCheck,
+                status: 'clear',
+                readers: [readerCheck.readers[1]],
+                totalReaders: 1,
+            },
+            'abc',
+        );
+        expect(prompt).toContain('tests/a.spec.ts:3 (test)');
+        expect(prompt).toContain(
+            'Kodus has no rule to tell whether this fix breaks them',
+        );
+    });
+
+    it('says what was not searched when there was nothing to search', () => {
+        const prompt = withCheck(
+            {
+                ...readerCheck,
+                status: 'unchecked',
+                readers: [],
+                totalReaders: 0,
+                searchedLiterals: [],
+            },
+            'abc',
+        );
+        expect(prompt).toContain(
+            'Kodus found nothing in the code here to search for',
+        );
     });
 });
 

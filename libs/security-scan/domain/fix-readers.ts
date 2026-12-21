@@ -282,6 +282,23 @@ export function flipsHttpOnly(fix: string | undefined): boolean {
     );
 }
 
+/**
+ * The fix also changes what the cookie holds or how it is named: what its
+ * value is, its format or encoding, its name. The httpOnly rule says nothing
+ * about a reader that parses the value, so such a fix is not judged by it.
+ */
+const CHANGES_VALUE =
+    /\b(?:values?|format\w*|encod\w*|decod\w*|json|hex\w*|base-?64\w*|serializ\w*|pars\w*|renam\w*|shape|structure|payload|contents?|split\w*|prefix\w*|sign(?:ed|ing|s|ature)?|encrypt\w*|hash\w*)\b/i;
+
+/**
+ * The one change a rule here judges: the fix only makes a cookie httpOnly.
+ * Any other change (or this one mixed with a change of value, format or
+ * name) is not judged, and its readers are listed unchecked.
+ */
+export function onlyFlipsHttpOnly(fix: string | undefined): boolean {
+    return flipsHttpOnly(fix) && !CHANGES_VALUE.test(fix ?? '');
+}
+
 const CLIENT_COOKIE_READ =
     /document\.cookie|\bgetCookies?\s*\(|\bcookies?\.get\s*\(|\bCookies\.get\s*\(/;
 const USE_CLIENT =
@@ -293,8 +310,10 @@ const rank = (p: ReaderPlace) =>
 /**
  * Who else reads what a finding's fix would change, by literal search of the
  * source at the scanned commit. Undefined (the finding is left as it is)
- * when nothing could be searched or any search failed: a failed search must
- * never read as "no readers".
+ * when a read or a search failed: a failed search must never read as "no
+ * readers". Nothing to search is `unchecked` with no readers, never `clear`:
+ * only a rule that judged the change (an httpOnly flip, against the cookie's
+ * client reads) answers `clear` or `breaks-reader`.
  */
 export async function checkReaders(
     finding: ReaderCheckFinding,
@@ -324,7 +343,18 @@ async function run(
     const literals = keyedLiterals(lines, call.from, call.to);
     const lang = langOf(finding.filePath);
     const symbols = scopedSymbols(finding.fix, lang, whole);
-    if (!literals.length && !symbols.length) return undefined;
+    if (!literals.length && !symbols.length) {
+        const sha = deps.blobs.get(finding.filePath);
+        return {
+            status: 'unchecked',
+            readers: [],
+            totalReaders: 0,
+            searchedLiterals: [],
+            checked: 'source-only',
+            commitSha,
+            blobShas: sha ? { [finding.filePath]: sha } : {},
+        };
+    }
 
     const own = (file: string, line: number) =>
         file === finding.filePath && line >= start && line <= end;
@@ -421,8 +451,19 @@ async function run(
             a.line - b.line,
     );
     const readers = places.slice(0, READER_CHECK_LIMITS.maxReaders);
+    // The httpOnly rule judges only a fix that does nothing else to a cookie
+    // it found by name: a client read breaks it, none means it breaks none
+    // of the places found. Every other fix is listed, not judged.
+    const judged =
+        onlyFlipsHttpOnly(finding.fix) &&
+        literals.some((l) => l.kind === 'cookie');
     const breaks =
         flipsHttpOnly(finding.fix) && places.some((p) => p.clientRead);
+    const status: ReaderCheck['status'] = breaks
+        ? 'breaks-reader'
+        : judged
+          ? 'clear'
+          : 'unchecked';
 
     const blobShas: Record<string, string> = {};
     for (const file of new Set([
@@ -433,7 +474,8 @@ async function run(
         if (sha) blobShas[file] = sha;
     }
     return {
-        status: breaks ? 'breaks-reader' : 'clear',
+        status,
+        ...(status === 'unchecked' ? {} : { judged: 'http-only' as const }),
         readers,
         totalReaders: places.length,
         searchedLiterals: [...literals.map((l) => l.value), ...symbols],

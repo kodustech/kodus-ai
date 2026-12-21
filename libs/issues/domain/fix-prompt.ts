@@ -241,19 +241,35 @@ function section(issue: FixPromptIssue, n: number): string {
     const readers = readerCheckForReader(issue.evidence?.readerCheck, {
         lastSeenCommitSha: issue.lastSeenCommitSha,
     });
-    if (readers && readers.status !== 'stale' && readers.readers.length) {
+    const readerList = (list: NonNullable<typeof readers>['readers']) =>
+        data(
+            list
+                .slice(0, 12)
+                .map(
+                    (r) =>
+                        `- ${r.file}:${r.line} (${r.clientRead ? 'client script' : r.kind})`,
+                )
+                .join('\n'),
+        );
+    if (readers?.status === 'unchecked') {
+        // Found, not judged: no rule here tells whether this change breaks
+        // them, so each one is the agent's to open.
+        out.push(
+            readers.readers.length
+                ? `Other code that reads what the fix changes, found by a literal search of the source only (nothing was run; it can miss a reader that builds the name at run time). Kodus has no rule to tell whether this fix breaks them: open each one before you change the value, its format or its name, and change it too if it depends on the old one:\n${readerList(readers.readers)}`
+                : readers.searchedLiterals.length
+                  ? `A literal search of the source found no other code that reads what the fix changes, and Kodus has no rule to judge this change. That is not proof nothing reads it: it misses a reader that builds the name at run time. Search for who reads it before you change its value, format or name.`
+                  : `Kodus found nothing in the code here to search for, so it did not look for other code that reads what the fix changes. Before you change a value, its format or its name, find who reads it and keep them working.`,
+        );
+    } else if (
+        readers &&
+        readers.status !== 'stale' &&
+        readers.readers.length
+    ) {
         // File names and lines only, as data: what the search matched is
         // repository text, never repeated here.
         out.push(
-            `Other code that reads what the fix changes, found by a literal search of the source only (nothing was run; it can miss a reader that builds the name at run time). Check each before changing it${readers.status === 'breaks-reader' ? '. The smallest fix would break the reader marked "client script": change it too, or use the larger option in the description' : ''}:\n${data(
-                readers.readers
-                    .slice(0, 12)
-                    .map(
-                        (r) =>
-                            `- ${r.file}:${r.line} (${r.clientRead ? 'client script' : r.kind})`,
-                    )
-                    .join('\n'),
-            )}`,
+            `Other code that reads what the fix changes, found by a literal search of the source only (nothing was run; it can miss a reader that builds the name at run time). Check each before changing it${readers.status === 'breaks-reader' ? '. The smallest fix would break the reader marked "client script": change it too, or use the larger option in the description' : '. Making the cookie httpOnly breaks none of them; anything else the fix changes was not judged'}:\n${readerList(readers.readers)}`,
         );
     }
 

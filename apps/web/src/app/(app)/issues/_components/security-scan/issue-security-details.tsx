@@ -458,8 +458,43 @@ const ReaderCheckBlock = ({
         );
     }
 
+    if (summary.unchecked === "nothing-to-search") {
+        return (
+            <p
+                className="text-text-secondary text-sm"
+                data-testid="readers-unchecked">
+                Kodus did not check what other code uses the part this fix
+                changes: it found no name in the code to search for. Before you
+                change a value, its format or its name, look for the code that
+                reads it.
+            </p>
+        );
+    }
+
     return (
         <div className="flex flex-col gap-3 text-sm">
+            {summary.unchecked === "found" && (
+                <p
+                    className="text-text-secondary"
+                    data-testid="readers-unchecked">
+                    Kodus found other code that uses what this fix changes, but
+                    cannot tell whether the fix breaks it. Open each place below
+                    before you change the value, its format or its name, and
+                    update it too if it relies on the old one.
+                </p>
+            )}
+
+            {summary.unchecked === "none-found" && (
+                <p
+                    className="text-text-secondary"
+                    data-testid="readers-unchecked">
+                    No other code found that uses this by name, and Kodus cannot
+                    tell whether the fix breaks anything. The search misses code
+                    that builds the name while it runs, so check who reads it
+                    before you change its value, format or name.
+                </p>
+            )}
+
             {summary.breaks && (
                 <div className="text-warning flex flex-col gap-1">
                     <p>
@@ -498,9 +533,11 @@ const ReaderCheckBlock = ({
                     <p className="text-text-tertiary">{READER_CHECK_LABEL}</p>
 
                     {summary.empty ? (
-                        <p className="text-text-secondary">
-                            No readers found by literal search.
-                        </p>
+                        !summary.unchecked && (
+                            <p className="text-text-secondary">
+                                No readers found by literal search.
+                            </p>
+                        )
                     ) : (
                         <ul className="text-text-secondary list-outside list-disc space-y-1 pl-5">
                             {check.readers.map((reader) => {
@@ -534,6 +571,14 @@ const ReaderCheckBlock = ({
 
                     {summary.more && (
                         <p className="text-text-tertiary">{summary.more}</p>
+                    )}
+
+                    {summary.judgedClear && (
+                        <p className="text-text-tertiary">
+                            Hiding this cookie from page scripts (httpOnly)
+                            breaks none of the places found. Anything else the
+                            fix changes was not checked.
+                        </p>
                     )}
 
                     <p className="text-text-tertiary">

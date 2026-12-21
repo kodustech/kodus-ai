@@ -113,6 +113,7 @@ describe("reader check", () => {
         renderCheck({
             ...check,
             status: "clear",
+            judged: "http-only",
             readers: [],
             totalReaders: 0,
         });
@@ -126,6 +127,55 @@ describe("reader check", () => {
         ).toBeTruthy();
         expect(screen.queryByText(/safe/i)).toBeNull();
         expect(screen.queryByText(/Touches:/)).toBeNull();
+    });
+
+    it("lists readers no rule judged as places to open, not as checked", () => {
+        renderCheck({
+            ...check,
+            status: "unchecked",
+            readers: [
+                {
+                    file: "apps/web/src/app/(auth)/sso-callback/page.tsx",
+                    line: 4,
+                    kind: "production",
+                },
+            ],
+            totalReaders: 1,
+        });
+        expect(screen.getByTestId("readers-unchecked").textContent).toContain(
+            "cannot tell whether the fix breaks it",
+        );
+        expect(screen.queryByText(/Readers and callers checked/)).toBeNull();
+        expect(screen.queryByText(/Touches:/)).toBeNull();
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: /Other code that uses this, not checked \(1\)/,
+            }),
+        );
+        expect(
+            screen.getByText("apps/web/src/app/(auth)/sso-callback/page.tsx:4"),
+        ).toBeTruthy();
+    });
+
+    it("shows an older clear that names no judging rule as not checked", () => {
+        renderCheck({ ...check, status: "clear" });
+        expect(screen.getByTestId("readers-unchecked")).toBeTruthy();
+        expect(screen.queryByText(/Readers and callers checked/)).toBeNull();
+    });
+
+    it("says nothing was searched, never that nothing reads it", () => {
+        renderCheck({
+            ...check,
+            status: "unchecked",
+            readers: [],
+            totalReaders: 0,
+            searchedLiterals: [],
+        });
+        expect(screen.getByTestId("readers-unchecked").textContent).toContain(
+            "found no name in the code to search for",
+        );
+        expect(screen.queryByText(/No readers found/)).toBeNull();
+        expect(screen.queryByText(/Searched for/)).toBeNull();
     });
 
     it("hides what a stale check found", () => {

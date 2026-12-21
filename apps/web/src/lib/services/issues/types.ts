@@ -37,8 +37,13 @@ export type SecurityVulnerabilityClass =
     | "llm";
 
 export type IssueReaderCheck = {
-    /** `clear` is "none found by literal search", never "safe". */
-    status: "clear" | "breaks-reader" | "stale";
+    /**
+     * `clear`: the httpOnly rule judged the change and broke no reader found,
+     * never "safe". `unchecked`: readers found (maybe none), not judged.
+     */
+    status: "clear" | "breaks-reader" | "unchecked" | "stale";
+    /** The rule that judged it; a `clear` without it was never judged. */
+    judged?: "http-only";
     readers: {
         file: string;
         line: number;

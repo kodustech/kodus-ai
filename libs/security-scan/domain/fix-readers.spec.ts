@@ -137,7 +137,7 @@ describe('checkReaders', () => {
         expect(check?.status).toBe('breaks-reader');
     });
 
-    it('does not break a fix that is not an httpOnly flip', async () => {
+    it('lists the readers of a fix no rule judges as unchecked, never clear', async () => {
         const { deps } = repo(SAML);
         const check = await checkReaders(
             {
@@ -147,8 +147,58 @@ describe('checkReaders', () => {
             'abc123',
             deps,
         );
-        expect(check?.status).toBe('clear');
+        expect(check?.status).toBe('unchecked');
+        expect(check?.judged).toBeUndefined();
         expect(check?.readers.length).toBeGreaterThan(0);
+    });
+
+    it('does not call a change of the cookie value clear when a reader parses it', async () => {
+        const files = {
+            'apps/api/src/controllers/auth.controller.ts': CONTROLLER,
+            'apps/web/src/app/(auth)/sso-callback/page.tsx': [
+                "import { cookies } from 'next/headers';",
+                '',
+                'export default async function Page() {',
+                "    const raw = (await cookies()).get('sso_handoff')?.value;",
+                "    const handoff = JSON.parse(raw ?? '{}');",
+                '}',
+            ].join('\n'),
+        };
+        const { deps } = repo(files);
+        const check = await checkReaders(
+            {
+                ...SAML_FINDING,
+                fix: 'Store the handoff as a random hex token instead of the JSON session payload, and look the session up server-side.',
+            },
+            'abc123',
+            deps,
+        );
+        expect(check?.status).toBe('unchecked');
+        expect(check?.readers).toContainEqual({
+            file: 'apps/web/src/app/(auth)/sso-callback/page.tsx',
+            line: 4,
+            kind: 'production',
+        });
+    });
+
+    it('does not judge an httpOnly flip that also changes the value', async () => {
+        const files = {
+            ...SAML,
+            'apps/web/src/app/(auth)/sso-callback/page.tsx': [
+                "import { cookies } from 'next/headers';",
+                "const v = JSON.parse(getCookie('sso_handoff'));",
+            ].join('\n'),
+        };
+        const { deps } = repo(files);
+        const check = await checkReaders(
+            {
+                ...SAML_FINDING,
+                fix: 'Set httpOnly: true and encode the value as hex.',
+            },
+            'abc123',
+            deps,
+        );
+        expect(check?.status).toBe('unchecked');
     });
 
     it('does not treat a server-side read as a client read', async () => {
@@ -162,6 +212,7 @@ describe('checkReaders', () => {
         const { deps } = repo(files);
         const check = await checkReaders(SAML_FINDING, 'abc123', deps);
         expect(check?.status).toBe('clear');
+        expect(check?.judged).toBe('http-only');
     });
 
     it('caps the list at 20, production first, and keeps the total', async () => {
@@ -193,9 +244,31 @@ describe('checkReaders', () => {
         );
         expect(check).toMatchObject({
             status: 'clear',
+            judged: 'http-only',
             readers: [],
             totalReaders: 0,
         });
+    });
+
+    it('reports a fix with nothing to search as unchecked, never clear', async () => {
+        const { deps, calls } = repo({
+            'a.ts': 'const x = 1;\nconst y = 2;',
+        });
+        const check = await checkReaders(
+            { filePath: 'a.ts', startLine: 1, endLine: 1, fix: 'Fix it.' },
+            'abc123',
+            deps,
+        );
+        expect(check).toMatchObject({
+            status: 'unchecked',
+            readers: [],
+            totalReaders: 0,
+            searchedLiterals: [],
+            commitSha: 'abc123',
+            blobShas: { 'a.ts': 'blob-a.ts' },
+        });
+        expect(check?.judged).toBeUndefined();
+        expect(calls.grep).toEqual([]);
     });
 
     it("keeps other lines of the finding's own file, as the flights reader of a cache", async () => {
@@ -297,7 +370,7 @@ describe('checkReaders', () => {
         expect(calls.grep).toEqual([]);
     });
 
-    it('leaves the finding unchanged when a search fails, a read fails or there is nothing to search', async () => {
+    it('leaves the finding unchanged when a search fails or a read fails', async () => {
         const failing = repo(SAML, {
             grep: async () => {
                 throw new Error('sandbox gone');
@@ -317,14 +390,6 @@ describe('checkReaders', () => {
         });
         expect(
             await checkReaders(SAML_FINDING, 'abc123', noRead.deps),
-        ).toBeUndefined();
-        const none = repo({ 'a.ts': 'const x = 1;\nconst y = 2;' });
-        expect(
-            await checkReaders(
-                { filePath: 'a.ts', startLine: 1, endLine: 1, fix: 'Fix it.' },
-                'abc123',
-                none.deps,
-            ),
         ).toBeUndefined();
         expect(
             await checkReaders(SAML_FINDING, '', repo(SAML).deps),
@@ -409,6 +474,16 @@ describe('stale reader check', () => {
             blobs: new Map([['page.tsx', 'b2']]),
         });
         expect(seen).toMatchObject({ status: 'stale', readers: [] });
+    });
+    it('shows an older clear that names no judging rule as unchecked, and keeps a judged one', () => {
+        const old = {
+            ...check,
+            status: 'clear' as const,
+            blobShas: {},
+        };
+        expect(readerCheckForReader(old, {})?.status).toBe('unchecked');
+        const judged = { ...old, judged: 'http-only' as const };
+        expect(readerCheckForReader(judged, {})).toBe(judged);
     });
     it('hides the result when the file is gone or the issue was seen at another commit', () => {
         expect(readerCheckForReader(check, { blobs: new Map() })?.status).toBe(

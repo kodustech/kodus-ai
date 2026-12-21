@@ -314,6 +314,8 @@ export const readerLink = (
 /**
  * What a reader check says, short. A stale check shows nothing of what it
  * found; an empty one says "none found by literal search", never "safe".
+ * Readers no rule judged (`unchecked`, or a `clear` that does not name the
+ * rule that judged it) are listed as places to open, never as checked.
  */
 export const readerCheckSummary = (
     check: IssueReaderCheck,
@@ -325,10 +327,24 @@ export const readerCheckSummary = (
             heading: "Readers checked earlier",
         };
     }
+    const unchecked =
+        check.status === "unchecked" ||
+        (check.status === "clear" && !check.judged);
     const touches = check.readers.filter((r) => r.clientRead).slice(0, 3);
     return {
         stale: false as const,
-        heading: `Readers and callers checked (${check.totalReaders})`,
+        unchecked: !unchecked
+            ? undefined
+            : check.totalReaders > 0
+              ? ("found" as const)
+              : check.searchedLiterals.length > 0
+                ? ("none-found" as const)
+                : ("nothing-to-search" as const),
+        /** The httpOnly rule judged it and broke none of the places found. */
+        judgedClear: !unchecked && check.status === "clear",
+        heading: unchecked
+            ? `Other code that uses this, not checked (${check.totalReaders})`
+            : `Readers and callers checked (${check.totalReaders})`,
         empty: check.totalReaders === 0,
         more:
             check.totalReaders > check.readers.length

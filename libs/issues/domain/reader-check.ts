@@ -15,11 +15,20 @@ export interface ReaderPlace {
 
 export interface ReaderCheck {
     /**
-     * `clear`: the rule found no reader the fix would break (not "safe").
+     * `clear`: a rule judged the change (see `judged`) and found no reader it
+     * would break. Not "safe": only that rule's question was answered.
      * `breaks-reader`: the smallest fix in the text would break a reader.
+     * `unchecked`: no rule judges this kind of change. The readers listed
+     * (maybe none) were found, not judged; nothing to search also lands here.
      * `stale`: a file it read has changed since; the result is hidden.
      */
-    status: 'clear' | 'breaks-reader' | 'stale';
+    status: 'clear' | 'breaks-reader' | 'unchecked' | 'stale';
+    /**
+     * The rule that judged the change. Set on every `clear` and
+     * `breaks-reader` written since `unchecked` exists; a `clear` without it
+     * is an older record that did not say whether a rule ran.
+     */
+    judged?: 'http-only';
     /** At most 20, production first. */
     readers: ReaderPlace[];
     /** How many hits there were before the cap. */
@@ -52,13 +61,21 @@ export function readerCheckStale(
     );
 }
 
-/** The check as a reader should see it: `stale` replaces what it found. */
+/**
+ * The check as a reader should see it: `stale` replaces what it found, and a
+ * `clear` no rule is known to have judged reads `unchecked`. Older records
+ * stored `clear` for every change the httpOnly rule did not cover, with no
+ * field telling the two apart, so none of them is shown as judged.
+ */
 export function readerCheckForReader(
     check: ReaderCheck | undefined,
     now: Parameters<typeof readerCheckStale>[1],
 ): ReaderCheck | undefined {
     if (!check) return undefined;
-    if (!readerCheckStale(check, now)) return check;
+    if (!readerCheckStale(check, now))
+        return check.status === 'clear' && !check.judged
+            ? { ...check, status: 'unchecked' }
+            : check;
     return {
         ...check,
         status: 'stale',
