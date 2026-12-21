@@ -3,7 +3,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 import { CanaryLeakError, containsCanary } from '../canary/canary';
 import type { AgentClaim } from '@libs/runtime/gate';
 import type { EntryPoint } from '@libs/runtime/entry-points';
-import { EnvError, EnvironmentRuntime, isEnvError, StepResult } from '@libs/runtime/environment';
+import { type Claim, EnvError, EnvironmentRuntime, isEnvError, StepResult } from '@libs/runtime/environment';
 import {
     cannotProveOf,
     checkPlanSubmission,
@@ -87,7 +87,7 @@ export interface AgentInput {
     baseClaimId: string;
     /** Checked before browser observations are retained, even when evidence is disabled. */
     canaries?: Canary[];
-    baseCapabilities?: { browserExplore: 'v1' };
+    baseCapabilities?: Claim['capabilities'];
     /** The exposed services a probe can target (the environment's expose list). */
     targets?: { service: string; port: number; kind: string }[];
     /**

@@ -2438,6 +2438,12 @@ function unreachableByPlan(causes: readonly DeclinedCause[] | undefined, entryPo
 async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly string[], recipeDigest: string): Promise<void> {
     const { deps, req, roles } = run;
     if (!roles || !deps.loginScripts || !(deps.loginModel || deps.loginLoop) || unreviewedPullRequest(req)) return;
+    // A base cell that does not name loginSessions can never open a session (the hub answers unavailable, and left the login
+    // bindings out of the claim): learning there would explore and ask the model every Run for a script nothing can check.
+    if (ready.base.capabilities?.loginSessions !== 'v1') {
+        deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, reason: 'cell_without_login_sessions' });
+        return;
+    }
     const known = new Set(roles.sessionRoleNames());
     for (const role of new Set(used)) {
         if (!known.has(role)) continue;

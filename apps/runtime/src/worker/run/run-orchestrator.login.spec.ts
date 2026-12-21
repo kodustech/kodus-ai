@@ -49,6 +49,12 @@ async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, sn
         sides.push(claimId);
         return (openResults.shift() === 'open' ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'not_signed_in', step: 2, durationMs: 1 }) as never;
     };
+    // The cells name loginSessions (the hub reports it on the claim), as every Kodus cell of this release does.
+    const acquire = h.deps.env.acquire.bind(h.deps.env);
+    h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => {
+        const c = await acquire(...a);
+        return 'claimId' in c ? { ...c, capabilities: { ...c.capabilities, loginSessions: 'v1' as const } } : c;
+    };
     tweak?.(h);
     await h.projection.upsert(req.runId, { runId: req.runId } as never).catch(() => undefined);
     const result = await runRuntimeRun(req, h.deps).catch((e) => ({ error: e }));
@@ -141,6 +147,20 @@ describe('learned login in a Run', () => {
         });
         expect(called).toBe(false);
         expect(stopped.store.has('admin')).toBe(false);
+    });
+    it('a base cell that does not name loginSessions learns nothing: no exploration, no model turn, nothing marked', async () => {
+        let called = false;
+        const out = await run(async () => void (called = true), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const acquire = h.deps.env.acquire.bind(h.deps.env);
+            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => {
+                const c = await acquire(...a);
+                return 'claimId' in c ? { ...c, capabilities: { browserExplore: 'v1' as const } } : c;
+            };
+        });
+        expect(called).toBe(false);
+        expect(out.exploreClaims).toEqual([]);
+        expect(out.store.has('admin')).toBe(false);
+        expect(out.marked).toEqual([]);
     });
     it.each([['a fork', { fork: true }], ['a bot author', { authorIsBot: true }]])('%s: no session open on either side, even with a login configured and a script stored', async (_n, pr) => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, pr, true);
