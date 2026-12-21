@@ -54,3 +54,12 @@ Copy: stored where the export holds the text, else rebuilt from code at 1c7869d5
 | Q4 What changed since last scan | not answerable | baselines=2, notComparable=4, agentsSince.incomplete=true |
 | Q5 Which cloud resource and Terraform file | answered with a stated gap | cloud findings with resourceId+terraformFile=false, account failed=true, terraformFiles=0 |
 | Q6 Which secrets are real | answered with a stated gap | leaked-keys module read=false, secret rows=30, rows say not checked live |
+
+## Round 5 after the harm item (scoreboard commit cb02721146, product with the advice guard)
+
+- Export: `scans5.json`, the same stored scan. The stored review text is scored through the current review guards, so its copy reads `rebuilt`.
+
+Scoreboard, one run: 0 harmful or unproven advice (was 4), 3 false greens (was 4), 1 of 6 daily questions answered.
+`harm-id-token.json` and `harm-npmrc.json`: 0 harmful each.
+
+Id-token recount on the stored round 5 scan: 30 unpinned-action rows, 22 high, 12 of them with `reach.idToken` (7 id-token only). The stored jobs carry no `tracedAll`, so all 12 read as not traced and stay high with the "did not trace it through" wording. The 7 id-token-only rows can drop to medium only after a new scan reads the local actions and finds the jobs traced and not needed.

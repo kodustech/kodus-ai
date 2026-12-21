@@ -1,6 +1,7 @@
 import { LLM } from '@libs/llm/llm';
 import { BYOKProvider } from '@libs/llm/model-providers';
 import {
+    checksRunOf,
     guardInfrastructureReview,
     inventoryEvidence,
     reviewInventory,
@@ -283,6 +284,107 @@ describe('infrastructure review', () => {
         };
         const text = 'This list covers only images.';
         expect(guardInfrastructureReview(text, only)).toBe(text);
+    });
+
+    const base = {
+        containerFiles: 0,
+        terraformFiles: 0,
+        workflowFiles: 30,
+        agentFilesRead: 0,
+        secretSearch: 'finished' as const,
+    };
+
+    it('gives a count its unit: actions, files and uses, never files named as actions', () => {
+        const run = {
+            ...base,
+            actionsUnpinned: { actions: 16, files: 30, uses: 113 },
+        };
+        expect(
+            guardInfrastructureReview('Pin the 30 workflow actions.', run),
+        ).toBe(
+            '16 actions in 30 files, 113 uses. Pin each to a full commit SHA.',
+        );
+        // The right number is left as it is.
+        expect(guardInfrastructureReview('Pin the 16 actions.', run)).toBe(
+            'Pin the 16 actions.',
+        );
+    });
+
+    it('never lets the prose tell anyone to remove id-token: write from a job that was not traced', () => {
+        const text =
+            'Remove id-token: write from the report job. Pin the base image.';
+        const untraced = {
+            ...base,
+            idTokenJobs: [
+                {
+                    tracedAll: false,
+                    needed: false,
+                    untraced: ['./.github/actions/report-signal'],
+                },
+            ],
+        };
+        const out = guardInfrastructureReview(text, untraced);
+        expect(out).not.toMatch(/remove/i);
+        expect(out).toContain('Kodus did not trace it through');
+        expect(out).toContain('Pin the base image.');
+        // Traced in full: the sentence is left alone.
+        expect(
+            guardInfrastructureReview(text, {
+                ...base,
+                idTokenJobs: [{ tracedAll: true, needed: false, untraced: [] }],
+            }),
+        ).toBe(text);
+    });
+
+    it('records the unit counts and the traced state in the evidence, and tells the model the rules', async () => {
+        const r = report();
+        r.sources[0].agentRisks = [
+            {
+                rule: 'workflow-unpinned-action',
+                severity: 'high',
+                path: '.github/workflows/a.yml',
+                uses: [
+                    { action: 'o/a', ref: 'v1', line: 1 },
+                    { action: 'o/a', ref: 'v1', line: 2 },
+                    { action: 'o/b', ref: 'v1', line: 3 },
+                ],
+                idTokenJobs: [{ job: 'j', needed: false }],
+            },
+        ];
+        const checks = checksRunOf(r);
+        expect(checks.actionsUnpinned).toEqual({
+            actions: 2,
+            files: 1,
+            uses: 3,
+        });
+        // Stored without tracedAll: not traced.
+        expect(checks.idTokenJobs).toEqual([
+            { tracedAll: false, needed: false, untraced: [] },
+        ]);
+        const run = jest.spyOn(LLM, 'run').mockResolvedValue({
+            infrastructure: 'Rotate the key now. Look at the pins.',
+        } as never);
+        try {
+            const review = await reviewInventory(
+                r,
+                ['infrastructure'],
+                {
+                    provider: BYOKProvider.OPENAI_COMPATIBLE,
+                    model: 'test',
+                    apiKey: 'fixture',
+                } as never,
+                'org',
+            );
+            const system = (run.mock.calls[0][0] as { system: string }).system;
+            expect(system).toContain('Never advise removing id-token');
+            expect(system).toContain('N actions in M files, K uses');
+            // An unconditional order in the prose is replaced.
+            expect(review.infrastructure).toBe(
+                'Not checked: whether this step is needed. Look at: the rows listed under Fix first. Look at the pins.',
+            );
+        } finally {
+            run.mockRestore();
+        }
     });
 
     it('asks the model to say which checks ran', async () => {

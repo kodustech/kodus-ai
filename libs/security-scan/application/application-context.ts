@@ -26,6 +26,7 @@ import {
 } from '../domain/agent-inventory';
 import {
     agentClassOf,
+    LOCAL_ACTION,
     isAgentFile,
     type AgentClass,
 } from '../domain/agent-surface';
@@ -353,6 +354,8 @@ export async function readContext(
             classes: AgentClass[];
             files: number;
             bytes: number;
+            /** Narrows the class: local actions have a budget of their own. */
+            only?: (path: string) => boolean;
         }[] = [
             {
                 classes: ['mcp', 'settings', 'catalogs'],
@@ -360,16 +363,34 @@ export async function readContext(
                 bytes: 256 * 1024,
             },
             { classes: ['skills'], files: 60, bytes: 512 * 1024 },
-            { classes: ['workflows'], files: 128, bytes: 1024 * 1024 },
+            {
+                classes: ['workflows'],
+                files: 128,
+                bytes: 1024 * 1024,
+                only: (path) => !LOCAL_ACTION.test(path),
+            },
+            // Read to trace what a job's local steps do. A file past the cap
+            // is listed as not read, and its job is never called "not needed".
+            {
+                classes: ['workflows'],
+                files: 60,
+                bytes: 512 * 1024,
+                only: (path) => LOCAL_ACTION.test(path),
+            },
             // Pattern matches on the text, no model: the cap is a read budget.
             { classes: ['instructions'], files: 400, bytes: 4 * 1024 * 1024 },
         ];
         const depth = (path: string) => path.split('/').length;
-        for (const { classes, files: limit, bytes: budget } of plan) {
+        for (const { classes, files: limit, bytes: budget, only } of plan) {
             let bytes = budget,
                 count = limit;
             const group = agentCandidates
-                .filter((c) => !c.denied && classes.includes(c.cls))
+                .filter(
+                    (c) =>
+                        !c.denied &&
+                        classes.includes(c.cls) &&
+                        (!only || only(c.path)),
+                )
                 .sort(
                     (a, b) =>
                         depth(a.path) - depth(b.path) ||

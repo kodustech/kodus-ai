@@ -68,7 +68,9 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     as the scan. Their imports are type-only or among these copied files
 #     (fix-queue.ts reads repository-checks.ts, read-gaps.ts reads
 #     plan-forecast.ts, repository-checks.ts reads dev-place.ts, a pure
-#     path-rule leaf), so only the files are copied.
+#     path-rule leaf, and fix-queue.ts and repository-checks.ts read
+#     advice-guard.ts, the pure check that keeps an order from going out
+#     without evidence), so only the files are copied.
 #   - libs/security-scan/domain/plan-forecast.ts — the deep-scan dialog and
 #     banner say what a spending limit reaches with the rules the scan made the
 #     forecast with. It imports nothing.
@@ -103,6 +105,7 @@ COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan
 COPY libs/security-scan/domain/fix-queue.ts ./libs/security-scan/domain/fix-queue.ts
 COPY libs/security-scan/domain/repository-checks.ts ./libs/security-scan/domain/repository-checks.ts
 COPY libs/security-scan/domain/dev-place.ts ./libs/security-scan/domain/dev-place.ts
+COPY libs/security-scan/domain/advice-guard.ts ./libs/security-scan/domain/advice-guard.ts
 COPY libs/security-scan/domain/read-gaps.ts ./libs/security-scan/domain/read-gaps.ts
 COPY libs/security-scan/domain/cloud-sign-in.ts ./libs/security-scan/domain/cloud-sign-in.ts
 COPY libs/security-scan/domain/report-changes.ts ./libs/security-scan/domain/report-changes.ts

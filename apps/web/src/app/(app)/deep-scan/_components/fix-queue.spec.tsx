@@ -518,8 +518,8 @@ it("shows a credential-file row with its full fix, every place, the owner, a lin
         await screen.findByText("Credential file committed to the repository"),
     ).toBeTruthy();
     // The whole fix, no second click.
-    expect(screen.getByText(/git filter-repo/)).toBeTruthy();
-    expect(screen.getByText(/Rotate first/)).toBeTruthy();
+    expect(screen.getByText(/Rotate what it holds first/)).toBeTruthy();
+    expect(screen.getByText(/and its history/)).toBeTruthy();
     expect(screen.getByText(/Owner: @platform/)).toBeTruthy();
     // Five places, then the rest on one click.
     const places = () =>

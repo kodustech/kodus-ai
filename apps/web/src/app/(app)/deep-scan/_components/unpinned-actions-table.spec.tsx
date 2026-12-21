@@ -41,8 +41,6 @@ describe("UnpinnedActionsTable", () => {
         fireEvent.click(screen.getByText("Show 2 more"));
         expect(screen.getByText(".github/workflows/deploy.yml:5")).toBeTruthy();
         expect(screen.getByText("Copy lookup commands")).toBeTruthy();
-        expect(
-            screen.getByText(/no step is known to use it: plan@/),
-        ).toBeTruthy();
+        expect(screen.getByText(/Kodus did not trace it through/)).toBeTruthy();
     });
 });

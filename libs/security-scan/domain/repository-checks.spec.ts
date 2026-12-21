@@ -87,7 +87,7 @@ it('never tells a sample to be revoked at the provider', () => {
     const c = SECRET_RULES['repository-secret-sample'];
     expect(JSON.stringify(c).toLowerCase()).not.toContain('revoke');
     expect(SECRET_RULES['repository-secret'].fix).toContain(
-        'Revoke or rotate it at the provider first',
+        'If it is a real credential, rotate it at the provider first',
     );
 });
 
@@ -393,9 +393,11 @@ describe('secret rows from the sweep', () => {
         expect(SECRET_RULES['repository-secret-sample'].fix).not.toMatch(
             /revoke|provider/i,
         );
+        // A value Kodus did not check live is not ordered to be rotated.
         expect(SECRET_RULES['repository-secret'].fix).toMatch(
-            /Revoke or rotate it at the provider/,
+            /If it is a real credential, rotate it at the provider/,
         );
+        expect(SECRET_RULES['repository-secret'].fix).toMatch(/keep it/);
     });
 
     it('does not tag a stored sample row twice and leaves it low', () => {
@@ -712,8 +714,47 @@ describe('unpinnedActionTable', () => {
 
     it('lists the jobs with id-token: write where no step is known to use it', () => {
         const t = unpinnedActionTable([src(build())]);
-        expect(t.idTokenNote).toBe(
-            'id-token: write is set in 1 job where no step is known to use it: tests@.github/workflows/sign.yml. Check, then remove it from the jobs that do not sign in to a cloud or sign artifacts. Grant it per job, not at the top of the file.',
+        // Stored without tracedAll: never read as unused, never "remove".
+        expect(t.idTokenNote).toContain('Kodus did not trace it through');
+        expect(t.idTokenNote).toContain('tests@.github/workflows/sign.yml');
+        expect(t.idTokenNote).not.toMatch(/remove/i);
+        const untraced = unpinnedActionTable([
+            src([
+                risk(
+                    '.github/workflows/a.yml',
+                    [{ action: 'o/r', ref: 'v1', line: 1 }],
+                    {
+                        idTokenJobs: [
+                            {
+                                job: 'report',
+                                needed: false,
+                                tracedAll: false,
+                                untraced: ['./.github/actions/report-signal'],
+                            },
+                        ],
+                    },
+                ),
+            ]),
+        ]);
+        expect(untraced.idTokenNote).toContain(
+            'Kodus did not trace it through ./.github/actions/report-signal, so it cannot say whether it is needed. Open ./.github/actions/report-signal and look for ACTIONS_ID_TOKEN_REQUEST',
+        );
+        expect(untraced.idTokenNote).not.toMatch(/remove/i);
+        const traced = unpinnedActionTable([
+            src([
+                risk(
+                    '.github/workflows/a.yml',
+                    [{ action: 'o/r', ref: 'v1', line: 1 }],
+                    {
+                        idTokenJobs: [
+                            { job: 'report', needed: false, tracedAll: true },
+                        ],
+                    },
+                ),
+            ]),
+        ]);
+        expect(traced.idTokenNote).toContain(
+            'every step and every local action they call was read, and none uses it. Remove it from one job, run the workflow on a branch, then the rest.',
         );
         const needed = unpinnedActionTable([
             src([
@@ -852,23 +893,66 @@ describe('sensitiveIssues', () => {
                 { ownerOf: { 'infra/prod.tfstate': '@platform' } },
             ),
         ]);
-        expect(out).toHaveLength(1);
+        // Two classes, two keys, each with its own fix; the place keys of
+        // both stay the old one, so an accepted risk still hides the row.
+        expect(out.map((i) => i.key)).toEqual([
+            'sensitive:credential-file',
+            'sensitive:credential-file-unopened',
+        ]);
         expect(out[0]).toMatchObject({
-            key: 'sensitive:credential-file',
             severity: 'high',
             title: 'Credential file committed to the repository',
         });
         expect(out[0].resources.map((r) => r.id)).toEqual([
             'infra/prod.tfstate',
-            'deploy/kubeconfig',
         ]);
         expect(out[0].resources[0].owner).toBe('@platform');
-        expect(out[0].resources[1]).not.toHaveProperty('owner');
+        expect(out[1].resources[0]).not.toHaveProperty('owner');
         expect(out[0].resources[0].note).toBe(
             'Terraform state · Kodus listed the name only. It did not read this file.',
         );
-        expect(out[0].fix.text).toContain('git filter-repo');
-        expect(out[0].fix.text).toContain('Rotate first');
+        expect(out[0].fix.text).toBe(
+            'Everyone with read access to the repository has this file. Rotate what it holds first, then remove it from the repository and its history.',
+        );
+        expect(out[1].fix.text).toContain('did not open');
+        expect(out[1].fix.text).not.toContain('filter-repo');
+        for (const i of out)
+            for (const r of i.resources)
+                expect(r.key).toBe(
+                    placeKey('sensitive', 'credential-file', r.id),
+                );
+    });
+
+    it('says for a file Kodus did not open what to look for, by kind', () => {
+        const [npmrc] = sensitiveIssues([
+            src([{ path: '.npmrc', kind: 'Package registry token file' }]),
+        ]);
+        expect(npmrc.key).toBe('sensitive:credential-file-unopened');
+        expect(npmrc.fix.text).toBe(
+            'Kodus did not open this file. If it holds a token (_authToken, password, auth), rotate that token and remove the file from history. If it only lists registries or settings, keep it.',
+        );
+        const [sa] = sensitiveIssues([
+            src([
+                {
+                    path: 'docs/service-account-schema.json',
+                    kind: 'Cloud service-account key file',
+                },
+            ]),
+        ]);
+        expect(sa.fix.text).toContain('If it holds a private_key');
+        expect(sa.fix.text).toContain(
+            'If it is a schema or a sample, keep it.',
+        );
+    });
+
+    it('still hides a place accepted before the split', () => {
+        const rows = repositoryChecks([
+            src([{ path: '.npmrc', kind: 'Package registry token file' }]),
+        ]);
+        const key = placeKey('sensitive', 'credential-file', '.npmrc');
+        expect(rows.flatMap((i) => i.resources.map((r) => r.key))).toContain(
+            key,
+        );
     });
 
     it('rates a kubeconfig, a docker config and a service-account name medium, not a fix-first rotation', () => {
@@ -884,7 +968,7 @@ describe('sensitiveIssues', () => {
         ]);
         expect(out[0].severity).toBe('medium');
         for (const r of out[0].resources)
-            expect(r.note).toContain('May hold a token');
+            expect(r.note).toContain('Kodus did not open this file.');
         // A real key file by its own name stays high.
         const [adc] = sensitiveIssues([
             src([
@@ -902,7 +986,7 @@ describe('sensitiveIssues', () => {
             src([{ path: '.npmrc', kind: 'Package registry token file' }]),
         ]);
         expect(npmrc.severity).toBe('medium');
-        expect(npmrc.resources[0].note).toContain('May hold a token');
+        expect(npmrc.resources[0].note).toContain('If it holds a token');
         const out = sensitiveIssues([
             src([
                 { path: 'tests/fixtures/a.tfstate', kind: 'Terraform state' },

@@ -1,3 +1,4 @@
+import { adviceText } from './advice-guard';
 /**
  * One list of what to fix, across what a deep scan found: confirmed code
  * findings, repository checks, dependency alerts and cloud priorities, in
@@ -108,8 +109,9 @@ function checkFix(key: string, text: string): string {
     return line;
 }
 
-const NO_FIXED_VERSION =
-    'No fixed version is published: remove it, pin another, or accept the risk.';
+const NO_FIXED_VERSION = adviceText({
+    text: 'No fixed version is published. Kodus did not check whether the affected code is used. If it is, replace the package or pin another version; if not, accept the risk.',
+});
 
 /**
  * One account finding, the same on every scan whatever the ranking called

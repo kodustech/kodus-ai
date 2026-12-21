@@ -452,7 +452,7 @@ export function inventory(
                 }
                 source.agents.push(entry);
             }
-            const risks = agentRisks(path, body);
+            const risks = agentRisks(path, body, files);
             if (risks.length) {
                 source.agentRisks ??= [];
                 source.agentRisks.push(

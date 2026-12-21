@@ -354,7 +354,12 @@ export type SecurityScan = {
                     job?: string;
                 }[];
                 reach?: { release?: true; idToken?: true; secrets?: true };
-                idTokenJobs?: { job: string; needed: boolean }[];
+                idTokenJobs?: {
+                    job: string;
+                    needed: boolean;
+                    tracedAll?: boolean;
+                    untraced?: string[];
+                }[];
             }[];
             /** The agents, skills and MCP servers the repository declares. */
             agents?: AgentEntry[];

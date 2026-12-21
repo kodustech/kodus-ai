@@ -13,6 +13,10 @@ This page says what a Deep Scan sends out, what Kodus keeps, and what its cloud 
 
 **Data manifest.** Every scan records the files its tools read and the snippets it sent, as paths and byte counts, and the paths it refused. Facts derived from inventory and agent files are listed but not sized.
 
+**Local actions and reusable workflows.** To say whether a job needs `id-token: write`, Deep Scan also reads the composite actions in `.github/actions/*/action.yml` (or `action.yaml`) and the reusable workflows a job calls with `uses: ./.github/workflows/...`, up to 60 action files. A job is called traced only when every step and every local action it calls was read, down to three levels, and every other action it uses is one that cannot sign in. Otherwise the report says "not traced through" and what was not read, and never suggests removing the permission. A file beyond the cap, or an action that runs code rather than steps, counts as not traced.
+
+**Credential files that are listed.** A file such as `.npmrc` or a kubeconfig is listed by name and never opened. The report says so and tells you what to look for in that kind of file, and what to keep if it only holds settings.
+
 **Kodus storage.** Kodus keeps:
 
 - the scan record: status, spend, the commit, and the plan;

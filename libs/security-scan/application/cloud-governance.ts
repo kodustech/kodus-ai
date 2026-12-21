@@ -1,3 +1,4 @@
+import { observedAdvice } from '../domain/advice-guard';
 import {
     IAMClient,
     GetAccountSummaryCommand,
@@ -130,7 +131,9 @@ export async function governance(
                 resource: 'root',
                 detail: 'A root access key cannot be limited by any policy: if it leaks, the account is lost. CIS AWS 1.4.',
                 fix: {
-                    text: 'Find what uses the key (its last use is in the root user’s security credentials), move that to a role or a user with only the permissions it needs, then delete the root key.',
+                    text: observedAdvice(
+                        'Find what uses the key (its last use is in the root user’s security credentials), move that to a role or a user with only the permissions it needs, then delete the root key.',
+                    ),
                     url: IAM_CONSOLE + '#/security_credentials',
                 },
             });

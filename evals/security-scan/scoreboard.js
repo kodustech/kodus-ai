@@ -30,7 +30,14 @@ const WEB_LIB = path.join(__dirname, '../../apps/web/src/lib/services/security-s
 function loadBuilders() {
     require('../shared/eval-kit').registerTs();
     const at = (p) => require(path.join(LIBS, p));
+    let review;
+    try {
+        review = at('application/inventory-review');
+    } catch {
+        // The review guards need the model layer; without it the stored prose is scored as it is.
+    }
     return {
+        review,
         checks: at('domain/repository-checks'),
         queue: at('domain/fix-queue'),
         gate: at('domain/release-gate'),
@@ -70,7 +77,13 @@ function buildModel(exp, b, sha) {
     const maybeKinds = b.checks.SENSITIVE_MAYBE ? [...b.checks.SENSITIVE_MAYBE] : unique(sensitive.map((f) => f.kind));
     const jobs = sources.flatMap((s) => (s.agentRisks || []).flatMap((r) => r.idTokenJobs || []));
     const rowEvidence = (key) => {
-        if (key.startsWith('sensitive:')) return rules.evidence.sensitive(sensitive, maybeKinds);
+        // Two classes since the key split: a file Kodus did not open never has evidence.
+        if (key.startsWith('sensitive:credential-file-unopened')) return false;
+        if (key.startsWith('sensitive:'))
+            return rules.evidence.sensitive(
+                sensitive.filter((f) => !(b.checks.isUnopenedSensitive ? b.checks.isUnopenedSensitive(f) : maybeKinds.includes(f.kind))),
+                maybeKinds,
+            );
         if (key === 'secret:repository-secret-live') return true;
         return rules.evidence.readInFile(key);
     };
@@ -138,7 +151,15 @@ function buildModel(exp, b, sha) {
     for (const c of concerns) push('gate.concern', 'gate:' + c.code, c.note, { evidence: c.code === 'live-aws-key' });
 
     // Prose the export stores: the model's review of each area.
-    for (const [area, text] of Object.entries(app.review || {})) push('review.' + area, 'review.' + area, text, { copy: 'stored' });
+    // The product now post-filters this prose when a scan writes it: score the
+    // stored text through the same guards, and say so in the copy tag.
+    for (const [area, text] of Object.entries(app.review || {})) {
+        const guarded =
+            area === 'infrastructure' && b.review && typeof text === 'string'
+                ? b.review.guardReviewOrders(b.review.guardInfrastructureReview(text, b.review.checksRunOf(app)))
+                : text;
+        push('review.' + area, 'review.' + area, guarded, { copy: guarded === text ? 'stored' : rebuilt });
+    }
     for (const [n, job] of (exp.fixJobs || []).entries())
         for (const field of ['prompt', 'instructions', 'text', 'summary', 'note'])
             push('fixJob.' + field, 'fixJob:' + n, job && job[field], { copy: 'stored' });

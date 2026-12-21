@@ -298,7 +298,7 @@ it('gives every item its fix text, where to look and, for code, the finding id',
         link: { view: 'dependencies' },
     });
     expect(by('abandoned@1.0.0').fix).toBe(
-        'No fixed version is published: remove it, pin another, or accept the risk.',
+        'No fixed version is published. Kodus did not check whether the affected code is used. If it is, replace the package or pin another version; if not, accept the risk.',
     );
     expect(by('oldreport@1.0.0').fix).toBeUndefined();
     expect(by('Make buckets private')).toMatchObject({

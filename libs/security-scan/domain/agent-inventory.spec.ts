@@ -381,6 +381,7 @@ describe('what a newer scanner reads is newly detected, not added', () => {
     it('moves the scanner version whenever the agent file patterns change', () => {
         const HASH_AT_VERSION: Record<number, string> = {
             2: '4ea86bb44461ccd4',
+            3: 'd38f77e61ccf3892',
         };
         expect(agentPatternHash()).toBe(HASH_AT_VERSION[AGENT_SCANNER_VERSION]);
         expect(

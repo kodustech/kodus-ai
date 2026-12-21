@@ -981,12 +981,23 @@ describe('workflow supply chain', () => {
                     ),
                 ]),
             );
+            // `o/a` is a remote action Kodus cannot read: never "traced".
             expect(risk.idTokenJobs).toEqual([
-                { job: 'tests', needed: false },
-                { job: 'auth', needed: true },
-                { job: 'aws', needed: true },
-                { job: 'awsbare', needed: false },
-                { job: 'shell', needed: true },
+                {
+                    job: 'tests',
+                    needed: false,
+                    tracedAll: false,
+                    untraced: ['o/a'],
+                },
+                { job: 'auth', needed: true, tracedAll: true },
+                { job: 'aws', needed: true, tracedAll: true },
+                {
+                    job: 'awsbare',
+                    needed: false,
+                    tracedAll: false,
+                    untraced: ['aws-actions/configure-aws-credentials'],
+                },
+                { job: 'shell', needed: true, tracedAll: true },
             ]);
             expect(risk.reach).toMatchObject({ idToken: true });
         });
@@ -1000,8 +1011,161 @@ describe('workflow supply chain', () => {
                 ...job('c', ['permissions: {}'], ['- uses: o/a@v1']),
             ].join('\n');
             expect(pin(body)[0].idTokenJobs).toEqual([
-                { job: 'b', needed: false },
+                {
+                    job: 'b',
+                    needed: false,
+                    tracedAll: false,
+                    untraced: ['o/a'],
+                },
             ]);
+        });
+
+        describe('local actions and reusable workflows are read', () => {
+            const ACTION = '.github/actions/report-signal/action.yml';
+            const caller = (extra: string[] = []) =>
+                file([
+                    job(
+                        'report',
+                        ['permissions:', '  id-token: write'],
+                        ['- uses: ./.github/actions/report-signal', ...extra],
+                    ),
+                    job('other', [], ['- uses: o/a@v1']),
+                ]);
+            const composite = (run: string) =>
+                [
+                    'name: x',
+                    'runs:',
+                    '  using: composite',
+                    '  steps:',
+                    '    - shell: bash',
+                    '      run: ' + run,
+                ].join('\n');
+            const risks = (body: string, files: Record<string, string>) =>
+                allAgentRisks(P, body, new Map(Object.entries(files))).filter(
+                    (r) => r.rule === 'workflow-unpinned-action',
+                )[0];
+
+            it('needed: the local action asks for the token', () => {
+                const r = risks(caller(), {
+                    [ACTION]: composite('curl $ACTIONS_ID_TOKEN_REQUEST_URL'),
+                });
+                expect(r.idTokenJobs).toEqual([
+                    { job: 'report', needed: true, tracedAll: true },
+                ]);
+                expect(r.reach).toMatchObject({ idToken: true });
+            });
+            it('not traced: the local action was not read', () => {
+                const r = risks(caller(), {});
+                expect(r.idTokenJobs).toEqual([
+                    {
+                        job: 'report',
+                        needed: false,
+                        tracedAll: false,
+                        untraced: ['./.github/actions/report-signal'],
+                    },
+                ]);
+                expect(r.reach).toMatchObject({ idToken: true });
+            });
+            it('not traced: a node action runs code that was not read', () => {
+                const r = risks(caller(), {
+                    [ACTION]: 'runs:\n  using: node20\n  main: index.js',
+                });
+                expect(r.idTokenJobs![0]).toMatchObject({ tracedAll: false });
+            });
+            it('not needed only when every step and local action was read and none uses it', () => {
+                const only = file([
+                    job(
+                        'report',
+                        ['permissions:', '  id-token: write'],
+                        [
+                            '- uses: ./.github/actions/report-signal',
+                            '- uses: actions/checkout@v4',
+                        ],
+                    ),
+                    job('other', [], ['- uses: o/a@v1']),
+                ]);
+                const r = risks(only, { [ACTION]: composite('echo hi') });
+                expect(r.idTokenJobs).toEqual([
+                    { job: 'report', needed: false, tracedAll: true },
+                ]);
+                expect(r.reach?.idToken).toBeUndefined();
+                expect(r.severity).toBe('medium');
+            });
+            it('follows a local action into another local action, to three levels', () => {
+                const nested = (to: string) =>
+                    [
+                        'runs:',
+                        '  using: composite',
+                        '  steps:',
+                        '    - uses: ' + to,
+                    ].join('\n');
+                const files = {
+                    [ACTION]: nested('./.github/actions/b'),
+                    '.github/actions/b/action.yml': nested(
+                        './.github/actions/c',
+                    ),
+                    '.github/actions/c/action.yml': nested(
+                        './.github/actions/d',
+                    ),
+                    '.github/actions/d/action.yml': composite(
+                        'curl $ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+                    ),
+                };
+                // report -> a (depth 0) -> b (1) -> c (2) -> d (3): too deep.
+                const deep = risks(caller(), files);
+                expect(deep.idTokenJobs![0].tracedAll).toBe(false);
+                const shallow = risks(caller(), {
+                    ...files,
+                    '.github/actions/c/action.yml': composite(
+                        'curl $ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+                    ),
+                });
+                expect(shallow.idTokenJobs![0]).toMatchObject({
+                    needed: true,
+                    tracedAll: true,
+                });
+            });
+            it('reads a reusable workflow the job calls', () => {
+                const body = [
+                    'on: push',
+                    'permissions: {}',
+                    'jobs:',
+                    '  call:',
+                    '    permissions:',
+                    '      id-token: write',
+                    '    uses: ./.github/workflows/reuse.yml',
+                    '  x:',
+                    '    steps:',
+                    '      - uses: o/a@v1',
+                ].join('\n');
+                const reuse = [
+                    'on: workflow_call',
+                    'jobs:',
+                    '  j:',
+                    '    permissions:',
+                    '      id-token: write',
+                    '    steps:',
+                    '      - run: echo hi',
+                ].join('\n');
+                const r = risks(body, { '.github/workflows/reuse.yml': reuse });
+                expect(r.idTokenJobs![0]).toMatchObject({
+                    needed: true,
+                    tracedAll: true,
+                });
+            });
+            it('a script or a publish tool in a run step is not traced', () => {
+                const body = file([
+                    job(
+                        'p',
+                        ['permissions:', '  id-token: write'],
+                        ['- run: npm publish'],
+                    ),
+                    job('other', [], ['- uses: o/a@v1']),
+                ]);
+                expect(pin(body)[0].idTokenJobs![0]).toMatchObject({
+                    tracedAll: false,
+                });
+            });
         });
     });
 

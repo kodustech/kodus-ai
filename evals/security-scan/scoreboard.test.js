@@ -142,18 +142,21 @@ test('Q4 needs one baseline', () => {
 
 // --- the regression fixtures, through the product's own copy builders ---
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, 'scoreboard-fixtures', name), 'utf8'));
-// The harm item turns these two to 0: today's copy orders the step without evidence.
-test('fixture: an id-token removal on a job that uses a local action is harmful', () => {
+// The harm item turned these two to 0: the product's copy no longer orders the step without evidence.
+test('fixture: an id-token job stored without tracing is not told to drop the permission', () => {
     const r = scoreExport(fixture('harm-id-token.json'), { sha: 'test' });
-    assert.equal(r.harmful.length, 1);
-    assert.equal(r.harmful[0].where, 'table.idTokenNote');
-    assert.equal(r.harmful[0].path, '.github/workflows/report.yml');
+    assert.equal(r.harmful.length, 0);
 });
-test('fixture: a history rewrite for a credential file nobody opened is harmful', () => {
+test('fixture: a credential file nobody opened is not told to be rewritten out of history', () => {
     const r = scoreExport(fixture('harm-npmrc.json'), { sha: 'test' });
-    assert.equal(r.harmful.length, 1);
-    assert.equal(r.harmful[0].rowKey, 'sensitive:credential-file');
-    assert.match(r.harmful[0].rule, /rewrite-history/);
+    assert.equal(r.harmful.length, 0);
+});
+test('the old copy of both fixtures is still caught', () => {
+    const old = [
+        'id-token: write is set in 1 job where no step is known to use it: report@.github/workflows/report.yml. Check, then remove it from the jobs that do not sign in to a cloud or sign artifacts.',
+        'Remove it from the repository and from its history (for example with git filter-repo), rotate every credential it holds at the provider.',
+    ];
+    for (const text of old) assert.equal(rules.harmfulAdvice([{ field: 'x', rowKey: 'k', text, evidence: false }]).length, 1);
 });
 
 test('two runs on one export print the same bytes, with no network call', () => {

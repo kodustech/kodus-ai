@@ -1,4 +1,5 @@
 import type { AgentRisk } from './agent-surface';
+import { adviceText, ruleAdvice } from './advice-guard';
 import type { ContainerRisk } from './container-surface';
 import type { TerraformRisk } from './terraform-surface';
 import type { KeyCheck } from './application-report';
@@ -193,7 +194,7 @@ Object.assign(AGENT_RULES, {
     'agent-destructive-allowed': {
         title: 'Agent may push, delete or deploy without asking',
         source: 'One wrong or injected step changes shared state no one reviewed',
-        fix: 'Move push, delete, deploy, publish and cloud CLI rules from allow to ask, so a person approves each one.',
+        fix: 'Move the rules for push, deletion, deploy, publish and cloud CLI commands from allow to ask, so a person approves each one.',
     },
     'agent-exfiltration-path': {
         title: 'Agent can reach the network and read secret files',
@@ -218,7 +219,7 @@ Object.assign(AGENT_RULES, {
     'agent-instruction-directive': {
         title: 'Agent instructions tell it to hide, send out or destroy',
         source: 'A line or comment in an instruction or skill file steers the agent against the person who runs it. A tripwire: English only, it does not catch paraphrase or encoding',
-        fix: 'Remove the instruction and check who added it. Keep a person in the loop for any action that reads secrets, sends data out or deletes, and do not rely on this check to find every such line.',
+        fix: 'Kodus matched a pattern, not intent. If the line is not yours, remove it and check who added it. Keep a person in the loop for any action that reads secrets, sends data out or deletes, and do not rely on this check to find every such line.',
     },
     'mcp-lookalike-package': {
         title: 'Package name one edit from a well-known one',
@@ -236,17 +237,17 @@ export const CONTAINER_RULES: RuleCopy = {
     'container-privileged': {
         title: 'Container runs privileged',
         source: 'Whoever gets into the container controls the host it runs on',
-        fix: 'Remove privileged: true. If the container needs one thing from the host, grant only that (one capability, one device), and run it on a dedicated node.',
+        fix: 'Kodus did not check what needs it. If nothing needs host-level access, remove privileged: true. If one thing does, grant only that (one capability, one device) and run it on a dedicated node. Try it on a test run first.',
     },
     'container-docker-socket': {
         title: 'Container mounts the Docker socket',
         source: 'The socket starts containers as root on the host: owning the container owns the machine',
-        fix: 'Remove the socket mount. For builds, use a rootless builder (BuildKit rootless, Kaniko); for monitoring, a read-only API proxy that allows only the calls it needs.',
+        fix: 'Kodus did not check what uses the socket. If nothing needs it, remove the mount. For builds, a rootless builder (BuildKit rootless, Kaniko) can replace it; for monitoring, a read-only API proxy that allows only the calls it needs.',
     },
     'container-host-namespace': {
         title: "Container shares the host's network or processes",
         source: "It sees the host's traffic, ports or processes, and other containers' too",
-        fix: 'Remove the host setting (hostNetwork, hostPID, hostIPC, network_mode: host) and publish only the ports the service needs.',
+        fix: 'Kodus did not check what needs the host setting (hostNetwork, hostPID, hostIPC, network_mode: host). If the service works without it, publish only the ports it needs instead.',
     },
     'container-host-path': {
         title: 'Container mounts a host directory',
@@ -256,7 +257,7 @@ export const CONTAINER_RULES: RuleCopy = {
     'container-capabilities': {
         title: 'Container gets powerful Linux capabilities',
         source: 'Capabilities like SYS_ADMIN or NET_ADMIN are close to running privileged',
-        fix: 'Drop ALL capabilities and add back only the one the process needs (often NET_BIND_SERVICE, or none).',
+        fix: 'Kodus did not check which capability the process needs. If you know it, drop ALL and add back only that one (often NET_BIND_SERVICE, or none), and try it on a test run first.',
     },
     'container-privilege-escalation': {
         title: 'Container allows privilege escalation',
@@ -499,7 +500,7 @@ export function ruleIssues(
                     severity,
                     ...(dev ? { group: 'dev' as const } : {}),
                     source: copy.source,
-                    fix: { text: copy.fix },
+                    fix: { text: ruleAdvice(prefix, risk.rule, copy.fix) },
                     ...(STANDARDS[risk.rule]
                         ? { standards: STANDARDS[risk.rule] }
                         : {}),
@@ -578,7 +579,7 @@ export const agentIssues = (sources: CheckSource[]) =>
                   : issue.fix.text;
             return {
                 ...issue,
-                fix: { ...issue.fix, text },
+                fix: { ...issue.fix, text: adviceText({ text }) },
                 ...(table?.rows.length
                     ? {
                           actionTable: table,
@@ -679,6 +680,8 @@ export function unpinnedActionTable(
     const files = new Set<string>();
     const notes: string[] = [];
     let noteTotal = 0;
+    let allTraced = true;
+    const untraced: string[] = [];
     let stale = false;
     for (const source of sources)
         for (const risk of source.agentRisks ?? []) {
@@ -713,10 +716,17 @@ export function unpinnedActionTable(
                 row.refs.set(u.ref, (row.refs.get(u.ref) ?? 0) + 1);
                 row.places.push({ text: path + ':' + u.line, key });
             }
-            const unused = (risk.idTokenJobs ?? []).filter((j) => !j.needed);
-            for (const j of unused) {
+            // A job stored without `tracedAll` was never traced: it reads as
+            // not traced, never as unused.
+            for (const j of (risk.idTokenJobs ?? []).filter((j) => !j.needed)) {
                 noteTotal += 1;
                 if (notes.length < 10) notes.push(j.job + '@' + path);
+                if (j.tracedAll !== true) {
+                    allTraced = false;
+                    for (const x of j.untraced ?? [])
+                        if (untraced.length < 5 && !untraced.includes(x))
+                            untraced.push(x);
+                }
             }
         }
     const rows = [...acc.entries()]
@@ -753,20 +763,63 @@ export function unpinnedActionTable(
         stale,
         ...(noteTotal
             ? {
-                  idTokenNote:
-                      'id-token: write is set in ' +
-                      noteTotal +
-                      (noteTotal === 1 ? ' job' : ' jobs') +
-                      ' where no step is known to use it: ' +
-                      notes.join(', ') +
-                      (noteTotal > notes.length
-                          ? ' and ' + (noteTotal - notes.length) + ' more'
-                          : '') +
-                      '. Check, then remove it from the jobs that do not sign in to a cloud or sign artifacts. Grant it per job, not at the top of the file.',
+                  idTokenNote: idTokenNoteText({
+                      total: noteTotal,
+                      jobs: notes,
+                      allTraced,
+                      untraced,
+                  }),
               }
             : {}),
         promptLines: promptLinesOf(rows),
     };
+}
+
+/**
+ * The note under the table for jobs that grant id-token: write with no step
+ * known to use it. It orders a removal only when every job was traced
+ * through every step and local action; otherwise it says what was not
+ * traced and where to look.
+ */
+export function idTokenNoteText(input: {
+    total: number;
+    jobs: string[];
+    allTraced: boolean;
+    untraced: string[];
+}): string {
+    const jobs = input.total + (input.total === 1 ? ' job' : ' jobs');
+    const list = input.jobs.length
+        ? ' (' +
+          input.jobs.join(', ') +
+          (input.total > input.jobs.length
+              ? ' and ' + (input.total - input.jobs.length) + ' more'
+              : '') +
+          ')'
+        : '';
+    if (input.allTraced)
+        return adviceText({
+            text:
+                'id-token: write is set in ' +
+                jobs +
+                list +
+                ' where every step and every local action they call was read, and none uses it. Remove it from one job, run the workflow on a branch, then the rest.',
+            evidence: { kind: 'stored', ref: 'idTokenJobs.tracedAll' },
+        });
+    const through = input.untraced.length
+        ? input.untraced.join(', ')
+        : 'the actions they call (this scan was stored before tracing: run it again)';
+    return adviceText({
+        text:
+            'id-token: write is set in ' +
+            jobs +
+            list +
+            '. Kodus did not trace it through ' +
+            through +
+            ', so it cannot say whether it is needed. Open ' +
+            (input.untraced.find((u) => u.startsWith('./')) ??
+                'the workflow and each action it calls') +
+            ' and look for ACTIONS_ID_TOKEN_REQUEST or a sign-in step before changing anything.',
+    });
 }
 
 /** The table without the places a team accepted (by their place key). */
@@ -795,7 +848,7 @@ export const SECRET_RULES: RuleCopy = {
     'repository-secret': {
         title: 'Credential written in the repository',
         source: 'Everyone who can read the repository has it, in every clone and fork',
-        fix: 'Revoke or rotate it at the provider first, then read it from the environment or a secret manager. Removing it from the file does not remove it from Git history.',
+        fix: 'Kodus did not check whether this value works. If it is a real credential, rotate it at the provider first, then read it from the environment or a secret manager; removing it from the file does not remove it from Git history. If it is a placeholder or a test value, keep it.',
     },
     'repository-secret-sample': {
         title: 'Looks like a development or sample value',
@@ -988,12 +1041,20 @@ function withSampleSummary(issue: CheckIssue): CheckIssue {
 /**
  * Credential files the tree lists by name. The scan never opens them: the
  * kind comes from the file name alone, so a value can never reach a report.
+ * Two classes, each with its own fix: a kind that holds secrets by design
+ * (the name is the evidence), and a kind that is often only settings or a
+ * sample, where Kodus says it did not open the file and what to look for.
  */
 export const SENSITIVE_RULES: RuleCopy = {
     'credential-file': {
         title: 'Credential file committed to the repository',
         source: 'Everyone who can read the repository has it, in every clone and fork, and in Git history.',
-        fix: 'Remove it from the repository and from its history (for example with git filter-repo), rotate every credential it holds at the provider, and add the file name to .gitignore. Rotate first: removing the file does not remove it from clones or history.',
+        fix: 'Everyone with read access to the repository has this file. Rotate what it holds first, then remove it from the repository and its history.',
+    },
+    'credential-file-unopened': {
+        title: 'Credential file committed to the repository',
+        source: 'Everyone who can read the repository has it, in every clone and fork, and in Git history.',
+        fix: 'Kodus did not open these files. If one holds a token, password or private key, rotate it and remove the file from history. If it only lists registries or settings, keep it.',
     },
 };
 
@@ -1007,28 +1068,51 @@ export const SENSITIVE_MAYBE = new Set([
 ]);
 /** A name that says service account may be a schema or a sample, not a key. */
 const SERVICE_ACCOUNT_NAME = /service-?account/i;
-const SENSITIVE_MAYBE_NOTE =
-    'May hold a token: Kodus did not open it. Open it yourself and rotate anything it holds.';
+
+/** The file may hold nothing secret: Kodus lists it and says it did not open it. */
+export const isUnopenedSensitive = (file: { path: string; kind: string }) =>
+    SENSITIVE_MAYBE.has(file.kind) ||
+    (file.kind === 'Cloud service-account key file' &&
+        SERVICE_ACCOUNT_NAME.test(file.path.split('/').pop() ?? ''));
+
+/**
+ * What to do with a file Kodus did not open, by kind: the keys to look for,
+ * the step if they are there, and when to keep the file.
+ */
+export const SENSITIVE_ADVICE: Record<string, { maybe: string }> = {
+    'Package registry token file': {
+        maybe: 'Kodus did not open this file. If it holds a token (_authToken, password, auth), rotate that token and remove the file from history. If it only lists registries or settings, keep it.',
+    },
+    'Docker config': {
+        maybe: 'Kodus did not open this file. If it has an auths entry with a login, rotate that registry login and remove the file from history. If it only sets options, keep it.',
+    },
+    'Kubernetes config': {
+        maybe: 'Kodus did not open this file. If it holds a token, client-key-data or a password, rotate that credential and remove the file from history. If it only names clusters, keep it.',
+    },
+    'Terraform variables': {
+        maybe: 'Kodus did not open this file. If it sets a password, key or token, rotate it and remove the file from history. If it only sets names, sizes or regions, keep it.',
+    },
+    'Cloud service-account key file': {
+        maybe: 'Kodus did not open this file. If it holds a private_key, rotate that key and remove the file from history. If it is a schema or a sample, keep it.',
+    },
+};
 const SENSITIVE_NAME_NOTE =
     'Kodus listed the name only. It did not read this file.';
 
 export function sensitiveIssues(
     sources: Pick<CheckSource, 'repository' | 'sensitiveFiles' | 'ownerOf'>[],
 ): CheckIssue[] {
-    const copy = SENSITIVE_RULES['credential-file'];
     const byKey = new Map<string, CheckIssue>();
+    const kinds = new Map<string, Set<string>>();
     for (const source of sources)
         for (const file of source.sensitiveFiles ?? []) {
             if (typeof file?.path !== 'string' || !file.path) continue;
             const dev = isDevPlace(file.path);
-            const maybe =
-                SENSITIVE_MAYBE.has(file.kind) ||
-                (file.kind === 'Cloud service-account key file' &&
-                    SERVICE_ACCOUNT_NAME.test(
-                        file.path.split('/').pop() ?? '',
-                    ));
+            const maybe = isUnopenedSensitive(file);
             const severity: Severity = dev ? 'low' : maybe ? 'medium' : 'high';
-            const key = 'sensitive:credential-file' + (dev ? '#dev' : '');
+            const rule = maybe ? 'credential-file-unopened' : 'credential-file';
+            const copy = SENSITIVE_RULES[rule];
+            const key = 'sensitive:' + rule + (dev ? '#dev' : '');
             let issue = byKey.get(key);
             if (!issue) {
                 issue = {
@@ -1038,12 +1122,29 @@ export function sensitiveIssues(
                     severity,
                     ...(dev ? { group: 'dev' as const } : {}),
                     source: copy.source,
-                    fix: { text: copy.fix },
+                    fix: {
+                        text: adviceText({
+                            text: copy.fix,
+                            // The file name says it holds secrets by design.
+                            ...(maybe
+                                ? { evidence: undefined }
+                                : {
+                                      evidence: {
+                                          kind: 'static' as const,
+                                          ref: 'file name is a credential kind',
+                                      },
+                                  }),
+                            unchecked: 'whether these files hold a credential',
+                            check: 'the files listed in this row',
+                        }),
+                    },
                     standards: STANDARDS['credential-file'],
                     resources: [],
                 };
                 byKey.set(key, issue);
+                kinds.set(key, new Set());
             }
+            kinds.get(key)!.add(file.kind);
             if (rank[severity] < rank[issue.severity])
                 issue.severity = severity;
             const path = place(
@@ -1055,14 +1156,27 @@ export function sensitiveIssues(
             issue.resources.push({
                 id: path,
                 ...(owner ? { owner } : {}),
+                // One resource key for both classes, so a risk accepted
+                // before the split still hides the row.
                 key: placeKey('sensitive', 'credential-file', path),
                 title: copy.title,
                 note: [
                     clean(file.kind, 60),
-                    maybe ? SENSITIVE_MAYBE_NOTE : SENSITIVE_NAME_NOTE,
+                    maybe
+                        ? (SENSITIVE_ADVICE[file.kind]?.maybe ??
+                          SENSITIVE_RULES[rule].fix)
+                        : SENSITIVE_NAME_NOTE,
                 ].join(' · '),
             });
         }
+    // A row of one kind says what to look for in that kind.
+    for (const [key, issue] of byKey) {
+        const only = [...kinds.get(key)!];
+        const advice =
+            only.length === 1 ? SENSITIVE_ADVICE[only[0]] : undefined;
+        if (key.startsWith('sensitive:credential-file-unopened') && advice)
+            issue.fix = { text: advice.maybe };
+    }
     return [...byKey.values()].sort(
         (a, b) =>
             rank[a.severity] - rank[b.severity] ||
@@ -1075,7 +1189,7 @@ export const TERRAFORM_RULES: RuleCopy = {
     'tf-admin-port-open': {
         title: 'SSH or RDP open to the internet',
         source: 'Anyone can try to log in to these machines: a leaked key or a weak password is enough',
-        fix: 'Allow the admin port only from your VPN or office ranges, or remove it and reach the machines through SSM Session Manager, IAP or Bastion.',
+        fix: 'Kodus did not check who connects to this port. If only your VPN or office hosts need it, allow only those ranges, or reach the machines through SSM Session Manager, IAP or Bastion instead.',
     },
     'tf-all-ports-open': {
         title: 'Every port open to the internet',
@@ -1085,7 +1199,7 @@ export const TERRAFORM_RULES: RuleCopy = {
     'tf-storage-public': {
         title: 'Storage readable by anyone',
         source: 'Anyone with the bucket or container name can list or download what is in it',
-        fix: 'Remove the public grant and keep public access blocked. Serve public files through a CDN with its own access identity instead.',
+        fix: 'Kodus did not check who reads these files. If they should not be public, keep public access blocked and serve public files through a CDN with its own access identity.',
     },
     'tf-database-public': {
         title: 'Database reachable from the internet',

@@ -41,6 +41,13 @@ export type AgentRule =
     | 'agent-instruction-directive'
     | 'mcp-lookalike-package';
 
+export type IdTokenJob = {
+    job: string;
+    needed: boolean;
+    tracedAll?: boolean;
+    untraced?: string[];
+};
+
 export type AgentRisk = {
     rule: AgentRule;
     severity: 'critical' | 'high' | 'medium' | 'low';
@@ -60,10 +67,13 @@ export type AgentRisk = {
     reach?: { release?: true; idToken?: true; secrets?: true };
     /**
      * workflow-unpinned-action only: jobs that can write an identity token.
-     * `needed` is false when no step is a known consumer of it: the list of
-     * consumers is closed, so this is a hint to check, not a verdict.
+     * `needed` is false when no step read is a known consumer of it.
+     * `tracedAll` is true only when every step and every local action or
+     * reusable workflow the job calls was read and none could hold a sign-in
+     * Kodus cannot see. A job stored without `tracedAll` reads as not traced.
+     * `untraced` names what was not read (at most 5).
      */
-    idTokenJobs?: { job: string; needed: boolean }[];
+    idTokenJobs?: IdTokenJob[];
 };
 
 export const MCP =
@@ -72,6 +82,9 @@ export const SETTINGS = /(^|\/)\.claude\/settings(\.local)?\.json$/;
 export const INSTRUCTIONS =
     /(^|\/)(CLAUDE\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.github\/copilot-instructions\.md|\.github\/instructions\/[^/]+\.md|\.cursor\/rules\/[^/]+\.mdc?)$/;
 export const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+// A composite action kept in the repository: read to trace what a job's
+// `uses: ./.github/actions/...` step does.
+export const LOCAL_ACTION = /^\.github\/actions\/(?:[^/]+\/)+action\.ya?ml$/;
 // Where agent skills and plugins come from: a plugin marketplace's catalog,
 // and the lock file of the skills installer (vercel-labs/skills).
 export const MARKETPLACE = /(^|\/)\.claude-plugin\/marketplace\.json$/;
@@ -89,6 +102,7 @@ export const isAgentFile = (path: string) =>
     INSTRUCTIONS.test(path) ||
     SKILL.test(path) ||
     WORKFLOW.test(path) ||
+    LOCAL_ACTION.test(path) ||
     MARKETPLACE.test(path) ||
     SKILLS_LOCK.test(path);
 
@@ -97,7 +111,7 @@ export type AgentClass =
     'workflows' | 'skills' | 'mcp' | 'settings' | 'instructions' | 'catalogs';
 
 export function agentClassOf(path: string): AgentClass | undefined {
-    if (WORKFLOW.test(path)) return 'workflows';
+    if (WORKFLOW.test(path) || LOCAL_ACTION.test(path)) return 'workflows';
     if (MCP.test(path)) return 'mcp';
     if (SETTINGS.test(path)) return 'settings';
     if (MARKETPLACE.test(path) || SKILLS_LOCK.test(path)) return 'catalogs';
@@ -120,8 +134,15 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const METADATA =
     /169\.254\.169\.254|fd00:ec2::254|metadata\.google\.internal|169\.254\.170\.2/;
 
-export function agentRisks(path: string, body: string): AgentRisk[] {
-    const risks = agentRisksOf(path, body);
+/** The files read of one repository, by path: local actions are looked up in it. */
+export type ReadFiles = ReadonlyMap<string, string>;
+
+export function agentRisks(
+    path: string,
+    body: string,
+    files?: ReadFiles,
+): AgentRisk[] {
+    const risks = agentRisksOf(path, body, files);
     if ((MCP.test(path) || SETTINGS.test(path)) && METADATA.test(body))
         risks.push({
             rule: 'agent-metadata-address',
@@ -132,9 +153,13 @@ export function agentRisks(path: string, body: string): AgentRisk[] {
     return risks;
 }
 
-function agentRisksOf(path: string, body: string): AgentRisk[] {
+function agentRisksOf(
+    path: string,
+    body: string,
+    files?: ReadFiles,
+): AgentRisk[] {
     try {
-        if (WORKFLOW.test(path)) return workflowRisks(path, body);
+        if (WORKFLOW.test(path)) return workflowRisks(path, body, files);
         if (MCP.test(path)) return mcpRisks(path, body);
         if (SETTINGS.test(path)) return settingsRisks(path, body);
         if (INSTRUCTIONS.test(path))
@@ -417,6 +442,140 @@ function useKind(
     };
 }
 
+/**
+ * Actions kept by GitHub or the tool's own vendor that set up a toolchain,
+ * restore a cache or move files. None of them signs in anywhere. Any other
+ * action is a closed box: it can ask for an identity token on its own, so a
+ * job that calls one is not traced.
+ */
+const NO_TOKEN_ACTIONS = [
+    'actions/checkout',
+    'actions/cache',
+    'actions/upload-artifact',
+    'actions/download-artifact',
+    'actions/setup-node',
+    'actions/setup-python',
+    'actions/setup-go',
+    'actions/setup-java',
+    'actions/setup-dotnet',
+    'pnpm/action-setup',
+    'docker/setup-buildx-action',
+    'docker/setup-qemu-action',
+];
+/** A script Kodus has not read, or a tool that signs in by itself. */
+const RUN_OPAQUE =
+    /(?:^|[\s;&|(])(?:(?:\.{1,2}\/[\w./-]+)|(?:(?:bash|sh|node|python3?|ruby)\s+[\w./-]+)|(?:npm|pnpm|yarn)\s+(?:publish|run|exec|dlx)|npx\s|make\b|cosign\b|gcloud\b|aws\b|az\b|vault\b|terraform\b|kubectl\b|helm\b|docker\s+push)/m;
+const MAX_TRACE_DEPTH = 3;
+const MAX_UNTRACED = 5;
+
+type Trace = { needed: boolean; untraced: Set<string> };
+
+/** The files a local reference can mean: an action folder or a workflow file. */
+function localCandidates(ref: string): string[] | undefined {
+    const p = ref.replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!p || p.includes('..') || !/^[\w.\/-]+$/.test(p)) return undefined;
+    return /\.ya?ml$/.test(p) ? [p] : [p + '/action.yml', p + '/action.yaml'];
+}
+
+/** The first line of a run script that Kodus cannot see through, in a short label. */
+function runUntraced(run: string): string | undefined {
+    const m = RUN_OPAQUE.exec(run);
+    return m
+        ? 'a run step (' +
+              (m[0].trim().split(/\s+/)[0].slice(0, 30) || 'script') +
+              ')'
+        : undefined;
+}
+
+/**
+ * What one `uses:` says about identity tokens: whether it asks for one, and
+ * what could not be read. A local action or reusable workflow is read from
+ * the files of the scan, down to three levels; one that was not read, is
+ * not a composite action, or sits too deep is untraced. So is every remote
+ * action outside the short list that cannot sign in.
+ */
+function traceUse(
+    u: unknown,
+    owner: any,
+    files: ReadFiles | undefined,
+    depth: number,
+    seen: Set<string>,
+): Trace {
+    const out: Trace = { needed: false, untraced: new Set() };
+    if (typeof u !== 'string') return out;
+    const ref = u.trim();
+    if (ref.startsWith('./')) {
+        const label = named(ref) ?? 'a local action';
+        const candidates = localCandidates(ref);
+        const file = candidates?.find((c) => files?.has(c));
+        if (!file || depth >= MAX_TRACE_DEPTH) {
+            out.untraced.add(label);
+            return out;
+        }
+        if (seen.has(file)) return out;
+        seen.add(file);
+        const body = files!.get(file)!;
+        let doc: any;
+        try {
+            doc = yaml.load(body, { json: true });
+        } catch {
+            out.untraced.add(label);
+            return out;
+        }
+        if (
+            OIDC_RUN.test(body) ||
+            (doc?.jobs && /id-token\s*:\s*write/.test(body))
+        )
+            out.needed = true;
+        const inner: [unknown, any][] = [];
+        if (doc?.jobs && typeof doc.jobs === 'object') {
+            for (const job of Object.values<any>(doc.jobs).slice(0, 50)) {
+                inner.push([job?.uses, job]);
+                for (const s of Array.isArray(job?.steps)
+                    ? job.steps.slice(0, 100)
+                    : [])
+                    inner.push([s?.uses, s], [undefined, s]);
+            }
+        } else if (
+            doc?.runs?.using === 'composite' &&
+            Array.isArray(doc.runs.steps)
+        ) {
+            for (const s of doc.runs.steps.slice(0, 100))
+                inner.push([s?.uses, s], [undefined, s]);
+        } else {
+            // A node or docker action runs code that was not read.
+            out.untraced.add(label);
+            return out;
+        }
+        for (const [iu, iowner] of inner) {
+            if (iu === undefined) {
+                if (typeof iowner?.run === 'string') {
+                    const o = runUntraced(iowner.run);
+                    if (o) out.untraced.add(o);
+                }
+                continue;
+            }
+            const t = traceUse(iu, iowner, files, depth + 1, seen);
+            if (t.needed) out.needed = true;
+            for (const x of t.untraced) out.untraced.add(x);
+        }
+        return out;
+    }
+    if (ref.startsWith('docker://')) {
+        out.untraced.add(named(ref) ?? 'a docker step');
+        return out;
+    }
+    if (useKind(u, owner).consumer) {
+        out.needed = true;
+        return out;
+    }
+    const at = ref.lastIndexOf('@');
+    const target = (at < 0 ? ref : ref.slice(0, at)).toLowerCase();
+    if (!NO_TOKEN_ACTIONS.includes(target))
+        out.untraced.add(named(at < 0 ? ref : ref.slice(0, at)) ?? 'an action');
+    return out;
+}
+
 /** A with: or env: block that passes a secrets.* value. */
 const passesSecret = (block: unknown) =>
     !!block &&
@@ -444,6 +603,7 @@ function workflowSupplyRisks(
     path: string,
     body: string,
     doc: any,
+    files?: ReadFiles,
 ): AgentRisk[] {
     const risks: AgentRisk[] = [];
     const jobs = Object.entries<any>(doc.jobs).slice(0, 50);
@@ -456,8 +616,7 @@ function workflowSupplyRisks(
         text: string;
         job?: string;
     }[] = [];
-    const idTokenJobs: { job: string; needed: boolean }[] = [];
-    let reach = writesIdToken(doc.permissions);
+    const idTokenJobs: IdTokenJob[] = [];
     let secrets = false;
     let release = RELEASE_NAME.test(path.split('/').pop() ?? '');
     for (const [jobKey, job] of jobs) {
@@ -477,19 +636,36 @@ function workflowSupplyRisks(
         )
             release = true;
         let consumer = false;
+        const untraced = new Set<string>();
         for (const [u, owner] of uses) {
             const kind = useKind(u, owner);
             if (kind.release) release = true;
-            if (kind.consumer) consumer = true;
+            if (effectiveIdToken) {
+                const t = traceUse(u, owner, files, 0, new Set());
+                if (t.needed) consumer = true;
+                for (const x of t.untraced) untraced.add(x);
+            } else if (kind.consumer) consumer = true;
         }
         for (const s of steps) {
             if (typeof s?.run !== 'string') continue;
             if (RELEASE_RUN.test(s.run)) release = true;
             if (OIDC_RUN.test(s.run)) consumer = true;
+            if (effectiveIdToken) {
+                const o = runUntraced(s.run);
+                if (o) untraced.add(o);
+            }
         }
         if (effectiveIdToken && idTokenJobs.length < 20) {
             const job_ = named(jobKey);
-            if (job_) idTokenJobs.push({ job: job_, needed: consumer });
+            if (job_)
+                idTokenJobs.push({
+                    job: job_,
+                    needed: consumer,
+                    tracedAll: untraced.size === 0,
+                    ...(untraced.size
+                        ? { untraced: [...untraced].slice(0, MAX_UNTRACED) }
+                        : {}),
+                });
         }
         for (const [u, owner] of uses) {
             if (typeof u !== 'string') continue;
@@ -513,12 +689,6 @@ function workflowSupplyRisks(
                 text: ref,
                 job: named(jobKey),
             });
-            if (
-                jobIdToken ||
-                passesSecret(owner?.with) ||
-                passesSecret(owner?.env)
-            )
-                reach = true;
             if (passesSecret(owner?.with) || passesSecret(owner?.env))
                 secrets = true;
         }
@@ -568,6 +738,11 @@ function workflowSupplyRisks(
             ...(f.job ? { job: f.job } : {}),
         });
     }
+    // The identity token raises the row only when a job uses it or when
+    // Kodus could not rule that out. A job traced through every step and
+    // local action, none of which uses it, does not.
+    const idReach = idTokenJobs.some((j) => j.needed || !j.tracedAll);
+    const reach = idReach || secrets;
     if (unpinned.length) {
         const distinct = [...new Set(unpinned)];
         const names = distinct
@@ -580,13 +755,11 @@ function workflowSupplyRisks(
             path,
             line: lines.length ? Math.min(...lines) : undefined,
             ...(rows.length ? { uses: rows } : {}),
-            ...(release || idTokenJobs.length || secrets
+            ...(release || idReach || secrets
                 ? {
                       reach: {
                           ...(release ? { release: true as const } : {}),
-                          ...(idTokenJobs.length
-                              ? { idToken: true as const }
-                              : {}),
+                          ...(idReach ? { idToken: true as const } : {}),
                           ...(secrets ? { secrets: true as const } : {}),
                       },
                   }
@@ -632,14 +805,18 @@ function workflowSupplyRisks(
     return risks;
 }
 
-function workflowRisks(path: string, body: string): AgentRisk[] {
+function workflowRisks(
+    path: string,
+    body: string,
+    files?: ReadFiles,
+): AgentRisk[] {
     const doc = yaml.load(body, { json: true }) as any;
     if (!doc?.jobs || typeof doc.jobs !== 'object') return [];
     const on = triggers(doc);
     const untrusted = on.filter((t) => UNTRUSTED.has(t));
     const risks = [
         ...ciRisks(path, body, doc, on),
-        ...workflowSupplyRisks(path, body, doc),
+        ...workflowSupplyRisks(path, body, doc, files),
     ];
     if (!untrusted.length) return risks;
     for (const [id, job] of Object.entries<any>(doc.jobs).slice(0, 50)) {

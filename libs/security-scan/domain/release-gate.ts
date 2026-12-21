@@ -1,3 +1,4 @@
+import { observedAdvice } from './advice-guard';
 import { FOOTHOLD_MAX, findingNeeds, findingTouches } from './fix-queue';
 import { type CodeCoverage, codeReadGap, readGaps } from './read-gaps';
 import { clean } from './repository-checks';
@@ -132,7 +133,9 @@ export type GateReport = {
 
 const CONCERN_NOTES: Record<GateConcernCode, string> = {
     'live-aws-key':
-        'A leaked AWS key is active in a connected account. Deactivate it.',
+        observedAdvice(
+            'A leaked AWS key is active in a connected account. Deactivate it.',
+        ),
     'agent-risk':
         'The agent files have high risks. Open Fix first in Deep Scan.',
     'cloud-account-failed':

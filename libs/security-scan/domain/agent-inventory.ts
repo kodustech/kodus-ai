@@ -4,6 +4,7 @@ import {
     AGENT_ACTION,
     AGENT_RUN,
     INSTRUCTIONS,
+    LOCAL_ACTION,
     MARKETPLACE,
     MCP,
     named,
@@ -106,7 +107,7 @@ const MAX_NAMES = 30;
  * read plan in application-context.ts change: a spec compares the patterns
  * with a stored hash and fails until both move together.
  */
-export const AGENT_SCANNER_VERSION = 2;
+export const AGENT_SCANNER_VERSION = 3;
 
 /** The skill rule before version 2: only inside a dot directory. */
 const SKILL_V1 =
@@ -139,6 +140,11 @@ export const AGENT_CLASS_INTRODUCED: {
             INSTRUCTIONS.test(path) &&
             !!ctx.earlierCapped?.includes('instructions'),
     },
+    {
+        version: 3,
+        what: 'local actions and reusable workflows',
+        test: (path) => LOCAL_ACTION.test(path),
+    },
 ];
 
 /** Digest of the patterns that decide which files are agent files. */
@@ -150,6 +156,7 @@ export const agentPatternHash = () =>
                 SETTINGS,
                 INSTRUCTIONS,
                 WORKFLOW,
+                LOCAL_ACTION,
                 MARKETPLACE,
                 SKILLS_LOCK,
                 SKILL,
