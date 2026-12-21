@@ -74,7 +74,9 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     advice-guard.ts, the pure check that keeps an order from going out
 #     without evidence; fix-queue.ts and outcome-summary.ts read
 #     class-words.ts, the plain words per finding kind, whose only import is
-#     type-only), so only the files are copied.
+#     type-only; fix-queue.ts reads proof-age.ts, which tells a proof made on
+#     code that has changed since, and imports nothing), so only the files
+#     are copied.
 #   - libs/security-scan/domain/plan-forecast.ts — the deep-scan dialog and
 #     banner say what a spending limit reaches with the rules the scan made the
 #     forecast with. It imports nothing.
@@ -108,6 +110,7 @@ COPY libs/core/infrastructure/config/types/general/risk-rule-ids.ts ./libs/core/
 COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan-schedule.ts
 COPY libs/security-scan/domain/fix-queue.ts ./libs/security-scan/domain/fix-queue.ts
 COPY libs/security-scan/domain/class-words.ts ./libs/security-scan/domain/class-words.ts
+COPY libs/security-scan/domain/proof-age.ts ./libs/security-scan/domain/proof-age.ts
 COPY libs/security-scan/domain/outcome-summary.ts ./libs/security-scan/domain/outcome-summary.ts
 COPY libs/security-scan/domain/repository-checks.ts ./libs/security-scan/domain/repository-checks.ts
 COPY libs/security-scan/domain/dev-place.ts ./libs/security-scan/domain/dev-place.ts

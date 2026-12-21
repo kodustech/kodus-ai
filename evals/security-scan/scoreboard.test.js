@@ -276,7 +276,7 @@ test('the owner notice is scored: a line per reported finding, an open question 
     const lines = model.strings.filter((s) => s.field === 'notice.ownerLine').map((s) => s.text);
     assert.equal(lines.length, 2);
     assert.match(lines[0], /How sure: proven/);
-    assert.match(lines[1], /^Open question: is there a real injection issue at src\/b\.ts:9\?/);
+    assert.match(lines[1], /^Open question: at src\/b\.ts:9, can input run as code or as part of a query \(injection\)\?/);
     assert.ok(model.strings.some((s) => s.field === 'notice.owned.guidance' && /1 proven, 1 open question/.test(s.text)));
     const r = sb.scoreExport(exp, { sha: 'test' });
     assert.equal(r.summary.harmful, 0);
