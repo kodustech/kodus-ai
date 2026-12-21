@@ -583,7 +583,7 @@ describe('renderReportComment (screen 7)', () => {
     });
 
     describe('says why the planner declined a change, by its closed cause (never its text)', () => {
-        const declined = (file: string, declinedCause?: 'no_request_reaches' | 'could_not_trace' | 'needs_login' | 'port_not_target' | 'other') => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, ...(declinedCause ? { declinedCause } : {}) });
+        const declined = (file: string, declinedCause?: 'no_request_reaches' | 'could_not_trace' | 'needs_login' | 'port_not_target' | 'job_only' | 'other') => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, ...(declinedCause ? { declinedCause } : {}) });
         const bodyOf = (uncovered: RuntimeRunReport['uncovered']) => renderReportComment(report({ uncovered }), links);
 
         it('Not tested: one fixed sentence per cause, and a fix that fits it', () => {
@@ -596,6 +596,13 @@ describe('renderReportComment (screen 7)', () => {
             expect(body).toContain('- `d.ts`: Kody could not test it');
             expect(body).toContain('- `e.ts`: Kody could not test it');
             expect(body).not.toContain('no request can reach it');
+        });
+
+        it('Not tested: code only a job, queue, webhook or LLM call reaches says so, and never asks for a test account', () => {
+            const body = bodyOf([declined('worker.ts', 'job_only')]);
+            expect(body).toContain('- `worker.ts`: only a queue, a webhook, a scheduled job or an LLM call reaches it, and the environment turns those off. Check it by hand, or through the request that enqueues it.');
+            expect(body).not.toContain('Test Accounts & Auth');
+            expect(body).not.toContain('a login or a flag');
         });
 
         it('Why partly tested: files with one cause share a line with its words, files with different causes do not', () => {

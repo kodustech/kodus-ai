@@ -15,6 +15,7 @@ describe('the planner\'s declined cause in the report', () => {
             could_not_trace: 'Kody could not find the request that reaches it',
             needs_login: 'the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
             port_not_target: "Kody judged it is served on a port the environment's recipe does not expose",
+            job_only: 'only a queue, a webhook, a scheduled job or an LLM call reaches it, and the environment turns those off',
             other: 'Kody could not test it',
         });
         expect(Object.keys(DECLINED_CAUSE_WORDS).sort()).toEqual([...CANNOT_PROVE_CAUSES].sort());
@@ -49,6 +50,13 @@ describe('diagnosis of a Run where nothing was tested because the planner declin
         expect(d.verdict).toBe('Nothing tested');
         expect(d.cause).toBe('not_authenticated');
         expect(d.fix).toContain('Test Accounts & Auth');
+    });
+
+    it('code only a job, queue, webhook or LLM call reaches never asks for a test account', () => {
+        expect(allNeedLogin([declined('job_only'), declined('job_only')])).toBe(false);
+        const d = diagnoseRun(input([declined('job_only'), declined('job_only')]));
+        expect(d.cause).toBe('partly_tested');
+        expect(d.fix).not.toContain('Test Accounts & Auth');
     });
 
     it('a login-declined file beside one untested for another reason keeps the generic diagnosis', () => {
