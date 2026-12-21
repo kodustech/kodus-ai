@@ -19,6 +19,7 @@ import {
     IIssue,
     IssueSource,
 } from '@libs/issues/domain/interfaces/issues.interface';
+import { issueForAgent } from '@libs/issues/domain/scan-issue-for-agent';
 
 import {
     McpToolDefinition,
@@ -259,7 +260,7 @@ export class KodyIssuesTools {
                 readOnlyHint: true,
             },
             description:
-                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
+                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries a readiness tier: proven, assumes (holds under the stated assumption) or blocked (only its open question is given; read the code at its place before changing anything). Otherwise it carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
             inputSchema,
             outputSchema: z.object({
                 success: z.boolean(),
@@ -293,7 +294,7 @@ export class KodyIssuesTools {
                 return {
                     success: true,
                     count: issues.length,
-                    data: issues,
+                    data: issues.map((issue) => issueForAgent(issue)),
                 };
             }),
         };
@@ -323,7 +324,7 @@ export class KodyIssuesTools {
                     : null;
                 return {
                     success: !!issue,
-                    data: issue,
+                    data: issue ? issueForAgent(issue) : null,
                 };
             }),
         };
@@ -372,7 +373,7 @@ export class KodyIssuesTools {
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };
@@ -415,7 +416,7 @@ export class KodyIssuesTools {
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };
@@ -456,7 +457,7 @@ export class KodyIssuesTools {
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };

@@ -162,3 +162,160 @@ describe('KodyIssuesTools listKodyIssues', () => {
         });
     });
 });
+
+describe('KodyIssuesTools deep scan readiness', () => {
+    const report =
+        'Orders of any customer are returned to whoever asks.\n\n**Fix**\nRotate the signing key and delete it from the history with git filter-repo.\n\nCWE-639 · found at 0123456789ab';
+    const base = {
+        organizationId: 'org-1',
+        source: 'security_scan',
+        status: 'open',
+        severity: 'high',
+        title: 'Order lookup skips the owner check',
+        description: report,
+        filePath: 'src/orders.ts',
+        startLine: 12,
+        endLine: 14,
+        vulnerabilityClass: 'authz',
+        cwe: 'CWE-639',
+        occurrences: [
+            {
+                fingerprint: 'f2',
+                title: 'Invoice lookup skips the owner check',
+                filePath: 'src/invoices.ts',
+                startLine: 3,
+                endLine: 3,
+            },
+        ],
+    };
+    const blocked = {
+        ...base,
+        uuid: 'blocked',
+        evidence: {
+            attackPath: [
+                { file: 'src/orders.ts', line: 12, note: 'id from the URL' },
+            ],
+            verified: false,
+        },
+    };
+    const assumes = {
+        ...base,
+        uuid: 'assumes',
+        evidence: {
+            attackPath: [],
+            verified: true,
+            assumption: 'The route is public.',
+        },
+    };
+    const proven = {
+        ...base,
+        uuid: 'proven',
+        evidence: {
+            attackPath: [],
+            reproduction: { executed: true, reproduced: true },
+        },
+    };
+    const review = {
+        uuid: 'review',
+        organizationId: 'org-1',
+        source: 'code_review',
+        title: 'Null check missing',
+        description:
+            'It crashes on empty input.\n\n**Fix**\nDelete the cache and rotate the key.',
+        filePath: 'src/a.ts',
+    };
+    const all = [blocked, assumes, proven, review];
+    const issuesService = {
+        findById: jest.fn(
+            async (id: string) => all.find((i) => i.uuid === id) ?? null,
+        ),
+        findByFilters: jest.fn(async () => all),
+        updateStatus: jest.fn(
+            async (id: string) => all.find((i) => i.uuid === id) ?? null,
+        ),
+        updateLabel: jest.fn(
+            async (id: string) => all.find((i) => i.uuid === id) ?? null,
+        ),
+    };
+    const tools = new KodyIssuesTools(issuesService as any, {} as any);
+    const details = async (issueId: string) =>
+        (
+            (await tools.getKodyIssueDetails().execute({
+                issueId,
+                organizationId: 'org-1',
+            })) as any
+        ).structuredContent.data;
+
+    const leaked = (out: unknown) =>
+        [
+            'Order lookup skips',
+            'Orders of any customer',
+            'Rotate the signing key',
+            'id from the URL',
+            'Invoice lookup',
+            'CWE-639',
+        ].filter((text) => JSON.stringify(out).includes(text));
+
+    it('gives a blocked finding only its place and open question, on every tool that returns it', async () => {
+        const one = await details('blocked');
+        const list = (
+            (await tools
+                .listKodyIssues()
+                .execute({ organizationId: 'org-1' })) as any
+        ).structuredContent.data;
+        const status = (
+            (await tools.updateKodyIssueStatus().execute({
+                issueId: 'blocked',
+                organizationId: 'org-1',
+                status: IssueStatus.RESOLVED,
+            })) as any
+        ).structuredContent.data;
+        const category = (
+            (await tools.updateKodyIssueCategory().execute({
+                issueId: 'blocked',
+                organizationId: 'org-1',
+                label: Object.values(LabelType)[0],
+            })) as any
+        ).structuredContent.data;
+        for (const out of [one, list[0], status, category]) {
+            expect(leaked(out)).toEqual([]);
+            expect(out.readiness.tier).toBe('blocked');
+            expect(out.title).toContain(
+                'Open question: is there a real authorization issue at src/orders.ts:12?',
+            );
+            expect(out).toMatchObject({
+                uuid: 'blocked',
+                filePath: 'src/orders.ts',
+                startLine: 12,
+            });
+        }
+    });
+
+    it('turns a fix that cannot be undone into the check-first step unless the finding is proven', async () => {
+        const held = await details('assumes');
+        expect(held.readiness).toEqual({
+            tier: 'assumes',
+            assumption: 'The route is public.',
+        });
+        expect(held.title).toBe(base.title);
+        expect(held.description).not.toContain('Rotate the signing key');
+        expect(held.description).toContain(
+            'Check first that this holds: The route is public.',
+        );
+        expect(held.description).toContain('CWE-639 · found at 0123456789ab');
+
+        const sure = await details('proven');
+        expect(sure.readiness).toEqual({ tier: 'proven' });
+        expect(sure.description).toContain('Rotate the signing key');
+    });
+
+    it('returns a code review issue as it is', async () => {
+        expect(await details('review')).toEqual(review);
+        const list = (
+            (await tools
+                .listKodyIssues()
+                .execute({ organizationId: 'org-1' })) as any
+        ).structuredContent.data;
+        expect(list[3]).toEqual(review);
+    });
+});
