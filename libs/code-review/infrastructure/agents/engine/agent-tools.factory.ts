@@ -2019,7 +2019,7 @@ fi
                     const rest = hits.slice(MAX_CALL_GRAPH_MATCHES);
                     if (rest.length > 0) {
                         shown.push(
-                            `(+${rest.length} more matches: ${rest.map((b) => b.header).join(', ')}; ask for one by its full name)`,
+                            `(+${rest.length} more matches: ${rest.map((b) => b.header).join(', ')}; ask with the name and file as listed, e.g. "${rest[0].header}")`,
                         );
                     }
                     return shown.join('\n\n');
