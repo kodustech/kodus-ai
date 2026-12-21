@@ -112,6 +112,18 @@ test('an IndexedDB too large for the cell is left out, and the cookies still sig
     assert.deepEqual(asked, [{ indexedDB: true }, undefined]);
 });
 
+// The cell reads session.json up to a size in bytes: a state under the bound in characters but over it in UTF-8 bytes
+// (non-ASCII IndexedDB content) is left out too.
+test('the IndexedDB bound counts UTF-8 bytes, not characters', async () => {
+    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login-job.mjs');
+    const value = '\u4f1a\u8a71'.repeat(190000);
+    const big = { cookies: [{ name: 's', value: 'v' }], origins: [{ origin: ORIGIN, localStorage: [], indexedDB: [{ name: 'cache', stores: [{ name: 'x', records: [{ value }] }] }] }] };
+    assert.ok(JSON.stringify(big).length <= MAX_STATE_WITH_INDEXEDDB && Buffer.byteLength(JSON.stringify(big)) > MAX_STATE_WITH_INDEXEDDB);
+    const small = { cookies: [{ name: 's', value: 'v' }], origins: [] };
+    const out = await sessionState({ storageState: async (o) => (o?.indexedDB ? big : small) });
+    assert.deepEqual(out, small);
+});
+
 test('the sign-in context follows redirects to the claim, and a redirect elsewhere is a sign-in code at its step', async () => {
     const { NetworkPolicyError } = await import('./network-guard.mjs');
     let given;
