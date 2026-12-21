@@ -39,6 +39,7 @@ it("groups container risks by rule, worst first, with place and our facts", () =
     expect(issues[1].resources).toEqual([
         {
             id: "k8s/api.yaml:20",
+            key: "place:container:container-no-limits:k8s/api.yaml#Deployment/api",
             title: "Container has no memory limit",
             note: "Deployment/api · container web",
         },

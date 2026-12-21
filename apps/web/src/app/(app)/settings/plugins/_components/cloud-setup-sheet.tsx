@@ -18,6 +18,13 @@ import {
     type Connection,
     type Provider,
 } from "@services/security-scans/cloud";
+import {
+    addressNotes,
+    isRefusedSignIn,
+    signInText,
+    type AccountCause,
+    type SignInDetail,
+} from "@services/security-scans/cloud-sign-in";
 import { useQuery } from "@tanstack/react-query";
 import {
     ArrowRight,
@@ -29,6 +36,7 @@ import {
 } from "lucide-react";
 import { apiErrorMessage } from "src/core/utils/api-error";
 
+import { moduleNames } from "./cloud-account-check";
 import { CloudAuthorization, type Setup } from "./cloud-authorization";
 import {
     awsRegions,
@@ -80,9 +88,58 @@ type TestResult = {
     modules?: Partial<Record<CloudModule, boolean>>;
     /** Requested modules the cloud has not granted yet. */
     waiting?: string[];
+    /** Why the sign-in was refused, when it was: a closed cause and detail. */
+    cause?: AccountCause;
+    detail?: SignInDetail;
+    /** What the sign-in used. */
+    issuer?: string;
+    roleArn?: string;
+    /** The issuer the stack was set up for: display only. */
+    stackIssuer?: string;
 };
+/** What the API says was removed: what to delete in the cloud to remove the access. */
+type Removed = {
+    roleName?: string;
+    issuer?: string;
+    account?: string;
+    verified?: boolean;
+};
+
+/** What the access is made of, in the customer's own console. */
+export function removalText(removed: Pick<Removed, "roleName" | "issuer">) {
+    return removed.roleName && removed.issuer
+        ? `To remove the access, delete the CloudFormation stack that created role ${removed.roleName} and the identity provider ${removed.issuer}.`
+        : "To remove the access, delete the stack or deployment you created for Kodus in your cloud console.";
+}
+
+/** The Test connection line: sign-in result, issuer and role. */
+export function testLine(
+    test: Pick<
+        TestResult,
+        "cause" | "detail" | "issuer" | "roleArn" | "stackIssuer"
+    >,
+) {
+    if (!test.cause && !test.issuer && !test.roleArn) return "";
+    return [
+        test.cause
+            ? `Test connection: sign-in failed: ${test.cause}.`
+            : "Test connection: sign-in ok.",
+        test.issuer && `Issuer ${test.issuer}.`,
+        test.roleArn && `Role ${test.roleArn}.`,
+        isRefusedSignIn(test.cause) &&
+            addressNotes(test.issuer, test.stackIssuer),
+    ]
+        .filter(Boolean)
+        .join(" ");
+}
 const label = (modules: string[]) =>
-    modules.map((m) => m[0].toUpperCase() + m.slice(1)).join(", ");
+    modules
+        .map(
+            (m) =>
+                moduleNames[m as keyof typeof moduleNames] ??
+                m[0].toUpperCase() + m.slice(1),
+        )
+        .join(", ");
 const scopeHint = {
     aws: "Leave empty and Kodus lists the account's buckets and reads their settings, never objects. List names to restrict the role to exactly those buckets, with no listing.",
     gcp: "Leave empty and Deep Scan reads the buckets this repository declares in Terraform: the role may read bucket settings across the project, never objects. List names to grant the role on exactly those buckets.",
@@ -97,7 +154,14 @@ export type Panel = {
     provider: Provider;
     connection?: Pick<
         Connection,
-        "id" | "name" | "verified" | "modules" | "iac" | "waiting"
+        | "id"
+        | "name"
+        | "verified"
+        | "modules"
+        | "iac"
+        | "waiting"
+        | "roleName"
+        | "issuer"
     >;
 };
 export function SetupSheet({
@@ -139,6 +203,7 @@ export function SetupSheet({
     const [confirm, setConfirm] = useState(false);
     const [error, setError] = useState("");
     const [test, setTest] = useState<TestResult>();
+    const [removed, setRemoved] = useState<Removed>();
     const id = setup?.id ?? connection?.id;
     const [clientId, setClientId] = useState("");
     const [activated, setActivated] = useState(connection?.verified === true);
@@ -271,7 +336,21 @@ export function SetupSheet({
                     </ol>
                 )}
                 <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 text-sm">
-                    {!id ? (
+                    {removed ? (
+                        <section className="space-y-3" role="status">
+                            <p>
+                                Disconnected. Nothing is deleted in your{" "}
+                                {providers[provider]} account.
+                            </p>
+                            <p>{removalText(removed)}</p>
+                            {removed.verified === false && (
+                                <p className="text-text-secondary text-xs">
+                                    A connection that is not verified is removed
+                                    after 24 hours.
+                                </p>
+                            )}
+                        </section>
+                    ) : !id ? (
                         <form
                             id="cloud-setup"
                             onSubmit={(event) => {
@@ -509,27 +588,51 @@ export function SetupSheet({
                                 </Button>
                             )}
                             {test && (
-                                <p
+                                <div
                                     role="status"
-                                    className="flex items-center gap-2 rounded-lg border p-3">
-                                    {test.verified ? (
-                                        <CircleCheck className="text-success size-4 shrink-0" />
+                                    className="flex items-start gap-2 rounded-lg border p-3">
+                                    {test.verified && !test.cause ? (
+                                        <CircleCheck className="text-success mt-0.5 size-4 shrink-0" />
                                     ) : (
-                                        <CircleAlert className="text-warning size-4 shrink-0" />
+                                        <CircleAlert className="text-warning mt-0.5 size-4 shrink-0" />
                                     )}
-                                    <span>
-                                        {test.verified
-                                            ? "Access verified."
-                                            : test.observed
-                                              ? "Partial access."
-                                              : "Could not verify access."}{" "}
-                                        {test.total
-                                            ? `Read ${test.observed} of ${test.total} resources.`
-                                            : test.verified
-                                              ? "Scans read every bucket in the account."
-                                              : "The provider did not accept Kodus's identity yet. Check the deployment finished, then test again."}
-                                    </span>
-                                </p>
+                                    <div className="flex flex-col gap-2">
+                                        <p className="font-medium">
+                                            {test.cause
+                                                ? "Sign-in refused."
+                                                : test.verified
+                                                  ? "Access verified."
+                                                  : test.observed
+                                                    ? "Partial access."
+                                                    : "Could not verify access."}{" "}
+                                            {test.total
+                                                ? `Read ${test.observed} of ${test.total} resources.`
+                                                : test.cause
+                                                  ? ""
+                                                  : test.verified
+                                                    ? "Scans read every bucket in the account."
+                                                    : "The provider did not accept Kodus's identity yet. Check the deployment finished, then test again."}
+                                        </p>
+                                        {test.cause && (
+                                            <p>
+                                                {signInText(
+                                                    test.cause,
+                                                    undefined,
+                                                    undefined,
+                                                    test.detail,
+                                                    test.issuer,
+                                                    test.stackIssuer,
+                                                    !!test.stackIssuer,
+                                                )}
+                                            </p>
+                                        )}
+                                        {testLine(test) && (
+                                            <p className="text-text-secondary text-xs">
+                                                {testLine(test)}
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
                             )}
                             {test?.modules && (
                                 <ul
@@ -689,10 +792,14 @@ export function SetupSheet({
                                         <>
                                             <p>
                                                 Disconnect {connection.name}?
-                                                Remove its permissions in the
-                                                cloud console too. Schedules
-                                                using it will need a new
-                                                connection.
+                                                Remove the connection from
+                                                Kodus. Nothing is deleted in
+                                                your {providers[provider]}{" "}
+                                                account. Schedules using it will
+                                                need a new connection.
+                                            </p>
+                                            <p className="text-text-secondary text-xs">
+                                                {removalText(connection)}
                                             </p>
                                             <div className="flex gap-4">
                                                 <button
@@ -707,16 +814,18 @@ export function SetupSheet({
                                                     disabled={busy}
                                                     onClick={() =>
                                                         perform(async () => {
-                                                            await cloudRequest(
-                                                                teamId,
-                                                                {
-                                                                    operation:
-                                                                        "disconnect",
-                                                                    id,
-                                                                },
-                                                            );
+                                                            const result =
+                                                                await cloudRequest<Removed>(
+                                                                    teamId,
+                                                                    {
+                                                                        operation:
+                                                                            "disconnect",
+                                                                        id,
+                                                                    },
+                                                                );
+                                                            // Stay open: the customer needs the names to delete the right stack.
+                                                            setRemoved(result);
                                                             await refresh();
-                                                            close();
                                                         })
                                                     }>
                                                     Confirm disconnect
@@ -746,9 +855,13 @@ export function SetupSheet({
                         size="md"
                         disabled={busy}
                         onClick={dismiss}>
-                        {id ? (activated ? "Done" : "Close") : "Cancel"}
+                        {removed || (id && activated)
+                            ? "Done"
+                            : id
+                              ? "Close"
+                              : "Cancel"}
                     </Button>
-                    {id ? (
+                    {removed ? null : id ? (
                         <Button
                             variant="primary"
                             size="md"

@@ -629,7 +629,12 @@ describe('BitbucketDataCenterService.verifyConnection', () => {
                 category: IntegrationCategory.CODE_MANAGEMENT,
                 hasConnection: true,
                 isSetupComplete: ready,
-                config: { hasRepositories: ready, status: undefined, host: '' },
+                config: {
+                    hasRepositories: ready,
+                    status: undefined,
+                    host: '',
+                    authMode: AuthMode.TOKEN,
+                },
             });
             expect(integrationConfigService.findOne).toHaveBeenCalledWith({
                 integration: { uuid: 'integration' },

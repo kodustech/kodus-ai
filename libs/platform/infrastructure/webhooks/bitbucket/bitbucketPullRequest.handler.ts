@@ -16,7 +16,7 @@ import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application
 import {
     isForceReviewCommand,
     isKodyMentionNonReview,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
     isReviewCommand,
     parseReviewDirective,
@@ -649,7 +649,7 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
                                   login: commenter.account_id ?? commenter.nickname,
                               },
                         commentId: payload?.comment?.id,
-                        ...(isRuntimeAllCommand(comment.body) ? { flows: true as const } : {}),
+                        ...runtimeCommandOptions(comment.body),
                         correlationId: params.correlationId,
                     });
                 }

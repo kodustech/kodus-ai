@@ -226,7 +226,11 @@ describe('containerRisks', () => {
         expect(containerRisks('k8s/x.yaml', 'a: [b\n')).toEqual({
             risks: [],
             images: [],
+            unparsed: true,
         });
+        expect(containerRisks('Dockerfile', 'FROM node:24\n').unparsed).toBe(
+            undefined,
+        );
     });
 });
 
@@ -255,5 +259,149 @@ describe('inventory with containers', () => {
             ['Dockerfile', 'node:24', 1],
             ['docker-compose.yml', 'postgres:16', 3],
         ]);
+    });
+});
+
+describe('compose lines are found by structure', () => {
+    const imageLines = (body: string) =>
+        containerRisks('docker-compose.yml', body).images.map((i) => [
+            i.name,
+            i.line,
+        ]);
+
+    it('gives each service its own image line when depends_on names later services', () => {
+        const body = [
+            'services:',
+            '  api:',
+            '    build: .',
+            '    depends_on:',
+            '      mongodb:',
+            '        condition: service_started',
+            '      pg:',
+            '        condition: service_started',
+            '  mongodb:',
+            '    image: mongo:8',
+            '  pg:',
+            '    image: pgvector:pg16',
+            '',
+        ].join('\n');
+        expect(imageLines(body)).toEqual([
+            ['mongo:8', 10],
+            ['pgvector:pg16', 12],
+        ]);
+    });
+
+    it('points a risk at the service that has it', () => {
+        const body = [
+            'services:',
+            '  api:',
+            '    depends_on: [pg]',
+            '    image: node:24',
+            '  pg:',
+            '    image: pgvector:pg16',
+            '    privileged: true',
+            '',
+        ].join('\n');
+        const { risks } = containerRisks('docker-compose.yml', body);
+        expect(risks.map((r) => [r.rule, r.name, r.line])).toEqual([
+            ['container-privileged', 'pg', 7],
+        ]);
+    });
+
+    it('finds quoted service ids and ignores the id as a volume name or key', () => {
+        const body = [
+            'services:',
+            '  web:',
+            '    image: nginx:1',
+            '    volumes:',
+            '      - db:/data',
+            '    environment:',
+            '      db: x',
+            '  "db":',
+            '    image: redis:7',
+            'volumes:',
+            '  db: {}',
+            '',
+        ].join('\n');
+        expect(imageLines(body)).toEqual([
+            ['nginx:1', 3],
+            ['redis:7', 9],
+        ]);
+    });
+
+    it('gives no line, not another service line, when the service cannot be located', () => {
+        const body = 'services: {a: {image: "x:1", privileged: true}}\n';
+        const { risks, images } = containerRisks('docker-compose.yml', body);
+        expect(images).toEqual([{ name: 'x:1', line: undefined }]);
+        expect(risks.map((r) => r.line)).toEqual([undefined]);
+    });
+});
+
+describe('dev places and inherited keys', () => {
+    const root = (path: string, body = 'FROM node:24\nCMD x\n') =>
+        containerRisks(path, body).risks.filter(
+            (r) => r.rule === 'container-runs-as-root',
+        );
+
+    it('stores low for a dev or fixture image with no USER, medium for production', () => {
+        for (const p of [
+            'Dockerfile.dev',
+            'docker/Dockerfile.try.dev',
+            'samples/app/Dockerfile',
+        ])
+            expect(root(p).map((r) => r.severity)).toEqual(['low']);
+        expect(root('docker/Dockerfile').map((r) => r.severity)).toEqual([
+            'medium',
+        ]);
+    });
+
+    it('keeps the real severity of a privileged dev container', () => {
+        const { risks } = containerRisks(
+            'docker-compose.dev.yml',
+            'services:\n  a:\n    image: x\n    privileged: true\n    user: root\n',
+        );
+        expect(risks.map((r) => [r.rule, r.severity])).toEqual([
+            ['container-privileged', 'high'],
+            ['container-runs-as-root', 'low'],
+        ]);
+    });
+
+    const anchored = [
+        'x-defaults: &d',
+        '  build:',
+        '    context: .',
+        '  image: kodus-dev:latest',
+        '  privileged: true',
+        'services:',
+        '  mcp-manager:',
+        '    <<: *d',
+        '    image: kodus-ai-mcp-manager:latest',
+        '  plain:',
+        '    image: redis:7',
+    ].join('\n');
+
+    it('reads build and privileged through a merge key', () => {
+        const out = containerRisks('docker-compose.yml', anchored);
+        expect(out.images.map((i) => i.name)).toEqual(['redis:7']);
+        expect(out.risks.map((r) => [r.rule, r.name])).toEqual([
+            ['container-privileged', 'mcp-manager'],
+        ]);
+    });
+
+    it('lets the service own keys win over the merged ones', () => {
+        const out = containerRisks(
+            'docker-compose.yml',
+            [
+                'x: &d',
+                '  privileged: true',
+                'services:',
+                '  a:',
+                '    <<: [*d]',
+                '    privileged: false',
+                '    image: redis:7',
+            ].join('\n'),
+        );
+        expect(out.risks).toEqual([]);
+        expect(out.images.map((i) => i.name)).toEqual(['redis:7']);
     });
 });

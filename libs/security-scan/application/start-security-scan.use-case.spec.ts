@@ -151,6 +151,49 @@ describe('StartSecurityScanUseCase — running again continues', () => {
         );
     });
 
+    it("carries the plan's forecast on, without what the earlier scan did, and notes the lens runs it arrives with", async () => {
+        const { scans, start } = useCaseWith({
+            ...stopped,
+            progress: [
+                { unitId: 'a', state: 'done', findings: 1 },
+                {
+                    unitId: 'b',
+                    state: 'skipped_budget',
+                    findings: 0,
+                    lensesRun: ['authz'],
+                    lensesExamined: ['authz'],
+                },
+                { unitId: 'c', state: 'skipped_budget', findings: 0 },
+            ],
+            coverage: {
+                ...stopped.coverage,
+                forecast: {
+                    plan: 3,
+                    hitBearing: 3,
+                    lensRuns: 3,
+                    hitBearingLensRuns: 3,
+                    lensCounts: '111',
+                    basis: 'default',
+                    actual: { lensRuns: 2, usd: 0.4 },
+                },
+            },
+        });
+
+        await start();
+
+        const forecast = scans.create.mock.calls[0][0].coverage.forecast;
+        expect(forecast.plan).toBe(3);
+        // Unit a finished (1 lens) and b ran 1 of its lenses: 2 are not this scan's.
+        expect(forecast.inheritedLensRuns).toBe(2);
+        expect(forecast.actual).toBeUndefined();
+    });
+
+    it('carries no forecast when the earlier scan made none', async () => {
+        const { scans, start } = useCaseWith(stopped);
+        await start();
+        expect(scans.create.mock.calls[0][0].coverage.forecast).toBeUndefined();
+    });
+
     it('starts its own plan when asked to read everything again, or on another model', async () => {
         const full = useCaseWith(stopped);
         await full.start({ mode: 'full' });
@@ -675,17 +718,4 @@ describe('StartSecurityScanUseCase — a unit the limit stopped halfway', () => 
         ]);
         expect(created.coverage.unitsDone).toBe(1);
     });
-});
-
-it('estimates from metadata without enqueueing or writing and skips Git for inventory only', async () => {
-    const { useCase, scans, jobQueue, codeManagement } = useCaseWith(null);
-    const org = { organizationId: 'org-1', teamId: 't' };
-    expect((await useCase.estimate(org, 'repo-1')).full?.files).toBe(1);
-    expect(
-        (await useCase.estimate(org, 'repo-1', undefined, false)).inventory
-            .tokens,
-    ).toBeGreaterThan(0);
-    expect(codeManagement.getRepositoryTree).toHaveBeenCalledTimes(1);
-    expect(scans.create).not.toHaveBeenCalled();
-    expect(jobQueue.enqueue).not.toHaveBeenCalled();
 });

@@ -10,6 +10,7 @@ import {
     mappableCweId,
     MAP_SYSTEM_PROMPT,
     REPRO_SYSTEM_PROMPT,
+    VERIFY_SYSTEM_PROMPT,
 } from './scan-prompts';
 
 describe('fenced', () => {
@@ -126,5 +127,79 @@ describe('CWE mapping', () => {
         expect(mappableCweId(89)).toBe(89);
         expect(Object.values(DEFAULT_CWE)).not.toContain('CWE-16');
         expect(DEFAULT_CWE.misconfiguration).toBeUndefined();
+    });
+});
+
+describe('the fix must keep the callers it names', () => {
+    it('asks the lens to name every reader of a changed attribute', () => {
+        const lens = buildLensSystemPrompt('authz');
+        expect(lens).toContain('name each one as file:line');
+        expect(lens).toContain('do not offer it as the minimum');
+    });
+
+    it('asks the finalize step to keep the callers the finding names', () => {
+        const finding =
+            'Cookie set without httpOnly; apps/web/src/app/(auth)/sso-callback/page.tsx:17 reads it with getCookie in client JS.';
+        const prompt = buildFinalizeUserPrompt({
+            vulnClass: 'authz',
+            filePath: 'auth.controller.ts',
+            startLine: 295,
+            endLine: 302,
+            finding,
+            code: 'res.cookie("t", token)',
+        });
+        expect(prompt).toContain(
+            'Keep the callers and readers the finding names',
+        );
+        // The model sees the reader the lens named, unchanged.
+        expect(prompt).toContain(fenced(finding));
+    });
+
+    it("asks the finalize step for the finding's own CWE, not the auditor's class", () => {
+        // The class a finding is filed under follows its CWE (cwe-class.ts).
+        const prompt = buildFinalizeUserPrompt({
+            vulnClass: 'authz',
+            filePath: 'src/users.ts',
+            startLine: 7,
+            endLine: 7,
+            finding: 'SQL built from req.query.name on an unguarded route.',
+            code: 'db.query("select ... \'" + req.query.name + "\'")',
+        });
+        expect(prompt).toContain(
+            'even when it is not of the class above (a SQL injection an access-control auditor reports is CWE-89',
+        );
+    });
+
+    it('stays out of the code review prompts', () => {
+        const { execSync } = require('child_process');
+        const hits = execSync(
+            "grep -rlE 'Keep the callers and readers|name each one as file:line' libs/code-review || true",
+            { cwd: process.cwd() },
+        ).toString();
+        expect(hits.trim()).toBe('');
+    });
+});
+
+describe('verifier prompt foothold', () => {
+    it('asks for what an attacker must already have, and for no more than that', () => {
+        expect(VERIFY_SYSTEM_PROMPT).toContain(
+            '- foothold: what an attacker must already have or control',
+        );
+        expect(VERIFY_SYSTEM_PROMPT).toContain(
+            'code already running inside a claim',
+        );
+        expect(
+            buildVerifyUserPrompt({
+                vulnClass: 'authz',
+                title: 't',
+                severity: 'high',
+                filePath: 'a.ts',
+                startLine: 1,
+                endLine: 2,
+                description: 'd',
+                attackPath: [],
+                code: 'c',
+            }),
+        ).toContain('foothold (when you can say)');
     });
 });

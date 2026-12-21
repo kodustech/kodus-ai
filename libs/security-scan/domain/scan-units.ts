@@ -65,6 +65,13 @@ export function isNonProductionPath(file: string): boolean {
     );
 }
 
+/**
+ * The lenses a file gets when the pattern scan saw no class in it. The AI
+ * lens is not one of them: it runs only where the patterns saw a model or
+ * MCP call, or where the planner asks for it.
+ */
+const UNMAPPED_LENSES = VULN_CLASSES.filter((c) => c !== 'llm');
+
 /** Below every production candidate, whatever its pattern hits. */
 const NON_PRODUCTION_PENALTY = 200;
 
@@ -104,8 +111,15 @@ export function rankCandidates(
             // Work an outside caller can make the server do without bound.
             classes.add('resource_exhaustion');
         }
+        // A model or MCP call is where the AI lens starts, not a dangerous
+        // operation: it does not lift a route file above the others.
+        const dangerous =
+            f.sinks -
+            (hitsByFile.get(file) ?? []).filter(
+                (h) => h.role === 'sink' && h.vulnClass === 'llm',
+            ).length;
         const score =
-            (f.entryPoints > 0 && f.sinks > 0 ? 50 : 0) +
+            (f.entryPoints > 0 && dangerous > 0 ? 50 : 0) +
             Math.min(f.sinks, 10) * 4 +
             Math.min(f.entryPoints, 10) * 2 -
             (f.authChecks > 0 && f.sinks === 0 ? 5 : 0) -
@@ -125,7 +139,7 @@ export function rankCandidates(
             classes: classes.size
                 ? VULN_CLASSES.filter((c) => classes.has(c))
                 : sourceSet.has(file)
-                  ? [...VULN_CLASSES]
+                  ? [...UNMAPPED_LENSES]
                   : [],
             ...(!classes.size && sourceSet.has(file)
                 ? { unknownClasses: true }
@@ -143,7 +157,7 @@ export function rankCandidates(
             entryPoints: 0,
             authChecks: 0,
             sinks: 0,
-            classes: [...VULN_CLASSES],
+            classes: [...UNMAPPED_LENSES],
             unknownClasses: true,
             sample: [],
             score:

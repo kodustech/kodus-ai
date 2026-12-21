@@ -4,7 +4,12 @@ import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { IssuesEntity } from '../entities/issues.entity';
-import { IIssue, IIssueOccurrence } from '../interfaces/issues.interface';
+import {
+    IIssue,
+    IIssueDismissal,
+    IIssueOccurrence,
+    IIssueOwner,
+} from '../interfaces/issues.interface';
 import { IContributingSuggestion } from '../interfaces/kodyIssuesManagement.interface';
 
 export const ISSUES_REPOSITORY_TOKEN = Symbol.for('IssuesRepository');
@@ -47,6 +52,20 @@ export interface ScanRepositoryScope {
     repositoryId: string;
 }
 
+/** An open scan finding with its owner, for the owner's notice. */
+export interface NewScanFindingOwner {
+    uuid: string;
+    filePath: string;
+    vulnerabilityClass?: string;
+    startLine?: number;
+    owner?: IIssueOwner;
+    evidence?: {
+        verified?: boolean;
+        reproduction?: { executed?: boolean; reproduced?: boolean };
+        assumption?: string;
+    };
+}
+
 export interface MarkScanFindingsSeenParams extends ScanRepositoryScope {
     fingerprints: string[];
     scanId: string;
@@ -56,6 +75,22 @@ export interface MarkScanFindingsSeenParams extends ScanRepositoryScope {
      * Without it, only open findings are marked.
      */
     foundAgain?: boolean;
+}
+
+/** An open scan finding whose proof was made at another commit than this scan's. */
+export interface ScanFindingProof {
+    fingerprint: string;
+    provenAt: import('@libs/security-scan/domain/proof-age').CodeStamp;
+}
+
+export interface RecordScanFindingsSeenAtParams extends ScanRepositoryScope {
+    /** The commit this scan read. */
+    commitSha: string;
+    /** Per fingerprint, the same files as this scan saw them. */
+    seenAt: Record<
+        string,
+        import('@libs/security-scan/domain/proof-age').CodeStamp
+    >;
 }
 
 /** A file and a class an open scan finding sits at. */
@@ -97,6 +132,15 @@ export interface OpenScanFindingVerdict {
     verified?: boolean;
     /** Its reproduction test ran and reproduced the issue. */
     reproduced?: boolean;
+    /** What the finding needs, as the verifier and the auditor wrote it. */
+    foothold?: string;
+    assumption?: string;
+    attackPath?: { file: string; line: number; note: string }[];
+    /** The owner's name, from CODEOWNERS or the history. */
+    owner?: string;
+    /** The code it was checked against, and as a later scan saw it. */
+    provenAt?: import('@libs/security-scan/domain/proof-age').CodeStamp;
+    seenAt?: import('@libs/security-scan/domain/proof-age').CodeStamp;
 }
 
 /** One more place of an issue's root cause, found by a scan. */
@@ -192,9 +236,19 @@ export interface IIssuesRepository {
         organizationId: string,
     ): Promise<IssuesEntity | null>;
 
-    upsertScanFinding(
-        finding: ScanFindingUpsert,
-    ): Promise<{ issue: IssuesEntity; outcome: ScanFindingOutcome }>;
+    upsertScanFinding(finding: ScanFindingUpsert): Promise<{
+        issue: IssuesEntity;
+        outcome: ScanFindingOutcome;
+        /** The review date of a dismissal that passed: the issue was reopened. */
+        dismissalLapsed?: { until: string };
+    }>;
+
+    reopenScanIssue(uuid: string): Promise<IssuesEntity | null>;
+
+    dismissScanIssue(
+        uuid: string,
+        dismissal: IIssueDismissal,
+    ): Promise<IssuesEntity | null>;
 
     /**
      * Where the repository's open scan findings sit. A scan reads these again
@@ -209,6 +263,14 @@ export interface IIssuesRepository {
     findOpenScanFindings(
         params: ScanRepositoryScope,
     ): Promise<OpenScanFinding[]>;
+
+    /**
+     * The repository's open scan findings first reported since `since`, with
+     * their owner and what their readiness tier reads: who to tell, and how.
+     */
+    findNewScanFindingOwners(
+        params: ScanRepositoryScope & { since: string },
+    ): Promise<NewScanFindingOwner[]>;
 
     /** The repository's open scan findings, with whether each was verified. */
     findOpenScanFindingVerdicts(
@@ -229,6 +291,23 @@ export interface IIssuesRepository {
     resolveUnseenScanFindings(
         params: ResolveUnseenScanFindingsParams,
     ): Promise<number>;
+
+    /**
+     * The repository's open scan findings whose proof recorded the code it
+     * was made on, at a commit other than `commitSha`.
+     */
+    findScanFindingProofsBefore(
+        params: ScanRepositoryScope & { commitSha: string },
+    ): Promise<ScanFindingProof[]>;
+
+    /**
+     * Records the files of these findings as this scan saw them, on issues
+     * whose proof is from another commit: a changed blob shows the proof as
+     * from an older version of the code.
+     */
+    recordScanFindingsSeenAt(
+        params: RecordScanFindingsSeenAtParams,
+    ): Promise<void>;
 
     /**
      * Records a place of the same root cause on the issue that holds it, and

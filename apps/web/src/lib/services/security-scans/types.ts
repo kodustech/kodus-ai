@@ -1,6 +1,11 @@
-import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+import type {
+    PackageAlert,
+    PackageReach,
+} from "@libs/security-scan/domain/advisory-details";
 import type { Ecosystem } from "@libs/security-scan/domain/lockfiles";
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
+import type { PlanForecast } from "@libs/security-scan/domain/plan-forecast";
+import type { ReportSince } from "@libs/security-scan/domain/report-changes";
 import type { SecurityVulnerabilityClass } from "@services/issues/types";
 
 export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
@@ -37,6 +42,38 @@ type ContractLocation = {
     line: number;
 };
 
+/** Paths and byte counts of what a scan sent to the model: never file text. */
+export type DataManifest = {
+    provider: string;
+    model: string;
+    paths: Array<{
+        path: string;
+        repo?: string;
+        bytes: number;
+        reads: number;
+        via: string[];
+    }>;
+    refused: Array<{ path: string; repo?: string; count: number }>;
+    totals: {
+        pathsSent: number;
+        bytesSent: number;
+        refusedCount: number;
+        unattributedBytes: number;
+        promptInputTokens: number;
+    };
+    truncated?: number;
+    /** Bulk data kept out of search output: counts and names, never text. */
+    leftOut?: { lines: number; paths: number; bytes: number; names?: string[] };
+    later?: Array<{
+        at: string;
+        kind: "fix-check";
+        path: string;
+        bytes: number;
+        model: string;
+        refused?: true;
+    }>;
+};
+
 export type SecurityScan = {
     uuid: string;
     organizationId: string;
@@ -60,10 +97,25 @@ export type SecurityScan = {
     commitSha?: string;
     coverage?: {
         examinedFiles: string[];
+        /** Per class, the files read to the end; absent on older scans. */
+        examinedByClass?: {
+            vulnerabilityClass: SecurityVulnerabilityClass;
+            filePaths: string[];
+        }[];
+        /** Areas an earlier scan of the same commit read for this one. */
+        inheritedExaminedByClass?: {
+            vulnerabilityClass: SecurityVulnerabilityClass;
+            filePaths: string[];
+        }[];
         unitsTotal: number;
         unitsDone: number;
         unitsFailed: number;
         unitsSkippedByBudget: number;
+        /** Files not read in full with a finished check; absent on older scans. */
+        unitsPartly?: number;
+        /** One check is one file for one type of vulnerability. */
+        checksDone?: number;
+        checksPlanned?: number;
         languages: string[];
         /** Languages whose pattern search failed: the plan may miss their files. */
         mapFailedLanguages?: string[];
@@ -76,8 +128,19 @@ export type SecurityScan = {
             file: string;
             classes: SecurityVulnerabilityClass[];
             state: "failed" | "not_reached";
+            /** Findings kept by a unit stopped at the limit. */
+            findings?: number;
         }[];
         notExaminedTotal?: number;
+        /** How far the scan read each class it planned. */
+        byClass?: {
+            vulnerabilityClass: SecurityVulnerabilityClass;
+            state: "read" | "partly" | "not_read";
+            read: number;
+            total: number;
+        }[];
+        /** What the plan and the limit buy, made with the plan. */
+        forecast?: PlanForecast;
     };
     outcome?: {
         created: number;
@@ -94,6 +157,8 @@ export type SecurityScan = {
     /** The model picked for this scan; the Deep scan routing's when unset. */
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    /** What reached the model provider; absent on scans before it existed. */
+    dataManifest?: DataManifest;
     instructionReview?:
         | {
               summary: string;
@@ -112,9 +177,24 @@ export type SecurityScan = {
     customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
+    /**
+     * Each cloud account's outcome while the scan runs, so a failure shows
+     * before the scan ends. Running scans only, and plugin managers only.
+     */
+    cloudProgress?: {
+        connectionId: string;
+        name: string;
+        status: "read" | "partial" | "failed";
+        cause?: import("./cloud-sign-in").AccountCause;
+        stage?: "kodus" | "aws";
+        error?: string;
+        at: string;
+    }[];
     applicationReport?: {
         monitoring?: AdvisoryMonitoring;
         review?: Partial<Record<Exclude<Analysis, "code">, string>>;
+        /** The written summary was not produced; the rest of the scan ran. */
+        reviewSkipped?: "unavailable";
         partial: boolean;
         catalog: boolean;
         /** Cloud accounts the scan read; shown only to plugin managers. */
@@ -122,7 +202,45 @@ export type SecurityScan = {
             connectionId: string;
             name: string;
             status: "read" | "partial" | "failed";
+            /** Why it was not read in full. Older scans lack it. */
+            cause?: import("./cloud-sign-in").AccountCause;
+            /** The error name of a refused sign-in. Older scans lack it. */
+            error?: string;
+            /** Whose side a refused sign-in broke on. Older scans lack it. */
+            stage?: "kodus" | "aws";
+            /** Which modules were read, not granted, failed or off. Older scans lack it. */
+            modules?: Partial<
+                Record<
+                    "posture" | "threats" | "keys" | "governance",
+                    "read" | "denied" | "failed" | "off"
+                >
+            >;
+            /** The modules the connection asked for. Older scans lack it. */
+            enabled?: ("posture" | "threats" | "keys" | "governance")[];
+            /** What AWS's answer narrowed a refused sign-in down to. */
+            detail?: import("./cloud-sign-in").SignInDetail;
+            /** The issuer, role and region a refused sign-in was made with. */
+            signedWith?: import("./cloud-sign-in").SignedWith;
+            coverage?: {
+                region?: string;
+                buckets?: { total: number; read: number };
+                threats?: {
+                    source: "Security Hub" | "GuardDuty" | "none";
+                    filter?: string;
+                    capped?: true;
+                    incomplete?: "error";
+                };
+            };
             total: number;
+            /** The worst findings, capped: older than 50 may be left out of this list. */
+            findings?: {
+                severity: "critical" | "high" | "medium" | "low";
+                kind?: string;
+                title: string;
+                resource: string;
+                /** One setting on many buckets: the names; `resource` says how many. */
+                resources?: string[];
+            }[];
         }[];
         /** The review's ranking of the account findings; plugin managers only. */
         cloudPriorities?: {
@@ -136,11 +254,14 @@ export type SecurityScan = {
                 kind?: string;
                 title: string;
                 resource: string;
+                resources?: string[];
                 source: string;
                 package?: string;
                 code?: { file: string; line: number };
             }[];
         }[];
+        /** What moved since the last completed scan of the repository. */
+        since?: ReportSince;
         /** Attacks that combine code, cloud, credentials and agent files. */
         attackChains?: {
             title: string;
@@ -176,8 +297,37 @@ export type SecurityScan = {
                 platform?: string;
             };
             partial: boolean;
+            /** What set `partial`; absent on scans from before the split. */
+            partialCauses?: {
+                packages?: true;
+                containers?: true;
+                terraform?: true;
+                other?: true;
+            };
+            /** Dockerfiles, compose files and manifests that did not parse. */
+            containerUnread?: string[];
+            /** What the package cap and the read budget left out; absent on older scans. */
+            packagesCut?: {
+                listed: number;
+                notListed: number;
+                directNotListed: number;
+                invalid: number;
+                lockfilesCut: string[];
+            };
+            /** Dependencies left out of advisory checks: private, own or unpinned. */
+            uncheckedDeps?: number;
+            /** A Terraform file did not parse or the list was cut. */
+            terraformIncomplete?: boolean;
+            /** Terraform files read; absent on older scans. */
+            terraformFiles?: number;
+            /** Dockerfiles and compose files read; absent on older scans. */
+            containerFiles?: number;
             /** Looked up on OSV during the scan: Dependency alerts were on. */
-            advisoriesChecked?: true;
+            advisoriesChecked?: boolean;
+            /** Lockfiles the read did not open; absent on older scans. */
+            lockfilesNotRead?: string[];
+            /** .github/dependabot.yml lists github-actions. */
+            githubActionsUpdates?: true;
             packages: {
                 name: string;
                 version: string;
@@ -186,6 +336,9 @@ export type SecurityScan = {
                 advisories: string[];
                 /** Absent: npm. */
                 ecosystem?: Ecosystem;
+                dev?: true;
+                /** Where the code uses it, for a package with advisories. */
+                reach?: PackageReach;
             }[];
             resources: {
                 kind: string;
@@ -203,7 +356,76 @@ export type SecurityScan = {
                 line?: number;
                 name?: string;
                 facts?: string[];
+                /** Unpinned actions: every use, and what the workflow reaches. */
+                uses?: {
+                    action: string;
+                    ref: string;
+                    line: number;
+                    job?: string;
+                }[];
+                reach?: { release?: true; idToken?: true; secrets?: true };
+                idTokenJobs?: {
+                    job: string;
+                    needed: boolean;
+                    tracedAll?: boolean;
+                    untraced?: string[];
+                }[];
+                /** Static cloud key rows: the cloud, the key's name (never its value), the deploy jobs, a keyless workflow of the same repository. */
+                provider?: "aws" | "gcp" | "azure";
+                keyName?: string;
+                jobs?: string[];
+                keylessExample?: { path: string; line?: number };
             }[];
+            /** The agents, skills and MCP servers the repository declares. */
+            agents?: AgentEntry[];
+            /** It declared more than the inventory keeps. */
+            agentsMore?: true;
+            /** What changed since the scan named in agentsSince. */
+            agentChanges?: AgentChange[];
+            agentsSince?: {
+                scanId: string;
+                at: string;
+                incomplete?: true;
+                /** Reports stored before one baseline per report only: the nearest scan that read the agents in full. */
+                carried?: true;
+                /** No scan within reach read the agents: nothing was compared. */
+                unavailable?: true;
+                scanner?: number;
+            };
+            /** The scanner version that read the agent files; absent is version 1. */
+            agentsScanner?: number;
+            /** Agent files found and not read, by class and cause. */
+            agentUnread?: {
+                class:
+                    | "workflows"
+                    | "skills"
+                    | "mcp"
+                    | "settings"
+                    | "instructions"
+                    | "catalogs";
+                paths: string[];
+                more?: number;
+                reason: "count" | "bytes" | "size" | "failed" | "denied";
+            }[];
+            /** An agent file was not read or did not parse. */
+            agentsIncomplete?: true;
+            /** Agent files found and read, per kind. Absent on older scans. */
+            agentCoverage?: Partial<
+                Record<
+                    | "workflows"
+                    | "skills"
+                    | "mcp"
+                    | "settings"
+                    | "instructions"
+                    | "catalogs",
+                    { found: number; read: number }
+                >
+            >;
+            /** Credential files listed by name (never read); absent on older scans. */
+            sensitiveFiles?: { path: string; kind: string }[];
+            sensitiveFilesMore?: true;
+            /** First CODEOWNERS owner of check places, by path. */
+            ownerOf?: Record<string, string>;
             /** How the repository runs its containers. */
             containerRisks?: {
                 rule: string;
@@ -229,6 +451,9 @@ export type SecurityScan = {
                 path: string;
                 line?: number;
                 facts?: string[];
+                /** The same row in other languages of the docs. */
+                alsoIn?: string[];
+                alsoInMore?: true;
                 /** An AWS key ID's first and last four characters. */
                 hint?: string;
                 /** What a connected account said about that key (plugin managers only). */
@@ -248,6 +473,8 @@ export type SecurityScan = {
             }[];
             /** The checkout had more credential places than the scan keeps. */
             secretsMore?: true;
+            /** The credential search stopped early: the list may be short. */
+            secretsUnread?: true;
         }[];
     };
     contractReport?: {
@@ -274,7 +501,9 @@ export type SecurityScan = {
         rationale: string;
     }[];
     /** What the application report could not read; absent on older scans. */
-    readGaps?: ("cloud" | "advisories" | "files")[];
+    readGaps?: import("./read-gaps").ReadGap[];
+    /** The scan has a report, even when the list leaves its content out. */
+    hasReport?: true;
     createdAt: string;
     updatedAt: string;
 };
@@ -334,19 +563,6 @@ export type SaveScanSchedulePayload = {
 export const isSecurityScanActive = (scan: Pick<SecurityScan, "status">) =>
     scan.status === "queued" || scan.status === "running";
 
-export type ScanUsage = { tokens: number; usd?: number };
-type UsageEstimate = ScanUsage & { low?: ScanUsage; high?: ScanUsage };
-export type ScanEstimate = {
-    inventory: UsageEstimate;
-    instructions?: UsageEstimate;
-    policyReviews?: UsageEstimate[];
-} & Partial<
-    Record<
-        SecurityScanMode,
-        UsageEstimate & { files: number; unknownSizes: number }
-    >
->;
-
 export type AdvisoryMonitoring = {
     fixes?: { number: number; url: string; sha: string; ids: string[] }[];
     enabled: boolean;
@@ -361,4 +577,41 @@ export type AdvisoryMonitoring = {
     runtimes?: RuntimeAlert[];
     /** The upgrade prompt for what needs action, built by the API. */
     prompt?: string;
+};
+
+export type AgentKind =
+    | "instructions"
+    | "skill"
+    | "command"
+    | "subagent"
+    | "mcp"
+    | "settings"
+    | "workflow";
+
+/** One declared agent piece: names, counts and digests only, never values. */
+export type AgentEntry = {
+    kind: AgentKind;
+    path: string;
+    name?: string;
+    digest?: string;
+    mcp?: {
+        command?: string;
+        package?: string;
+        version?: string;
+        url?: string;
+        env?: string[];
+        headers?: string[];
+    };
+    settings?: { hooks: string[]; allow: number; bypass?: true };
+    /** What a skill or command may do without asking. */
+    grants?: string[];
+    workflow?: { jobs: string[] };
+};
+
+export type AgentChange = {
+    change: "added" | "removed" | "changed" | "detected";
+    kind: AgentKind;
+    path: string;
+    name?: string;
+    details?: { field: string; before?: string; after?: string }[];
 };

@@ -12,7 +12,10 @@ import {
     FoldScanIssueParams,
     IIssuesRepository,
     MarkScanFindingsSeenParams,
+    RecordScanFindingsSeenAtParams,
+    ScanFindingProof,
     OpenScanFinding,
+    NewScanFindingOwner,
     OpenScanFindingVerdict,
     OpenScanFindingArea,
     ResolveUnseenScanFindingsParams,
@@ -24,6 +27,7 @@ import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
 import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
 import {
     IIssue,
+    IIssueDismissal,
     IIssueOccurrence,
     IIssueOwner,
     IssueSource,
@@ -155,6 +159,31 @@ export class IssuesRepository implements IIssuesRepository {
                 'source': 1,
                 'cwe': 1,
                 'owner': 1,
+                // The place and class of a deep scan finding's open question.
+                'vulnerabilityClass': 1,
+                'startLine': 1,
+                // Only what the list's readiness tier reads, not the proof.
+                'evidence.verified': 1,
+                'evidence.reproduction.executed': 1,
+                'evidence.reproduction.reproduced': 1,
+                'evidence.assumption': 1,
+                // Whether the proof is from an older version of the code.
+                'evidence.provenAt': 1,
+                'evidence.seenAt': 1,
+                // The precondition line of a code finding's row.
+                'evidence.foothold': 1,
+                'evidence.attackPath.file': 1,
+                'evidence.attackPath.line': 1,
+                'evidence.attackPath.note': 1,
+                // What became of a deep scan finding: fixed, not checked
+                // again, or deferred (the overview's outcome summary).
+                'resolvedAt': 1,
+                'lastSeenCommitSha': 1,
+                'lastMissedScanId': 1,
+                'duplicateOf': 1,
+                'verifiedFixes.number': 1,
+                'verifiedFixes.url': 1,
+                'dismissal': 1,
             })
             .exec();
         return mapSimpleModelsToEntities(docs, IssuesEntity);
@@ -231,6 +260,42 @@ export class IssuesRepository implements IIssuesRepository {
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
 
+    /** A person's dismissal of a scan finding: its category, reason and review date stay on it. */
+    async dismissScanIssue(
+        uuid: string,
+        dismissal: IIssueDismissal,
+    ): Promise<IssuesEntity | null> {
+        const doc = await this.issuesModel.findByIdAndUpdate(
+            uuid,
+            {
+                $set: {
+                    status: IssueStatus.DISMISSED,
+                    dismissal,
+                    consecutiveScanMisses: 0,
+                },
+                $unset: { resolvedAt: '' },
+            },
+            { returnDocument: 'after' },
+        );
+        return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
+    }
+
+    /** Back to open: the dismissal is cleared with it. */
+    async reopenScanIssue(uuid: string): Promise<IssuesEntity | null> {
+        const doc = await this.issuesModel.findByIdAndUpdate(
+            uuid,
+            {
+                $set: {
+                    status: IssueStatus.OPEN,
+                    consecutiveScanMisses: 0,
+                },
+                $unset: { resolvedAt: '', dismissal: '' },
+            },
+            { returnDocument: 'after' },
+        );
+        return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
+    }
+
     async updateStatusByIds(
         uuids: string[],
         status: IssueStatus,
@@ -287,9 +352,11 @@ export class IssuesRepository implements IIssuesRepository {
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
 
-    async upsertScanFinding(
-        finding: ScanFindingUpsert,
-    ): Promise<{ issue: IssuesEntity; outcome: ScanFindingOutcome }> {
+    async upsertScanFinding(finding: ScanFindingUpsert): Promise<{
+        issue: IssuesEntity;
+        outcome: ScanFindingOutcome;
+        dismissalLapsed?: { until: string };
+    }> {
         const now = new Date().toISOString();
         const filter = {
             'organizationId': finding.organizationId,
@@ -381,7 +448,7 @@ export class IssuesRepository implements IIssuesRepository {
                 }
             }
 
-            const { update, outcome, guard } = this.scanSighting(
+            const { update, outcome, guard, lapsed } = this.scanSighting(
                 existing,
                 finding,
                 now,
@@ -395,6 +462,7 @@ export class IssuesRepository implements IIssuesRepository {
                 return {
                     issue: mapSimpleModelToEntity(doc, IssuesEntity),
                     outcome,
+                    ...(lapsed ? { dismissalLapsed: { until: lapsed } } : {}),
                 };
             }
             existing = await this.issuesModel.findOne(filter).exec();
@@ -422,6 +490,7 @@ export class IssuesRepository implements IIssuesRepository {
             startLine?: number;
             endLine?: number;
             occurrences?: IIssueOccurrence[];
+            dismissal?: IIssue['dismissal'];
         },
         finding: ScanFindingUpsert,
         now: string,
@@ -430,7 +499,16 @@ export class IssuesRepository implements IIssuesRepository {
         outcome: ScanFindingOutcome;
         /** More of the read state the write must still find. */
         guard?: Record<string, unknown>;
+        /** The review date of a dismissal that has passed: the issue reopens. */
+        lapsed?: string;
     } {
+        // A dismissal a person gave a review date comes back after it.
+        const lapsedUntil =
+            existing.status === IssueStatus.DISMISSED &&
+            existing.dismissal?.until &&
+            new Date(existing.dismissal.until).getTime() < Date.now()
+                ? existing.dismissal.until
+                : undefined;
         if (
             existing.status !== IssueStatus.DISMISSED &&
             existing.lastSeenScanId === finding.lastSeenScanId
@@ -486,7 +564,7 @@ export class IssuesRepository implements IIssuesRepository {
                 },
             };
         }
-        if (existing.status === IssueStatus.DISMISSED) {
+        if (existing.status === IssueStatus.DISMISSED && !lapsedUntil) {
             // Dismissed by a person: keep it dismissed, only record the sighting.
             return {
                 outcome: 'dismissed',
@@ -535,6 +613,15 @@ export class IssuesRepository implements IIssuesRepository {
             lastSeenScanId: existing.lastSeenScanId ?? null,
             ...sameOccurrences(existing),
         };
+        if (lapsedUntil) {
+            refreshed.status = IssueStatus.OPEN;
+            return {
+                outcome: 'reopened',
+                guard,
+                update: { $set: refreshed, $unset: { dismissal: '' } },
+                lapsed: lapsedUntil,
+            };
+        }
         if (existing.status === IssueStatus.RESOLVED) {
             refreshed.status = IssueStatus.OPEN;
             return {
@@ -731,24 +818,51 @@ export class IssuesRepository implements IIssuesRepository {
     ): Promise<OpenScanFindingVerdict[]> {
         const docs = await this.issuesModel
             .find(
-                { ...scanScope(params), status: IssueStatus.OPEN },
+                {
+                    ...scanScope(params),
+                    // A dismissal whose review date has passed counts as
+                    // open here, so a release is not cleared by a decision
+                    // that has run out.
+                    $or: [
+                        { status: IssueStatus.OPEN },
+                        {
+                            'status': IssueStatus.DISMISSED,
+                            'dismissal.until': { $exists: true },
+                        },
+                    ],
+                },
                 {
                     '_id': 1,
+                    'status': 1,
+                    'dismissal.until': 1,
                     'title': 1,
                     'severity': 1,
                     'filePath': 1,
                     'startLine': 1,
                     'evidence.verified': 1,
+                    'owner': 1,
+                    'evidence.foothold': 1,
+                    'evidence.assumption': 1,
+                    'evidence.attackPath.file': 1,
+                    'evidence.attackPath.line': 1,
+                    'evidence.attackPath.note': 1,
                     'evidence.reproduction.executed': 1,
                     'evidence.reproduction.reproduced': 1,
+                    'evidence.provenAt': 1,
+                    'evidence.seenAt': 1,
                 },
             )
             .lean()
             .exec();
         // The issue's id is its document id, as findById reads it.
+        const now = Date.now();
+        const stillOpen = (d: Partial<IIssue>) =>
+            d.status !== IssueStatus.DISMISSED ||
+            (d.dismissal?.until !== undefined &&
+                new Date(d.dismissal.until).getTime() < now);
         return (docs as Array<Partial<IIssue> & { _id?: unknown }>).flatMap(
             (d) =>
-                d._id
+                d._id && stillOpen(d)
                     ? [
                           {
                               uuid: String(d._id),
@@ -764,9 +878,80 @@ export class IssuesRepository implements IIssuesRepository {
                               reproduced:
                                   d.evidence?.reproduction?.executed === true &&
                                   d.evidence?.reproduction?.reproduced === true,
+                              ...(d.evidence?.foothold
+                                  ? { foothold: d.evidence.foothold }
+                                  : {}),
+                              ...(d.evidence?.assumption
+                                  ? { assumption: d.evidence.assumption }
+                                  : {}),
+                              ...(d.evidence?.attackPath?.length
+                                  ? {
+                                        attackPath: d.evidence.attackPath.map(
+                                            (s) => ({
+                                                file: s.file,
+                                                line: s.line,
+                                                note: s.note,
+                                            }),
+                                        ),
+                                    }
+                                  : {}),
+                              ...(d.owner?.username
+                                  ? { owner: d.owner.username }
+                                  : {}),
+                              ...(d.evidence?.provenAt
+                                  ? { provenAt: d.evidence.provenAt }
+                                  : {}),
+                              ...(d.evidence?.seenAt
+                                  ? { seenAt: d.evidence.seenAt }
+                                  : {}),
                           },
                       ]
                     : [],
+        );
+    }
+
+    async findNewScanFindingOwners(
+        params: ScanRepositoryScope & { since: string },
+    ): Promise<NewScanFindingOwner[]> {
+        const docs = await this.issuesModel
+            .find(
+                {
+                    'organizationId': params.organizationId,
+                    'repository.platform': params.repositoryPlatform,
+                    'repository.host': params.repositoryHost,
+                    'repository.id': params.repositoryId,
+                    'source': IssueSource.SECURITY_SCAN,
+                    'status': IssueStatus.OPEN,
+                    // Stored as a Date (schema timestamps).
+                    'createdAt': { $gte: new Date(params.since) },
+                    'duplicateOf': { $exists: false },
+                },
+                {
+                    'uuid': 1,
+                    'filePath': 1,
+                    'vulnerabilityClass': 1,
+                    'startLine': 1,
+                    'owner': 1,
+                    'evidence.verified': 1,
+                    'evidence.reproduction.executed': 1,
+                    'evidence.reproduction.reproduced': 1,
+                    'evidence.assumption': 1,
+                },
+            )
+            .limit(500)
+            .lean()
+            .exec();
+        return (docs as Array<Partial<IIssue> & { _id?: unknown }>).map(
+            (d) => ({
+                uuid: d.uuid ?? String(d._id ?? ''),
+                filePath: d.filePath ?? '',
+                ...(d.vulnerabilityClass && {
+                    vulnerabilityClass: d.vulnerabilityClass,
+                }),
+                ...(d.startLine && { startLine: d.startLine }),
+                ...(d.owner && { owner: d.owner }),
+                ...(d.evidence && { evidence: d.evidence }),
+            }),
         );
     }
 
@@ -896,6 +1081,60 @@ export class IssuesRepository implements IIssuesRepository {
             sighted: sighted?.modifiedCount ?? 0,
             reopened: reopened?.modifiedCount ?? 0,
         };
+    }
+
+    async findScanFindingProofsBefore(
+        params: ScanRepositoryScope & { commitSha: string },
+    ): Promise<ScanFindingProof[]> {
+        const docs = await this.issuesModel
+            .find(
+                {
+                    ...scanScope(params),
+                    'status': IssueStatus.OPEN,
+                    'evidence.provenAt.commitSha': {
+                        $exists: true,
+                        $ne: params.commitSha,
+                    },
+                },
+                { 'fingerprint': 1, 'evidence.provenAt': 1 },
+            )
+            .maxTimeMS(MONGO_QUERY_MAX_TIME_MS)
+            .lean()
+            .exec();
+        return (docs as any[]).flatMap((d) =>
+            d.fingerprint && d.evidence?.provenAt?.files?.length
+                ? [
+                      {
+                          fingerprint: d.fingerprint,
+                          provenAt: d.evidence.provenAt,
+                      },
+                  ]
+                : [],
+        );
+    }
+
+    async recordScanFindingsSeenAt(
+        params: RecordScanFindingsSeenAtParams,
+    ): Promise<void> {
+        const entries = Object.entries(params.seenAt);
+        if (!entries.length) return;
+        await this.issuesModel.bulkWrite(
+            entries.map(([fingerprint, stamp]) => ({
+                updateOne: {
+                    filter: {
+                        ...scanScope(params),
+                        fingerprint,
+                        // One this scan stored again holds a fresh proof.
+                        'evidence.provenAt.commitSha': {
+                            $exists: true,
+                            $ne: params.commitSha,
+                        },
+                    },
+                    update: { $set: { 'evidence.seenAt': stamp } },
+                },
+            })),
+            { ordered: false },
+        );
     }
 
     async resolveUnseenScanFindings(

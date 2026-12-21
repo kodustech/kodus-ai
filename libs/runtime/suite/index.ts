@@ -49,3 +49,7 @@ export type {
 } from './quarantine';
 export { areaGlobPattern, changedUnderRoot, parseAreaMap, PR_SELECTION_LIMITS, selectPrSpecs, specTagsOf, touchedAreasOf } from './pr-selection';
 export type { NoAreaReason, PrSelectionInput, PrSelectionResult, PrSelectionRule } from './pr-selection';
+export { RUNNER_CAPABILITIES, runnerCapabilities, withBatchOverride } from './runners';
+export type { RunnerCapabilities, SuiteBatchOverride, SuiteRunnerName } from './runners';
+export { suiteTuningHints, TUNING_MIN_SPECS } from './tuning';
+export type { SuiteTuningHint, SuiteTuningInput } from './tuning';

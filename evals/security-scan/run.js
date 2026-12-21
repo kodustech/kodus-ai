@@ -43,7 +43,7 @@ const args = Object.fromEntries(
     }),
 );
 const MODEL = args.model || 'deepseek-v4-flash@fireworks';
-const BUDGET_USD = Number(args.budget || 3);
+const BUDGET_USD = Number(args.budget || (args.set === 'decoys' ? 1 : 3));
 const SANDBOX = args.sandbox === 'e2b' ? 'e2b' : 'local';
 const CONCURRENCY = Math.max(1, Number(args.concurrency || 2));
 let runSettings = { model: MODEL, budgetUsd: BUDGET_USD, sandbox: SANDBOX };
@@ -55,7 +55,8 @@ const ADJUDICATIONS = fs.existsSync(path.join(__dirname, 'adjudications.json'))
     ? require('./adjudications.json')
     : {};
 
-const { findingKey, assignAdvisories, judgmentFor } = require('./scoring');
+const { findingKey, assignAdvisories, scoreDecoys, skippedRealSpots, judgmentFor } = require('./scoring');
+const DECOYS = require('./decoys');
 // These are the files loaded for this run, even if a developer edits them
 // while a long measurement is still running.
 const scoringAtStart = scoringProvenance();
@@ -70,9 +71,11 @@ async function runCase(c, route, pricing) {
         abort.signal.throwIfAborted();
         const { result, shipped, spend } = await scanRepository({ c, route, pricing, budgetUsd: BUDGET_USD, sandbox: SANDBOX, signal: abort.signal });
         const inScope = c.advisories.filter((a) => a.class);
-        const { assignments, consumed } = assignAdvisories(shipped, c.advisories);
+        // A decoy hit is counted on its own and never judged as an off-list finding.
+        const scored = c.decoys ? scoreDecoys(shipped, c.advisories, c.decoys) : { ...assignAdvisories(shipped, c.advisories), decoyOf: [] };
+        const { assignments, consumed, decoyOf } = scored;
         const found = inScope.filter(a => consumed.has(a));
-        const offList = shipped.filter((f, i) => !assignments[i]);
+        const offList = shipped.filter((f, i) => !assignments[i] && !decoyOf[i]);
         const judged = offList.map((f) => ({ finding: f, verdict: judgmentFor(c.id, f, ADJUDICATIONS) }));
         const listed = shipped.length - offList.length;
         const judgedReal = judged.filter((j) => j.verdict === 'real').length;
@@ -83,9 +86,14 @@ async function runCase(c, route, pricing) {
             language: c.language,
             ...(c.expectedFindings !== undefined ? { expectedFindings: c.expectedFindings } : {}),
             runtime: result.runtime,
-            checks: c.expectedFindings === 0 ? `Does the scan of ${c.repo}@${c.commit} avoid reporting security findings on this negative control?` : `Of ${inScope.length} published ${inScope.length === 1 ? 'vulnerability' : 'vulnerabilities'} in ${c.repo}${c.commit ? `@${c.commit.slice(0, 8)}` : ''}, how many does a scan capped at $${BUDGET_USD} report?`,
+            checks: c.expectedFindings === 0 ? `Does the scan of ${c.repo}${c.commit ? `@${c.commit}` : ''} avoid reporting security findings on this negative control?` : `Of ${inScope.length} published ${inScope.length === 1 ? 'vulnerability' : 'vulnerabilities'} in ${c.repo}${c.commit ? `@${c.commit.slice(0, 8)}` : ''}, how many does a scan capped at $${BUDGET_USD} report?`,
             hits: found.length,
             total: inScope.length,
+            ...(c.decoys ? {
+                family: c.family,
+                decoys: { total: c.decoys.length, hits: shipped.map((f, i) => decoyOf[i] ? { id: decoyOf[i].id, key: findingKey(c.id, f) } : null).filter(Boolean) },
+                skippedReal: skippedRealSpots(c.advisories, result.examinedFiles).map(a => a.id),
+            } : {}),
             // A miss in a file no unit reached is the budget's or the map's; a
             // miss in an examined file is the lens's.
             detail: inScope.map((a) => {
@@ -107,8 +115,12 @@ async function runCase(c, route, pricing) {
             findings: shipped.map((f, i) => ({
                 key: findingKey(c.id, f),
                 matched: !!assignments[i],
-                verdict: assignments[i] ? null : (judgmentFor(c.id, f, ADJUDICATIONS) ?? null),
+                ...(decoyOf[i] ? { decoy: decoyOf[i].id } : {}),
+                verdict: assignments[i] || decoyOf[i] ? null : (judgmentFor(c.id, f, ADJUDICATIONS) ?? null),
                 class: f.vulnerabilityClass,
+                // The weakness the finding names, which files it under its
+                // class: kept so a misfiled finding can be read offline.
+                cwe: f.cwe,
                 severity: f.severity,
                 file: f.filePath,
                 lines: [f.startLine, f.endLine],
@@ -169,11 +181,13 @@ function precisionOf(cases) {
 function rescore(file) {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     for (const c of saved.cases) {
-        const known = DATA.cases.find((k) => k.id === c.id);
+        const known = [...DATA.cases, ...require('./llm-cases.json').cases, ...DECOYS.loadCases()].find((k) => k.id === c.id);
         if (known) {
-            const asFinding = (f) => ({ vulnerabilityClass: f.class, filePath: f.file, startLine: f.lines[0], endLine: f.lines[1] });
-            const { assignments, consumed } = assignAdvisories(c.findings.map(asFinding), known.advisories);
-            c.findings.forEach((f, i) => { f.matched = !!assignments[i]; });
+            const asFinding = (f) => ({ vulnerabilityClass: f.class, cwe: f.cwe, filePath: f.file, startLine: f.lines[0], endLine: f.lines[1], severity: f.severity });
+            const scored = known.decoys ? scoreDecoys(c.findings.map(asFinding), known.advisories, known.decoys) : { ...assignAdvisories(c.findings.map(asFinding), known.advisories), decoyOf: [] };
+            const { assignments, consumed, decoyOf } = scored;
+            c.findings.forEach((f, i) => { f.matched = !!assignments[i]; if (decoyOf[i]) f.decoy = decoyOf[i].id; else delete f.decoy; });
+            if (known.decoys) c.decoys = { total: known.decoys.length, hits: c.findings.map(f => f.decoy ? { id: f.decoy, key: f.key } : null).filter(Boolean) };
             const inScope = known.advisories.filter(a => a.class);
             c.hits = inScope.filter(a => consumed.has(a)).length;
             for (const d of c.detail ?? []) {
@@ -186,8 +200,8 @@ function rescore(file) {
         let unjudged = 0;
         for (const f of c.findings) {
             f.key = findingKey(c.id, { vulnerabilityClass: f.class, filePath: f.file, symbol: f.symbol, startLine: f.lines?.[0] });
-            f.verdict = f.matched ? null : (judgmentFor(c.id, f, ADJUDICATIONS) ?? null);
-            if (f.matched) continue;
+            f.verdict = f.matched || f.decoy ? null : (judgmentFor(c.id, f, ADJUDICATIONS) ?? null);
+            if (f.matched || f.decoy) continue;
             if (f.verdict === 'real') judgedReal++;
             else if (f.verdict === 'false') judgedFalse++;
             else unjudged++;
@@ -198,6 +212,14 @@ function rescore(file) {
 }
 
 async function main() {
+    if (args.compare) {
+        // Two arms of saved runs (3 or more repeats each): free, no model.
+        const read = (list) => String(list).split(',').map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
+        if (!args.against) throw new Error('--compare=<run.json,...> needs --against=<run.json,...>');
+        const diff = DECOYS.compareArms(read(args.compare), read(args.against));
+        console.log(DECOYS.formatCompare(diff));
+        process.exit(diff.exit);
+    }
     if (args.rescore) {
         const saved = rescore(args.rescore);
         runSettings = { model: saved.model, budgetUsd: saved.budgetUsd, sandbox: saved.sandbox };
@@ -207,8 +229,20 @@ async function main() {
     const route = orgRouteOrExit(MODEL);
     const pricing = pricingResolver();
     const controls = require('./clean-controls.json').cases;
-    const all = args.set === 'wiring' ? [require('./wiring-case')] : args.set === 'negative' ? controls : args.set === 'all' ? [...DATA.cases, ...controls] : DATA.cases;
-    const datasets = args.set === 'all' ? ['vulngym-cases.json', 'clean-controls.json'] : [args.set === 'negative' ? 'clean-controls.json' : 'vulngym-cases.json'];
+    // `--set=llm`: the AI features lens's written cases; `--set=llm-twins` and
+    // `--set=llm-vulnerable` split them so `--gate` reads one kind at a time.
+    const llm = require('./llm-cases.json').cases;
+    const decoyCases = args.set === 'decoys' ? DECOYS.loadCases() : [];
+    if (args.set === 'decoys') {
+        const problems = DECOYS.caseProblems(decoyCases);
+        if (problems.length) throw new Error(`decoys-cases.json: ${problems.join('; ')}`);
+        DECOYS.decoyTargets(TARGETS);
+        const pending = DECOYS.pendingSecondReview(decoyCases);
+        if (pending) console.error(`note: ${pending} decoy(s) still wait for a second reviewer`);
+    }
+    const all = args.set === 'decoys' ? decoyCases : args.set === 'wiring' ? [require('./wiring-case')] : args.set === 'negative' ? controls : args.set === 'all' ? [...DATA.cases, ...controls]
+        : args.set === 'llm' ? llm : args.set === 'llm-twins' ? llm.filter(c => c.expectedFindings === 0) : args.set === 'llm-vulnerable' ? llm.filter(c => c.expectedFindings === undefined) : DATA.cases;
+    const datasets = args.set === 'decoys' ? ['decoys-cases.json'] : args.set === 'all' ? ['vulngym-cases.json', 'clean-controls.json'] : String(args.set ?? '').startsWith('llm') ? ['llm-cases.json'] : [args.set === 'negative' ? 'clean-controls.json' : 'vulngym-cases.json'];
     measurement = runProvenance(datasets.map(file => path.join(__dirname, file)));
     const picked = args.cases ? [...new Set(String(args.cases).split(','))].map(id => all.find(c => c.id === id)).filter(Boolean) : all;
 
@@ -302,6 +336,13 @@ function report(cases, errors, pickedCount, tokens) {
 
     const problems = resultProblems(result);
     if (problems.length) console.error(`result problems: ${problems.join('; ')}`);
+    if (cases.some(c => c.decoys)) {
+        console.log(`\n${DECOYS.formatTable(DECOYS.familyTable(cases))}`);
+        const verdict = DECOYS.gateDecision(cases, errors, TARGETS.decoys, DECOYS.pendingSecondReview(DECOYS.loadCases()));
+        for (const r of verdict.reasons) console.error(r);
+        if (args.gate) process.exit(verdict.exit);
+        process.exit(errors.length ? 2 : 0);
+    }
     if (errors.length > Math.floor(pickedCount * 0.05) || !cases.length) process.exit(2);
     if (args.gate && cases.every(c => c.expectedFindings !== undefined)) {
         if (cases.some(c => c.coverage.stoppedByBudget || c.coverage.done !== c.coverage.units)) {

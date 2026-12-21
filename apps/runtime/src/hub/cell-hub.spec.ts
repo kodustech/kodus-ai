@@ -1798,6 +1798,18 @@ describe('CellHub', () => {
             expect(ctx.logs.filter((l) => l.msg.startsWith('cell.host')).at(-1)).toMatchObject({ level: 'info', msg: 'cell.host', policy: 'shared' });
         });
 
+        it('a Kodus cell bound to one key (a fleet host of one org) on the same unsafe host is info, never the shared-host alarm', async () => {
+            const ctx = setup();
+            const c = await ctx.connect('cell-a', 'kodus', { ...CURRENT_CELL, features: [...CURRENT_CELL.features!, 'hostHardening'] });
+            const session = await ctx.store.session('cell-a');
+            await ctx.store.upsertSession({ ...session!, boundKey: 'run:org-a/run-1' });
+            const host = { policy: 'dedicated', smt: 'off', ksm: 'off', swap: 'off', vulnerable: ['mmio_stale_data'], microcode: '0x2b000603' };
+            await c.onMessage(frame('cell-a', 'heartbeat', { claims: [], freeSlots: 4, host }));
+            const lines = ctx.logs.filter((l) => l.msg.startsWith('cell.host'));
+            expect(lines).toEqual([expect.objectContaining({ level: 'info', msg: 'cell.host', cellId: 'cell-a', bound: true, vulnerable: ['mmio_stale_data'] })]);
+            expect(lines[0]).not.toHaveProperty('alarm');
+        });
+
         it('a cell that names cellProtocols hears in the hello ack the cell protocols this hub accepts, so cell update can refuse a release the hub would refuse', async () => {
             const ctx = setup();
             const c = await ctx.connect('cell-a', 'kodus', { ...CURRENT_CELL, features: [...CURRENT_CELL.features!, 'cellProtocols'] });

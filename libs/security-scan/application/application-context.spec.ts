@@ -6,7 +6,9 @@ import {
     buildReport,
     ACCOUNT_FINDINGS_LIMIT,
 } from './application-context';
+import { AGENT_SCANNER_VERSION } from '../domain/agent-inventory';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
+import { DataManifestRecorder } from '../domain/data-manifest';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 
 const repository = {
@@ -54,6 +56,10 @@ it('only reads regular Git blobs and propagates cancellation', async () => {
     ]);
     expect(run).toHaveBeenCalledTimes(3);
     expect(output.partial).toBe(true);
+    // No agent files, all of them read: an empty list, so a first .mcp.json
+    // later reads as added.
+    expect(output.agents).toEqual([]);
+    expect(output.agentsIncomplete).toBeUndefined();
     await expect(
         buildReport(
             { ...scan, contextProfile: 'repository' },
@@ -138,7 +144,7 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
         path +
         '\0';
     const tree =
-        Array.from({ length: 65 }, (_, i) =>
+        Array.from({ length: 135 }, (_, i) =>
             entry('.github/workflows/' + i + '.yaml', 2),
         ).join('') +
         entry('docker/Dockerfile', 1) +
@@ -172,11 +178,14 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
     );
     expect(output.packages[0]?.name).toBe('lib');
     expect(output.resources[0]?.name).toBe('node:24');
-    expect(output.partial).toBe(true);
+    // Workflows left out of their own budget are an agents gap, not a
+    // generic files gap.
+    expect(output.partial).toBe(false);
+    expect(output.agentCoverage?.workflows).toEqual({ found: 135, read: 128 });
     // Agent files have their own budget: the CI directory does not push the
     // MCP config out of the read.
     expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
-    expect(run).toHaveBeenCalledTimes(6);
+    expect(run).toHaveBeenCalledTimes(13);
 });
 it('reads the MCP config before a long list of skills', async () => {
     const hash = 'c'.repeat(40);
@@ -193,7 +202,7 @@ it('reads the MCP config before a long list of skills', async () => {
         path +
         '\0';
     const tree =
-        Array.from({ length: 45 }, (_, i) =>
+        Array.from({ length: 65 }, (_, i) =>
             entry('.claude/skills/s' + i + '/SKILL.md', 0),
         ).join('') + entry('.mcp.json', 1);
     const run = jest.fn(async (cmd: string) => ({
@@ -218,8 +227,12 @@ it('reads the MCP config before a long list of skills', async () => {
         repository,
     );
     expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
-    // 41 files fit the agent budget of 40 only by leaving skills out.
-    expect(output.partial).toBe(true);
+    // 65 skills exceed the skills budget of 60: the config is read, five
+    // skills are not, and only the agents gap says so.
+    expect(output.partial).toBe(false);
+    expect(output.agentCoverage?.skills).toEqual({ found: 65, read: 60 });
+    // Skills left out must not read as removed agents.
+    expect(output.agentsIncomplete).toBe(true);
 });
 it.each(['bun.lockb', 'gradle.lockfile', 'chart/templates/helper.tpl'])(
     'marks uncovered input %s partial',
@@ -348,7 +361,9 @@ describe('the account read of a scan with Cloud Environment', () => {
             module: 'posture',
             severity: n ? 'low' : 'critical',
             kind: n ? 'hygiene' : 'exposure',
-            title: n ? 'Access logging is off' : 'Bucket is public',
+            // Distinct titles: the same bucket setting on many buckets is one
+            // finding (see groupBucketFindings), which would not reach the cap.
+            title: n ? 'Setting ' + n + ' is off' : 'Bucket is public',
             resource: 'bucket-' + n,
             source: 'S3',
             fix: { command: 'aws s3api put-public-access-block' },
@@ -375,6 +390,37 @@ describe('the account read of a scan with Cloud Environment', () => {
         expect(account.findings[0].title).toBe('Bucket is public');
         expect(JSON.stringify(account)).not.toContain('put-public-access');
         expect(result.partial).toBe(true);
+    });
+
+    it('tells the scan each account outcome as soon as its read ends, and goes on when that write fails', async () => {
+        const { store } = setup({
+            checkedAt: new Date().toISOString(),
+            modules: {},
+            findings: [],
+            signIn: { error: 'ExpiredToken', cause: 'expired', stage: 'aws' },
+        });
+        const told: unknown[] = [];
+        const result = await buildReport(
+            { ...scan, contextProfile: connection },
+            [],
+            false,
+            undefined,
+            store as any,
+            undefined,
+            async (account) => {
+                told.push(account);
+                throw new Error('the write failed');
+            },
+        );
+        expect(told).toMatchObject([
+            {
+                connectionId: connection,
+                name: 'Prod',
+                status: 'failed',
+                cause: 'expired',
+            },
+        ]);
+        expect(result.accounts![0].status).toBe('failed');
     });
 
     it('keeps the recommendation, detail and fixed version as plain text, never a link or a command', async () => {
@@ -409,6 +455,24 @@ describe('the account read of a scan with Cloud Environment', () => {
             fixedIn: '3.0.9',
         });
         expect(JSON.stringify(finding)).not.toMatch(/nvd\.nist|apt-get/);
+    });
+
+    it('calls an account whose sign-in the cloud refused not read at all, never partly read', async () => {
+        const { run } = setup({
+            checkedAt: new Date().toISOString(),
+            modules: {},
+            findings: [],
+            signIn: { error: 'ServiceUnavailableException' },
+        });
+        const result = await run();
+        expect(result.accounts).toEqual([
+            expect.objectContaining({
+                status: 'failed',
+                total: 0,
+                findings: [],
+            }),
+        ]);
+        expect(result.partial).toBe(true);
     });
 
     it('never calls an account it could not read clean', async () => {
@@ -596,5 +660,350 @@ describe('advisories during the scan', () => {
             true,
         );
         expect(report.sources[0].advisoriesChecked).toBeUndefined();
+        // OSV down, not Dependency alerts off: the screen says which.
+        expect(report.sources[0].advisoriesFailed).toBe(true);
+    });
+
+    it('sends nothing and says the lookup failed when the Dependency alerts setting could not be read', async () => {
+        const fetchMock = jest.spyOn(globalThis, 'fetch');
+        const report = await buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [source],
+            false,
+            undefined,
+            undefined,
+            'unknown',
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(report.sources[0].advisoriesChecked).toBeUndefined();
+        // Not "turn on Dependency alerts": they may already be on.
+        expect(report.sources[0].advisoriesFailed).toBe(true);
+    });
+});
+
+describe('the agent surface read plan', () => {
+    const bodies = {
+        a: '# Rules\nUse pnpm.',
+        b: 'name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: anthropics/claude-code-action@v1\n',
+        c: '---\nname: s\n---\nRun the tests.',
+        d: JSON.stringify({
+            mcpServers: { a: { command: 'npx', args: ['a'] } },
+        }),
+        e: JSON.stringify({ permissions: { allow: [] } }),
+        f: '# Rules\nUse pnpm.\u{E0041}\u{E0042}',
+    } as Record<string, string>;
+    const entry = (
+        path: string,
+        kind: string,
+        size = Buffer.byteLength(bodies[kind]),
+    ) => '100644 blob ' + kind.repeat(40) + '  ' + size + '\t' + path + '\0';
+    const sandboxFor = (paths: [string, string, number?][]) => {
+        const tree = paths.map(([p, k, n]) => entry(p, k, n)).join('');
+        const run = jest.fn(async (cmd: string) => ({
+            exitCode: 0,
+            stdout: cmd.includes('rev-parse')
+                ? 'f'.repeat(40)
+                : cmd.includes('ls-tree')
+                  ? tree
+                  : Buffer.from(
+                        (cmd.match(/[a-f]{40}/g) ?? [])
+                            .map((h) => {
+                                const body = bodies[h[0]];
+                                return (
+                                    h +
+                                    ' blob ' +
+                                    Buffer.byteLength(body) +
+                                    '\n' +
+                                    body +
+                                    '\n'
+                                );
+                            })
+                            .join(''),
+                    ).toString('base64'),
+        }));
+        return { repoDir: '/repo', run } as unknown as SandboxInstance;
+    };
+    const big = (): [string, string, number?][] => [
+        ...Array.from({ length: 189 }, (_, i): [string, string] => [
+            'apps/x/' + i + '/AGENTS.md',
+            'a',
+        ]),
+        ['AGENTS.md', 'a'],
+        ...Array.from({ length: 55 }, (_, i): [string, string] => [
+            '.github/workflows/w' + i + '.yml',
+            'b',
+        ]),
+        ...Array.from({ length: 4 }, (_, i): [string, string] => [
+            '.claude/skills/s' + i + '/SKILL.md',
+            'c',
+        ]),
+        ['.mcp.json', 'd'],
+        ['.claude/settings.json', 'e'],
+    ];
+
+    it('reads workflows, skills and config before nested instruction files, and says what it left out', async () => {
+        const out = await readContext(sandboxFor(big()), repository);
+        const kinds = (k: string) => out.agents!.filter((a) => a.kind === k);
+        expect(kinds('workflow')).toHaveLength(55);
+        expect(kinds('skill')).toHaveLength(4);
+        expect(kinds('mcp')).toHaveLength(1);
+        expect(kinds('settings')).toHaveLength(1);
+        expect(kinds('instructions')).toHaveLength(190);
+        expect(out.agents!.some((a) => a.path === 'AGENTS.md')).toBe(true);
+        expect(out.agentCoverage).toMatchObject({
+            instructions: { found: 190, read: 190 },
+            workflows: { found: 55, read: 55 },
+            skills: { found: 4, read: 4 },
+            mcp: { found: 1, read: 1 },
+            settings: { found: 1, read: 1 },
+        });
+        expect(out.agentsIncomplete).toBeUndefined();
+        expect(out.agentUnread).toBeUndefined();
+        expect(out.agentsMore).toBeUndefined();
+        expect(out.agentsScanner).toBe(AGENT_SCANNER_VERSION);
+        expect(out.partial).toBe(false);
+    });
+    it('reads a hidden-character tripwire in the 150th instruction file by depth order', async () => {
+        const list = big();
+        const at = list.findIndex(([p]) => p === 'apps/x/150/AGENTS.md');
+        list[at] = ['apps/x/150/AGENTS.md', 'f'];
+        const out = await readContext(sandboxFor(list), repository);
+        expect(
+            out.agentRisks?.filter((r) => r.rule === 'hidden-instructions'),
+        ).toEqual([expect.objectContaining({ path: 'apps/x/150/AGENTS.md' })]);
+    });
+    it('keeps the instruction cap as a read budget and lists the paths it left out', async () => {
+        const many: [string, string, number?][] = [
+            ...Array.from({ length: 500 }, (_, i): [string, string] => [
+                'p/' + String(i).padStart(3, '0') + '/AGENTS.md',
+                'a',
+            ]),
+            ['docs/CLAUDE.md', 'a', 300 * 1024],
+        ];
+        const out = await readContext(sandboxFor(many), repository);
+        expect(out.agentCoverage?.instructions).toEqual({
+            found: 501,
+            read: 400,
+        });
+        const left = out.agentUnread!.find((u) => u.reason === 'count')!;
+        expect(left).toMatchObject({ class: 'instructions', more: 50 });
+        expect(left.paths).toHaveLength(50);
+        // Shallowest first, then by path: docs/CLAUDE.md is the same depth.
+        expect(out.agentUnread!.find((u) => u.reason === 'size')).toEqual({
+            class: 'instructions',
+            paths: ['docs/CLAUDE.md'],
+            reason: 'size',
+        });
+        expect(out.agentsIncomplete).toBe(true);
+        // Reading 400 files does not trip the entries cap.
+        expect(out.agentsMore).toBeUndefined();
+        // Shuffling the listing leaves the same unread list.
+        const again = await readContext(
+            sandboxFor([...many].reverse()),
+            repository,
+        );
+        expect(again.agentUnread).toEqual(out.agentUnread);
+    });
+    it('lists a credential-named agent file as denied, never read', async () => {
+        const out = await readContext(
+            sandboxFor([
+                ['AGENTS.md', 'a'],
+                ['.claude/settings.local.json', 'e'],
+            ]),
+            repository,
+        );
+        const denied = out.agentUnread?.filter((u) => u.reason === 'denied');
+        expect(
+            (denied ?? []).every(
+                (u) => !out.agents!.some((a) => u.paths.includes(a.path)),
+            ),
+        ).toBe(true);
+    });
+    it('reads the same files whatever order git lists them in', async () => {
+        const list = big();
+        const paths = async (t: typeof list) =>
+            (await readContext(sandboxFor(t), repository))
+                .agents!.map((a) => a.path)
+                .sort();
+        expect(await paths([...list].reverse())).toEqual(await paths(list));
+    });
+    it('is complete, with equal counts, when nothing was cut', async () => {
+        const out = await readContext(
+            sandboxFor([
+                ['AGENTS.md', 'a'],
+                ['a/AGENTS.md', 'a'],
+                ['b/AGENTS.md', 'a'],
+                ['.github/workflows/ci.yml', 'b'],
+                ['.mcp.json', 'd'],
+            ]),
+            repository,
+        );
+        expect(out.agentsIncomplete).toBeUndefined();
+        for (const c of Object.values(out.agentCoverage!))
+            expect(c.read).toBe(c.found);
+    });
+    it('counts a workflow over 256 KiB as found, not read, without marking the scan partial', async () => {
+        const out = await readContext(
+            sandboxFor([
+                ['.github/workflows/huge.yml', 'b', 300 * 1024],
+                ['.github/workflows/ci.yml', 'b'],
+            ]),
+            repository,
+        );
+        expect(out.agentCoverage?.workflows).toEqual({ found: 2, read: 1 });
+        expect(out.agentsIncomplete).toBe(true);
+        expect(out.partial).toBe(false);
+    });
+});
+
+it('never reads a credential file the inventory would otherwise pick, and records what it read', async () => {
+    const body = 'FROM node:24';
+    const hash = 'a'.repeat(40);
+    const kube = 'b'.repeat(40);
+    const run = jest
+        .fn()
+        .mockResolvedValueOnce({ exitCode: 0, stdout: hash })
+        .mockResolvedValueOnce({
+            exitCode: 0,
+            stdout:
+                '100644 blob ' +
+                hash +
+                '  ' +
+                body.length +
+                '\tDockerfile\0' +
+                '100644 blob ' +
+                kube +
+                '  20\tdeploy/kubeconfig.yaml\0',
+        })
+        .mockResolvedValueOnce({
+            exitCode: 0,
+            stdout: Buffer.from(
+                hash + ' blob ' + body.length + '\n' + body + '\n',
+            ).toString('base64'),
+        });
+    const sandbox = { repoDir: '/repo', run } as unknown as SandboxInstance;
+    const recorder = new DataManifestRecorder();
+    const output = await readContext(
+        sandbox,
+        repository,
+        undefined,
+        undefined,
+        recorder,
+    );
+    // Only the Dockerfile's blob is asked for.
+    const commands = run.mock.calls.map((c) => String(c[0]));
+    expect(commands.some((c) => c.includes(kube))).toBe(false);
+    expect(output.partial).toBe(true);
+    const manifest = recorder.snapshot();
+    expect(manifest.refused).toEqual([
+        { path: 'deploy/kubeconfig.yaml', count: 1 },
+    ]);
+    expect(manifest.paths.map((p) => [p.path, p.via])).toEqual([
+        ['Dockerfile', ['derived']],
+    ]);
+});
+
+describe('credential files and owners', () => {
+    const rev = 'f'.repeat(40);
+    const owners = '/infra/ @platform\n*.npmrc @web\n';
+    const hashOf = (n: number) => String(n).padStart(40, '0');
+    const tree = [
+        ['infra/prod.tfstate', 1],
+        ['deploy/kubeconfig', 2],
+        ['.aws/credentials', 3],
+        ['.docker/config.json', 4],
+        ['keys/my-service-account.json', 5],
+        ['.npmrc', 6],
+        ['infra/prod.tfvars.example', 7],
+        ['.env', 8],
+        ['.github/CODEOWNERS', 9],
+    ] as const;
+    const sandboxFor = (read: string[]) =>
+        ({
+            repoDir: '/repo',
+            run: jest.fn(async (command: string) => {
+                if (command.includes('rev-parse'))
+                    return { exitCode: 0, stdout: rev };
+                if (command.includes('ls-tree'))
+                    return {
+                        exitCode: 0,
+                        stdout:
+                            tree
+                                .map(
+                                    ([p, n]) =>
+                                        `100644 blob ${hashOf(n)}  ${owners.length}\t${p}`,
+                                )
+                                .join('\0') + '\0',
+                    };
+                const hashes = [
+                    ...new Set(
+                        [...command.matchAll(/\b0{30,}\d+\b/g)].map(
+                            (m) => m[0],
+                        ),
+                    ),
+                ];
+                read.push(...hashes);
+                const frames = hashes
+                    .map((h) => `${h} blob ${owners.length}\n${owners}\n`)
+                    .join('');
+                return {
+                    exitCode: 0,
+                    stdout: Buffer.from(frames).toString('base64'),
+                };
+            }),
+        }) as unknown as SandboxInstance;
+
+    it('lists credential files by name, never reads them, and names the CODEOWNERS owner', async () => {
+        const read: string[] = [];
+        const recorder = new DataManifestRecorder();
+        const record = jest.spyOn(recorder, 'record');
+        const refuse = jest.spyOn(recorder, 'refuse');
+        const source = await readContext(
+            sandboxFor(read),
+            repository,
+            undefined,
+            undefined,
+            recorder,
+        );
+        expect(source.sensitiveFiles).toEqual([
+            { path: 'infra/prod.tfstate', kind: 'Terraform state' },
+            { path: 'deploy/kubeconfig', kind: 'Kubernetes config' },
+            { path: '.aws/credentials', kind: 'AWS credentials file' },
+            { path: '.docker/config.json', kind: 'Docker config' },
+            {
+                path: 'keys/my-service-account.json',
+                kind: 'Cloud service-account key file',
+            },
+            { path: '.npmrc', kind: 'Package registry token file' },
+        ]);
+        // The template and the shared-list .env are not in it.
+        expect(source.sensitiveFilesMore).toBeUndefined();
+        // Only the CODEOWNERS blob was read: no credential file, ever.
+        expect(read).toEqual([hashOf(9)]);
+        expect(
+            record.mock.calls.filter(([p]) => p !== '.github/CODEOWNERS'),
+        ).toEqual([]);
+        expect(refuse).not.toHaveBeenCalled();
+        expect(source.ownerOf).toEqual({
+            'infra/prod.tfstate': '@platform',
+            '.npmrc': '@web',
+        });
+    });
+
+    it('has no owner field without CODEOWNERS and an empty list when none is committed', async () => {
+        const run = jest.fn(async (command: string) =>
+            command.includes('rev-parse')
+                ? { exitCode: 0, stdout: rev }
+                : {
+                      exitCode: 0,
+                      stdout: `100644 blob ${hashOf(1)}  3\tsrc/a.ts\0`,
+                  },
+        );
+        const source = await readContext(
+            { repoDir: '/repo', run } as unknown as SandboxInstance,
+            repository,
+        );
+        expect(source.sensitiveFiles).toEqual([]);
+        expect(source).not.toHaveProperty('ownerOf');
     });
 });

@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSecurityScans } from "@services/security-scans/hooks";
+import { coverageHeadline } from "@services/security-scans/read-gaps";
 import { isSecurityScanActive } from "@services/security-scans/types";
 import { ArrowRight, FolderIcon } from "lucide-react";
 import { useQueryState } from "nuqs";
@@ -84,8 +85,17 @@ export default function DeepScanPage() {
         defaultValue: "overview",
         clearOnDefault: true,
     });
+    // The row a link opened, by its key: the tab scrolls to it or searches it.
+    const [item, setItem] = useQueryState("item", {
+        defaultValue: "",
+        clearOnDefault: true,
+    });
     const view = securityTab(viewParam);
-    const setView = (value: string) => setViewParam(value);
+    const setView = (value: string) => {
+        setViewParam(value);
+        // A row link belongs to the tab it opened.
+        setItem(null);
+    };
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
     const [severity, setSeverity] = useState<SeverityLevel | null>(null);
 
@@ -153,10 +163,24 @@ export default function DeepScanPage() {
     );
 
     const open = findings.filter((f) => f.status === "open");
-    function navigate(value: string, tier: SeverityLevel | null = null) {
+    // The last code scan read only part of the code: "no findings" speaks
+    // for the files it read, never for the repository.
+    const codeRead = coverageHeadline(
+        scans.find(
+            (s) =>
+                s.analyses?.includes("code") !== false &&
+                ["completed", "stopped_by_budget"].includes(s.status),
+        ) ?? {},
+    );
+    function navigate(
+        value: string,
+        tier: SeverityLevel | null = null,
+        row: string | null = null,
+    ) {
         setStatus("open");
         setSeverity(tier);
         setView(value);
+        setItem(row ?? "");
     }
     const repositoryPicker = repositories.length > 0 && (
         <RepositoryCombobox
@@ -182,7 +206,7 @@ export default function DeepScanPage() {
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
                     {repositoryPicker}
-                    <RunSecurityScanButton history={allScans} />
+                    <RunSecurityScanButton />
                 </div>
             </Page.Header>
             <Page.Content>
@@ -207,8 +231,17 @@ export default function DeepScanPage() {
                         )}
                         {view === "overview" && (
                             <>
-                                {scans.some(isSecurityScanActive) && (
-                                    <ScanStatusBanner scans={scans} />
+                                {(scans.some(isSecurityScanActive) ||
+                                    scans[0]?.status === "stopped_by_budget" ||
+                                    scans[0]?.status === "failed" ||
+                                    // Nothing scanned yet: say so, and where to start.
+                                    (scans.length === 0 &&
+                                        isFetched &&
+                                        !scansError)) && (
+                                    <ScanStatusBanner
+                                        scans={scans}
+                                        filtered={!!selectedRepository}
+                                    />
                                 )}
                                 <section className="bg-card-lv1 border-card-lv3/60 flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5">
                                     <div className="flex flex-col gap-2">
@@ -223,7 +256,10 @@ export default function DeepScanPage() {
                                                       (open.length === 1
                                                           ? ""
                                                           : "s")
-                                                    : "No open code findings"}
+                                                    : codeRead
+                                                      ? "No open code findings in the " +
+                                                        codeRead
+                                                      : "No open code findings"}
                                         </h2>
                                         {!issuesError && !isLoading && (
                                             <SeveritySummary
@@ -247,6 +283,7 @@ export default function DeepScanPage() {
                                     <FixQueue
                                         scans={scans}
                                         findings={findings}
+                                        navigate={navigate}
                                     />
                                 )}
                                 {!scansError &&
@@ -309,6 +346,7 @@ export default function DeepScanPage() {
                                 <ApplicationResults
                                     scans={scans}
                                     view="supply"
+                                    focus={item}
                                 />
                             )}
                         {view === "infrastructure" && (
@@ -334,6 +372,7 @@ export default function DeepScanPage() {
                                 {isFetched && !scansError && (
                                     <ApplicationResults
                                         key={viewParam}
+                                        focus={item}
                                         scans={scans}
                                         view={
                                             viewParam === "cloud"

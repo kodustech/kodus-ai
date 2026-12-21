@@ -24,7 +24,9 @@ export async function resourceUsage(
     const names = [
         ...new Set(
             accounts.flatMap((a) =>
-                a.findings.map((f) => f.resource).filter((r) => NAME.test(r)),
+                a.findings
+                    .flatMap((f) => [f.resource, ...(f.resources ?? [])])
+                    .filter((r) => NAME.test(r)),
             ),
         ),
     ].slice(0, USAGE_RESOURCES);
@@ -61,7 +63,17 @@ export async function resourceUsage(
     }
     for (const account of accounts)
         for (const finding of account.findings) {
-            const places = found.get(finding.resource);
-            if (places) finding.usedIn = places;
+            // A grouped row names its places in resources: keep where the code
+            // names each of them, once per file and line.
+            const places = [finding.resource, ...(finding.resources ?? [])]
+                .flatMap((name) => found.get(name) ?? [])
+                .filter(
+                    (p, i, all) =>
+                        all.findIndex(
+                            (q) => q.file === p.file && q.line === p.line,
+                        ) === i,
+                )
+                .slice(0, USAGE_PLACES * 2);
+            if (places.length) finding.usedIn = places;
         }
 }

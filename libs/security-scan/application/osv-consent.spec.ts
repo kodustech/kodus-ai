@@ -10,7 +10,9 @@ const scan = {
 const processorWith = (exists: jest.Mock) =>
     new (SecurityScanJobProcessor as any)(...Array(12).fill({}), {
         exists,
-    }) as { osvAllowed(scan: SecurityScanRecord): Promise<boolean> };
+    }) as {
+        osvAllowed(scan: SecurityScanRecord): Promise<boolean | 'unknown'>;
+    };
 
 it('asks OSV during a scan only when Dependency alerts are on for that repository', async () => {
     const exists = jest
@@ -31,9 +33,10 @@ it('asks OSV during a scan only when Dependency alerts are on for that repositor
     expect(exists).toHaveBeenCalledTimes(2);
 });
 
-it('treats a failed lookup as no consent', async () => {
+it('treats a failed lookup as no consent, told apart from alerts off', async () => {
     const processor = processorWith(
         jest.fn().mockRejectedValue(new Error('db')),
     );
-    await expect(processor.osvAllowed(scan)).resolves.toBe(false);
+    // Never true: nothing goes to OSV without a recorded yes.
+    await expect(processor.osvAllowed(scan)).resolves.toBe('unknown');
 });

@@ -1,6 +1,17 @@
 "use client";
 
-import type { PropsWithChildren, ReactNode } from "react";
+import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { signInText } from "@services/security-scans/cloud-sign-in";
+import {
+    coverageSummaryLines,
+    forecastOneLine,
+} from "@services/security-scans/plan-forecast";
+import {
+    accountState,
+    codeCoverageText,
+    codeReadGap,
+    coverageHeadline,
+} from "@services/security-scans/read-gaps";
 import {
     analysisLabel,
     isSecurityScanActive,
@@ -20,6 +31,7 @@ import {
     formatScanSpend,
 } from "../../issues/_components/security-scan/format";
 import { CancelScanButton } from "./cancel-scan-button";
+import { RerunCloudAccount } from "./rerun-cloud-account";
 
 const ago = (iso?: string) =>
     iso ? formatDistanceToNow(new Date(iso), { addSuffix: true }) : "";
@@ -91,14 +103,23 @@ export const ScanStatusBanner = ({
 
     // Completed, but areas failed (a provider refused a lens): not a clean
     // pass, and running it again retries them.
-    const failedAreas =
-        last.status === "completed" ? (last.coverage?.unitsFailed ?? 0) : 0;
+    const ended = ["completed", "stopped_by_budget", "failed"].includes(
+        last.status,
+    );
+    const failedAreas = ended ? (last.coverage?.unitsFailed ?? 0) : 0;
+    // A scan that read only part of the code is not a clean pass, whatever
+    // its status: the headline says how much was read.
+    const readGap = ended && codeReadGap(last.coverage);
+    const readHeadline =
+        last.status === "completed" ? coverageHeadline(last) : undefined;
+    // A scan the limit stopped says how far it read in its own lines.
+    const stoppedLines = last.status === "stopped_by_budget" && !!last.coverage;
     // What the plan itself could not hold: a clean pass over the rest is
     // still not full coverage.
     const planGaps =
-        last.status === "completed"
+        last.coverage && ended
             ? [
-                  last.coverage?.filesBeyondPlan
+                  last.coverage?.filesBeyondPlan && !stoppedLines
                       ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not read`
                       : "",
                   last.coverage?.mapFailedLanguages?.length
@@ -106,7 +127,17 @@ export const ScanStatusBanner = ({
                       : "",
               ].filter(Boolean)
             : [];
-    const partial = failedAreas > 0 || planGaps.length > 0;
+    // A scan the limit stopped: how far it read comes first, in files, and
+    // the files the plan never held are shown beside it.
+    const coverageLines =
+        last.status === "stopped_by_budget" && last.coverage
+            ? coverageSummaryLines(
+                  last.coverage,
+                  last.budget?.maxUsd,
+                  last.status,
+              )
+            : [];
+    const partial = failedAreas > 0 || planGaps.length > 0 || readGap;
     const tone =
         last.status === "failed"
             ? "danger"
@@ -132,10 +163,12 @@ export const ScanStatusBanner = ({
               ? `The last scan of ${last.repository.fullName} was cancelled`
               : last.status === "stopped_by_budget"
                 ? `The last scan of ${last.repository.fullName} stopped at its spend limit`
-                : `${last.repository.fullName} was scanned ${ago(last.finishedAt ?? last.updatedAt)}`;
+                : readHeadline
+                  ? `${last.repository.fullName}: ${readHeadline} ${ago(last.finishedAt ?? last.updatedAt)}`
+                  : `${last.repository.fullName} was scanned ${ago(last.finishedAt ?? last.updatedAt)}`;
     const detail =
         last.status === "failed"
-            ? last.error
+            ? [last.error, ...planGaps].filter(Boolean).join(" · ")
             : last.status === "cancelled"
               ? undefined
               : [
@@ -143,10 +176,9 @@ export const ScanStatusBanner = ({
                         formatScanOutcome(last.outcome),
                     analysisLabel(last),
                     formatScanSpend(last),
-                    last.status === "stopped_by_budget" &&
-                    last.coverage?.unitsSkippedByBudget
-                        ? `${last.coverage.unitsSkippedByBudget} areas not reached; run it again to continue`
-                        : "",
+                    last.status !== "completed" &&
+                        !coverageLines.length &&
+                        codeCoverageText(last.status, last.coverage),
                     failedAreas > 0
                         ? `${failedAreas} ${failedAreas === 1 ? "area" : "areas"} failed; run it again to retry`
                         : "",
@@ -157,13 +189,49 @@ export const ScanStatusBanner = ({
 
     return (
         <Banner tone={tone} icon={icon}>
-            <p className="text-text-primary text-sm font-medium">{headline}</p>
-            {detail && (
-                <p className="text-text-secondary line-clamp-1 text-sm">
-                    {detail}
+            <p className="text-text-primary text-sm font-medium wrap-anywhere">
+                {headline}
+            </p>
+            {coverageLines.map((line, i) => (
+                <p
+                    key={line}
+                    className={cn(
+                        "text-sm",
+                        i === 0 ? "text-text-primary" : "text-text-secondary",
+                    )}>
+                    {line}
                 </p>
-            )}
+            ))}
+            {detail && <ClampedText text={detail} />}
         </Banner>
+    );
+};
+
+/** Long values wrap and stop at three lines; the whole text is one click or hover away. */
+const ClampedText = ({ text }: { text: string }) => {
+    const [open, setOpen] = useState(false);
+    const long = text.length > 160;
+
+    return (
+        <>
+            <p
+                title={text}
+                className={cn(
+                    "text-text-secondary min-w-0 text-sm wrap-anywhere",
+                    !open && "line-clamp-3",
+                )}>
+                {text}
+            </p>
+            {long && (
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    className="text-primary-light text-xs font-medium hover:underline"
+                    onClick={() => setOpen((v) => !v)}>
+                    {open ? "Show less" : "Show more"}
+                </button>
+            )}
+        </>
     );
 };
 
@@ -176,7 +244,7 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
         <li className="flex items-start gap-3 py-2 first:pt-0 last:pb-0">
             <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <p className="text-text-primary text-sm font-medium">
+                    <p className="text-text-primary text-sm font-medium wrap-anywhere">
                         {/* Queued again between two jobs: already started. */}
                         {scan.status === "queued" && !scan.startedAt
                             ? `Starting a scan of ${scan.repository.fullName}`
@@ -206,9 +274,46 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                             : undefined
                     }
                 />
+                {scan.coverage?.forecast && total > 0 && (
+                    <p className="text-text-tertiary mt-1.5 text-xs">
+                        {forecastOneLine(
+                            scan.coverage.forecast,
+                            scan.budget?.maxUsd,
+                        )}
+                    </p>
+                )}
+                <FailedAccounts scan={scan} />
             </div>
             <CancelScanButton scan={scan} />
         </li>
+    );
+};
+
+/**
+ * The cloud accounts the read has already given up on, from the moment it
+ * records them: the cause is known long before the scan ends.
+ */
+const FailedAccounts = ({ scan }: { scan: SecurityScan }) => {
+    const failed = (scan.cloudProgress ?? []).filter(
+        (a) => accountState(a) === "failed",
+    );
+    if (!failed.length) return null;
+
+    return (
+        <ul aria-label="Cloud accounts not read" className="mt-2 space-y-2">
+            {failed.map((a) => (
+                <li
+                    key={a.connectionId}
+                    className="text-warning min-w-0 text-xs wrap-anywhere">
+                    {a.name} was not read:{" "}
+                    {signInText(a.cause ?? "unknown", a.error, a.stage)}
+                    <RerunCloudAccount
+                        scan={scan}
+                        connectionId={a.connectionId}
+                    />
+                </li>
+            ))}
+        </ul>
     );
 };
 

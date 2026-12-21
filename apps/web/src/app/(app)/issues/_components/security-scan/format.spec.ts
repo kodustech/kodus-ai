@@ -9,6 +9,8 @@ import {
     isNoKnownPriceMessage,
     parseScanLimit,
     reproductionStatus,
+    VULNERABILITY_CLASS_LABEL,
+    VULNERABILITY_CLASS_TECHNICAL,
 } from "./format";
 
 const spend = {
@@ -270,7 +272,9 @@ describe("deep scan v2 wording", () => {
                 refuted: 5,
                 consolidated: 2,
             }),
-        ).toBe("3 new · 5 refuted on verification · 2 folded as duplicates");
+        ).toBe(
+            "3 new · 5 ruled out by a second check · 2 folded as duplicates",
+        );
     });
 
     it("reads a test that never reached the code as a test to run, not a verdict", () => {
@@ -311,6 +315,42 @@ describe("findingProof", () => {
         ).toMatch(/if the fact below holds/);
     });
 
+    it("no longer calls proven a finding whose code changed after the proof", () => {
+        const provenAt = {
+            commitSha: "c1",
+            files: [{ path: "src/a.ts", blob: "b1" }],
+        };
+        const reproduced = {
+            ...base,
+            verified: true,
+            reproduction: {
+                path: "t.ts",
+                content: "",
+                command: "npx jest t.ts",
+                executed: true,
+                reproduced: true,
+            },
+            provenAt,
+        };
+        expect(
+            findingProof({
+                ...reproduced,
+                seenAt: { ...provenAt, commitSha: "c2" },
+            })?.label,
+        ).toMatch(/^Proven: reproduced/);
+        const outdated = findingProof({
+            ...reproduced,
+            seenAt: {
+                commitSha: "c2",
+                files: [{ path: "src/a.ts", blob: "b2" }],
+            },
+        });
+        expect(outdated?.tone).toBe("warning");
+        expect(outdated?.label).toBe(
+            "Proven on an older version of this code, which has changed since. Check that the problem is still there before acting on it.",
+        );
+    });
+
     it("puts a sandbox reproduction above the check", () => {
         expect(
             findingProof({
@@ -326,4 +366,28 @@ describe("findingProof", () => {
             })?.label,
         ).toMatch(/^Proven/);
     });
+});
+
+describe("VULNERABILITY_CLASS_LABEL", () => {
+    const classes = [
+        "authz",
+        "injection",
+        "ssrf",
+        "data_exposure",
+        "secret_identity",
+        "misconfiguration",
+        "resource_exhaustion",
+        "llm",
+    ] as const;
+
+    it.each(classes)(
+        "names %s by what can happen, with the technical name apart",
+        (c) => {
+            expect(VULNERABILITY_CLASS_LABEL[c]).toMatch(/\bmay\b/);
+            expect(VULNERABILITY_CLASS_LABEL[c]).not.toMatch(
+                /\b(SSRF|CWE|IAM|authorization|injection|misconfiguration|exhaustion)\b/i,
+            );
+            expect(VULNERABILITY_CLASS_TECHNICAL[c]).toBeTruthy();
+        },
+    );
 });

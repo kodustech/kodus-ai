@@ -300,6 +300,8 @@ export class WorkerRunPlanClient implements RunPlanClient {
             { runner, base: reader('base'), head: reader('head') },
             {
                 runId: call.runId,
+                // The Run's own record (RuntimeAgent input), never the plan body: it scopes the import graph's commit cache.
+                organizationId: call.organizationId,
                 repositoryName: context.repositoryName,
                 baseSha: context.baseSha,
                 request: call.body,

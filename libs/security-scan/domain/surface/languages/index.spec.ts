@@ -81,51 +81,52 @@ describe('LANGUAGE_SURFACES', () => {
 
     it('attributes each rg call to exactly one pattern', () => {
         for (const surface of LANGUAGE_SURFACES) {
-            expect(planBatches(surface).every(batch => batch.patterns.length === 1)).toBe(true);
+            expect(
+                planBatches(surface).every(
+                    (batch) => batch.patterns.length === 1,
+                ),
+            ).toBe(true);
         }
     });
 
-    (hasRipgrep() ? it : it.skip)(
-        'every pattern compiles in ripgrep',
-        () => {
-            const dir = mkdtempSync(join(tmpdir(), 'surface-compile-'));
-            const failures: string[] = [];
-            try {
-                for (const surface of LANGUAGE_SURFACES) {
-                    for (const batch of planBatches(surface)) {
-                        try {
-                            execFileSync(
-                                'rg',
-                                [
-                                    '--no-heading',
-                                    '-n',
-                                    '--glob',
-                                    batch.glob,
-                                    '-e',
-                                    batch.patterns[0].regex,
-                                    '--',
-                                    '.',
-                                ],
-                                { cwd: dir, stdio: 'pipe' },
+    (hasRipgrep() ? it : it.skip)('every pattern compiles in ripgrep', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'surface-compile-'));
+        const failures: string[] = [];
+        try {
+            for (const surface of LANGUAGE_SURFACES) {
+                for (const batch of planBatches(surface)) {
+                    try {
+                        execFileSync(
+                            'rg',
+                            [
+                                '--no-heading',
+                                '-n',
+                                '--glob',
+                                batch.glob,
+                                '-e',
+                                batch.patterns[0].regex,
+                                '--',
+                                '.',
+                            ],
+                            { cwd: dir, stdio: 'pipe' },
+                        );
+                    } catch (err) {
+                        const e = err as {
+                            status?: number;
+                            stderr?: Buffer;
+                        };
+                        // exit 1 = no matches, the expected outcome in an empty dir.
+                        if (e.status !== 1) {
+                            failures.push(
+                                `${surface.language}/${batch.patterns[0].role}: ${e.stderr?.toString()}`,
                             );
-                        } catch (err) {
-                            const e = err as {
-                                status?: number;
-                                stderr?: Buffer;
-                            };
-                            // exit 1 = no matches, the expected outcome in an empty dir.
-                            if (e.status !== 1) {
-                                failures.push(
-                                    `${surface.language}/${batch.patterns[0].role}: ${e.stderr?.toString()}`,
-                                );
-                            }
                         }
                     }
                 }
-            } finally {
-                rmSync(dir, { recursive: true, force: true });
             }
-            expect(failures).toEqual([]);
-        },
-    );
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+        expect(failures).toEqual([]);
+    });
 });

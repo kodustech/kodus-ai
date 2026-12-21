@@ -79,7 +79,7 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | Run timeout (boot plus probes) | 45 min | none: constant `RUN_TIMEOUT_MS` (`apps/runtime/src/worker/run/run-orchestrator.ts:117`) | worker | `timed_out` "45 min"; the PR check is `timed_out`, "Timed out" (a Run swept while still waiting for room reads as the capacity timeout above) |
 | Fork approval window | set when the fork Run is admitted | none | worker | Run state `timed_out` "fork approval expired"; the PR check is `neutral`, "Approval expired" (nothing ran) |
 | Boot wait | 15 / 30 / 74 min by consumer | none: constants `READY_TIMEOUT_MINUTES`, `PR_BUILD_READY_TIMEOUT_MINUTES` (`libs/runtime/environment/environment-runtime.ts:472,491`) | hub | `boot_timeout` |
-| Setups per environment per UTC day (push-triggered) | 12 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:32`) | API | templates go stale |
+| Setups per environment per UTC day (push-triggered), one per 24 h / limit at most | 12 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:32`) | API | templates go stale |
 
 Restart rules of section 1 apply to every row.
 
@@ -163,3 +163,42 @@ The dev base runs the cell with `-dev` (`CELL_ARGS` in `/etc/kodus/cell/cell.env
 3. `base-setup.sh` tolerates only the preflight failures that enrollment brings (`cell-cert`, `machine-trust`, `observer-tls`, `policy-key`, `trust-roots`); any other failing check stops the build.
 4. `build-cell-base.sh` snapshots the VM as the template and deletes the build VM (unless `--keep`); `ready` is when the template can be used as `agent37.base`.
 5. Without `-dev`: no personal access token download (App installation tokens, or a PAT org's tarball from the hub), no fake driver, extraction always in a user and network namespace, images pinned by digest.
+
+## 11. Production release
+
+> Status (checked against the workflows, 2026-12-18): written from `prod-build-push-and-pr-green.yml`, `runtime-cell-base-release.yml`, `runtime-cell-base-image.yml`, `runtime-cell-base.yml` and kodus-infra `prod-post-apply.yml`; the cell base release path has not run in production yet. kodus-infra `stacks/aws/runtime-control-plane/README.md` steps 5, 8 and 9 hold the infra side.
+
+Needs once: kodus-infra's base branch has one `cell_base_template` line in `envs/aws/prod/runtime-control-plane.tfvars` (pools as code). Without it the release gate fails red on every release. A hand-made name there (`kodus-cell-2-2-24`) is fine: the next release builds the canonical template `kodus-cell-a37-<cell commit>-i<installer>` once, whatever cell the old one holds. The cell is `CELL_PATHS` in `runtime-cell-base-release.yml`.
+
+Rules for every step:
+
+- Deploy order: the product (API and `apps/worker`) first, then the Runtime (hub, runtime-worker, fleet), then the cell base. The Run report is strict (section 8, run-path.md "Deploy order for a report change"), and a cell is never newer than its hub (cell-distribution.md, skew policy).
+- A Runtime PR's plan shows only its own change. An image or `release_version` it did not set means the branch is behind its base: "Update branch", plan again. prod-post-apply merges an applied PR only from `deploy/prod-runtime-*` and `deploy/prod-cellbase-*`; a PR left open after its apply leaves the base branch behind what runs.
+- Clicks per release: none without a cell change; with one, approve once (step 4), apply the image PR (step 6) and the template PR (step 8). The GitHub environment `production-runtime` (no reviewer, deployment branches `main` and tags `X.Y.Z`) holds the same secrets as `production` for these workflows: `INFRA_GITHUB_APP_PRIVATE_KEY`, `RUNTIME_IMAGE_PUBLISHER_ROLE_ARN`, `RUNTIME_CELL_BASE_ROLE_ARN`, `AWS_REGION`; kodus-infra's OIDC subjects name it (`cell_base_runner_github_subjects`, `image_publisher_github_subjects`).
+- Build the cell base image only from a release tag or main. A branch commit squashed away later makes every release gate fail (the image's or the pools' commit is not in the repository).
+
+### (a) A release with no cell change
+
+| # | Step | Approval | Skipped or failed | Running Runs |
+| --- | --- | --- | --- | --- |
+| 1 | Publish release `X.Y.Z`. "Backend: Production GitOps Deploy" runs `build_push_and_deploy` and `runtime_deploy` side by side; each opens a kodus-infra PR: `PROD Deploy: New version X.Y.Z` and `PROD Runtime Deploy: New version X.Y.Z` (hub, worker, fleet by digest, `release_version`) | production, once per job | `runtime_deploy` failed: Discord says so, no Runtime PR, the Runtime stays on the previous release; rerun the job. The product is not affected | none |
+| 2 | Apply the product PR (usual process; prod-post-apply checks health and merges) | Atlantis | Runtime PR applied before it: an older `apps/worker` refuses a report with a new field as `invalid_message`, and that Run's comment and check are never published | product only |
+| 3 | Apply `PROD Runtime Deploy: New version X.Y.Z` (`atlantis apply -p aws-prod-runtime-control-plane`) once the product is healthy, with no Run live and no template building (the PR's checklist). prod-post-apply merges it | Atlantis | Skipped: the Runtime keeps the previous release until a later release's PR is applied | The apply restarts hub, worker and fleet: in-flight Runs are moved or ended (run-path.md, "Deploys and dead executors") |
+| 4 | "Runtime: cell base release" (same release event) runs its gate in `production-runtime` (no reviewer). Its summary says "nothing to build", and the run ends green with no approval asked | none | Failed: nothing changes. The next release compares with the pools again, so no cell change is lost | none |
+
+### (b) A release with a cell change
+
+Steps 1 to 3 as in (a), then:
+
+| # | Step | Approval | Skipped or failed | Running Runs |
+| --- | --- | --- | --- | --- |
+| 4 | "Runtime: cell base release" gate (pools on a hand-made name count as a cell change). The applied `cell_base_image` packs another cell: the run builds this release's image itself (step 5) and ends red ("The cell is out") with that PR's link until the cell reaches the pools. A release that neither descends from the applied image's commit nor is a later version carrying that image's cell changes (a hotfix after a newer release's image, a main release cut before the hotfix reached main, an image of no release): nothing built, red, a person decides. It already packs this release's cell: the run goes on to step 7's `build`. The gate runs in `production-runtime` (no reviewer); when there is work (an image to build, a template to save) job "Approve the cell release" waits once in `production` | production, once ("Approve the cell release") | Rejected: nothing is built or switched, the run ends red | none |
+| 5 | Same run, job "Build the release's cell base image" (`runtime-cell-base-image.yml`, `installer_commit` at its default). Opens `PROD Runtime Deploy: cell base image <commit>-i<installer>`. Runs in `production-runtime` after step 4's approval. By hand only when that job failed: Actions, "Runtime: cell base image", from tag `X.Y.Z`, environment `prod` (by hand it asks for the `production` approval) | none (approved at step 4) | No image PR; the pools stay on their base, and the release run stays red | none |
+| 6 | Apply that PR. It changes only `cell_base_image`, which only the cell base build task reads; prod-post-apply merges it | Atlantis | Step 7 stops again at the gate | none |
+| 7 | Run "Runtime: cell base release" by hand, environment `prod`, `commit` = the release commit (kodus-infra prod-post-apply does it after step 6 once its dispatch is set up). Re-running the release run also works. `build` runs the cell base task in AWS (log: the fleet's log group, `cell-base/...`), boots a VM from the template and checks its cell version; `infra_pr` opens `PROD Runtime Deploy: cell base template <name>`. A dispatch asks no approval (the gate, `build` and `infra_pr` run in `production-runtime`, which takes only `main` and `X.Y.Z` tags): the apply of step 6 was the decision, and step 8's is the next one | none | `build` failed: nothing switched; a rerun boots and checks a template agent37 already holds instead of building it again | none |
+| 8 | Apply the template PR after step 3 of the same release. It rewrites only the `fleet/pools` secret; prod-post-apply merges it | Atlantis | The fleet does not read the secret: nothing changes until step 9 | none |
+| 9 | kodus-infra prod-post-apply job `fleet_apply` runs the fleet-apply task after step 8's apply (kodus-infra README step 8): `--dry-run`, then without it. It writes the pools; new hosts start from the new base. By hand (AWS CLI, same task) only when that job failed | none | Failed: the job comments the rollback on the template PR; pools stay on the old base, and the secret and the database disagree until the next fleet-apply | Running hosts keep their cell. A Run whose two sides boot on different bases ends partly tested (run-path.md row 12) |
+
+Known cost after a base switch (step 9): environment templates are per cell base. Runs wait for the rebuild of their environment's template, or boot from the new base and build cold until it is rebuilt (run-path.md row 9 and T1; host-providers.md, "A new cell base rebuilds the template"). The first switch away from a hand-made name pays this once, even when the cell did not change.
+
+Rollback of a base: revert the template PR, apply, run the fleet-apply task. The old template stays on agent37.

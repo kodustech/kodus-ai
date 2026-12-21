@@ -493,6 +493,13 @@ export class BitbucketDataCenterService implements Omit<
                     status: bitbucketRepositories?.installationStatus,
                     host:
                         bitbucketOrg?.authIntegration?.authDetails?.host ?? '',
+                    // A credential update keeps the sign-in mode: a password
+                    // sent as a token would not authenticate.
+                    authMode:
+                        bitbucketOrg?.authIntegration?.authDetails?.authMode ===
+                        AuthMode.BASIC
+                            ? AuthMode.BASIC
+                            : AuthMode.TOKEN,
                 },
                 category: IntegrationCategory.CODE_MANAGEMENT,
             };

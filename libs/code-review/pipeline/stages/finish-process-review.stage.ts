@@ -363,6 +363,17 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
               );
 
         if (approved) {
+            const headSha =
+                context.approvalDecision?.reviewedHeadSha ??
+                pullRequest.head?.sha;
+            const baseSha =
+                context.approvalDecision?.reviewedBaseSha ??
+                pullRequest.base?.sha;
+            if (headSha && baseSha) {
+                context = this.updateContext(context, (draft) => {
+                    draft.kodyApproved = { headSha, baseSha };
+                });
+            }
             if (
                 requiresConditionalDecision &&
                 context.approvalDecision?.kind === 'approve'

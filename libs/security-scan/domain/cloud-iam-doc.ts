@@ -1,0 +1,80 @@
+import {
+    awsDeniedActions,
+    awsGovernanceStatements,
+    awsKeyStatements,
+    awsPostureActions,
+    awsPostureListActions,
+    awsThreatActions,
+} from '../application/cloud-onboarding';
+
+/** The markers that fence the generated block in the docs page. */
+export const IAM_DOC_START = '{/* iam-actions:start (generated) */}';
+export const IAM_DOC_END = '{/* iam-actions:end */}';
+
+type Statement = { Action: string[]; Resource: string };
+
+const rows = (statements: Statement[]) =>
+    statements
+        .flatMap((s) => s.Action.map((a) => `| \`${a}\` | \`${s.Resource}\` |`))
+        .join('\n');
+
+const table = (body: string) =>
+    ['| Action | Resource |', '| --- | --- |', body].join('\n');
+
+/**
+ * The AWS actions of the read role and its Deny list, as the docs page shows
+ * them. Built from the constants the role template is built from, so the page
+ * cannot say something the template does not grant.
+ */
+export function renderIamActionsMarkdown(): string {
+    const account = '<account-id>';
+    const governance = awsGovernanceStatements.map((s) => ({
+        Action: s.Action,
+        Resource: s.Resource,
+    }));
+    const keys = awsKeyStatements(account).map((s) => ({
+        Action: s.Action,
+        Resource: s.Resource,
+    }));
+    return [
+        '**Storage settings (always).** Bucket configuration, never objects. With a bucket list, the grant names only those buckets and nothing is listed.',
+        '',
+        table(
+            rows([
+                {
+                    Action: awsPostureActions,
+                    Resource: 'arn:aws:s3:::<bucket>',
+                },
+            ]),
+        ),
+        '',
+        '**Bucket listing (only when no bucket list is given).**',
+        '',
+        table(rows([{ Action: awsPostureListActions, Resource: '*' }])),
+        '',
+        "**Threats module (optional).** Findings of the account's security services.",
+        '',
+        table(rows([{ Action: awsThreatActions, Resource: '*' }])),
+        '',
+        '**Governance module (optional).** Account summary and who holds the AdministratorAccess policy.',
+        '',
+        table(rows(governance)),
+        '',
+        '**Keys module (optional).** Which account owns an access key, and when a key was last used. Metadata only.',
+        '',
+        table(rows(keys)),
+        '',
+        '**Always denied.** A Deny policy named `NoData` is attached to the role, so a broader grant added later cannot read or change data.',
+        '',
+        [
+            '| Denied action |',
+            '| --- |',
+            ...awsDeniedActions.map((a) => `| \`${a}\` |`),
+        ].join('\n'),
+    ].join('\n');
+}
+
+/** The block as it sits in the page, markers included. */
+export function renderIamDocBlock(): string {
+    return `${IAM_DOC_START}\n${renderIamActionsMarkdown()}\n${IAM_DOC_END}`;
+}

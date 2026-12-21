@@ -4,7 +4,10 @@ import {
     autoPauseHistoryLink,
     rulesPageLink,
 } from '../../../domain/catalog/app-links';
-import { describeCodeHostRefusal } from '../../../domain/catalog/code-host-credential';
+import {
+    codeHostRefusalLink,
+    describeCodeHostRefusal,
+} from '../../../domain/catalog/code-host-credential';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -98,6 +101,8 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
         scanNotice('failed', metadata),
     [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: (metadata) =>
         scanNotice('budget_reached', metadata),
+    [NotificationEvent.DEEP_SCAN_OWNED_FINDINGS]: (metadata) =>
+        scanNotice('owned', metadata),
     [NotificationEvent.REVIEW_FAILED]: (m) => ({
         title: 'Code review failed',
         body: `Kody could not review ${m.repoName ?? 'a pull request'}: ${m.reason ?? 'unknown error'}.`,
@@ -216,7 +221,7 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
 
     [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: (m) => ({
         ...describeCodeHostRefusal(m),
-        ctaUrl: APP_LINKS.gitSettings,
+        ctaUrl: codeHostRefusalLink(m),
     }),
 
     [NotificationEvent.BUSINESS_LOGIC_SOURCE_UNAVAILABLE]: (m) => ({

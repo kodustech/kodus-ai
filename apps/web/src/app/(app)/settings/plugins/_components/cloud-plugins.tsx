@@ -14,6 +14,7 @@ import {
 import { Check, ChevronRight, Clock, Plus } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
+import { moduleNames } from "./cloud-account-check";
 import { CloudMark } from "./cloud-mark";
 import { SetupSheet, type Panel } from "./cloud-setup-sheet";
 
@@ -177,10 +178,13 @@ function Connections({ teamId, manage }: { teamId: string; manage: boolean }) {
                                                             ? c.waiting
                                                                   .map(
                                                                       (m) =>
+                                                                          moduleNames[
+                                                                              m as keyof typeof moduleNames
+                                                                          ] ??
                                                                           m[0].toUpperCase() +
-                                                                          m.slice(
-                                                                              1,
-                                                                          ),
+                                                                              m.slice(
+                                                                                  1,
+                                                                              ),
                                                                   )
                                                                   .join(", ") +
                                                               " waiting for the stack update"

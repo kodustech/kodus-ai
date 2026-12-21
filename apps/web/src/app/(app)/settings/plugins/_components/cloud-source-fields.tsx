@@ -50,8 +50,8 @@ export function ModuleFields({
             <legend className="px-1 font-medium">What Kodus may read</legend>
             <Choice
                 id="module-posture"
-                label="Posture"
-                hint="Storage settings: versioning, public access, encryption, logging. Never objects or data."
+                label="Storage settings"
+                hint="Whether a bucket is public, encrypted, versioned and logged. Never objects or data."
                 control={
                     <Checkbox
                         id="module-posture"
@@ -66,13 +66,13 @@ export function ModuleFields({
                     ? [
                           [
                               "threats",
-                              "Threats",
-                              "Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
+                              "Security alerts",
+                              "Signs of an attack and known vulnerabilities AWS already reports in this account: Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
                           ],
                           [
                               "governance",
-                              "Account governance",
-                              "Whether the root user has MFA or an access key, the password policy, and which users and groups hold AdministratorAccess directly. Read-only IAM calls (GetAccountSummary, GetAccountPasswordPolicy, ListEntitiesForPolicy on AdministratorAccess only); Kodus never creates a credential report and cannot change users or policies.",
+                              "Account access settings",
+                              "Who can take over the account: whether the root user has MFA or an access key, the password policy, and which users and groups hold AdministratorAccess directly. Read-only IAM calls (GetAccountSummary, GetAccountPasswordPolicy, ListEntitiesForPolicy on AdministratorAccess only); Kodus never creates a credential report and cannot change users or policies.",
                           ],
                           [
                               "keys",
@@ -84,8 +84,8 @@ export function ModuleFields({
                       ? [
                             [
                                 "governance",
-                                "Account governance",
-                                "Project roles granted to everyone or basic roles (Owner, Editor), service account keys and their age, and firewall rules open to the internet. A custom role with only resourcemanager.projects.getIamPolicy, iam.serviceAccounts.list, iam.serviceAccountKeys.list and compute.firewalls.list: Kodus never reads a key and cannot change roles or rules.",
+                                "Account access settings",
+                                "Who can reach the project: project roles granted to everyone or basic roles (Owner, Editor), service account keys and their age, and firewall rules open to the internet. A custom role with only resourcemanager.projects.getIamPolicy, iam.serviceAccounts.list, iam.serviceAccountKeys.list and compute.firewalls.list: Kodus never reads a key and cannot change roles or rules.",
                             ],
                         ]
                       : []) as [CloudModule, string, string][]

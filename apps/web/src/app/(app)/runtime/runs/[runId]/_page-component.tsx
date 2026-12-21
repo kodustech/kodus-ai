@@ -40,8 +40,8 @@ import {
 import {
     cellOwnerLabel,
     isTerminalRunState,
-    runStateLabel,
-    runStateTone,
+    runOutcomeLabel,
+    runOutcomeTone,
 } from "@services/runtime/labels";
 import { cn } from "src/core/utils/components";
 import { baseVersionLabel } from "@services/runtime/model/base-version";
@@ -197,7 +197,7 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
         const findings = buildFindings(run, view.steps);
         const timing = runTiming(run, view);
         return {
-            diagnosis: runDiagnosisOf(run),
+            diagnosis: runDiagnosisOf(run, runPaths.testedCount),
             runPaths,
             findings,
             timing,
@@ -299,11 +299,11 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                             tone={
                                 run.state === "regression"
                                     ? "alert"
-                                    : runStateTone(run.state)
+                                    : runOutcomeTone(run)
                             }>
                             {run.state === "regression" && regressions > 0
                                 ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
-                                : runStateLabel(run.state)}
+                                : runOutcomeLabel(run)}
                         </StatusChip>
                         <span className="text-text-tertiary text-xs">
                             {runStatusLine(

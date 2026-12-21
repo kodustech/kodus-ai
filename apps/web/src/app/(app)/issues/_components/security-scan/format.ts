@@ -1,5 +1,18 @@
+import {
+    CLASS_IMPACT,
+    classLabel,
+    classTechnicalLabel,
+} from "@libs/security-scan/domain/class-words";
+import {
+    findingReadiness,
+    type FindingReadiness,
+} from "@libs/security-scan/domain/fix-queue";
 import type {
+    IssueFixCheck,
+    IssueItem,
+    IssueListItem,
     IssueOwner,
+    IssueReaderCheck,
     IssueSecurityDetails,
     SecurityVulnerabilityClass,
 } from "@services/issues/types";
@@ -92,7 +105,7 @@ export const formatScanOutcome = (
         [outcome.reopened, "reopened"],
         [outcome.resolved, "resolved"],
         [outcome.dismissed, "dismissed"],
-        [outcome.refuted ?? 0, "refuted on verification"],
+        [outcome.refuted ?? 0, "ruled out by a second check"],
         [outcome.consolidated ?? 0, "folded as duplicates"],
     ] as const;
 
@@ -111,15 +124,25 @@ export const SCAN_STATUS_LABEL = {
     cancelled: "Cancelled",
 } as const satisfies Record<SecurityScan["status"], string>;
 
-export const VULNERABILITY_CLASS_LABEL = {
-    authz: "Authorization",
-    injection: "Injection",
-    ssrf: "SSRF",
-    data_exposure: "Data exposure",
-    secret_identity: "Secrets and identity",
-    misconfiguration: "Misconfiguration",
-    resource_exhaustion: "Resource exhaustion",
-} as const satisfies Record<SecurityVulnerabilityClass, string>;
+// Fails to compile when a class the issues carry has no plain words.
+const classImpact: Record<SecurityVulnerabilityClass, string> = CLASS_IMPACT;
+const vulnerabilityClasses = Object.keys(
+    classImpact,
+) as SecurityVulnerabilityClass[];
+
+/**
+ * A class named alone, in plain words: what can happen ("Input may run as
+ * code or as part of a query"). The technical name is a detail: see
+ * VULNERABILITY_CLASS_TECHNICAL.
+ */
+export const VULNERABILITY_CLASS_LABEL = Object.fromEntries(
+    vulnerabilityClasses.map((c) => [c, classLabel(c)]),
+) as Record<SecurityVulnerabilityClass, string>;
+
+/** "Injection", "SSRF": shown only beside the plain label. */
+export const VULNERABILITY_CLASS_TECHNICAL = Object.fromEntries(
+    vulnerabilityClasses.map((c) => [c, classTechnicalLabel(c)!]),
+) as Record<SecurityVulnerabilityClass, string>;
 
 export const OWNER_ORIGIN_NOTE = {
     pr_author: "PR author",
@@ -214,6 +237,13 @@ export const findingProof = (
     evidence: IssueSecurityDetails["evidence"],
 ): { label: string; tone: "danger" | "warning" | "neutral" } | undefined => {
     if (!evidence) return undefined;
+    // Proven on code a later scan saw changed: no longer shown as proven.
+    if (findingReadiness(evidence).tier === "recheck") {
+        return {
+            label: "Proven on an older version of this code, which has changed since. Check that the problem is still there before acting on it.",
+            tone: "warning",
+        };
+    }
     const { reproduction } = evidence;
     if (reproduction?.executed === true && reproduction.reproduced === true) {
         return {
@@ -273,3 +303,222 @@ export const parseScanLimit = (
         ? { value }
         : { error: "Enter a whole number of tokens, or leave it empty." };
 };
+
+export const READER_CHECK_LABEL =
+    "Checked by reading the source only. Nothing was run or tested.";
+
+const READER_KIND_LABEL = {
+    production: "production",
+    test: "test",
+    docs: "docs",
+} as const;
+
+export const readerKindLabel = (kind: keyof typeof READER_KIND_LABEL) =>
+    READER_KIND_LABEL[kind];
+
+/**
+ * A link to a reader's file at the commit the finding's own file links to:
+ * the finding's link with its path swapped, plus a line anchor on the hosts
+ * that take one. Nothing when the link does not end with the finding's path.
+ */
+export const readerLink = (
+    fileLink: { label: string; url: string } | undefined,
+    reader: { file: string; line: number },
+): string | undefined => {
+    const url = fileLink?.url;
+    const path = fileLink?.label;
+    if (!url || !path || !url.endsWith(path)) return undefined;
+    const base = `${url.slice(0, -path.length)}${reader.file}`;
+    return /bitbucket\.org/.test(url) ? base : `${base}#L${reader.line}`;
+};
+
+/**
+ * What a reader check says, short. A stale check shows nothing of what it
+ * found; an empty one says "none found by literal search", never "safe".
+ * Readers no rule judged (`unchecked`, or a `clear` that does not name the
+ * rule that judged it) are listed as places to open, never as checked.
+ */
+export const readerCheckSummary = (
+    check: IssueReaderCheck,
+    findingPath: string,
+) => {
+    if (check.status === "stale") {
+        return {
+            stale: true as const,
+            heading: "Readers checked earlier",
+        };
+    }
+    const unchecked =
+        check.status === "unchecked" ||
+        (check.status === "clear" && !check.judged);
+    const touches = check.readers.filter((r) => r.clientRead).slice(0, 3);
+    return {
+        stale: false as const,
+        unchecked: !unchecked
+            ? undefined
+            : check.totalReaders > 0
+              ? ("found" as const)
+              : check.searchedLiterals.length > 0
+                ? ("none-found" as const)
+                : ("nothing-to-search" as const),
+        /** The httpOnly rule judged it and broke none of the places found. */
+        judgedClear: !unchecked && check.status === "clear",
+        heading: unchecked
+            ? `Other code that uses this, not checked (${check.totalReaders})`
+            : `Readers and callers checked (${check.totalReaders})`,
+        empty: check.totalReaders === 0,
+        more:
+            check.totalReaders > check.readers.length
+                ? `Showing the first ${check.readers.length} of ${check.totalReaders}`
+                : undefined,
+        breaks:
+            check.status === "breaks-reader" && touches.length > 0
+                ? {
+                      touches,
+                      files: [
+                          ...new Set([
+                              findingPath,
+                              ...touches.map((t) => t.file),
+                          ]),
+                      ],
+                  }
+                : undefined,
+    };
+};
+
+export const FIX_CHECK_RULE =
+    "A fix is confirmed per place: every place of the issue must be changed in the PR, and the changed line must be quoted from the PR.";
+
+export const OLD_CLOSURE_NOTE = "Closed before the evidence was stored.";
+
+const MAX_READ_KB = 400;
+const place = (p: { file: string; line: number }) => `${p.file}:${p.line}`;
+
+/**
+ * The words of one fix check: a heading, the lines under it, and the date.
+ * Confirmed, Not confirmed and Not checked are the only verdicts.
+ */
+export const fixCheckSummary = (
+    check: IssueFixCheck,
+): { heading: string; lines: string[]; footer?: string } => {
+    const pr = `#${check.number}`;
+    const footer = check.model
+        ? `Checked by ${check.model} on ${check.at.slice(0, 10)}.`
+        : `Checked on ${check.at.slice(0, 10)}.`;
+    const notes = check.readers
+        ? [
+              `${check.readers.untouched} places read what this fix changes and were not in the PR: ${check.readers.sample.map(place).join(", ")}. Found by literal search, not by a test.`,
+          ]
+        : [];
+    const failing = check.places.filter(
+        (p) => p.verdict !== "confirmed" && p.role !== "path",
+    );
+    const primary =
+        check.places.find((p) => p.role === "primary") ?? check.places[0];
+
+    if (check.verdict === "confirmed") {
+        const done = check.places.filter((p) => p.verdict === "confirmed");
+        return {
+            heading: `Confirmed: PR ${pr} changes ${done[0] ? place(done[0]) : "the file"}.`,
+            lines: [
+                ...done
+                    .filter((p) => p.quote)
+                    .map((p) => `Quoted line: ${p.quote}`),
+                ...notes,
+            ],
+            footer,
+        };
+    }
+
+    const bad = failing.find((p) => p.code === check.code) ?? failing[0];
+    switch (check.code) {
+        case "also-at": {
+            const others = failing.filter((p) => p !== primary);
+            return {
+                heading: `Not confirmed: ${check.reason ?? "also at other places"}`,
+                lines: [
+                    `${others.length} other places of this issue were not changed by PR ${pr}: ${others
+                        .slice(0, 3)
+                        .map(place)
+                        .join(", ")}.`,
+                    ...notes,
+                ],
+                footer,
+            };
+        }
+        case "sink-untouched":
+            return {
+                heading:
+                    "Not confirmed: the PR does not change the line where the problem happens",
+                lines: [
+                    `PR ${pr} does not change the code at ${primary ? place(primary) : "the finding"}, where the finding ends.`,
+                    ...notes,
+                ],
+                footer,
+            };
+        case "too-large":
+            return {
+                heading: `Not confirmed: file too large to read around line ${bad?.line ?? primary?.line}`,
+                lines: [
+                    `${bad?.file ?? primary?.file} is larger than ${MAX_READ_KB} KB. Check this place by hand, then reopen or close the issue.`,
+                ],
+                footer,
+            };
+        case "quote-not-in-change":
+            return {
+                heading: "Not confirmed: the quoted line is not in the change",
+                lines: notes,
+                footer,
+            };
+        case "credential-file":
+            return {
+                heading: "Not checked",
+                lines: [
+                    `Not checked: ${(bad ?? primary)?.file} is a credential file. It is not sent to the model.`,
+                ],
+                footer,
+            };
+        case "read-failed":
+            return {
+                heading: "Not confirmed",
+                lines: [
+                    `Could not read ${bad?.file ?? primary?.file} at ${check.sha.slice(0, 7)}.`,
+                ],
+                footer,
+            };
+        default:
+            return {
+                heading: `${check.verdict === "not_checked" ? "Not checked" : "Not confirmed"}${check.reason ? `: ${check.reason}` : ""}`,
+                lines: notes,
+                footer,
+            };
+    }
+};
+
+/** The readiness tier of a deep scan finding as the list carries it. */
+export const listItemReadiness = (
+    item: Pick<
+        IssueListItem,
+        "evidence" | "vulnerabilityClass" | "filePath" | "startLine"
+    >,
+): FindingReadiness =>
+    findingReadiness(item.evidence, {
+        vulnerabilityClass: item.vulnerabilityClass,
+        filePath: item.filePath,
+        startLine: item.startLine,
+    });
+
+/** The place of a deep scan issue in the sheet: its class, file and line. */
+export const issuePlace = (
+    issue: Pick<IssueItem, "security"> & Partial<Pick<IssueItem, "fileLink">>,
+) => ({
+    vulnerabilityClass: issue.security?.vulnerabilityClass,
+    filePath: issue.fileLink?.label,
+    startLine: issue.security?.startLine,
+});
+
+/** The readiness tier of a deep scan issue in the sheet. */
+export const issueReadiness = (
+    issue: Pick<IssueItem, "security"> & Partial<Pick<IssueItem, "fileLink">>,
+): FindingReadiness =>
+    findingReadiness(issue.security?.evidence, issuePlace(issue));

@@ -74,4 +74,19 @@ const POOL = parseHostPool({
         const open = await store.openDemand('fake-perrun');
         expect(open.filter((d) => d.runId === 'run-2')).toEqual([]);
     });
+
+    // Behavior: each side's host keeps the cell base its machine was made from, which later moves never clear: the worker
+    // compares it across the Run's sides (a pool apply between the two hosts puts them on different cells).
+    it("records each side's host's cell base with its creation and keeps it through its later moves", async () => {
+        for (const [hostId, base] of [['h-cb-base', 'kodus-cell-a37-aaaaaaaaaaaa-i111111111'], ['h-cb-pr', 'kodus-cell-a37-bbbbbbbbbbbb-i111111111']] as const) {
+            await store.insertHost({ hostId, poolId: 'fake-perrun', provider: 'fake', boundKey: `run:org-a/run-3/${hostId}`, organizationId: 'org-a' });
+            await store.moveHost(hostId, 'provisioning', 'created', { providerId: `p-${hostId}`, cellBase: base });
+            await store.moveHost(hostId, 'ready', 'registered');
+        }
+        await store.insertHost({ hostId: 'h-cb-none', poolId: 'fake-perrun', provider: 'fake', boundKey: 'run:org-a/run-3/none', organizationId: 'org-a' });
+        await store.moveHost('h-cb-none', 'provisioning', 'created', { providerId: 'p-h-cb-none' });
+        expect((await store.host('h-cb-base'))?.cellBase).toBe('kodus-cell-a37-aaaaaaaaaaaa-i111111111');
+        expect((await store.host('h-cb-pr'))?.cellBase).toBe('kodus-cell-a37-bbbbbbbbbbbb-i111111111');
+        expect((await store.host('h-cb-none'))?.cellBase).toBeNull();
+    });
 });

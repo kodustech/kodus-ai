@@ -167,6 +167,64 @@ describe('the governance read', () => {
         ]);
     });
 
+    it('sets every option when a policy exists, so AWS does not reset the ones left out', async () => {
+        mockAws({
+            GetAccountSummary: () => ({ SummaryMap: {} }),
+            GetAccountPasswordPolicy: () => ({
+                PasswordPolicy: {
+                    MinimumPasswordLength: 8,
+                    RequireSymbols: true,
+                    RequireNumbers: true,
+                    RequireUppercaseCharacters: false,
+                    RequireLowercaseCharacters: true,
+                    AllowUsersToChangePassword: true,
+                    ExpirePasswords: true,
+                    MaxPasswordAge: 90,
+                    HardExpiry: false,
+                    PasswordReusePrevention: 5,
+                },
+            }),
+            ListEntitiesForPolicy: () => ({}),
+        });
+        const report = await readAccount(profile({ governance: true }));
+        const fix = report.findings[0].fix;
+        const command = fix?.command ?? '';
+        for (const part of [
+            '--minimum-password-length 14',
+            '--password-reuse-prevention 24',
+            '--require-symbols',
+            '--require-numbers',
+            '--no-require-uppercase-characters',
+            '--require-lowercase-characters',
+            '--allow-users-to-change-password',
+            '--max-password-age 90',
+            '--no-hard-expiry',
+        ])
+            expect(command).toContain(part);
+        // Only flags, numbers and the bucket-free fixed words: no read text.
+        expect(command).toMatch(
+            /^aws iam update-account-password-policy( --(no-)?[a-z-]+( \d+)?)+$/,
+        );
+        expect(fix?.text).toContain('get-account-password-policy');
+        expect(fix?.text).toContain('Edit password policy');
+    });
+
+    it('keeps the two-option command when no policy exists, and says to read first', async () => {
+        mockAws({
+            GetAccountSummary: () => ({ SummaryMap: {} }),
+            GetAccountPasswordPolicy: () => {
+                throw named('NoSuchEntityException');
+            },
+            ListEntitiesForPolicy: () => ({}),
+        });
+        const report = await readAccount(profile({ governance: true }));
+        const fix = report.findings[0].fix;
+        expect(fix?.command).toBe(
+            'aws iam update-account-password-policy --minimum-password-length 14 --password-reuse-prevention 24',
+        );
+        expect(fix?.text).toContain('get-account-password-policy');
+    });
+
     it('reports a refused read as not read, never as clean, and drops what it half read', async () => {
         mockAws({
             GetAccountSummary: () => ({

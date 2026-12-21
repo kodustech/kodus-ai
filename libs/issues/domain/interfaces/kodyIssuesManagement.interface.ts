@@ -54,10 +54,13 @@ export interface IIssueDetails {
         lastSeenAt?: string;
         candidateFixes?: IIssue['candidateFixes'];
         verifiedFixes?: IIssue['verifiedFixes'];
+        fixChecks?: IIssue['fixChecks'];
         /** Other places of the same root cause, folded into this issue. */
         occurrences?: IIssueOccurrence[];
         /** Set when this issue was folded into another as a duplicate. */
         duplicateOf?: string;
+        /** Why a person dismissed it, and until when. */
+        dismissal?: IIssue['dismissal'];
     };
     owner?: IIssueOwner;
 }

@@ -1,9 +1,10 @@
 /** @jest-environment jsdom */
 import { configureAdvisories } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 
 import { DependencyAdvisories } from "./dependency-advisories";
+import { renderWithQuery as render } from "./testing/render-with-query";
 
 jest.mock("@services/security-scans/fetch", () => ({
     configureAdvisories: jest.fn(),
@@ -136,7 +137,9 @@ it("shows a pinned Node version that missed a security release, and other ecosys
     expect(screen.getByText("PyPI")).toBeTruthy();
     expect(screen.getByText("Go 1.20.0")).toBeTruthy();
     expect(
-        screen.getByText("Upgrade to the fixed version each advisory names."),
+        screen.getByText(
+            "Upgrade to the fixed version each security notice names.",
+        ),
     ).toBeTruthy();
 });
 it("says where the code uses each package, and never calls an unused one safe", () => {

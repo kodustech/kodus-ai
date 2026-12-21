@@ -1,5 +1,11 @@
 import { CloudConnections, resolveCloud } from './cloud-connections';
 import { readStorage } from './cloud-read';
+import * as account from './cloud-account';
+
+jest.mock('./cloud-account', () => ({
+    ...jest.requireActual('./cloud-account'),
+    readAccount: jest.fn(),
+}));
 import { inventory, compareBuckets } from '../domain/application-report';
 import type { CloudConnection } from '../domain/cloud-connection';
 import {
@@ -7,6 +13,7 @@ import {
     ServiceUnavailableException,
 } from '@nestjs/common';
 import { UnconfiguredCloudSigner } from '../infrastructure/cloud-signer';
+import { fakeConnection } from './decision-log.fake';
 import { fakeCloudSigner } from '../test-support/fake-cloud-signer';
 
 const org = { organizationId: 'tenant', teamId: 'team' };
@@ -177,4 +184,331 @@ resource "azurerm_storage_account" "azure" {
         compareBuckets([source], observations, 'aws_s3_bucket_versioning')[0]
             .status,
     ).toBe('unknown');
+});
+
+describe('readAccountForScan failures', () => {
+    const profile: CloudConnection = {
+        provider: 'aws',
+        id: 'c_' + 'b'.repeat(32),
+        name: 'prod',
+        roleArn: 'arn:aws:iam::123456789012:role/kodus',
+        region: 'us-east-1',
+        buckets: [],
+        issueAssertion: async () => 'jwt',
+    } as CloudConnection;
+    const setup = () => {
+        const updateOne = jest.fn().mockResolvedValue({});
+        const store = new CloudConnections(
+            {
+                collection: () => ({
+                    createIndex: jest.fn().mockResolvedValue('i'),
+                    updateOne,
+                }),
+            } as never,
+            fakeCloudSigner(),
+        );
+        return { store, updateOne };
+    };
+    const throwing = (name: string, message = 'secret-internal-detail') =>
+        (account.readAccount as jest.Mock).mockRejectedValue(
+            Object.assign(new Error(message), { name }),
+        );
+
+    it('keeps a timeout as a category, never the error message', async () => {
+        throwing('TimeoutError');
+        const { store, updateOne } = setup();
+        const read = await store.readAccountForScan(org, profile);
+        expect(read.failure).toEqual({ cause: 'timeout' });
+        const set = updateOne.mock.calls
+            .map((c) => c[1].$set)
+            .find((x) => x?.status === 'failed');
+        expect(set.failure).toEqual({ cause: 'timeout' });
+        expect(set).not.toHaveProperty('report');
+        expect(JSON.stringify([read, updateOne.mock.calls])).not.toContain(
+            'secret-internal-detail',
+        );
+    });
+
+    it('keeps a refused sign-in as failed with its cause and region, and leaves the report alone', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+            region: 'us-east-1',
+            signIn: {
+                error: 'CloudIssuerAddressError',
+                cause: 'kodus-address',
+                stage: 'kodus',
+            },
+        });
+        const { store, updateOne } = setup();
+        await store.readAccountForScan(org, profile);
+        const sets = updateOne.mock.calls.map((c) => c[1].$set).filter(Boolean);
+        const final = sets[sets.length - 1];
+        expect(final).toMatchObject({
+            status: 'failed',
+            failure: {
+                cause: 'kodus-address',
+                error: 'CloudIssuerAddressError',
+                region: 'us-east-1',
+                stage: 'kodus',
+            },
+        });
+        expect(final).not.toHaveProperty('report');
+        expect(sets.some((x) => x.status === 'done')).toBe(false);
+    });
+
+    it('drops a kept report that is itself a refused sign-in or an empty read, so no stale record shows beside the failure', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+            signIn: { error: 'ExpiredToken', cause: 'expired', stage: 'aws' },
+        });
+        const { store, updateOne } = setup();
+        await store.readAccountForScan(org, profile);
+        const drop = updateOne.mock.calls.find(
+            (c) => c[1].$unset?.report === '',
+        );
+        expect(drop).toBeDefined();
+        // Only a report that carries a sign-in, or read nothing, goes.
+        expect(JSON.stringify(drop![0])).toContain('report.signIn');
+        expect(drop![0].$or).toContainEqual({
+            'report.modules': {},
+            'report.findings': { $size: 0 },
+        });
+    });
+
+    it('maps other errors to read-error, and database errors to internal', async () => {
+        throwing('Error');
+        expect(
+            (await setup().store.readAccountForScan(org, profile)).failure,
+        ).toEqual({ cause: 'read-error' });
+        throwing('MongoNetworkError');
+        expect(
+            (await setup().store.readAccountForScan(org, profile)).failure,
+        ).toEqual({ cause: 'internal' });
+    });
+
+    it('answers cancelled and keeps the last good report when the scan was cancelled', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+        });
+        const { store, updateOne } = setup();
+        const controller = new AbortController();
+        controller.abort();
+        const read = await store.readAccountForScan(
+            org,
+            profile,
+            controller.signal,
+        );
+        expect(read.failure).toEqual({ cause: 'cancelled' });
+        // Status only follows whether a report is kept; the report is not overwritten.
+        const sets = updateOne.mock.calls.map((c) => JSON.stringify(c[1]));
+        expect(
+            sets.some((x) => x.includes('"report"') && !x.includes('$ifNull')),
+        ).toBe(false);
+        // A good report kept on cancel also clears a failure left by an earlier read.
+        const pipeline = updateOne.mock.calls
+            .map((c) => c[1])
+            .find((u) => Array.isArray(u));
+        expect(JSON.stringify(pipeline)).toContain('$$REMOVE');
+    });
+});
+
+describe('ignored issues of an account check', () => {
+    const connection = {
+        ...org,
+        id: shared.id,
+        verified: true,
+        config: {
+            provider: 'aws',
+            roleArn: 'arn:aws:iam::123456789012:role/reader',
+            region: 'us-east-1',
+        },
+    };
+    const day = (n: number) =>
+        new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const who = { userId: 'u1', email: 'a@x.io' };
+    const report = (extra: object = {}) => ({
+        ...org,
+        connectionId: shared.id,
+        status: 'done',
+        startedAt: new Date(1000),
+        ...extra,
+    });
+    function build(reports: object[] = [report()]) {
+        const fake = fakeConnection({ connections: [connection], reports });
+        const store = new CloudConnections(fake.connection, fakeCloudSigner());
+        return { store, fake };
+    }
+
+    // FAILS ON OLD CODE: a second ignore overwrote the first through $pull and $push.
+    it('keeps each decision as an entry and never pulls or pushes on the report', async () => {
+        const { store, fake } = build();
+        await store.ignore(
+            org,
+            shared.id,
+            { key: 'k', reason: 'r', until: day(30) },
+            who,
+        );
+        await store.ignore(
+            org,
+            shared.id,
+            { key: 'k', reason: 'again', until: day(60) },
+            who,
+        );
+        expect(fake.decisions().map((d) => d.action)).toEqual([
+            'accepted',
+            'renewed',
+        ]);
+        expect(fake.decisions()[0]).toMatchObject({
+            subject: { kind: 'cloud', key: 'k', connectionId: shared.id },
+            accountLabel: 'Account 123456789012 · us-east-1',
+            by: who,
+        });
+        expect(fake.writes.updateOne).not.toHaveBeenCalled();
+        const { ignored } = (await store.report(org, shared.id)) as {
+            ignored: { reason: string; history: number }[];
+        };
+        expect(ignored).toEqual([
+            expect.objectContaining({ reason: 'again', history: 2 }),
+        ]);
+    });
+
+    // FAILS ON OLD CODE: undo pulled the mark off the report.
+    it('revokes with a reason and reads an older mark as the first entry', async () => {
+        const old = {
+            key: 'k',
+            reason: 'old',
+            by: 'o@x.io',
+            at: new Date(Date.now() - 1000),
+        };
+        const { store, fake } = build([report({ ignored: [old] })]);
+        await expect(
+            store.ignore(org, shared.id, { key: 'k', undo: true }, who),
+        ).rejects.toThrow('Say why this is no longer accepted.');
+        expect(
+            ((await store.report(org, shared.id)) as { ignored: unknown[] })
+                .ignored,
+        ).toHaveLength(1);
+        await store.ignore(
+            org,
+            shared.id,
+            { key: 'k', undo: true, reason: 'fixed' },
+            who,
+        );
+        expect(fake.decisions()[0]).toMatchObject({
+            action: 'revoked',
+            reason: 'fixed',
+        });
+        expect(fake.writes.updateOne).not.toHaveBeenCalled();
+        expect(
+            ((await store.report(org, shared.id)) as { ignored: unknown[] })
+                .ignored,
+        ).toEqual([]);
+        const history = await store.ignoredHistory(org, shared.id, {
+            key: 'k',
+        });
+        expect(history.map((e) => e.action)).toEqual(['revoked', 'accepted']);
+        expect(history[1]).toMatchObject({
+            legacy: true,
+            by: { email: 'o@x.io' },
+        });
+    });
+
+    it('asks for a deep scan with the cloud first when no check was stored', async () => {
+        const { store } = build([]);
+        await expect(
+            store.ignore(org, shared.id, { key: 'k', reason: 'r' }, who),
+        ).rejects.toThrow(/Run a deep scan/);
+    });
+});
+
+describe('the issuer the stack was set up for', () => {
+    const frontend = process.env.API_FRONTEND_URL;
+    beforeEach(() => {
+        process.env.API_FRONTEND_URL = 'https://app.example.test';
+    });
+    afterEach(() => {
+        process.env.API_FRONTEND_URL = frontend;
+    });
+    const awsInput = {
+        provider: 'aws',
+        name: 'demo',
+        accountId: '123456789012',
+        region: 'us-east-1',
+        buckets: ['example'],
+    };
+    const harness = () => {
+        const signer = fakeCloudSigner();
+        const docs: Record<string, any>[] = [];
+        const updateOne = jest.fn().mockImplementation(async (_f, u) => {
+            Object.assign(docs[0], u.$set);
+            return { matchedCount: 1 };
+        });
+        const store = new CloudConnections(
+            {
+                collection: () => ({
+                    createIndex: jest.fn().mockResolvedValue('i'),
+                    find: () => ({
+                        limit: () => ({ toArray: async () => [] }),
+                    }),
+                    insertOne: async (d: Record<string, any>) => {
+                        docs.push(d);
+                    },
+                    findOne: async () => docs[0] ?? null,
+                    updateOne,
+                }),
+            } as never,
+            signer,
+        );
+        return { store, docs, updateOne, signer };
+    };
+    const issuerOf = (id: string) =>
+        `https://app.example.test/api/proxy/api/cloud-identity/${id}`;
+
+    it('stores the issuer the template names on prepare and refreshes it on update', async () => {
+        const { store, docs } = harness();
+        const setup = await store.prepare(org, awsInput);
+        expect(docs[0].stackIssuer).toBe(issuerOf(setup.id));
+        expect(JSON.stringify(setup)).toContain(issuerOf(setup.id));
+        process.env.API_FRONTEND_URL = 'https://moved.example.test';
+        await store.update(org, setup.id, { modules: { posture: true } });
+        expect(docs[0].stackIssuer).toBe(
+            `https://moved.example.test/api/proxy/api/cloud-identity/${setup.id}`,
+        );
+    });
+
+    it('never lets the stored issuer feed discovery or the signed token', async () => {
+        const { store, docs } = harness();
+        const setup = await store.prepare(org, awsInput);
+        docs[0].stackIssuer = 'https://evil.example';
+        docs[0].verified = true;
+        const identity = await store.publicIdentity(setup.id);
+        expect(identity.issuer).toBe(issuerOf(setup.id));
+        const profile = await store.resolve(org, setup.id);
+        const jwt = await profile.issueAssertion!();
+        const claims = JSON.parse(
+            Buffer.from(jwt.split('.')[1], 'base64url').toString(),
+        );
+        expect(claims.iss).toBe(issuerOf(setup.id));
+        // Only a well-formed value is ever carried to the display.
+        expect(account.signedWithOf(profile as never).stackIssuer).toBe(
+            undefined,
+        );
+    });
+
+    it('carries a well-formed stack issuer into what a sign-in was made with', async () => {
+        const { store, docs } = harness();
+        const setup = await store.prepare(org, awsInput);
+        docs[0].verified = true;
+        const profile = await store.resolve(org, setup.id);
+        expect(account.signedWithOf(profile as never)).toMatchObject({
+            issuer: issuerOf(setup.id),
+            stackIssuer: issuerOf(setup.id),
+        });
+    });
 });

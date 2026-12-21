@@ -7,7 +7,7 @@
 #
 #   build-cell-base.sh --name NAME [--dev] [--installer DIR] [--installer-ref REF] [--disk-gb N] [--keep] [--dry-run]
 #   build-cell-base.sh --pack-only DIR [--version V] [--installer DIR] [--installer-ref REF]
-#   build-cell-base.sh --from-package DIR --name NAME [--new-only] [--disk-gb N] [--keep]
+#   build-cell-base.sh --from-package DIR --name NAME [--new-only] [--expect-version V] [--disk-gb N] [--keep]
 #
 #   --name NAME        the template (a name used before gets its next revision)
 #   --dev              the cell runs with -dev (the dev mirror's personal token, images by tag); never for production
@@ -23,7 +23,12 @@
 #   --from-package DIR steps 3-7 from a package --pack-only wrote (its sha256 checked first): no go, git or installer
 #                      needed. The Cloud build task runs this way (docker/runtime-cell-base)
 #   --new-only         refuse a NAME agent37 already holds, instead of saving its next revision
+#   --expect-version V refuse a package whose version is not V, before any VM; with --new-only, a NAME agent37
+#                      already holds (ready, of this package) is booted and checked instead: exit 3 when its cell is V
+#                      (nothing built)
 #
+# Every saved template is checked before the script succeeds: a throwaway VM boots from it (no enrollment: the fleet
+# hands that over as KODUS_ENROLL, entrypoint.sh) and its cell -version must be the package's version.
 # The agent37 key is read from AGENT37_KEY_FILE (default ~/.agent37/key) into curl through a file descriptor: it is
 # never on a command line, in the environment of a child, or printed. Needs go, git, curl, python3, tar, rsync and
 # sha256sum or shasum; --from-package needs only curl, python3 and sha256sum or shasum.
@@ -35,7 +40,7 @@ API=https://api.agent37.com
 SANDBOX=https://sandbox.agent37.app
 KEY_FILE=${AGENT37_KEY_FILE:-$HOME/.agent37/key}
 RECV_PORT=8090
-NAME='' DEV=0 KEEP=0 DRY=0 DISK=100 PACK_ONLY='' FROM_PKG='' VERSION_ARG='' NEW_ONLY=0
+NAME='' DEV=0 KEEP=0 DRY=0 DISK=100 PACK_ONLY='' FROM_PKG='' VERSION_ARG='' NEW_ONLY=0 EXPECT='' OUTCOME=''
 INSTALLER="$ROOT/../kodus-installer" INSTALLER_REF=HEAD
 
 while [ $# -gt 0 ]; do
@@ -51,6 +56,7 @@ while [ $# -gt 0 ]; do
     --from-package) FROM_PKG=${2:-}; shift 2 ;;
     --version) VERSION_ARG=${2:-}; shift 2 ;;
     --new-only) NEW_ONLY=1; shift ;;
+    --expect-version) EXPECT=${2:-}; shift 2 ;;
     *) echo "unknown argument $1 (see the header of $0)" >&2; exit 2 ;;
   esac
 done
@@ -65,6 +71,7 @@ die() {
 [ -z "$PACK_ONLY" ] || { [ "$DEV$KEEP$DRY$NEW_ONLY" = 0000 ] && [ -z "$NAME" ]; } || die "--pack-only creates nothing: no --name, --dev, --keep, --dry-run or --new-only"
 [ -z "$FROM_PKG" ] || [ -z "$VERSION_ARG" ] || die "--version is the package's (--pack-only)"
 [ -n "$PACK_ONLY" ] || [[ $NAME =~ ^[a-z][a-z0-9-]{1,62}$ ]] || die "--name: 2 to 63 lowercase letters, digits and hyphens, starting with a letter"
+[ -z "$EXPECT" ] || { [ -n "$FROM_PKG" ] && [[ $EXPECT =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; } || die "--expect-version: a version (1 to 64 letters, digits, dots, underscores and hyphens), with --from-package"
 [[ $DISK =~ ^[0-9]+$ ]] && [ "$DISK" -ge 20 ] && [ "$DISK" -le 100 ] || die "--disk-gb: 20 to 100"
 [ -z "$VERSION_ARG" ] || [[ $VERSION_ARG =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die "--version: 1 to 64 letters, digits, dots, underscores and hyphens"
 TOOLS=(curl python3)
@@ -89,6 +96,9 @@ if [ -n "$FROM_PKG" ]; then
   done <"$FROM_PKG/pkg.env"
   [ -n "$VERSION" ] && [ -n "$SHA" ] && [ -n "$INSTALLER_SHA" ] && [ -n "$SUM" ] || die "pkg.env: VERSION, SHA, INSTALLER_SHA and SUM, each well formed"
   [ "$(sha256 "$FROM_PKG/pkg.tgz")" = "$SUM" ] || die "pkg.tgz does not match the sha256 in pkg.env"
+  # The image the stack runs is the one Terraform last applied: a release whose image PR is not applied yet would save
+  # the old cell under the new name.
+  [ -z "$EXPECT" ] || [ "$VERSION" = "$EXPECT" ] || die "the package is $VERSION, not $EXPECT: apply the cell base image of that commit first"
 else
   git -C "$INSTALLER" rev-parse --verify -q "$INSTALLER_REF^{commit}" >/dev/null || die "$INSTALLER has no commit $INSTALLER_REF"
   SHA=$(git -C "$ROOT" rev-parse --short=9 HEAD)
@@ -128,8 +138,36 @@ vm_bg() {
     sbx -m 60 -H 'Content-Type: application/json' -X POST "$SANDBOX/v1/instances/$ID/exec" --data-binary @- >/dev/null
 }
 
+# boot_and_check TEMPLATE: boots a throwaway VM from TEMPLATE (ID, so cleanup deletes it) and checks that its cell's
+# -version is $VERSION. No KODUS_ENROLL: the VM never enrolls, never reaches the hub, never takes a Run.
+boot_and_check() {
+  local t=$1 body out v
+  body=$(python3 -I -c 'import json,sys; print(json.dumps({"template": sys.argv[1], "type": "vm",
+    "resources": {"cpu": 4, "memory": 16, "disk": int(sys.argv[2])}, "name": "kodus-base-check-" + sys.argv[1][:20],
+    "metadata": {"kodus": "cell-base-check", "base": sys.argv[1]}, "auto_sleep": True, "idle_timeout_seconds": 3600,
+    "auto_delete_seconds": 3600}))' "$t" "$DISK")
+  ID=$(printf '%s' "$body" | a37 -X POST "$API/v1/instances" --data-binary @- | json id)
+  [ -n "$ID" ] || die "agent37 returned no instance id for a VM from $t"
+  log "   check VM $ID from $t"
+  out=''
+  for _ in $(seq 1 20); do
+    out=$(vm_exec 60 '/opt/kodus-cell/current/bin/cell -version' 2>/dev/null) && break
+    out=''
+    sleep 15
+  done
+  [ -n "$out" ] || die "a VM from $t did not run its cell -version in 5 minutes"
+  v=${out%% *}
+  log "   cell -version: $out"
+  [ "$v" = "$VERSION" ] || die "a VM from $t runs cell $v, not $VERSION"
+  a37 -X DELETE "$API/v1/instances/$ID" >/dev/null || log "could not delete the check VM $ID (it deletes itself after an hour stopped)"
+  ID=''
+}
+
 cleanup() {
   local rc=$?
+  # 3 says one thing only (the release workflow reads nothing else): a held template checked. Any other 3 (curl's
+  # malformed URL, a remote command's code through vm_exec) is a failure.
+  [ "$rc" != 3 ] || [ "$OUTCOME" = existing ] || rc=1
   rm -rf "$STAGE"
   if [ -n "$ID" ] && [ "$KEEP" = 0 ]; then
     log "deleting the build VM $ID"
@@ -182,7 +220,7 @@ else
 fi
 
 if [ "$DRY" = 1 ]; then
-  log "dry run: would create a VM (agent37-ubuntu, vm, 4 vCPU, 16 GB, ${DISK} GB), push pkg.tgz, run base-setup.sh$([ "$DEV" = 1 ] && echo ' --dev'), snapshot it as $NAME, delete the VM"
+  log "dry run: would create a VM (agent37-ubuntu, vm, 4 vCPU, 16 GB, ${DISK} GB), push pkg.tgz, run base-setup.sh$([ "$DEV" = 1 ] && echo ' --dev'), snapshot it as $NAME, delete the VM, boot a VM from $NAME and check its cell -version"
   exit 0
 fi
 
@@ -192,7 +230,23 @@ if [ "$NEW_ONLY" = 1 ]; then
     "$API/v1/templates/$NAME") || die "could not ask agent37 for the template $NAME"
   case "$code" in
     404) ;;
-    200) die "agent37 already holds a template $NAME: a new base gets a new name (--new-only)" ;;
+    200)
+      [ -n "$EXPECT" ] || die "agent37 already holds a template $NAME: a new base gets a new name (--new-only)"
+      # A rerun of the same release: nothing is built; the template agent37 holds must carry the expected cell.
+      # Its description is the one step 6 writes: the same cell and the same installer, or it is another base.
+      tpl=$(a37 "$API/v1/templates/$NAME") || die "could not read the template $NAME"
+      # Only a template step 6 finished: a snapshot that failed or is still being taken is no base to reuse or boot.
+      st=$(printf '%s' "$tpl" | json status 2>/dev/null) || st=''
+      [ "$st" = ready ] || die "agent37 holds a template $NAME that is '${st:-no status}', not ready: delete it or build under a new name"
+      held=$(printf '%s' "$tpl" | json description) || die "could not read the template $NAME"
+      want="kodus cell base $VERSION, installer $INSTALLER_SHA"
+      [ "$held" = "$want" ] || die "agent37 already holds a template $NAME of another base ('$held', not '$want'): a new base gets a new name"
+      log "agent37 already holds a template $NAME ($held): booting it to check its cell is $EXPECT (nothing is built)"
+      boot_and_check "$NAME"
+      log "template $NAME holds cell $EXPECT: nothing to build"
+      OUTCOME=existing
+      exit 3
+      ;;
     *) die "agent37 answered $code for the template $NAME" ;;
   esac
 fi
@@ -263,5 +317,13 @@ for _ in $(seq 1 120); do
   sleep 10
 done
 [ "$st" = ready ] || die "template $NAME is $st after 20 minutes"
+if [ "$KEEP" = 0 ]; then
+  log "   deleting the build VM $ID"
+  a37 -X DELETE "$API/v1/instances/$ID" >/dev/null || log "could not delete $ID: it deletes itself after an hour stopped"
+else
+  log "   kept the build VM $ID"
+fi
+ID=''
+boot_and_check "$NAME"
 
-log "7/7 done: template $NAME ($desc) is ready"
+log "7/7 done: template $NAME ($desc) is ready, and a VM from it runs cell $VERSION"

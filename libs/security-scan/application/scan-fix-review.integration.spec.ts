@@ -8,6 +8,7 @@ import { ScanFixJobSchema } from '@libs/platformData/infrastructure/adapters/rep
 import { SecurityScanSchema } from '../infrastructure/security-scan.model';
 import { AdvisoryMonitorSchema } from '../infrastructure/advisory-monitor.model';
 import { resolveMongoTestGate } from '../../../test/integration/mongo-test-uri';
+import * as fixReaders from '../domain/fix-readers';
 import { ScanFixReview } from './scan-fix-review';
 import { AdvisoryMonitor } from './advisory-monitor';
 import { resolveScanModel } from './scan-model';
@@ -371,12 +372,307 @@ const gate = resolveMongoTestGate('kodus_test', false);
             await jobs.deleteMany({});
             await issues.updateMany(
                 {},
-                { $set: { occurrences: [{ filePath: 'other.ts' }] } },
+                {
+                    $set: {
+                        occurrences: [
+                            { filePath: 'other.ts', startLine: 4, endLine: 4 },
+                        ],
+                    },
+                },
             );
             await deliver('merged');
-            expect(LLM.run).toHaveBeenCalledTimes(1);
-            expect((await issue())?.status).toBe('open');
+            // The primary place is asked; the untouched occurrence keeps the
+            // issue open and says so.
+            expect(LLM.run).toHaveBeenCalledTimes(2);
+            expect(await issue()).toMatchObject({
+                status: 'open',
+                fixChecks: [
+                    { verdict: 'not_confirmed', reason: 'also at 1 place' },
+                ],
+            });
         });
+        const withManifest = () =>
+            scans.updateOne(
+                {},
+                {
+                    $set: {
+                        dataManifest: {
+                            provider: 'api.example.test',
+                            model: 'm',
+                            paths: [],
+                            refused: [],
+                            totals: {
+                                pathsSent: 0,
+                                bytesSent: 0,
+                                refusedCount: 0,
+                                unattributedBytes: 0,
+                                promptInputTokens: 0,
+                            },
+                        },
+                    },
+                },
+            );
+        it('records what a fix check sends in the scan data record', async () => {
+            await withManifest();
+            await deliver('merged');
+            const scan: any = await scans.findOne({}).lean();
+            expect(scan.dataManifest.later).toEqual([
+                expect.objectContaining({
+                    kind: 'fix-check',
+                    path: 'example.ts',
+                    bytes: expect.any(Number),
+                }),
+            ]);
+            expect(JSON.stringify(scan.dataManifest)).not.toContain(added);
+        });
+        it('never reads a credential file for a fix check: no read, no AI request, not checked', async () => {
+            await withManifest();
+            files.push({
+                filename: '.npmrc',
+                patch: '@@ -1,2 +1,2 @@\n-return oldValue();\n+' + added,
+            });
+            await issues.updateOne({}, { $set: { filePath: '.npmrc' } });
+            try {
+                await deliver('merged');
+            } finally {
+                files.pop();
+            }
+            expect(LLM.run).not.toHaveBeenCalled();
+            expect(git.getFileContentAtRef).not.toHaveBeenCalledWith(
+                expect.objectContaining({ path: '.npmrc' }),
+            );
+            expect(await issue()).toMatchObject({
+                status: 'open',
+                fixChecks: [
+                    { verdict: 'not_checked', reason: 'credential file' },
+                ],
+            });
+            const scan: any = await scans.findOne({}).lean();
+            expect(scan.dataManifest.later[0]).toMatchObject({
+                kind: 'fix-check',
+                path: '.npmrc',
+                bytes: 0,
+                refused: true,
+            });
+        });
+        const patchAt = (line: number, text = added) =>
+            `@@ -${line},1 +${line},1 @@\n-return oldValue();\n+${text}`;
+        const withFiles = async (
+            extra: typeof files,
+            run: () => Promise<void>,
+        ) => {
+            files.push(...extra);
+            try {
+                await run();
+            } finally {
+                files.splice(files.length - extra.length, extra.length);
+            }
+        };
+        const fileOf = (line: number, text: string) =>
+            [...Array(line - 1).fill('const filler = 1;'), text].join('\n');
+
+        it('confirms a finding whose attack path spans files when the PR fixes the place it ends at, and stores what closed it', async () => {
+            await issues.updateOne(
+                {},
+                {
+                    $set: {
+                        'evidence.attackPath': [
+                            { file: 'example.ts', line: 1, note: 'sink' },
+                            { file: 'b.ts', line: 5, note: 'source' },
+                        ],
+                    },
+                },
+            );
+            await deliver('merged');
+            const done: any = await issue();
+            expect(done.status).toBe('resolved');
+            expect(done.verifiedFixes[0]).toMatchObject({
+                number: 7,
+                evidence: [{ file: 'example.ts', line: 1, quote: added }],
+            });
+            expect(done.fixChecks[0]).toMatchObject({
+                number: 7,
+                sha,
+                verdict: 'confirmed',
+                places: [
+                    { file: 'example.ts', verdict: 'confirmed', quote: added },
+                    { file: 'b.ts', verdict: 'untouched' },
+                ],
+            });
+        });
+
+        it('reads a file past 16 KB around the place and confirms', async () => {
+            const maxBytes = 400_000;
+            const before = fileOf(1200, 'return oldValue();');
+            const after = fileOf(1200, added);
+            expect(before.length).toBeGreaterThan(16_000);
+            const original = files[0].patch;
+            files[0].patch = patchAt(1200);
+            await issues.updateOne({}, { $set: { startLine: 1200 } });
+            git.getFileContentAtRef.mockImplementation(async (a: any) => {
+                const text = a.ref === old ? before : after;
+                if (text.length > a.maxBytes)
+                    throw new Error(
+                        `${a.path} is ${text.length} bytes, more than ${a.maxBytes}`,
+                    );
+                expect(a.maxBytes).toBe(maxBytes);
+                return text;
+            });
+            try {
+                await deliver('merged');
+            } finally {
+                files[0].patch = original;
+            }
+            expect((await issue())?.status).toBe('resolved');
+            const sent = JSON.parse(
+                String(jest.mocked(LLM.run).mock.calls[0][0].user).replace(
+                    /^[^{]*|[^}]*$/g,
+                    '',
+                ),
+            );
+            expect(sent.before.text.split('\n').length).toBeLessThanOrEqual(
+                121,
+            );
+        });
+
+        it('keeps the issue open when the PR changes only the primary place of three', async () => {
+            await issues.updateOne(
+                {},
+                {
+                    $set: {
+                        occurrences: [20, 30, 40].map((n) => ({
+                            filePath: 'other.ts',
+                            startLine: n,
+                            endLine: n,
+                        })),
+                    },
+                },
+            );
+            await deliver('merged');
+            const found: any = await issue();
+            expect(found.status).toBe('open');
+            expect(found.fixChecks[0]).toMatchObject({
+                verdict: 'not_confirmed',
+                reason: 'also at 3 places',
+            });
+        });
+
+        it('sends no model request for a file above the read cap', async () => {
+            git.getFileContentAtRef.mockImplementation(async (a: any) => {
+                throw new Error(
+                    `${a.path} is 500000 bytes, more than ${a.maxBytes}`,
+                );
+            });
+            await deliver('merged');
+            expect(LLM.run).not.toHaveBeenCalled();
+            expect(await issue()).toMatchObject({
+                status: 'open',
+                fixChecks: [
+                    {
+                        verdict: 'not_confirmed',
+                        reason: 'file too large to read around line 1',
+                    },
+                ],
+            });
+        });
+
+        it('never resolves on a quote that is not in the change', async () => {
+            jest.mocked(LLM.run).mockResolvedValue({
+                result: 'fixed',
+                evidence: 'return somethingElse();',
+            } as never);
+            await deliver('merged');
+            const found: any = await issue();
+            expect(found.status).toBe('open');
+            expect(found.verifiedFixes).toBeUndefined();
+            expect(found.fixChecks[0]).toMatchObject({
+                verdict: 'not_confirmed',
+                reason: 'quote is not in the change',
+            });
+        });
+
+        it('says the change does not touch the sink when only a step elsewhere changed', async () => {
+            await issues.updateOne(
+                {},
+                {
+                    $set: {
+                        'startLine': 50,
+                        'evidence.attackPath': [
+                            { file: 'example.ts', line: 1, note: 'source' },
+                        ],
+                    },
+                },
+            );
+            await deliver('merged');
+            expect(await issue()).toMatchObject({
+                status: 'open',
+                fixChecks: [
+                    {
+                        reason: 'the PR does not change the line where the problem happens',
+                    },
+                ],
+            });
+        });
+
+        const readerCheck = (commitSha: string) => ({
+            status: 'clear',
+            readers: [
+                { file: 'app/a.ts', line: 3, kind: 'production' },
+                { file: 'example.ts', line: 9, kind: 'production' },
+                { file: 'app/a.spec.ts', line: 1, kind: 'test' },
+            ],
+            totalReaders: 3,
+            searchedLiterals: ['x'],
+            checked: 'source-only',
+            commitSha,
+            blobShas: {},
+        });
+        it('notes untouched readers from the stored check without searching again, never in the verdict', async () => {
+            await issues.updateOne(
+                {},
+                {
+                    $set: {
+                        'evidence.attackPath': [],
+                        'evidence.readerCheck': readerCheck(old),
+                    },
+                },
+            );
+            await deliver('merged');
+            const found: any = await issue();
+            expect(found.status).toBe('resolved');
+            expect(found.fixChecks[0].readers).toEqual({
+                untouched: 1,
+                sample: [{ file: 'app/a.ts', line: 3 }],
+            });
+        });
+        it('omits the readers note when the stored check is stale', async () => {
+            await issues.updateOne(
+                {},
+                {
+                    $set: {
+                        'evidence.attackPath': [],
+                        'evidence.readerCheck': readerCheck('f'.repeat(40)),
+                    },
+                },
+            );
+            await deliver('merged');
+            const found: any = await issue();
+            expect(found.fixChecks[0].verdict).toBe('confirmed');
+            expect(found.fixChecks[0].readers).toBeUndefined();
+        });
+
+        it('records a closed reason when the PR touched the issue but the scan owner is gone', async () => {
+            await scans.updateOne({}, { $unset: { 'requestedBy.userId': 1 } });
+            await deliver('merged');
+            expect(await issue()).toMatchObject({
+                status: 'open',
+                fixChecks: [
+                    { verdict: 'not_checked', code: 'scan-owner-missing' },
+                ],
+            });
+            expect(LLM.run).not.toHaveBeenCalled();
+        });
+
         it('reads the merged lockfile once and retains the update on later advisory checks', async () => {
             await issues.deleteMany({});
             await watches.create({

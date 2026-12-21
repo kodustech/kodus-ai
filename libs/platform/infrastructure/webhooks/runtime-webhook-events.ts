@@ -41,6 +41,8 @@ export interface RuntimePullRequestFacts {
     /** For `comment`: the platform's comment id, a positive integer. */
     commentId?: unknown;
     flows?: true;
+    /** For `comment`: the environments `@kody proof <names>` named, lower case. */
+    environments?: string[];
     correlationId?: string;
 }
 
@@ -117,6 +119,7 @@ export class RuntimeWebhookEvents {
                 // The comment id lets the trigger read the comment (and its author) back from the Git API.
                 ...(acceptsCommentId && isCommentId(input.commentId) ? { commentId: String(input.commentId) } : {}),
                 ...(input.flows && input.event === 'comment' ? { flows: true } : {}),
+                ...(input.environments?.length && input.event === 'comment' ? { environments: input.environments } : {}),
                 observedAt: new Date().toISOString(),
                 // The webhook has no live span (the product exports none); its correlation id names the trace.
                 ...(input.correlationId ? { traceparent: traceparentFor(input.correlationId) } : {}),

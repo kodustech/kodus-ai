@@ -1,12 +1,41 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Input } from "@components/ui/input";
+import {
+    AGENT_KIND_LABEL,
+    agentCoverageText,
+    agentDetails,
+    agentUnreadPaths,
+    agentUnreadSummary,
+} from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
+import {
+    cloudRequestedOf,
+    liveCheckOf,
+} from "@services/security-scans/container-issues";
 import { getSecurityScan } from "@services/security-scans/fetch";
-import { READ_GAP_TEXT, readGaps } from "@services/security-scans/read-gaps";
+import {
+    isDirect,
+    negativeAnswerText,
+    packageAnswer,
+    packageId,
+    packageMatches,
+    packagesCutText,
+    reachText,
+    unreadLockfilesText,
+} from "@services/security-scans/package-answer";
+import {
+    agentGapText,
+    codeReadGap,
+    READ_GAP_TEXT,
+    readGaps,
+    type ViewGap,
+} from "@services/security-scans/read-gaps";
 import {
     analysisLabel,
     analysisNames,
+    type AdvisoryMonitoring,
     type Analysis,
     type SecurityScan,
 } from "@services/security-scans/types";
@@ -26,7 +55,10 @@ import {
     Sparkles,
 } from "lucide-react";
 
+import { AgentChanges } from "./agent-changes";
+import { AlertsRecheck } from "./alerts-recheck";
 import { AttackChains } from "./attack-chains";
+import { DataManifest } from "./data-manifest";
 import { DependencyAdvisories } from "./dependency-advisories";
 import {
     AcceptedChecksProvider,
@@ -34,8 +66,11 @@ import {
     ContainerChecks,
     ImageChecks,
     SecretChecks,
+    SensitiveChecks,
     TerraformChecks,
 } from "./image-checks";
+import { ITEM_MISSING_TEXT, itemMissing, reportItemKeys } from "./item-link";
+import { ReportChanges } from "./report-changes";
 import { repositoryKey } from "./repository-filter";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
@@ -47,9 +82,9 @@ const icons = {
 };
 const descriptions: Record<Analysis, string> = {
     code: "Vulnerabilities in source code",
-    supply: "Dependencies and advisories",
+    supply: "Packages with known vulnerabilities",
     infrastructure: "Terraform, Docker, K8s, Helm",
-    cloud: "Storage versioning",
+    cloud: "Storage bucket settings (S3), security alerts (Security Hub, GuardDuty) and account access checks (IAM)",
 };
 const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
 
@@ -196,7 +231,9 @@ function EnvironmentPicker({
                 <span>Cloud environments · up to 3</span>
                 <a
                     className="text-primary-light"
-                    href="/settings/plugins#cloud">
+                    href="/settings/plugins#cloud"
+                    target="_blank"
+                    rel="noopener noreferrer">
                     Manage plugins
                 </a>
             </div>
@@ -250,7 +287,19 @@ function EnvironmentPicker({
         </div>
     );
 }
-export function cyclone(source: Report["sources"][number]) {
+/** Lockfiles not opened, plus those the read budget stopped inside. */
+const unreadLockfiles = (source: Report["sources"][number]) => [
+    ...new Set([
+        ...(source.lockfilesNotRead ?? []),
+        ...(source.packagesCut?.lockfilesCut ?? []),
+    ]),
+];
+
+export function cyclone(
+    source: Report["sources"][number],
+    /** A catalog answers for the lookup: the scan did not need OSV. */
+    catalog = false,
+) {
     const components = new Map<
         string,
         { "type": string; "name": string; "version": string; "bom-ref": string }
@@ -292,6 +341,29 @@ export function cyclone(source: Report["sources"][number]) {
                 "version": source.repository.revision,
                 "bom-ref": "root",
             },
+            // What the list did not cover, so a reader of the file sees it.
+            properties: [
+                {
+                    name: "kodus:advisoriesChecked",
+                    value: String(catalog || !!source.advisoriesChecked),
+                },
+                ...(source.packagesCut?.notListed
+                    ? [
+                          {
+                              name: "kodus:packagesNotListed",
+                              value: String(source.packagesCut.notListed),
+                          },
+                      ]
+                    : []),
+                ...(unreadLockfiles(source).length
+                    ? [
+                          {
+                              name: "kodus:lockfilesNotRead",
+                              value: unreadLockfiles(source).join(";"),
+                          },
+                      ]
+                    : []),
+            ],
         },
         components: [...components.values()],
         dependencies: [...dependencies]
@@ -345,13 +417,29 @@ export function ScanReport({
     scan,
     view,
     compact,
+    focus,
 }: {
     scan: SecurityScan;
     view: ReportView;
     compact?: boolean;
+    /** A row a link opened: a package (name@version) or a check key. */
+    focus?: string;
 }) {
     const [report, set] = useState<Report>();
+    // Packages: the search box, opened on the package a link named.
+    const [query, setQuery] = useState(
+        view === "supply" && focus?.includes("@") ? focus : "",
+    );
+    useEffect(() => {
+        if (view === "supply" && focus?.includes("@")) setQuery(focus);
+    }, [view, focus]);
+    // The scan's data record, once its detail is loaded (the list leaves it out).
+    const [record, setRecord] = useState<{
+        manifest?: SecurityScan["dataManifest"];
+    }>();
     const [message, status] = useState("");
+    // Set once Dependency alerts are turned on from the notice below.
+    const [enabledNow, setEnabledNow] = useState<AdvisoryMonitoring>();
     const supply =
         (view === "overview" || view === "supply") &&
         (!scan.analyses || scan.analyses.includes("supply"));
@@ -359,8 +447,16 @@ export function ScanReport({
         (view === "overview" || view === "infrastructure") &&
         (!scan.analyses || scan.analyses.includes("infrastructure"));
     const code = !scan.analyses || scan.analyses.includes("code");
-    // Older scans carry no gaps: read them from the report once it is open.
-    const gaps = scan.readGaps ?? (report ? readGaps(report) : []);
+    // The stored list is frozen when the scan is saved, so an older scan never
+    // gains a gap kind added later: with the report open, add what it proves.
+    // The code gap is worked out from the coverage, never stored.
+    const gaps: ViewGap[] = [
+        ...new Set<ViewGap>([
+            ...(scan.readGaps ?? []),
+            ...(report ? readGaps(report) : []),
+            ...(code && codeReadGap(scan.coverage) ? (["code"] as const) : []),
+        ]),
+    ];
     // On the Cloud tab, an AWS account the scan read in full shows its
     // buckets' versioning in the account check: not twice.
     const fullyRead = new Set(
@@ -379,6 +475,7 @@ export function ScanReport({
         try {
             const data = await getSecurityScan(scan.uuid);
             set(data.applicationReport);
+            setRecord({ manifest: data.dataManifest });
             status(
                 data.applicationReport
                     ? ""
@@ -431,18 +528,27 @@ export function ScanReport({
                                     </span>
                                 )}
                                 {scan.status === "stopped_by_budget" &&
-                                    " · Budget reached"}
+                                    " · Stopped at the spending limit"}
                             </div>
-                            {scan.status === "completed" && gaps.length > 0 && (
-                                <div className="text-warning mt-0.5 text-xs">
-                                    Partly read:{" "}
-                                    {gaps
-                                        .map((g) => READ_GAP_TEXT[g])
-                                        .join(", ")}
-                                    . Not reading something is not the same as
-                                    clean.
-                                </div>
-                            )}
+                            {[
+                                "completed",
+                                "stopped_by_budget",
+                                "failed",
+                            ].includes(scan.status) &&
+                                gaps.length > 0 && (
+                                    <div className="text-warning mt-0.5 text-xs">
+                                        Partly read:{" "}
+                                        {gaps
+                                            .map((g) =>
+                                                g === "agents"
+                                                    ? agentGapText(report)
+                                                    : READ_GAP_TEXT[g],
+                                            )
+                                            .join(", ")}
+                                        . Not reading something is not the same
+                                        as clean.
+                                    </div>
+                                )}
                         </div>
                         <time
                             className="text-text-secondary text-xs tabular-nums"
@@ -467,8 +573,24 @@ export function ScanReport({
                     {message}
                 </p>
             )}
+            {record && (
+                <div className="px-4 pb-4">
+                    <DataManifest
+                        scanId={scan.uuid}
+                        manifest={record.manifest}
+                    />
+                </div>
+            )}
             {report && (
                 <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">
+                    <ReportChanges since={report.since} />
+                    {(view === "infrastructure" || view === "cloud") &&
+                        focus &&
+                        itemMissing(focus, reportItemKeys(report)) && (
+                            <p role="status" className="text-text-secondary">
+                                {ITEM_MISSING_TEXT}
+                            </p>
+                        )}
                     <AttackChains chains={report.attackChains ?? []} />
                     {report.review &&
                         (
@@ -498,18 +620,32 @@ export function ScanReport({
                             Only the inventory is available. AI analysis failed.
                         </p>
                     )}
+                    {!report.review && report.reviewSkipped && (
+                        <p role="status">
+                            AI analysis not written: the AI provider gave no
+                            usable answer. The rest of the scan ran without it.
+                        </p>
+                    )}
                     {report.partial && (
                         <p>
                             Partial coverage. Some files or comparisons could
                             not be verified.
                         </p>
                     )}
+                    {supply && scan.status === "completed" && (
+                        <AlertsRecheck
+                            scan={scan}
+                            report={report}
+                            onEnabled={setEnabledNow}
+                        />
+                    )}
                     {supply &&
                     report.monitoring &&
                     scan.status === "completed" ? (
                         <DependencyAdvisories
+                            key={enabledNow ? "on" : "initial"}
                             scan={scan}
-                            initial={report.monitoring}
+                            initial={enabledNow ?? report.monitoring}
                         />
                     ) : (
                         supply && (
@@ -585,12 +721,42 @@ export function ScanReport({
                         <AcceptedChecksProvider
                             teamId={scan.teamId}
                             repositoryId={scan.repository?.id}>
-                            <SecretChecks sources={report.sources} />
-                            <AgentChecks sources={report.sources} />
-                            <ContainerChecks sources={report.sources} />
-                            <TerraformChecks sources={report.sources} />
-                            <ImageChecks sources={report.sources} />
+                            <SecretChecks
+                                sources={report.sources}
+                                live={liveCheckOf(
+                                    report.accounts,
+                                    cloudRequestedOf(scan.analyses),
+                                )}
+                                focus={focus}
+                            />
+                            <SensitiveChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <AgentChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <ContainerChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <TerraformChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <ImageChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
                         </AcceptedChecksProvider>
+                    )}
+                    {supply && (
+                        <PackageSearch
+                            report={report}
+                            query={query}
+                            onQuery={setQuery}
+                        />
                     )}
                     {view !== "cloud" &&
                         report.sources.map((s) => (
@@ -623,7 +789,10 @@ export function ScanReport({
                                                     new Blob(
                                                         [
                                                             JSON.stringify(
-                                                                cyclone(s),
+                                                                cyclone(
+                                                                    s,
+                                                                    report.catalog,
+                                                                ),
                                                                 null,
                                                                 2,
                                                             ),
@@ -671,6 +840,63 @@ export function ScanReport({
                                         ])}
                                     />
                                 )}
+                                {infrastructure && s.agents && (
+                                    <>
+                                        <AgentChanges
+                                            source={s}
+                                            baseline={report.since}
+                                        />
+                                        <p className="text-text-secondary text-xs">
+                                            {agentCoverageText([s]).line}
+                                        </p>
+                                        {s.agentUnread?.map((u, i) => (
+                                            <details
+                                                key={i}
+                                                className="text-xs">
+                                                <summary className="text-text-secondary cursor-pointer">
+                                                    {agentUnreadSummary(u)}
+                                                </summary>
+                                                <p className="text-text-secondary mt-1 break-all">
+                                                    {agentUnreadPaths(u)}
+                                                </p>
+                                            </details>
+                                        ))}
+                                        <EvidenceTable
+                                            title={
+                                                s.agents.length +
+                                                (s.agentsMore ? "+" : "") +
+                                                " AI agents, skills and MCP servers"
+                                            }
+                                            headers={[
+                                                "Name",
+                                                "Type",
+                                                "File",
+                                                "Declares",
+                                            ]}
+                                            rows={s.agents.map((a) => [
+                                                a.name ?? "—",
+                                                AGENT_KIND_LABEL[a.kind],
+                                                a.path,
+                                                agentDetails(a),
+                                            ])}
+                                        />
+                                    </>
+                                )}
+                                {supply && !!unreadLockfiles(s).length && (
+                                    <p className="text-warning text-xs">
+                                        {unreadLockfilesText(
+                                            unreadLockfiles(s),
+                                        )}
+                                    </p>
+                                )}
+                                {supply && !!s.packagesCut?.notListed && (
+                                    <p className="text-warning text-xs">
+                                        {packagesCutText({
+                                            listed: s.packages.length,
+                                            notListed: s.packagesCut.notListed,
+                                        })}
+                                    </p>
+                                )}
                                 {supply && (
                                     <EvidenceTable
                                         title={
@@ -679,11 +905,15 @@ export function ScanReport({
                                         }
                                         headers={[
                                             "Dependency",
-                                            "Parent",
-                                            "Lockfile",
+                                            "Kind",
+                                            "Manifest",
+                                            "Reach",
                                             "Advisories",
                                         ]}
                                         rows={[...s.packages]
+                                            .filter((p) =>
+                                                packageMatches(query, p),
+                                            )
                                             .sort(
                                                 (a, b) =>
                                                     b.advisories.length -
@@ -693,19 +923,20 @@ export function ScanReport({
                                                 (p.ecosystem &&
                                                 p.ecosystem !== "npm"
                                                     ? p.ecosystem + " · "
-                                                    : "") +
-                                                    p.name +
-                                                    "@" +
-                                                    p.version,
-                                                p.parent === "lockfile"
-                                                    ? "—"
-                                                    : p.parent,
+                                                    : "") + packageId(p),
+                                                isDirect(p)
+                                                    ? "Direct"
+                                                    : p.parent === "lockfile"
+                                                      ? "Transitive"
+                                                      : "Transitive via " +
+                                                        p.parent,
                                                 p.path,
+                                                reachText(p.reach),
                                                 p.advisories.join(", ") ||
                                                     (report.catalog ||
                                                     s.advisoriesChecked
                                                         ? "—"
-                                                        : "Not checked"),
+                                                        : "Advisories not checked"),
                                             ])}
                                         advisories={
                                             report.catalog ||
@@ -736,9 +967,12 @@ export function ApplicationResults({
     scans,
     view = "overview",
     hideEmpty = false,
+    focus,
 }: {
     scans: SecurityScan[];
     view?: ReportView;
+    /** A row a link opened; see ScanReport. */
+    focus?: string;
     /** Render nothing, not the empty state, when there are no reports. */
     hideEmpty?: boolean;
 }) {
@@ -790,13 +1024,124 @@ export function ApplicationResults({
             </h3>
             <div className="divide-y">
                 {reports.map((scan) => (
-                    <ScanReport view={view} key={scan.uuid} scan={scan} />
+                    <ScanReport
+                        view={view}
+                        key={scan.uuid}
+                        scan={scan}
+                        focus={focus}
+                    />
                 ))}
             </div>
         </section>
     );
 }
 
+/**
+ * Is lodash@4.17.20 here? One answer per package across every source: the
+ * manifest, direct or transitive, whether the code imports it, and the
+ * fixed version. Reach is a literal search, never a proof of safety.
+ */
+function PackageSearch({
+    report,
+    query,
+    onQuery,
+}: {
+    report: Report;
+    query: string;
+    onQuery: (value: string) => void;
+}) {
+    const fixedIn = new Map(
+        (report.monitoring?.packages ?? []).flatMap((p) =>
+            p.upgradeTo
+                ? [[(p.ecosystem ?? "npm") + ":" + packageId(p), p.upgradeTo]]
+                : [],
+        ),
+    );
+    const found = query.trim()
+        ? report.sources.flatMap((s) =>
+              s.packages
+                  .filter((p) => packageMatches(query, p))
+                  .map((p) => ({ s, p })),
+          )
+        : [];
+    return (
+        <div className="space-y-2">
+            <Input
+                size="md"
+                type="search"
+                value={query}
+                aria-label="Search packages or name@version"
+                placeholder="Search packages or name@version"
+                onChange={(e) => onQuery(e.target.value)}
+            />
+            {query.trim() !== "" && (
+                <div role="status" className="space-y-1 text-xs">
+                    {found.length === 0 ? (
+                        <p>
+                            {negativeAnswerText({
+                                listed: report.sources.reduce(
+                                    (n, s) => n + s.packages.length,
+                                    0,
+                                ),
+                                // Unknown on a scan from before the count.
+                                notListed: report.sources.some(
+                                    (s) => s.packagesCut,
+                                )
+                                    ? report.sources.reduce(
+                                          (n, s) =>
+                                              n +
+                                              (s.packagesCut?.notListed ?? 0),
+                                          0,
+                                      )
+                                    : undefined,
+                                directNotListed: report.sources.reduce(
+                                    (n, s) =>
+                                        n +
+                                        (s.packagesCut?.directNotListed ?? 0),
+                                    0,
+                                ),
+                                lockfilesNotRead: [
+                                    ...new Set(
+                                        report.sources.flatMap(unreadLockfiles),
+                                    ),
+                                ],
+                                catalogOnly: report.catalog,
+                            })}
+                        </p>
+                    ) : (
+                        found.slice(0, 20).map(({ s, p }) => (
+                            <p
+                                key={
+                                    sourceKey(s.repository) +
+                                    p.path +
+                                    packageId(p)
+                                }
+                                className="break-all">
+                                {report.sources.length > 1
+                                    ? s.repository.fullName + " · "
+                                    : ""}
+                                {packageAnswer(p, {
+                                    advisoriesChecked:
+                                        report.catalog || !!s.advisoriesChecked,
+                                    fixedIn: fixedIn.get(
+                                        (p.ecosystem ?? "npm") +
+                                            ":" +
+                                            packageId(p),
+                                    ),
+                                })}
+                            </p>
+                        ))
+                    )}
+                    {found.length > 20 && (
+                        <p className="text-text-secondary">
+                            And {found.length - 20} more: narrow the search.
+                        </p>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
 function EvidenceTable({
     title,
     headers,
@@ -824,8 +1169,7 @@ function EvidenceTable({
                             Not checked for vulnerabilities
                         </span>
                         <span className="text-text-secondary font-normal">
-                            Turn on Dependency alerts to check them on OSV.dev
-                            from the next scan.
+                            Turn on Dependency alerts to check them.
                         </span>
                     </>
                 ) : (

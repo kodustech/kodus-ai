@@ -1,4 +1,7 @@
-import { GetSecurityScansUseCase } from './get-security-scans.use-case';
+import {
+    GetSecurityScansUseCase,
+    scanReadParts,
+} from './get-security-scans.use-case';
 
 const id = '507f1f77bcf86cd799439011';
 const repository = { id: '123', platform: 'GITHUB', host: 'github.com' };
@@ -303,6 +306,31 @@ it('hides linked policy summaries and citations on list and detail after access 
     }
 });
 
+describe('cloud progress of a running scan', () => {
+    const running = {
+        uuid: id,
+        status: 'running',
+        organizationId: 'org',
+        repository,
+        cloudProgress: [
+            { connectionId: 'c_1', name: 'Prod', status: 'failed', at: 'now' },
+        ],
+    };
+    it('names the account to who manages plugins and to nobody else', async () => {
+        const { useCase, scans } = setup();
+        scans.findRecent.mockResolvedValue([running] as any);
+        const [seen] = await useCase.list('org', undefined, 20, [], {
+            cloudAccounts: true,
+        });
+        expect(seen.cloudProgress).toHaveLength(1);
+        const [hidden] = await useCase.list('org', undefined, 20, []);
+        expect(JSON.stringify(hidden)).not.toContain('Prod');
+        scans.findById.mockResolvedValue(running as any);
+        const detail = await useCase.get('org', id, undefined, []);
+        expect(JSON.stringify(detail)).not.toContain('Prod');
+    });
+});
+
 describe('repository checks', () => {
     const scan = (uuid: string, status: string, repo = repository) => ({
         uuid,
@@ -390,6 +418,51 @@ describe('repository checks', () => {
             applicationReport: report,
         } as any);
         expect(await useCase.checks('org', ['123'], null)).toEqual([]);
+    });
+
+    it('hides one accepted place and keeps the other secrets', async () => {
+        const accepted = {
+            activeKeys: jest.fn(
+                async () =>
+                    new Set([
+                        'place:secret:repository-secret:a.env#AWS access key',
+                    ]),
+            ),
+        };
+        const scans = {
+            failStale: jest.fn(),
+            findRecent: jest.fn(async () => [scan(id, 'completed')]),
+            findById: jest.fn(async () => ({
+                ...scan(id, 'completed'),
+                applicationReport: {
+                    partial: false,
+                    sources: [
+                        {
+                            repository: { fullName: 'acme/repo' },
+                            resources: [],
+                            secretRisks: ['a.env', 'b.ts'].map((path) => ({
+                                rule: 'repository-secret',
+                                severity: 'high',
+                                path,
+                                line: 1,
+                                facts: ['AWS access key'],
+                            })),
+                        },
+                    ],
+                },
+            })),
+        };
+        const useCase = new GetSecurityScansUseCase(
+            scans as any,
+            {
+                findByOrganizationAndConfigKey: jest.fn(async () => [config()]),
+            } as any,
+            accepted as any,
+        );
+        const [only] = await useCase.checks('org', undefined, null);
+        expect(only.issues[0].resources.map((r) => r.id)).toEqual(['b.ts:1']);
+        expect(only.accepted).toBe(1);
+        expect(only.prompt).not.toContain('a.env');
     });
 
     it('skips a newer scan that did not read the infrastructure', async () => {
@@ -566,5 +639,258 @@ describe('cloud account findings on a scan', () => {
             cloudAccounts: true,
         });
         expect(shown.instructionReview).toBeDefined();
+    });
+});
+
+describe('hasReport', () => {
+    const scan = (over: Record<string, unknown> = {}) => ({
+        organizationId: 'org',
+        repository,
+        contextProfile: 'dev',
+        ...over,
+    });
+    it('tells a stripped report from a missing one without carrying its content', async () => {
+        const { scans, useCase } = setup();
+        const applicationReport = {
+            sources: [],
+            buckets: [{ name: 'private-bucket' }],
+        };
+        scans.findById.mockResolvedValue(scan({ applicationReport }) as any);
+        const hidden = await useCase.get('org', id, ['123'], null);
+        expect(hidden.applicationReport).toBeUndefined();
+        expect(hidden.hasReport).toBe(true);
+        expect(JSON.stringify(hidden)).not.toContain('private-bucket');
+
+        scans.findById.mockResolvedValue(
+            scan({ instructionReview: {} }) as any,
+        );
+        expect(
+            (await useCase.get('org', id, ['123'], null)).hasReport,
+        ).toBeUndefined();
+    });
+    it('keeps what the list marked, since the list never loads the report', async () => {
+        const { scans, useCase } = setup();
+        scans.findRecent.mockResolvedValue([
+            scan({ hasReport: true, customInstructions: 'x' }),
+            scan({ customInstructions: 'x' }),
+        ] as any);
+        const [withReport, without] = await useCase.list(
+            'org',
+            undefined,
+            20,
+            null,
+        );
+        expect(withReport.hasReport).toBe(true);
+        expect(without.hasReport).toBeUndefined();
+    });
+});
+
+it('shows a reader limited to some repositories the data record of this one only', async () => {
+    const { useCase, scans } = setup();
+    const manifest = {
+        provider: 'api.example.test',
+        model: 'm',
+        paths: [
+            { path: 'src/a.ts', bytes: 5, reads: 1, via: ['tool'] },
+            {
+                path: 'api.yaml',
+                repo: 'acme/other',
+                bytes: 5,
+                reads: 1,
+                via: ['derived'],
+            },
+        ],
+        refused: [
+            { path: '.npmrc', repo: 'acme/other', count: 1 },
+            { path: '.env', count: 1 },
+        ],
+        totals: {
+            pathsSent: 2,
+            bytesSent: 10,
+            refusedCount: 2,
+            unattributedBytes: 0,
+            promptInputTokens: 0,
+        },
+    };
+    scans.findById.mockResolvedValue({
+        organizationId: 'org',
+        repository,
+        dataManifest: manifest,
+    } as any);
+    const limited = await useCase.get('org', id, ['123']);
+    expect(limited.dataManifest?.paths.map((p) => p.path)).toEqual([
+        'src/a.ts',
+    ]);
+    expect(limited.dataManifest?.refused.map((p) => p.path)).toEqual(['.env']);
+    expect(JSON.stringify(limited)).not.toContain('acme/other');
+    // Organization-wide readers see all of it.
+    const all = await useCase.get('org', id, undefined, null);
+    expect(all.dataManifest).toEqual(manifest);
+});
+
+describe('repository checks paging', () => {
+    const many = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({
+            uuid: '507f1f77bcf86cd7994390' + String(10 + i),
+            status: 'completed',
+            organizationId: 'org',
+            repository: {
+                ...repository,
+                id: 'r' + i,
+                name: 'r' + i,
+                fullName: 'acme/r' + i,
+            },
+            contextProfile: 'repository',
+        }));
+    const report = {
+        partial: false,
+        sources: [
+            {
+                repository: { fullName: 'acme/r' },
+                packages: [],
+                resources: [
+                    {
+                        kind: 'image',
+                        name: 'node',
+                        path: 'Dockerfile',
+                        line: 1,
+                    },
+                ],
+            },
+        ],
+    };
+    const prepare = () => {
+        const { scans, useCase } = setup();
+        scans.findRecent.mockResolvedValue(many(25) as any);
+        (scans.findById as jest.Mock).mockImplementation(
+            async (uuid: string) =>
+                ({
+                    ...many(25).find((m) => m.uuid === uuid),
+                    applicationReport: report,
+                }) as any,
+        );
+        return useCase;
+    };
+    it('keeps the plain 20-item array without the envelope', async () => {
+        const out = await prepare().checks('org', undefined, null);
+        expect(Array.isArray(out)).toBe(true);
+        expect(out).toHaveLength(20);
+    });
+    it('answers 20 of 25 with the envelope and the rest at offset 20', async () => {
+        const useCase = prepare();
+        const first = await useCase.checks('org', undefined, null, {}, true);
+        expect(first.total).toBe(25);
+        expect(first.repositories).toHaveLength(20);
+        const rest = await useCase.checks(
+            'org',
+            undefined,
+            null,
+            { offset: 20 },
+            true,
+        );
+        expect(rest.repositories).toHaveLength(5);
+        expect(rest.total).toBe(25);
+        const capped = await useCase.checks(
+            'org',
+            undefined,
+            null,
+            { limit: 500 },
+            true,
+        );
+        expect(capped.repositories).toHaveLength(25);
+    });
+});
+
+it('marks a stored source that never recorded the advisory lookup as not checked, unless a catalog answers', async () => {
+    const { scans, useCase } = setup();
+    const record = (catalog: boolean, checked?: boolean) => ({
+        organizationId: 'org',
+        repository,
+        contextProfile: 'repository',
+        applicationReport: {
+            catalog,
+            sources: [
+                {
+                    repository,
+                    packages: [],
+                    ...(checked ? { advisoriesChecked: true } : {}),
+                },
+            ],
+        },
+    });
+    scans.findById.mockResolvedValue(record(false));
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport
+            ?.sources[0].advisoriesChecked,
+    ).toBe(false);
+    scans.findById.mockResolvedValue(record(false, true));
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport
+            ?.sources[0].advisoriesChecked,
+    ).toBe(true);
+    scans.findById.mockResolvedValue(record(true));
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport
+            ?.sources[0].advisoriesChecked,
+    ).toBeUndefined();
+});
+
+describe('report-only read', () => {
+    const whole = () => ({
+        organizationId: 'org',
+        repository,
+        units: [{ id: 'u1' }],
+        progress: [{ unitId: 'u1' }],
+        dataManifest: { paths: [], refused: [] },
+        contextProfile: 'repository',
+        applicationReport: { sources: [] },
+        refutedFindings: [{ title: 'r' }],
+    });
+
+    it('leaves out the working state and the manifest, keeping the report', async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(whole() as any);
+        const scan = await useCase.getReport('org', id, ['123'], null);
+        expect(scans.findById).toHaveBeenCalledWith(id, { reportOnly: true });
+        expect(scan.applicationReport).toEqual({ sources: [] });
+        expect(scan).toHaveProperty('refutedFindings');
+        expect(scan).not.toHaveProperty('units');
+        expect(scan).not.toHaveProperty('progress');
+        expect(scan).not.toHaveProperty('dataManifest');
+    });
+
+    it('reads the whole scan without it, as before', async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(whole() as any);
+        const scan = await useCase.get('org', id, ['123'], null);
+        expect(scans.findById).toHaveBeenCalledWith(id);
+        expect(scan).toMatchObject({
+            units: [{ id: 'u1' }],
+            progress: [{ unitId: 'u1' }],
+            dataManifest: { paths: [], refused: [] },
+        });
+    });
+
+    it("still answers another organization's scan as not found", async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue({
+            ...whole(),
+            organizationId: 'other',
+        } as any);
+        await expect(useCase.getReport('org', id, undefined)).rejects.toThrow(
+            'Security scan not found.',
+        );
+    });
+
+    it.each([
+        'report',
+        'REPORT',
+        'units',
+        '{"units":1}',
+        ['report'],
+        { units: 1 },
+        undefined,
+    ])('reads parts=%p as report only when it is exactly "report"', (v) => {
+        expect(scanReadParts(v)).toBe(v === 'report' ? 'report' : undefined);
     });
 });

@@ -12,7 +12,7 @@ import { createLogger } from '@libs/core/log/logger';
 import type { LLM } from '@libs/llm/llm';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 
-import { rootCauseCandidates } from '../domain/root-cause';
+import { rootCauseCandidates, sameCauseByEvidence } from '../domain/root-cause';
 import {
     buildRootCauseUserPrompt,
     ROOT_CAUSE_SYSTEM_PROMPT,
@@ -69,6 +69,11 @@ export async function sameRootCause<T extends ScanReportedFinding>(
     finding: ScanReportedFinding,
     pool: readonly T[],
 ): Promise<{ match: T; reason: string } | null> {
+    // The same file, entry and steps: one cause with no model asked.
+    const byEvidence = pool.find((p) => sameCauseByEvidence(finding, p));
+    if (byEvidence) {
+        return { match: byEvidence, reason: 'same attack path steps' };
+    }
     const candidates = rootCauseCandidates(finding, pool) as T[];
     if (!candidates.length) return null;
     const answer = await call({

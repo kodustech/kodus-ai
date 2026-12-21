@@ -3,6 +3,9 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import type { CloudConfig } from '../domain/cloud-connection';
 import type { CloudSigner } from '../infrastructure/cloud-signer';
 
+/** Kodus's own address is not public HTTPS: same 503 as before, nameable apart from AWS errors. */
+export class CloudIssuerAddressError extends ServiceUnavailableException {}
+
 /**
  * The OIDC issuer of one connection, derived from the dashboard's public URL
  * on every use and never read from the database: a stored value could point
@@ -11,7 +14,7 @@ import type { CloudSigner } from '../infrastructure/cloud-signer';
 export function issuerFor(id: string) {
     const base = process.env.API_FRONTEND_URL;
     if (!base || !URL.canParse(base) || new URL(base).protocol !== 'https:')
-        throw new ServiceUnavailableException(
+        throw new CloudIssuerAddressError(
             'Cloud setup requires a public HTTPS dashboard.',
         );
     return new URL(base).origin + '/api/proxy/api/cloud-identity/' + id;

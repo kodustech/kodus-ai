@@ -1,11 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { getSecurityScan } from "@services/security-scans/fetch";
+import { classQuestion } from "@libs/security-scan/domain/class-words";
+import { refutedReopenWhen } from "@libs/security-scan/domain/fix-queue";
+import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
-
-import { VULNERABILITY_CLASS_LABEL } from "../../issues/_components/security-scan/format";
 
 /**
  * What the independent check looked at and set aside, and why: read from the
@@ -16,8 +16,7 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
     const [open, setOpen] = useState(false);
     const count = scan.outcome?.refuted ?? 0;
     const detail = useQuery({
-        queryKey: ["security-scan", scan.uuid],
-        queryFn: () => getSecurityScan(scan.uuid),
+        ...securityScanReportQuery(scan.uuid),
         enabled: open && !scan.refutedFindings,
     });
     if (!count) return null;
@@ -32,9 +31,9 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
             </summary>
             <div className="text-text-secondary mt-3 space-y-3">
                 <p className="text-text-tertiary text-xs">
-                    Reported by a check, then refuted by an independent one that
-                    read the code. Not issues. A later scan reads these places
-                    again when their code changes.
+                    Reported by the first check, then ruled out by a second,
+                    independent check that read the code. Nothing to fix here. A
+                    later scan reads these places again when their code changes.
                 </p>
                 {records?.length ? (
                     <ul className="space-y-3">
@@ -48,12 +47,18 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
                                         {r.filePath}:{r.startLine}
                                     </code>
                                     {" · "}
-                                    {VULNERABILITY_CLASS_LABEL[
-                                        r.vulnerabilityClass
-                                    ] ?? r.vulnerabilityClass}
+                                    {/* A question: the second check ruled it out. */}
+                                    Checked:{" "}
+                                    {classQuestion(r.vulnerabilityClass)}?
                                     {r.cwe ? ` · ${r.cwe}` : ""}
                                 </p>
                                 {r.rationale && <p>{r.rationale}</p>}
+                                {/* Display only: it never hides or filters a finding. */}
+                                <p
+                                    className="text-text-tertiary text-xs"
+                                    data-testid="refuted-reopen-when">
+                                    {refutedReopenWhen(r)}
+                                </p>
                             </li>
                         ))}
                     </ul>

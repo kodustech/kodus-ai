@@ -1,6 +1,5 @@
+import { classQuestion } from "@libs/security-scan/domain/class-words";
 import type { SecurityScan } from "@services/security-scans/types";
-
-import { VULNERABILITY_CLASS_LABEL } from "../../issues/_components/security-scan/format";
 
 /**
  * The areas a scan did not read to the end, by file and check: a clean
@@ -31,14 +30,23 @@ export function NotExaminedAreas({ scan }: { scan: SecurityScan }) {
                                 {area.file}
                             </code>
                             {" · "}
+                            {/* A question, never a claim: nothing was found here. */}
+                            Not finished:{" "}
                             {area.classes
-                                .map((c) => VULNERABILITY_CLASS_LABEL[c] ?? c)
-                                .join(", ")}
+                                .map((c) => {
+                                    const q = classQuestion(c);
+                                    return (
+                                        q[0].toUpperCase() + q.slice(1) + "?"
+                                    );
+                                })
+                                .join(" ")}
                             <span className="text-text-tertiary">
                                 {" · "}
                                 {area.state === "failed"
                                     ? "did not finish"
-                                    : "not reached before the limit"}
+                                    : area.findings
+                                      ? `stopped part way; ${area.findings} ${area.findings === 1 ? "finding" : "findings"} kept`
+                                      : "not read"}
                             </span>
                         </li>
                     ))}

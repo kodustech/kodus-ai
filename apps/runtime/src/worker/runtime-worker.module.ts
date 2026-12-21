@@ -44,6 +44,9 @@ import { CELL_DATA_PURGER, CLAIM_RELEASER, CONSUMER_LOCKS, EGRESS_POLICY_PUSHER,
 import { RUNTIME_RUN_RETRY_EXCHANGE } from '@libs/runtime/run/run-messages';
 import { RuntimeRunRetry } from './consumer/runtime-run-retry';
 import { canaryKeyFrom, hubEnvironments, loadRecordedTurns, poolCellOf, RUN_DEPS_FACTORY, RunDependenciesFactory } from './dbos/run-deps.factory';
+import { PgExecutorRegistry } from '../shared/persistence/executor-registry';
+import { EcsTaskProtection } from './drain/ecs-protection';
+import { amqpIntake, DRAIN_MAX_MINUTES, ExecutorLifecycle, executorLifecycleIdentity, RUN_ENGINE_EXECUTORS } from './drain/executor-lifecycle';
 import { RUN_ENGINE_LOCKS, RUN_ENGINE_RETENTION, RUN_ENGINE_STUCK, RUN_ENGINE_WORKFLOW_RETENTION, RunEngineService } from './dbos/run-engine.service';
 import { PgSuiteRuns } from './suite/pg-suite-runs';
 import { PgSuiteSelectionState } from './suite/pg-suite-shadows';
@@ -411,6 +414,28 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                     useFactory: (hub: HubClient, pool: Pool) => new PullRequestSessions(hub, new PgSnapshotPlacements(pool), (msg, meta) => new Logger('PullRequestSessions').log({ msg, ...meta })),
                 },
                 EnvSessionListener,
+                {
+                    // This task's executor row, heartbeat, fence and drain (worker/drain). With a fixed RUNTIME_EXECUTOR_ID the row is
+                    // a record only: nothing drains, nothing fences, and maintenance is not gated.
+                    provide: RUN_ENGINE_EXECUTORS,
+                    inject: [RUNTIME_PG_POOL, AmqpConnection],
+                    useFactory: (pool: Pool, amqp: AmqpConnection) => {
+                        const logger = new Logger('ExecutorLifecycle');
+                        const log = (fields: { msg: string } & Record<string, unknown>) => logger.log(fields);
+                        const warn = (fields: { msg: string } & Record<string, unknown>) => logger.warn(fields);
+                        return new ExecutorLifecycle(
+                            new PgExecutorRegistry(pool),
+                            executorLifecycleIdentity(config),
+                            {
+                                drainMaxMs: DRAIN_MAX_MINUTES * 60_000,
+                                protection: new EcsTaskProtection(config.ecsTaskProtection, log, warn),
+                                intake: amqpIntake(amqp),
+                                log,
+                                warn,
+                            },
+                        );
+                    },
+                },
                 RunEngineService,
                 runtimeCommandHandlersProvider,
                 { provide: RUN_PUBLISH_REQUESTER, inject: [AmqpConnection], useFactory: (amqp: AmqpConnection) => new AmqpPublishRequester(amqp) },

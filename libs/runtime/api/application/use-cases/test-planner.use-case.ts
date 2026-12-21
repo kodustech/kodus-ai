@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
-import { type RunPlanResponse, RunPlanRequestSchema } from '@libs/runtime/contracts/run-plan';
+import { RUN_PLAN_LIMITS, type RunPlanResponse, RunPlanRequestSchema } from '@libs/runtime/contracts/run-plan';
 
 import { decideBudget, tightestBudgetScope } from '../../domain/budget';
 import {
@@ -36,6 +36,7 @@ import { providerQuotaExhaustion } from '../../domain/provider-quota';
 import { type BudgetRefusal, liveRunFor, llmBudgetExceeded, llmQuotaExhausted, orgLlmBudget, reservationFor, type ReservationRequest, withReservation } from '../llm-run-budget';
 import { planWithoutModel } from '@libs/runtime/planner/plan-without-model';
 import { planTests, plannerRoundTokens } from '@libs/runtime/planner/test-planner.agent';
+import { RunFileTexts } from '@libs/runtime/planner/run-file-texts';
 
 /** The task the Run's budget counts the planner's tokens under (the worker's 2-turn plan used the same). */
 export const TEST_PLANNER_TASK = 'runtime.plan';
@@ -65,6 +66,8 @@ const counted = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? M
 @Injectable()
 export class RuntimeTestPlannerUseCase {
     private readonly logger = createLogger(RuntimeTestPlannerUseCase.name);
+    /** The file texts each plan in flight (one Run of one org) read, so its later rounds never read one again. */
+    private readonly fileTexts = new RunFileTexts();
 
     constructor(
         @Inject(RUNTIME_API_CONFIG)
@@ -150,14 +153,18 @@ export class RuntimeTestPlannerUseCase {
                         { runner: agent.runner, base, head },
                         {
                             runId: run.runId,
+                            // The org the product signed into the Run token, never the request body.
+                            organizationId: claims.organizationId,
                             repositoryName: run.repositoryName,
                             baseSha: run.baseSha,
                             request: req,
                             maxTokens: reservation.tokens,
                             signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
+                            fileTexts: { memo: this.fileTexts, headSha: run.headSha },
                         },
                     );
                 } catch (e) {
+                    this.fileTexts.dropRun(claims.organizationId, run.runId);
                     // Logged once, by the API's exception filter: the 502 carries the ids and the round's error as its cause.
                     throw withFailureContext(new BadGatewayException(TEST_PLANNER_UNAVAILABLE), { runId: run.runId, organizationId: run.organizationId, round: req.round }, e);
                 }
@@ -166,6 +173,7 @@ export class RuntimeTestPlannerUseCase {
             { onFailure: 'count_reserved', busyAsUnavailable: true, model: agent.model },
         );
         if (!round.reserved) {
+            this.fileTexts.dropRun(claims.organizationId, run.runId);
             const r = refused ?? { exhausted: 'run', spent: 0, limit: 0 };
             // The scope, spent and limit ride in the 429's body; the API's exception filter logs it with the ids.
             throw withFailureContext(llmBudgetExceeded(r, { runId: run.runId, organizationId: run.organizationId }), { runId: run.runId, organizationId: run.organizationId });
@@ -188,17 +196,44 @@ export class RuntimeTestPlannerUseCase {
             );
 
         const { runStatus, providerStatus, providerFailure, finder, ...answer } = result;
+        // Each round that walked the import graph says what it read new (what the commit cache and the Run's texts held
+        // is never read again) and whether the read budget cut it.
+        if (finder.graph) {
+            this.logger.log({
+                message: 'Runtime test planner entry finder',
+                context: RuntimeTestPlannerUseCase.name,
+                metadata: {
+                    runId: run.runId,
+                    organizationId: run.organizationId,
+                    round: req.round,
+                    reads: finder.graph.reads,
+                    calls: finder.graph.calls,
+                    stopped: finder.graph.stopped,
+                    capHit: finder.capHit === true,
+                    unmapped: finder.unmapped,
+                    filesWithRoutes: finder.filesWithRoutes,
+                    candidates: finder.candidates,
+                    ms: finder.ms,
+                },
+            });
+        }
         // The model failed before Kody submitted anything: no plan of Kody's, the Run errors as on any LLM failure,
         // except a provider overload, which is retryable. (Our own budget refusal never gets here: it is the 429 above.)
         if (answer.status === 'no_plan' && runStatus === 'error') {
             // A spent quota is not an overload: it comes back in hours or days, so it gets its own answer, which the worker never retries.
             const quota = providerQuotaExhaustion(providerFailure, this.now());
-            if (quota) throw withFailureContext(llmQuotaExhausted(quota, { runId: run.runId, organizationId: run.organizationId }), { runId: run.runId, organizationId: run.organizationId, round: req.round });
+            if (quota) {
+                this.fileTexts.dropRun(claims.organizationId, run.runId);
+                throw withFailureContext(llmQuotaExhausted(quota, { runId: run.runId, organizationId: run.organizationId }), { runId: run.runId, organizationId: run.organizationId, round: req.round });
+            }
             if (providerStatus !== undefined && PROVIDER_OVERLOAD_STATUSES.has(providerStatus)) {
                 throw withFailureContext(new ServiceUnavailableException(TEST_PLANNER_OVERLOADED), { runId: run.runId, organizationId: run.organizationId, round: req.round });
             }
+            this.fileTexts.dropRun(claims.organizationId, run.runId);
             throw new BadGatewayException(TEST_PLANNER_UNAVAILABLE);
         }
+        // The last round a plan may have: nothing reads the Run's texts again.
+        if (req.round >= RUN_PLAN_LIMITS.maxExecRounds) this.fileTexts.dropRun(claims.organizationId, run.runId);
         this.logger.log({
             message: 'Runtime test planner round finished',
             context: RuntimeTestPlannerUseCase.name,

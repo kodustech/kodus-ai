@@ -13,7 +13,7 @@ import {
     type CloudConnection,
     type CloudModule,
 } from '../domain/cloud-connection';
-import { authenticate, awsCredentials, readStorage } from './cloud-read';
+import { authenticateWith, awsCredentials, readStorage } from './cloud-read';
 import { keysGranted } from './leaked-keys';
 import { governanceGranted } from './cloud-governance';
 import { gcpGovernanceGranted } from './gcp-governance';
@@ -28,35 +28,56 @@ export type ModuleState = Partial<Record<CloudModule, boolean>>;
  */
 export async function checkModules(
     profile: CloudConnection,
-): Promise<{ modules: ModuleState; observed: number }> {
+    /** Named in CloudTrail beside the role session: Test connection passes 'test'. */
+    label = 'test',
+): Promise<{ modules: ModuleState; observed: number; signInError?: unknown }> {
     const enabled = modulesOf(profile);
     const wanted = enabled.length ? enabled : (['posture'] as CloudModule[]);
     let observed = 0;
     const modules: ModuleState = {};
     if (profile.buckets.length) {
-        const values = await readStorage(profile);
+        const values = await readStorage(profile, undefined, label);
         observed = [...values.values()].filter((v) => v !== 'unknown').length;
         modules.posture = observed === profile.buckets.length;
     }
     // Made before modules: its role reads named buckets' versioning only, so the identity is the proof.
     if (!enabled.length && !profile.buckets.length) {
-        modules.posture = await authenticate(profile);
-        return { modules, observed };
+        const proof = await authenticateWith(profile, label);
+        modules.posture = proof.ok;
+        return {
+            modules,
+            observed,
+            ...('error' in proof && { signInError: proof.error }),
+        };
     }
     if (profile.provider !== 'aws') {
-        if (!profile.buckets.length)
-            modules.posture = await authenticate(profile);
+        let signInError: unknown;
+        if (!profile.buckets.length) {
+            const proof = await authenticateWith(profile, label);
+            modules.posture = proof.ok;
+            if ('error' in proof) signInError = proof.error;
+        }
         if (profile.provider === 'gcp' && wanted.includes('governance'))
             modules.governance = await gcpGovernanceGranted(
                 profile,
                 AbortSignal.timeout(20000),
             );
-        return { modules, observed };
+        return {
+            modules,
+            observed,
+            ...(signInError !== undefined && { signInError }),
+        };
     }
     const signal = AbortSignal.timeout(20000);
     const sts = new STSClient({ region: profile.region, maxAttempts: 2 });
+    let signInError: unknown;
     try {
-        const c = await awsCredentials(profile, sts, signal);
+        const c = await awsCredentials(profile, sts, signal, label).catch(
+            (error) => {
+                signInError = error;
+                throw error;
+            },
+        );
         const credentials = {
             accessKeyId: c.AccessKeyId,
             secretAccessKey: c.SecretAccessKey,
@@ -122,7 +143,11 @@ export async function checkModules(
         sts.destroy();
     }
     for (const m of wanted) modules[m] ??= false;
-    return { modules, observed };
+    return {
+        modules,
+        observed,
+        ...(signInError !== undefined && { signInError }),
+    };
 }
 
 async function use<C extends { destroy(): void }, T>(

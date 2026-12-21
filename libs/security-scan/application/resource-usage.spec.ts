@@ -45,3 +45,26 @@ it('never runs a lookup for a name a shell or git could misread, and caps the lo
     for (const [command] of run.mock.calls as unknown as [string][])
         expect(command).toMatch(/-e 'bucket-name-\d+'/);
 });
+
+it('finds where the code names each bucket of a grouped row', async () => {
+    const run = jest.fn(async (command: string) => ({
+        stdout: command.includes("'acme-assets'")
+            ? 'src/assets.ts:7:  bucket("acme-assets")\n'
+            : '',
+    }));
+    const list = accounts(['acme-assets', 'acme-logs-2']);
+    list[0].findings = [
+        {
+            severity: 'medium',
+            kind: 'hygiene',
+            title: 'Versioning is off',
+            resource: '2 buckets',
+            resources: ['acme-assets', 'acme-logs-2'],
+            source: 'S3',
+        },
+    ];
+    await resourceUsage({ run, repoDir: '/repo' } as never, list);
+    expect(list[0].findings[0].usedIn).toEqual([
+        expect.objectContaining({ file: 'src/assets.ts', line: 7 }),
+    ]);
+});

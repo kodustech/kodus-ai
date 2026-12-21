@@ -1,0 +1,189 @@
+import {
+    checkFixPlaces,
+    fixPlaces,
+    mapOldToNew,
+    parseHunks,
+    quoteIsInChange,
+    readersNote,
+    readForFix,
+    touchingHunks,
+    windowAround,
+    type CheckFixDeps,
+} from './fix-verify';
+
+const patch = '@@ -10,2 +10,3 @@\n ctx\n-bad();\n+good();\n+more();';
+
+describe('places and hunks', () => {
+    it('dedupes by file:line, skips unlocated steps and caps at 12', () => {
+        const places = fixPlaces({
+            filePath: 'a.ts',
+            startLine: 5,
+            endLine: 7,
+            occurrences: [{ filePath: 'a.ts', startLine: 5 }],
+            evidence: {
+                attackPath: [
+                    { file: 'a.ts', line: 5 },
+                    { file: 'b.ts', line: 1, located: 'unlocated' },
+                    ...Array.from({ length: 20 }, (_, i) => ({
+                        file: 'c.ts',
+                        line: i + 1,
+                    })),
+                ],
+            },
+        });
+        expect(places).toHaveLength(12);
+        expect(places[0]).toMatchObject({
+            file: 'a.ts',
+            endLine: 7,
+            roles: ['primary', 'path', 'occurrence'],
+        });
+        expect(places.some((p) => p.file === 'b.ts')).toBe(false);
+    });
+
+    it('maps an old line through hunks and windows a file', () => {
+        const hunks = parseHunks(patch);
+        expect(hunks).toHaveLength(1);
+        expect(mapOldToNew(hunks, 3)).toBe(3);
+        expect(mapOldToNew(hunks, 40)).toBe(41);
+        expect(
+            touchingHunks(hunks, {
+                file: 'x',
+                line: 40,
+                endLine: 40,
+                roles: ['primary'],
+            }),
+        ).toHaveLength(0);
+        expect(windowAround('1\n2\n3\n4\n5', 3, 1)).toEqual({
+            from: 2,
+            text: '2\n3\n4',
+        });
+    });
+
+    it('accepts only an added row of the place hunk, absent before, present after, not a comment', () => {
+        const h = parseHunks(patch);
+        const after = 'ctx\ngood();\nmore();';
+        expect(quoteIsInChange('good();', h, 'ctx\nbad();', after)).toBe(true);
+        expect(quoteIsInChange('ctx', h, 'x', after)).toBe(false);
+        expect(quoteIsInChange('bad();', h, 'bad();', 'bad();')).toBe(false);
+        expect(
+            quoteIsInChange(
+                '// good();',
+                parseHunks('@@ -1,1 +1,1 @@\n-a\n+// good();'),
+                'a',
+                '// good();',
+            ),
+        ).toBe(false);
+    });
+});
+
+describe('reads and notes', () => {
+    it('tells a size refusal from a failure', async () => {
+        expect(
+            await readForFix(async () => {
+                throw new Error('a.go is 20775 bytes, more than 16000');
+            }),
+        ).toEqual({ ok: false, why: 'too-large' });
+        expect(
+            await readForFix(async () => {
+                throw new Error('boom');
+            }),
+        ).toEqual({ ok: false, why: 'error' });
+        expect(await readForFix(async () => null)).toEqual({
+            ok: false,
+            why: 'missing',
+        });
+    });
+
+    it('notes untouched production readers only from a fresh check', () => {
+        const check = {
+            status: 'clear',
+            readers: [
+                { file: 'p.ts', line: 1, kind: 'production' },
+                { file: 'q.ts', line: 2, kind: 'production' },
+                { file: 't.spec.ts', line: 3, kind: 'test' },
+            ],
+        };
+        expect(readersNote(check, new Set(['q.ts']))).toEqual({
+            untouched: 1,
+            sample: [{ file: 'p.ts', line: 1 }],
+        });
+        expect(readersNote({ ...check, status: 'stale' }, new Set())).toBe(
+            undefined,
+        );
+    });
+});
+
+describe('checkFixPlaces', () => {
+    const base = (over: Partial<CheckFixDeps> = {}): CheckFixDeps => ({
+        issue: { filePath: 'a.ts', startLine: 11 },
+        patches: new Map([['a.ts', patch]]),
+        beforeRef: 'b'.repeat(40),
+        afterRef: 'a'.repeat(40),
+        read: async (ref) => ({
+            ok: true,
+            text: ref.startsWith('b')
+                ? 'x\n'.repeat(9) + 'ctx\nbad();'
+                : 'x\n'.repeat(9) + 'ctx\ngood();\nmore();',
+        }),
+        ask: async () => ({ result: 'fixed', evidence: 'good();' }),
+        ...over,
+    });
+
+    it('limits model requests to six touched places and keeps the rest unconfirmed', async () => {
+        const ask = jest.fn(async () => ({
+            result: 'fixed' as const,
+            evidence: 'good();',
+        }));
+        const lines = Array.from({ length: 8 }, (_, i) => 100 * (i + 1));
+        const many = lines
+            .map((n) => `@@ -${n},1 +${n},1 @@\n-bad();\n+good();`)
+            .join('\n');
+        const result = await checkFixPlaces(
+            base({
+                issue: {
+                    filePath: 'a.ts',
+                    startLine: 100,
+                    occurrences: lines.slice(1).map((n) => ({
+                        filePath: 'a.ts',
+                        startLine: n,
+                    })),
+                },
+                patches: new Map([['a.ts', many]]),
+                read: async (ref) => ({
+                    ok: true,
+                    text: ref.startsWith('b') ? 'bad();' : 'good();',
+                }),
+                ask,
+            }),
+        );
+        expect(ask).toHaveBeenCalledTimes(6);
+        expect(result).toMatchObject({
+            verdict: 'not_confirmed',
+            reason: 'also at 2 places',
+        });
+    });
+
+    it('leaves a cross-file path open when no other step is confirmed', async () => {
+        const issue = {
+            filePath: 'a.ts',
+            startLine: 11,
+            evidence: {
+                attackPath: [
+                    { file: 'b.ts', line: 3, located: 'exact' as const },
+                    { file: 'a.ts', line: 11, located: 'exact' as const },
+                ],
+            },
+        };
+        const result = await checkFixPlaces(base({ issue }));
+        expect(result).toMatchObject({
+            verdict: 'not_confirmed',
+            code: 'path-unchecked',
+        });
+    });
+
+    it('returns nothing when the PR touches none of the places', async () => {
+        expect(
+            await checkFixPlaces(base({ patches: new Map() })),
+        ).toBeUndefined();
+    });
+});

@@ -216,6 +216,20 @@ export const EVENT_DEFAULTS: Readonly<
         defaultRoles: [Role.OWNER],
         directedReadersOnly: true,
     },
+    [NotificationEvent.DEEP_SCAN_OWNED_FINDINGS]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'deep_scan',
+        label: 'New findings in code you own',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        actionLabel: 'View findings',
+        // Only the owner it names, and only while they can read the
+        // repository: no role audience. Every role may switch it off.
+        directedReadersOnly: true,
+    },
     [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: {
         criticality: Criticality.TRANSACTIONAL,
         category: 'deep_scan',
@@ -255,8 +269,10 @@ export const EVENT_DEFAULTS: Readonly<
 
     // ── Git integration ────────────────────────────────────────
 
-    // Every automatic review of the connection is skipped until it is
-    // reconnected, so it pages the owners like a failed payment.
+    // Every automatic review of the connection is skipped until its
+    // credential is updated, so it pages the owners like a failed payment.
+    // The label names the page, not an action: a GitHub App's 403 has no
+    // credential to update there.
     [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
         criticality: Criticality.CRITICAL,
         category: 'review',
@@ -267,7 +283,7 @@ export const EVENT_DEFAULTS: Readonly<
         ]),
         icon: 'shield-alert',
         pageSeverity: true,
-        actionLabel: 'Reconnect',
+        actionLabel: 'Open Git settings',
         defaultRoles: [Role.OWNER],
     },
 

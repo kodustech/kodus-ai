@@ -1,4 +1,15 @@
-import { READ_GAP_TEXT, readGaps } from './read-gaps';
+import {
+    accountState,
+    areaReadLine,
+    cloudAreaState,
+    codeCoverageText,
+    coverageHeadline,
+    codeReadGap,
+    READ_GAP_AREAS,
+    READ_GAP_TEXT,
+    agentGapText,
+    readGaps,
+} from './read-gaps';
 
 const source = (packages: number, partial = false) =>
     ({ packages: Array(packages).fill({}), partial }) as any;
@@ -14,7 +25,7 @@ it('says what the report could not read, so no list shows it as clean', () => {
             sources: [source(3)],
             accounts: [{ status: 'read' }, { status: 'failed' }],
         }),
-    ).toEqual(['cloud', 'advisories']);
+    ).toEqual(['cloud', 'alerts-off']);
     expect(
         readGaps({ partial: false, catalog: true, sources: [source(0, true)] }),
     ).toEqual(['files']);
@@ -25,7 +36,13 @@ it('says what the report could not read, so no list shows it as clean', () => {
     expect(Object.keys(READ_GAP_TEXT)).toEqual([
         'cloud',
         'advisories',
+        'alerts-off',
+        'packages',
+        'containers',
         'files',
+        'agents',
+        'secrets',
+        'code',
     ]);
 });
 it('counts packages looked up on OSV during the scan as checked', () => {
@@ -38,4 +55,341 @@ it('counts packages looked up on OSV during the scan as checked', () => {
             ],
         }),
     ).toEqual([]);
+});
+
+it('tells Dependency alerts off apart from OSV not answering, since the fix differs', () => {
+    const unchecked = { packages: [1], partial: false };
+    expect(
+        readGaps({ partial: false, catalog: false, sources: [unchecked] }),
+    ).toEqual(['alerts-off']);
+    expect(READ_GAP_TEXT['alerts-off']).toMatch(/turn on Dependency alerts/);
+    expect(
+        readGaps({
+            partial: false,
+            catalog: false,
+            sources: [unchecked, { ...unchecked, advisoriesFailed: true }],
+        }),
+    ).toEqual(['advisories']);
+    expect(READ_GAP_TEXT.advisories).toMatch(/lookup did not answer/);
+});
+
+it('says when the secret search found more places than the report lists', () => {
+    expect(
+        readGaps({
+            partial: false,
+            catalog: true,
+            sources: [{ packages: [], partial: false, secretsMore: true }],
+        }),
+    ).toEqual(['secrets']);
+    expect(READ_GAP_AREAS.secrets).toEqual(['infrastructure']);
+});
+
+it('places every gap on at least one overview area', () => {
+    for (const gap of Object.keys(READ_GAP_TEXT))
+        expect(
+            READ_GAP_AREAS[gap as keyof typeof READ_GAP_AREAS]?.length,
+        ).toBeGreaterThan(0);
+});
+
+it('names agent files that were cut, and only then', () => {
+    const base = { partial: false, catalog: true };
+    const src = (extra: object) => ({ ...source(0), ...extra });
+    expect(
+        readGaps({ ...base, sources: [src({ agentsIncomplete: true })] }),
+    ).toEqual(['agents']);
+    expect(
+        readGaps({
+            ...base,
+            sources: [
+                src({ agentCoverage: { skills: { found: 5, read: 4 } } }),
+            ],
+        }),
+    ).toEqual(['agents']);
+    expect(
+        readGaps({
+            ...base,
+            sources: [
+                src({ agentCoverage: { skills: { found: 4, read: 4 } } }),
+            ],
+        }),
+    ).toEqual([]);
+    expect(READ_GAP_AREAS.agents).toEqual(['infrastructure']);
+    expect(READ_GAP_TEXT.agents).toContain('agent files were not read');
+});
+
+it.each([
+    [{ secretsMore: true }, 'secrets'],
+    [{ secretsUnread: true }, 'secrets'],
+    [{ agentsIncomplete: true }, 'agents'],
+    [{ agentsMore: true }, 'agents'],
+    [{ advisoriesFailed: true, advisoriesChecked: false }, 'advisories'],
+    [{ partial: true }, 'files'],
+])('every not-fully-read source flag maps to a gap: %j', (flag, gap) => {
+    expect(
+        readGaps({
+            partial: false,
+            catalog: false,
+            sources: [{ ...source(1), ...flag }],
+        }),
+    ).toContain(gap);
+});
+
+describe('codeReadGap', () => {
+    const full = { unitsTotal: 10, unitsDone: 10 };
+    it('is false for a fully read plan and when nothing is known', () => {
+        expect(codeReadGap(full)).toBe(false);
+        expect(codeReadGap(undefined)).toBe(false);
+    });
+    it.each([
+        [{ ...full, filesBeyondPlan: 1 }],
+        [{ ...full, unitsSkippedByBudget: 1 }],
+        [{ ...full, unitsFailed: 1 }],
+        [{ ...full, notExaminedTotal: 2 }],
+        [{ ...full, mapFailedLanguages: ['go'] }],
+        [{ unitsTotal: 10, unitsDone: 4 }],
+    ])('is true when any part of the code was not read', (coverage) => {
+        expect(codeReadGap(coverage)).toBe(true);
+    });
+});
+
+describe('codeCoverageText', () => {
+    const stopped = {
+        unitsTotal: 2028,
+        unitsDone: 6,
+        unitsSkippedByBudget: 3,
+        filesBeyondPlan: 3896,
+    };
+    it('leads with how much was read, then why it stopped', () => {
+        expect(codeCoverageText('stopped_by_budget', stopped)).toBe(
+            'Code: 6 of 2,028 files read in full. The scan stopped at the spending limit. 3,896 files past the plan were never planned.',
+        );
+        expect(
+            codeCoverageText('failed', { ...stopped, filesBeyondPlan: 1 }),
+        ).toBe(
+            'Code: 6 of 2,028 files read in full. The scan failed. 1 file past the plan was never planned.',
+        );
+    });
+    it('says files read in full with both numbers and the noun', () => {
+        expect(
+            codeCoverageText('stopped_by_budget', {
+                unitsTotal: 100,
+                unitsDone: 0,
+            }),
+        ).toBe(
+            'Code: 0 of 100 files read in full. The scan stopped at the spending limit.',
+        );
+        expect(
+            codeCoverageText('completed', {
+                unitsTotal: 10000,
+                unitsDone: 1,
+                unitsSkippedByBudget: 1,
+            }),
+        ).toBe('Code: 1 of 10,000 files read in full.');
+        expect(
+            codeCoverageText('completed', {
+                unitsTotal: 3,
+                unitsDone: 2,
+                unitsFailed: 1,
+            }),
+        ).toBe('Code: 2 of 3 files read in full.');
+    });
+    it('is empty when nothing is missing or coverage is unknown', () => {
+        expect(
+            codeCoverageText('completed', { unitsTotal: 1, unitsDone: 1 }),
+        ).toBe('');
+        expect(codeCoverageText('failed', undefined)).toBe('');
+    });
+});
+
+it('raises no secrets gap when the sweep flagged neither more nor unread', () => {
+    expect(
+        readGaps({
+            partial: false,
+            catalog: true,
+            sources: [{ packages: [], partial: false }],
+        }),
+    ).not.toContain('secrets');
+});
+
+describe('codeCoverageText with files read in part', () => {
+    it('adds the files read in part and the files not read', () => {
+        expect(
+            codeCoverageText('stopped_by_budget', {
+                unitsTotal: 2028,
+                unitsDone: 4,
+                unitsPartly: 5,
+                unitsSkippedByBudget: 3,
+            }),
+        ).toBe(
+            'Code: 4 of 2,028 files read in full, 5 more read in part, 2,019 not read. The scan stopped at the spending limit.',
+        );
+        expect(
+            coverageHeadline({
+                coverage: { unitsTotal: 2028, unitsDone: 4, unitsPartly: 5 },
+            }),
+        ).toBe('4 of 2,028 files read in full, 5 more in part');
+    });
+});
+
+describe('coverageHeadline', () => {
+    it('says 4 of 2,027 files read, never clean, when the plan left files out', () => {
+        expect(
+            coverageHeadline({
+                coverage: {
+                    unitsDone: 4,
+                    unitsTotal: 2027,
+                    filesBeyondPlan: 3896,
+                },
+            }),
+        ).toBe('4 of 2,027 files read in full');
+    });
+    it('says nothing when all of it was read or nothing is known', () => {
+        expect(
+            coverageHeadline({ coverage: { unitsDone: 9, unitsTotal: 9 } }),
+        ).toBeUndefined();
+        expect(coverageHeadline({})).toBeUndefined();
+        expect(
+            coverageHeadline({ coverage: { filesBeyondPlan: 3 } }),
+        ).toBeUndefined();
+    });
+});
+
+describe('one state per cloud account', () => {
+    it('never calls a failed sign-in partly read', () => {
+        expect(accountState({ status: 'failed' })).toBe('failed');
+        expect(accountState({ status: 'partial', signIn: 'expired' })).toBe(
+            'failed',
+        );
+        expect(accountState({ status: 'partial', cause: 'trust-denied' })).toBe(
+            'failed',
+        );
+        expect(accountState({ status: 'partial' })).toBe('partial');
+        expect(accountState({ status: 'read' })).toBe('read');
+    });
+    it('names the area: all failed is Not read, some is Partly read with the count', () => {
+        const ok = { status: 'read' };
+        const bad = { status: 'failed' };
+        expect(cloudAreaState([bad])).toBe('Not read');
+        expect(cloudAreaState([bad, bad])).toBe('Not read');
+        expect(cloudAreaState([ok, bad])).toBe(
+            'Partly read: 1 of 2 accounts not read',
+        );
+        expect(cloudAreaState([ok, { status: 'partial' }])).toBeUndefined();
+        expect(cloudAreaState(undefined)).toBeUndefined();
+    });
+});
+
+describe('areaReadLine', () => {
+    it('says read and clean only with nothing missing and nothing found', () => {
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 312,
+                issues: 0,
+                gap: false,
+            }),
+        ).toBe('Read 312 Terraform files: no issues');
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 312,
+                issues: 2,
+                gap: false,
+            }),
+        ).toBeUndefined();
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 312,
+                issues: 0,
+                gap: true,
+            }),
+        ).toBeUndefined();
+    });
+    it('says what was not read when part of the area was', () => {
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 280,
+                total: 312,
+                issues: 2,
+                gap: true,
+            }),
+        ).toBe('Read 280 of 312 Terraform files: 2 issues. 32 not read.');
+    });
+});
+
+describe('the cause of a partial read', () => {
+    const base = { partial: false, catalog: true };
+    const caused = (partialCauses: object) =>
+        ({ packages: [], partial: true, partialCauses }) as any;
+    it('puts a cut package list on the supply area only', () => {
+        expect(
+            readGaps({ ...base, sources: [caused({ packages: true })] }),
+        ).toEqual(['packages']);
+        expect(READ_GAP_AREAS.packages).toEqual(['supply']);
+    });
+    it('puts an unread container or Terraform file on infrastructure only', () => {
+        expect(
+            readGaps({ ...base, sources: [caused({ containers: true })] }),
+        ).toEqual(['containers']);
+        expect(
+            readGaps({ ...base, sources: [caused({ terraform: true })] }),
+        ).toEqual(['containers']);
+        expect(READ_GAP_AREAS.containers).toEqual(['infrastructure']);
+    });
+    it('keeps the old gap for a scan that cannot say why, and for an unlisted cause', () => {
+        expect(readGaps({ ...base, sources: [source(0, true)] })).toEqual([
+            'files',
+        ]);
+        expect(
+            readGaps({ ...base, sources: [caused({ other: true })] }),
+        ).toEqual(['files']);
+    });
+});
+
+it('names the files not read after the count', () => {
+    expect(
+        areaReadLine({
+            unit: 'Dockerfiles and compose files',
+            read: 33,
+            total: 34,
+            issues: 2,
+            gap: true,
+            unreadPaths: ['deploy/broken.yml'],
+        }),
+    ).toBe(
+        'Read 33 of 34 Dockerfiles and compose files: 2 issues. 1 not read: deploy/broken.yml.',
+    );
+});
+
+describe('agentGapText', () => {
+    it('names the class that was cut and how many of its files were read', () => {
+        expect(
+            agentGapText({
+                sources: [
+                    {
+                        agentUnread: [{}],
+                        agentCoverage: {
+                            instructions: { found: 189, read: 160 },
+                            workflows: { found: 5, read: 5 },
+                        },
+                    },
+                ],
+            }),
+        ).toBe(
+            'some AI agent files were not read: instruction files 160 of 189',
+        );
+    });
+    it('keeps the general text on a scan without the unread list', () => {
+        expect(
+            agentGapText({
+                sources: [
+                    {
+                        agentCoverage: { instructions: { found: 9, read: 2 } },
+                    },
+                ],
+            }),
+        ).toBe(READ_GAP_TEXT.agents);
+    });
 });

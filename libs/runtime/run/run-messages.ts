@@ -1,3 +1,4 @@
+import { SetupServicesSchema } from './service-attribution';
 import { ConfiguredRolesSchema, SuiteBindingsSchema } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 
@@ -219,6 +220,8 @@ export const RuntimeRunRequestedSchema = z.strictObject({
         environmentId: id,
         imageId: id,
         expose: z.array(ExposeSchema).max(32),
+        /** The compose services the setup recorded with where their code lives (service-attribution.ts); absent on a setup that predates it. */
+        services: SetupServicesSchema.optional(),
         /**
          * The recipe the environment setup recorded from the default branch,
          * added by the runtime-worker (never by the product): the cell boots
@@ -432,6 +435,8 @@ export const RuntimePullRequestObservedSchema = z.strictObject({
     commentId: z.string().min(1).max(128).optional(),
     /** For `comment`: `@kody proof --all` also asked for a Proof Flows run (the e2e suite, its own lifecycle and check). */
     flows: z.literal(true).optional(),
+    /** For `comment`: `@kody proof legacy mobile` named these environments of the repository (lower case); absent: the PR's changes choose. */
+    environments: z.array(z.string().regex(/^[\w.-]{1,128}$/)).min(1).max(8).optional(),
     observedAt: z.iso.datetime(),
     /** The webhook's trace (W3C): the trigger and the Run it starts continue it. */
     traceparent: TraceparentSchema.optional(),

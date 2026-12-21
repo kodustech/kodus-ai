@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 
 import {
     ApplicationResults,
@@ -10,6 +10,7 @@ import {
     sharedPackages,
     useAnalysisSelection,
 } from "./application-context";
+import { renderWithQuery as render } from "./testing/render-with-query";
 
 jest.mock("@services/security-scans/cloud", () => ({
     providers: { aws: "AWS", azure: "Microsoft Azure", gcp: "Google Cloud" },
@@ -56,7 +57,9 @@ jest.mock("@services/security-scans/accepted-risks", () => ({
 }));
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
+    configureAdvisories: jest.fn(),
 }));
+jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
 it("exports a dependency graph and links identical versions across repositories", () => {
     const source = {
         repository: { fullName: "org/app", revision: "abc" },
@@ -146,6 +149,56 @@ it("keeps a saved inventory accessible when the model fails without claiming sec
         await screen.findByText(/Only the inventory is available/),
     ).toBeTruthy();
     expect(getSecurityScan).toHaveBeenCalledWith("one");
+});
+
+it("shows what was sent to the model once the scan's detail loads, collapsed", async () => {
+    const scan = {
+        uuid: "two",
+        createdAt: "2026-12-01",
+        repository: { fullName: "example/repo" },
+        status: "failed",
+        contextProfile: "repository",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        dataManifest: {
+            provider: "api.example.test",
+            model: "m",
+            paths: [{ path: "src/a.ts", bytes: 10, reads: 1, via: ["tool"] }],
+            refused: [],
+            totals: {
+                pathsSent: 1,
+                bytesSent: 10,
+                refusedCount: 0,
+                unattributedBytes: 0,
+                promptInputTokens: 0,
+            },
+        },
+    });
+    render(<ApplicationResults scans={[scan]} />);
+    const detail = screen.getByText(/Security scan failed/).closest("details")!;
+    fireEvent.click(detail.querySelector("summary")!);
+    expect(await screen.findByText("What was sent to the model")).toBeTruthy();
+    expect(screen.queryByText("src/a.ts")).toBeNull();
+});
+
+it("tells a scan stored before the data record that it has none", async () => {
+    const scan = {
+        uuid: "three",
+        createdAt: "2026-12-01",
+        repository: { fullName: "example/repo" },
+        status: "failed",
+        contextProfile: "repository",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({ ...scan });
+    render(<ApplicationResults scans={[scan]} />);
+    const detail = screen.getByText(/Security scan failed/).closest("details")!;
+    fireEvent.click(detail.querySelector("summary")!);
+    expect(
+        await screen.findByText(
+            "This scan ran before the data record existed.",
+        ),
+    ).toBeTruthy();
 });
 
 it("preserves edges from scoped parents in a truncated lockfile", () => {
@@ -379,6 +432,40 @@ it("never shows a partly read scan as clean: no green check, and packages not lo
     ).toBeTruthy();
     expect(screen.queryByText(/with advisories/)).toBeNull();
 });
+it("adds a gap the open report proves to the stored list, so an older scan cannot hide it", async () => {
+    const scan = {
+        uuid: "stale",
+        repository: { fullName: "org/stale" },
+        analyses: ["supply", "infrastructure"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "completed",
+        readGaps: ["cloud", "alerts-off", "files"],
+    } as unknown as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [
+                {
+                    repository: { fullName: "org/stale", revision: "abc" },
+                    resources: [],
+                    packages: [],
+                    partial: false,
+                    secretsMore: true,
+                },
+            ],
+        },
+    } as unknown as SecurityScan);
+    render(<ApplicationResults scans={[scan]} view="overview" />);
+    expect(screen.queryByText(/possible secrets may be missing/)).toBeNull();
+    fireEvent.click(screen.getByText("org/stale"));
+    expect(
+        await screen.findByText(/possible secrets may be missing/),
+    ).toBeTruthy();
+});
 it("counts advisories the scan looked up on OSV, and names other ecosystems", async () => {
     const scan = {
         uuid: "four",
@@ -462,4 +549,190 @@ it("shows only the latest matching report per repository and loads it on demand"
     expect(screen.getAllByText("org/api")).toHaveLength(1);
     expect(screen.getByText("org/ui")).toBeTruthy();
     expect(getSecurityScan).not.toHaveBeenCalled();
+});
+
+it("says what the Cloud environments read covers", () => {
+    function Form() {
+        const choice = useAnalysisSelection();
+        return <ContextOptions choice={choice} disabled={false} />;
+    }
+    render(<Form />);
+    const blurb = screen.getByText(
+        /security alerts \(Security Hub, GuardDuty\)/,
+    );
+    expect(blurb.textContent).toContain("IAM");
+});
+
+it("shows a scan stopped at the spending limit as partly read, not as clean", () => {
+    const scan = {
+        uuid: "stopped",
+        repository: { fullName: "org/stopped" },
+        analyses: ["code", "supply"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "stopped_by_budget",
+        coverage: { unitsTotal: 10, unitsDone: 3, unitsSkippedByBudget: 7 },
+        readGaps: ["alerts-off"],
+    } as unknown as SecurityScan;
+    render(<ApplicationResults scans={[scan]} view="supply" />);
+    expect(screen.getByText(/Stopped at the spending limit/)).toBeTruthy();
+    expect(screen.getByText(/Partly read:/).textContent).toContain(
+        "some of the code was not read",
+    );
+});
+
+it("puts what the export did not check into its metadata", () => {
+    const source = {
+        repository: { fullName: "org/app", revision: "abc" },
+        partial: true,
+        resources: [],
+        packages: [],
+        lockfilesNotRead: ["a/bun.lockb"],
+        packagesCut: {
+            listed: 1500,
+            notListed: 214,
+            directNotListed: 0,
+            invalid: 0,
+            lockfilesCut: ["b/package-lock.json"],
+        },
+    };
+    const props = (bom: ReturnType<typeof cyclone>) =>
+        Object.fromEntries(
+            bom.metadata.properties.map((p) => [p.name, p.value]),
+        );
+    expect(props(cyclone(source))).toEqual({
+        "kodus:advisoriesChecked": "false",
+        "kodus:packagesNotListed": "214",
+        "kodus:lockfilesNotRead": "a/bun.lockb;b/package-lock.json",
+    });
+    expect(
+        props(cyclone({ ...source, advisoriesChecked: true }))[
+            "kodus:advisoriesChecked"
+        ],
+    ).toBe("true");
+    expect(
+        props(
+            cyclone({
+                ...source,
+                packagesCut: undefined,
+                lockfilesNotRead: [],
+            }),
+        ),
+    ).toEqual({ "kodus:advisoriesChecked": "false" });
+});
+
+it("does not rule a package out when it sits past the cap", async () => {
+    const scan = {
+        uuid: "cap",
+        createdAt: "2026-12-01",
+        repository: { id: "1", fullName: "example/repo" },
+        status: "completed",
+        analyses: ["supply"],
+        contextProfile: "repository",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: true,
+            buckets: [],
+            sources: [
+                {
+                    repository: { fullName: "example/repo", revision: "abc" },
+                    partial: true,
+                    resources: [],
+                    advisoriesChecked: true,
+                    packages: [
+                        {
+                            name: "a",
+                            version: "1.0.0",
+                            path: "package-lock.json",
+                            parent: "root",
+                            advisories: [],
+                        },
+                    ],
+                    packagesCut: {
+                        listed: 1500,
+                        notListed: 214,
+                        directNotListed: 0,
+                        invalid: 0,
+                        lockfilesCut: [],
+                    },
+                },
+            ],
+        },
+    });
+    render(<ApplicationResults scans={[scan]} view="supply" />);
+    fireEvent.click(
+        screen
+            .getByText(/example\/repo/)
+            .closest("details")!
+            .querySelector("summary")!,
+    );
+    fireEvent.change(await screen.findByLabelText(/Search packages/), {
+        target: { value: "zzz" },
+    });
+    expect((await screen.findByRole("status")).textContent).toContain(
+        "214 not listed, so this does not rule it out.",
+    );
+});
+
+it("says a linked check row is no longer in the latest scan, and opens a listed one", async () => {
+    const scan = {
+        uuid: "gone",
+        repository: { id: "1", fullName: "org/infra" },
+        analyses: ["infrastructure"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "completed",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValue({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [
+                {
+                    repository: {
+                        id: "1",
+                        fullName: "org/infra",
+                        revision: "abc12345",
+                    },
+                    resources: [],
+                    packages: [],
+                    partial: false,
+                    advisoriesChecked: false,
+                    sensitiveFiles: [
+                        { path: "infra/prod.tfstate", kind: "Terraform state" },
+                        { path: ".npmrc", kind: "Package registry token file" },
+                    ],
+                },
+            ],
+        },
+    } as SecurityScan);
+    const gone = render(
+        <ApplicationResults
+            scans={[scan]}
+            view="infrastructure"
+            focus="sensitive:no-such-row"
+        />,
+    );
+    fireEvent.click(screen.getByText("org/infra"));
+    expect(
+        await screen.findByText("This item is no longer in the latest scan."),
+    ).toBeTruthy();
+    gone.unmount();
+    render(
+        <ApplicationResults
+            scans={[scan]}
+            view="infrastructure"
+            focus="sensitive:credential-file"
+        />,
+    );
+    fireEvent.click(screen.getByText("org/infra"));
+    expect(await screen.findByText("Credential files committed")).toBeTruthy();
+    expect(
+        screen.queryByText("This item is no longer in the latest scan."),
+    ).toBeNull();
 });

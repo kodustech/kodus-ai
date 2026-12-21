@@ -32,6 +32,13 @@ services:
                 limits:
                     memory: 4G
 
+    # Deep Scan signs each cloud connection's assertion with an issuer built
+    # from API_FRONTEND_URL (cloud-identity.ts issuerFor); without it every
+    # cloud read fails before AWS is called.
+    worker-security-scan:
+        environment:
+            - API_FRONTEND_URL=${RUNO_PUBLIC_URL}
+
     mcp-manager:
         environment:
             - API_MCP_MANAGER_REDIRECT_URI=${RUNO_PUBLIC_URL}/setup/mcp/oauth

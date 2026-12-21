@@ -22,6 +22,7 @@ jest.mock('@libs/common/utils/document', () => {
 });
 
 import { ScanBudgetMeter } from '../domain/budget-meter';
+import { notExaminedAreas } from '../domain/coverage-gaps';
 import type { SurfaceMap } from '../domain/surface/surface.types';
 import { admitRequest, reportUsage } from '@libs/llm/usage-meter';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
@@ -481,7 +482,15 @@ describe('SecurityScanEngine', () => {
             // Its verify drops a finding that crosses no security boundary.
             expect(input.laneFocus).toMatch(/crosses a security boundary/);
             expect(input.systemPrompt).toMatch(/not reviewing a pull request/);
-            expect(secrets.remoteCommands).toBe(sandbox.remoteCommands);
+            // The same sandbox behind the deny-list, not the bare object.
+            expect(secrets.remoteCommands).not.toBe(sandbox.remoteCommands);
+            await secrets.remoteCommands.read('src/util/date.ts', 1, 2);
+            expect(sandbox.remoteCommands.read).toHaveBeenCalledWith(
+                'src/util/date.ts',
+                1,
+                2,
+                undefined,
+            );
         },
     );
 
@@ -518,7 +527,9 @@ describe('SecurityScanEngine', () => {
         } as any);
 
         const [input, secrets] = runLens.mock.calls[0];
-        expect(secrets.linkedRepoAccess).toBe(linkedRepoAccess);
+        expect(secrets.linkedRepoAccess.list()).toEqual(
+            linkedRepoAccess.list(),
+        );
         expect(input.userPrompt).toContain(
             '- acme/billing-gateway (ref main): Calls the orders API',
         );
@@ -1463,6 +1474,78 @@ describe('SecurityScanEngine', () => {
             'src/orders/orders.controller.ts',
             'src/orders/orders.service.ts',
         ]);
+    });
+
+    it('files a finding under the class of the weakness it names, not the lens that saw it', async () => {
+        // The access-control lens runs first and reports the command
+        // injection in the unguarded handler; the injection lens then finds
+        // the same bug, which is a repeat of it and dropped.
+        const SHELL = {
+            label: 'security',
+            relevantFile: 'src/admin/exec.ts',
+            relevantLinesStart: 2,
+            relevantLinesEnd: 2,
+            suggestionContent:
+                'Entry: src/admin/exec.ts:1\nreq.query.dir is concatenated into the shell command with no guard on the route.',
+        };
+        const base = fakeLlm({
+            units: [
+                {
+                    file: 'src/admin/exec.ts',
+                    relatedFiles: [],
+                    classes: ['authz', 'injection'],
+                    priority: 90,
+                    reason: '',
+                },
+            ],
+        });
+        const llm = jest.fn(async (req: any) =>
+            req.runName.endsWith('-finalize')
+                ? {
+                      title: 'Anyone runs shell commands through dir',
+                      severity: 'critical',
+                      cwe: 'CWE-78',
+                      attackPath: [
+                          { file: 'src/admin/exec.ts', line: 2, note: 'exec' },
+                      ],
+                      fix: 'Pass dir as an argument, without a shell.',
+                  }
+                : base(req),
+        );
+        const verify = jest.fn(async (_input: any) => ({
+            keep: true,
+            rationale: '',
+            judged: true,
+        }));
+        const result = await new SecurityScanEngine({
+            runLens: fakeLens((file, cls) =>
+                file.endsWith('exec.ts') &&
+                (cls === 'authz' || cls === 'injection')
+                    ? [SHELL]
+                    : [],
+            ),
+            llm: llm as any,
+            verify: verify as any,
+            collectSurface: jest.fn(async () => SURFACE),
+        }).run({
+            ...baseParams(),
+            identify,
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        expect(result.findings).toEqual([
+            expect.objectContaining({
+                vulnerabilityClass: 'injection',
+                cwe: 'CWE-78',
+                filePath: 'src/admin/exec.ts',
+            }),
+        ]);
+        // The verifier judged it as an injection, not as access control.
+        expect(verify).toHaveBeenCalledTimes(1);
+        expect(verify.mock.calls[0][0].userPrompt).toContain(
+            'Reported finding (Injection, CWE-78',
+        );
     });
 
     it('asks the model only about reported findings that could share the root cause', async () => {
@@ -4176,5 +4259,792 @@ describe("the team's threat model", () => {
         } as any);
         expect(result.finished).toBe(true);
         expect(result.units.map((u) => u.file)).toContain('src/admin/exec.ts');
+    });
+});
+
+describe('SecurityScanEngine: a unit stopped at the limit', () => {
+    const unit = {
+        id: 'u-cut',
+        file: 'src/admin/exec.ts',
+        relatedFiles: [],
+        language: 'typescript',
+        classes: ['injection', 'ssrf'],
+        priority: 90,
+        reasons: [],
+    };
+    const execSurface: SurfaceMap = {
+        ...SURFACE,
+        hits: SURFACE.hits.filter((h) => h.file === 'src/admin/exec.ts'),
+        files: { 'src/admin/exec.ts': SURFACE.files['src/admin/exec.ts'] },
+    };
+    const atLine = (line: number) => ({
+        ...IDOR,
+        relevantFile: 'src/admin/exec.ts',
+        relevantLinesStart: line,
+        relevantLinesEnd: line,
+    });
+    const step = (line: number) => ({
+        file: 'src/admin/exec.ts',
+        line,
+        note: 'n',
+    });
+    const lens = () =>
+        jest.fn(async () => ({
+            findings: {
+                reasoning: '',
+                suggestions: [atLine(1), atLine(2), atLine(3)],
+            },
+            finishReason: 'completed',
+        })) as any;
+    // The map and each finalize bill 1,100 tokens and are admitted at 1,350:
+    // room for the map and two finalizes, the third is refused.
+    const run = (verify: jest.Mock, llm: any, extra = {}) =>
+        new SecurityScanEngine({
+            runLens: lens(),
+            llm,
+            collectSurface: jest.fn(async () => execSurface),
+            verify,
+        }).run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxTokens: 4300 }, null),
+            units: [unit],
+            ...extra,
+        } as any);
+
+    it('stores only the finding the independent check judged, and the coverage says it kept one', async () => {
+        let n = 0;
+        const verify = jest.fn(async () => ({
+            keep: true,
+            rationale: '',
+            judged: ++n === 1,
+        }));
+        const result = await run(verify, fakeLlm());
+
+        expect(result.stoppedByBudget).toBe(true);
+        expect(result.progress[0]).toEqual(
+            expect.objectContaining({ state: 'skipped_budget', findings: 1 }),
+        );
+        expect(result.findings).toHaveLength(1);
+        expect(result.findings.every((f: any) => f.verified === true)).toBe(
+            true,
+        );
+        // Coverage and findings agree: the cut class is listed, with the one kept.
+        const { areas } = notExaminedAreas([unit] as any, result.progress);
+        expect(areas).toEqual([
+            expect.objectContaining({
+                file: 'src/admin/exec.ts',
+                state: 'not_reached',
+                findings: 1,
+            }),
+        ]);
+    });
+
+    it('merges two findings with one attack path without asking the model', async () => {
+        const verify = jest.fn(async () => ({
+            keep: true,
+            rationale: '',
+            judged: true,
+        }));
+        let finalized = 0;
+        const base = fakeLlm();
+        const llm = jest.fn(async (req: any) => {
+            if (req.runName.endsWith('-root-cause')) {
+                throw new Error('the meter is spent');
+            }
+            const out = await base(req);
+            if (req.runName.endsWith('-finalize')) {
+                finalized++;
+                return {
+                    ...out,
+                    cwe: 'CWE-770',
+                    attackPath: [step(10), step(50), step(90), step(finalized)],
+                };
+            }
+            return out;
+        }) as any;
+        const prior = {
+            vulnerabilityClass: 'injection',
+            cwe: 'CWE-770',
+            title: 'Earlier report',
+            description: 'd',
+            severity: 'high',
+            filePath: 'src/admin/exec.ts',
+            startLine: 500,
+            endLine: 505,
+            attackPath: [step(10), step(50), step(90), step(500)],
+            fingerprint: 'fp-prior',
+        };
+        const result = await run(verify, llm, {
+            identify,
+            reported: [prior],
+        });
+
+        expect(
+            llm.mock.calls.filter(([r]: any) =>
+                r.runName.endsWith('-root-cause'),
+            ),
+        ).toHaveLength(0);
+        expect(result.findings.length).toBeGreaterThan(0);
+        for (const f of result.findings) {
+            expect(f.occurrenceOf).toBe('fp-prior');
+        }
+    });
+});
+
+/**
+ * A lens of three requests, 0.10 USD in all, that reports its usage as the
+ * real harness does and ends after `steps` steps. A lens the cap cuts after
+ * its first request throws, as the wrapper does: that is a lens "cut mid-run".
+ */
+function costedLens(
+    onFinding?: (file: string, cls: string) => any[],
+    steps = 6,
+) {
+    const cut: Array<{ file: string; cls: string }> = [];
+    const done: Array<{ file: string; cls: string }> = [];
+    const fn = jest.fn(async (input: any) => {
+        const file = /Start from this file:\n`{3,}\n(.+)\n/.exec(
+            input.userPrompt,
+        )[1];
+        const cls = input.agentName.replace('security-scan-', '');
+        try {
+            for (let i = 0; i < 3; i++) {
+                await bill(30_000, 3_333, input.usageRunName);
+            }
+        } catch (error) {
+            cut.push({ file, cls });
+            throw error;
+        }
+        done.push({ file, cls });
+        return {
+            findings: {
+                reasoning: '',
+                suggestions: onFinding?.(file, cls) ?? [],
+            },
+            finishReason: 'completed',
+            submittedResult: true,
+            steps,
+            toolCalls: [
+                { tool: 'grep', args: { pattern: 'x' } },
+                { tool: 'read', args: { path: file } },
+            ],
+            usage: {
+                inputTokens: 90_000,
+                outputTokens: 10_000,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                totalTokens: 100_000,
+            },
+        } as any;
+    });
+    return Object.assign(fn, { cut, done });
+}
+
+function unitsOf(count: number, classes: string[]) {
+    return Array.from({ length: count }, (_, i) => ({
+        id: `u${i}`,
+        file: `src/area${i}/handler.ts`,
+        relatedFiles: [],
+        language: 'typescript',
+        classes,
+        priority: 100 - i,
+        reasons: [],
+    }));
+}
+
+describe('SecurityScanEngine lens admission, forecast and trace', () => {
+    const run = (
+        runLens: any,
+        meter: ScanBudgetMeter,
+        extra: Record<string, unknown> = {},
+    ) =>
+        new SecurityScanEngine({
+            runLens,
+            llm: fakeLlm(),
+            collectSurface: jest.fn(async () => SURFACE),
+            verify: jest.fn(async () => ({
+                keep: true,
+                judged: true,
+                rationale: '',
+            })),
+        }).run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter,
+            ...extra,
+        } as any);
+
+    it('does not start a lens the limit cannot see through: none is cut midway', async () => {
+        const runLens = costedLens();
+        // 10 lenses fit in 1.05 USD at 0.10 each; the 11th and 12th would be
+        // cut by the cap after their first request without the admission.
+        const meter = new ScanBudgetMeter({ maxUsd: 1.05 }, RATES);
+
+        const result = await run(runLens, meter, {
+            units: unitsOf(12, ['authz']),
+            progress: [],
+        });
+
+        expect(result.stoppedByBudget).toBe(true);
+        expect(runLens.cut).toEqual([]);
+        expect(runLens.done.length).toBeLessThanOrEqual(10);
+        expect(runLens.done.length).toBeGreaterThanOrEqual(8);
+        expect(meter.snapshot().usd).toBeLessThanOrEqual(1.05);
+        // What was not started waits for the carried-on scan.
+        const states = result.progress.map((p) => p.state);
+        expect(states.filter((x) => x === 'done')).toHaveLength(
+            runLens.done.length,
+        );
+        expect(states.filter((x) => x === 'skipped_budget').length).toBe(
+            12 - runLens.done.length,
+        );
+    });
+
+    it('refuses nothing before 8 lenses have shown what they cost', async () => {
+        const runLens = costedLens();
+        // Room for 4 lenses only: with fewer than 8 recorded, the meter's own
+        // cap is the only one, as before.
+        const meter = new ScanBudgetMeter({ maxUsd: 0.45 }, RATES);
+
+        const result = await run(runLens, meter, {
+            units: unitsOf(6, ['authz']),
+            progress: [],
+        });
+
+        expect(result.stoppedByBudget).toBe(true);
+        expect(runLens.done.length).toBeGreaterThan(0);
+    });
+
+    it('a carried-on scan runs exactly the lenses not yet run: none twice, none lost', async () => {
+        const classes = [
+            'authz',
+            'injection',
+            'ssrf',
+            'data_exposure',
+            'secret_identity',
+            'misconfiguration',
+            'resource_exhaustion',
+            'llm',
+        ];
+        const units = unitsOf(2, classes);
+        const first = costedLens();
+        const firstMeter = new ScanBudgetMeter({ maxUsd: 1.55 }, RATES);
+        const one = await run(first, firstMeter, { units, progress: [] });
+
+        expect(one.stoppedByBudget).toBe(true);
+        expect(first.cut).toEqual([]);
+        expect(first.done.length).toBeLessThan(16);
+        const halfway = one.progress.find((p) => p.state !== 'done');
+        expect(halfway?.state).toBe('skipped_budget');
+        expect(halfway?.lensesRun?.length).toBeGreaterThan(0);
+
+        const second = costedLens();
+        const two = await run(
+            second,
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { units, progress: one.progress },
+        );
+
+        expect(two.finished).toBe(true);
+        const key = (l: { file: string; cls: string }) => `${l.file}:${l.cls}`;
+        const all = [...first.done, ...second.done].map(key);
+        expect(new Set(all).size).toBe(all.length);
+        expect(all.sort()).toEqual(
+            units.flatMap((u) => classes.map((c) => `${u.file}:${c}`)).sort(),
+        );
+    });
+
+    it('makes the forecast of the plan it made, priced at the model rates by default', async () => {
+        const onPlanned = jest.fn(async () => undefined);
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { onPlanned },
+        );
+
+        const made = (onPlanned.mock.calls[0] as any[])[2];
+        expect(made.plan).toBe(result.units.length);
+        // The orders controller holds a route, exec.ts a risky call.
+        expect(made.hitBearing).toBe(2);
+        expect(made.basis).toBe('default');
+        expect(made.usdPerLensRun.low).toBeLessThan(made.usdPerLensRun.high);
+        expect((onPlanned.mock.calls[0] as any[])[0]).toBe(result.units);
+        // The run's result holds the forecast, refined once the lenses ran.
+        expect(result.forecast!.plan).toBe(made.plan);
+    });
+
+    it('takes the last scan of the repository as the basis when it has one', async () => {
+        const onPlanned = jest.fn(async () => undefined);
+        await run(costedLens(), new ScanBudgetMeter({ maxUsd: 100 }, RATES), {
+            lensCostBasis: { usdPerLensRun: 0.05 },
+            onPlanned,
+        });
+        const made = (onPlanned.mock.calls[0] as any[])[2];
+        expect(made.basis).toBe('last_scan');
+        expect(made.usdPerLensRun.low).toBeCloseTo(0.045, 6);
+    });
+
+    it('gives counts only for a model with no price', async () => {
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxTokens: 100_000_000 }, null),
+        );
+        expect(result.forecast!.basis).toBe('none');
+        expect(result.forecast!.usdPerLensRun).toBeUndefined();
+        expect(result.forecast!.lensRuns).toBeGreaterThan(0);
+    });
+
+    it('refines the forecast again every 8 lenses, from the scan own cost', async () => {
+        const onForecast = jest.fn(async () => undefined);
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { onForecast },
+        );
+
+        // The plan holds 19 lens runs: the 8th and the 16th refine it.
+        expect(onForecast).toHaveBeenCalledTimes(2);
+        const first = (onForecast.mock.calls[0] as any[])[0];
+        expect(first.basis).toBe('running_mean');
+        expect(first.refinedAfter).toBe(8);
+        // Mean lens cost 0.10; all in, that is 0.10 / 0.93, spread 0.9-1.25.
+        expect(first.usdPerLensRun.low).toBeCloseTo((0.1 / 0.93) * 0.9, 2);
+        const after = (onForecast.mock.calls[1] as any[])[0];
+        expect(after.refinedAfter).toBe(16);
+        expect(after.plan).toBe(result.units.length);
+        expect(result.forecast).toEqual(after);
+    });
+
+    it('prices the forecast at the higher of the scan mean and the last scans of the model', async () => {
+        const onForecast = jest.fn(async () => undefined);
+        await run(costedLens(), new ScanBudgetMeter({ maxUsd: 100 }, RATES), {
+            onForecast,
+            lensCostHistory: { median: 0.3, max: 0.4 },
+        });
+        const first = (onForecast.mock.calls[0] as any[])[0];
+        expect(first.refinedWithLastScans).toBe(true);
+        expect(first.usdPerLensRun.low).toBeCloseTo(0.3 * 0.9, 4);
+        expect(first.usdPerLensRun.high).toBeCloseTo(0.4, 4);
+    });
+
+    it('does not refine a plan too small to show a mean, and never invents a forecast for a carried plan', async () => {
+        const onForecast = jest.fn(async () => undefined);
+        const carried = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { units: unitsOf(5, ['authz']), progress: [], onForecast },
+        );
+        expect(onForecast).not.toHaveBeenCalled();
+        expect(carried.forecast).toBeUndefined();
+
+        const bigger = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            {
+                units: unitsOf(10, ['authz']),
+                progress: [],
+                forecast: {
+                    plan: 10,
+                    hitBearing: 10,
+                    lensRuns: 10,
+                    hitBearingLensRuns: 10,
+                    lensCounts: '1111111111',
+                    basis: 'default',
+                    usdPerLensRun: { low: 0.01, high: 0.02 },
+                },
+                onForecast,
+            },
+        );
+        expect(onForecast).toHaveBeenCalledTimes(1);
+        expect(bigger.forecast!.basis).toBe('running_mean');
+        expect(bigger.forecast!.plan).toBe(10);
+    });
+
+    it('still gives a file with no hit its 7 default lenses', async () => {
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { maxUnits: 10 },
+        );
+        const bare = result.units.find((u) => u.file === 'src/util/date.ts');
+        expect(bare?.classes).toHaveLength(7);
+        expect(bare?.classes).not.toContain('llm');
+    });
+
+    it('records the step each lens ended at and each finding appeared at', async () => {
+        const result = await run(
+            costedLens(
+                (file, cls) =>
+                    file.endsWith('orders.controller.ts') && cls === 'authz'
+                        ? [IDOR]
+                        : [],
+                9,
+            ),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { maxUnits: 2 },
+        );
+
+        const trace = result.lensTrace;
+        expect(trace.maxSteps).toBe(30);
+        expect(trace.stepsByClass.authz![9]).toBeGreaterThan(0);
+        const total = Object.values(trace.stepsByClass)
+            .flat()
+            .reduce((sum, n) => sum + (n ?? 0), 0);
+        expect(total).toBeGreaterThan(0);
+        expect(trace.reported).toEqual([
+            {
+                vulnerabilityClass: 'authz',
+                step: 9,
+                // The second tool call of the lens read the finding's file.
+                touchedAtCall: 2,
+                verified: true,
+            },
+        ]);
+    });
+});
+
+describe('SecurityScanEngine: the reader check', () => {
+    const PLAN = {
+        units: [
+            {
+                file: 'src/orders/orders.controller.ts',
+                relatedFiles: [],
+                classes: ['authz'],
+                priority: 90,
+                reason: 'loads orders by id',
+            },
+        ],
+    };
+    const CONTROLLER = [
+        '// controller',
+        '',
+        '',
+        '',
+        '',
+        '',
+        "res.cookie('order_handoff', token, { httpOnly: false });",
+        '',
+    ].join('\n');
+
+    async function runWith(grep: jest.Mock, listing?: string) {
+        const sandbox = fakeSandbox();
+        if (listing) {
+            const run = sandbox.run.getMockImplementation()!;
+            sandbox.run.mockImplementation(
+                async (command: string, opts: any) =>
+                    command.includes('ls-files -s -z')
+                        ? { exitCode: 0, stdout: listing }
+                        : run(command, opts),
+            );
+        }
+        sandbox.remoteCommands.read.mockImplementation(async (path: string) =>
+            path === 'src/orders/orders.controller.ts'
+                ? CONTROLLER
+                : (FILES[path] ??
+                  (() => {
+                      throw new Error('No such file');
+                  })()),
+        );
+        sandbox.remoteCommands.grep = grep;
+        const base = fakeLlm(PLAN);
+        const llm = jest.fn(async (req: any) => {
+            const out = await base(req);
+            return req.runName.endsWith('-finalize')
+                ? { ...out, fix: 'Set httpOnly: true on the cookie.' }
+                : out;
+        });
+        const engine = new SecurityScanEngine({
+            runLens: fakeLens((file, cls) =>
+                file.endsWith('orders.controller.ts') && cls === 'authz'
+                    ? [IDOR]
+                    : [],
+            ),
+            llm: llm as any,
+            collectSurface: jest.fn(async () => SURFACE),
+        });
+        const meter = new ScanBudgetMeter({ maxUsd: 100 }, RATES);
+        const result = await engine.run({
+            ...baseParams(),
+            maxUnits: 1,
+            sandbox,
+            meter,
+        } as any);
+        // The cookie line also holds a readable credential cookie, which the
+        // code check reports on its own: these tests read the lens's finding.
+        const lens = result.findings.filter(
+            (f) => f.vulnerabilityClass === 'authz',
+        );
+        return { result, meter, llm, lens };
+    }
+
+    it('stores who reads the cookie the fix would hide, with no model call of its own', async () => {
+        const grep = jest.fn(async (pattern: string) =>
+            pattern.includes('order_handoff')
+                ? "src/web/order-page.tsx:12:const v = document.cookie.includes('order_handoff');"
+                : 'No matches found.',
+        );
+        const { lens, llm } = await runWith(grep);
+        const finding = lens[0];
+        expect(finding.readerCheck).toMatchObject({
+            status: 'breaks-reader',
+            commitSha: 'abc123',
+            checked: 'source-only',
+            searchedLiterals: ['order_handoff'],
+            readers: [
+                {
+                    file: 'src/web/order-page.tsx',
+                    line: 12,
+                    kind: 'production',
+                    clientRead: true,
+                },
+            ],
+        });
+        // The map and the finalize: the check made no request of its own.
+        expect(
+            llm.mock.calls.map(([req]: any[]) =>
+                String(req.runName).replace(/^.*-(map|finalize)$/, '$1'),
+            ),
+        ).toEqual(['map', 'finalize']);
+    });
+
+    it('stamps a kept finding with the commit and blobs of its file and attack path', async () => {
+        const { lens } = await runWith(
+            jest.fn(async () => 'No matches found.'),
+            [
+                '100644 c0 0\tsrc/orders/orders.controller.ts',
+                '100644 s0 0\tsrc/orders/orders.service.ts',
+                '100644 x0 0\tsrc/unrelated.ts',
+            ].join('\u0000'),
+        );
+        const finding = lens[0];
+        expect(finding.provenAt?.commitSha).toBe('abc123');
+        expect(finding.provenAt?.files[0]).toEqual({
+            path: 'src/orders/orders.controller.ts',
+            blob: 'c0',
+        });
+        // Only files the finding sits on: its own and its attack path.
+        const paths = finding.provenAt!.files.map((f) => f.path);
+        expect(paths).not.toContain('src/unrelated.ts');
+        for (const step of finding.attackPath)
+            if (step.file !== 'src/unrelated.ts')
+                expect(paths).toContain(step.file);
+    });
+
+    it('keeps the finding and its prose fix when the search fails', async () => {
+        const { lens } = await runWith(
+            jest.fn(async () => {
+                throw new Error('sandbox gone');
+            }),
+        );
+        expect(lens).toHaveLength(1);
+        expect(lens[0].readerCheck).toBeUndefined();
+        expect(lens[0].suggestedFix).toBe(
+            'Set httpOnly: true on the cookie.',
+        );
+    });
+});
+
+describe('SecurityScanEngine: a cookie that carries a credential, read from the code', () => {
+    const COOKIE_FILES: Record<string, string> = {
+        'src/session.ts': [
+            "import type { Response } from 'express';",
+            '',
+            'export function startSession(res: Response, sid: string, refresh: string) {',
+            "    res.cookie('sid', sid, { secure: true, sameSite: 'lax' });",
+            "    res.cookie('refresh', refresh, { httpOnly: true, secure: true, sameSite: 'strict' });",
+            '}',
+        ].join('\n'),
+        'web/session.ts': [
+            'export function currentSession() {',
+            '    return document.cookie.match(/(?:^|; )sid=([^;]+)/)?.[1];',
+            '}',
+        ].join('\n'),
+    };
+    beforeAll(() => Object.assign(FILES, COOKIE_FILES));
+    afterAll(() => {
+        for (const f of Object.keys(COOKIE_FILES)) delete FILES[f];
+    });
+
+    /** The sandbox's grep over the files above, as rg prints it. */
+    const withGrep = (sandbox: any) => {
+        sandbox.remoteCommands.grep = jest.fn(
+            async (pattern: string, path: string) => {
+                const re = new RegExp(pattern);
+                const out: string[] = [];
+                for (const [file, body] of Object.entries(COOKIE_FILES)) {
+                    if (path !== '.' && !file.startsWith(`${path}/`)) continue;
+                    body.split('\n').forEach((text, i) => {
+                        if (re.test(text)) out.push(`${file}:${i + 1}:${text}`);
+                    });
+                }
+                return out.length ? out.join('\n') : 'No matches found.';
+            },
+        );
+        return sandbox;
+    };
+
+    const plan = {
+        units: [
+            {
+                file: 'src/session.ts',
+                relatedFiles: [],
+                classes: ['misconfiguration'],
+                priority: 90,
+                reason: 'sets cookies',
+            },
+        ],
+    };
+
+    it('reports the readable session cookie with no model call, verified, with the page script that reads it', async () => {
+        const runLens = fakeLens(() => []);
+        const llm = fakeLlm(plan);
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm,
+            collectSurface: jest.fn(async () => ({
+                ...SURFACE,
+                hits: [],
+                files: {},
+            })),
+        });
+        const result = await engine.run({
+            ...baseParams(),
+            identify,
+            sandbox: withGrep(fakeSandbox()),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        expect(result.findings).toHaveLength(1);
+        const [cookie] = result.findings;
+        expect(cookie).toEqual(
+            expect.objectContaining({
+                vulnerabilityClass: 'misconfiguration',
+                cwe: 'CWE-1004',
+                severity: 'medium',
+                filePath: 'src/session.ts',
+                startLine: 4,
+                endLine: 4,
+                symbol: 'startSession',
+                verified: true,
+            }),
+        );
+        expect(cookie.title).toBe(
+            'Cookie "sid" carries a credential that page scripts can read',
+        );
+        expect(cookie.suggestedFix).toMatch(
+            /^Before you add httpOnly: true, check that no script in the browser reads this cookie\. Kodus searched the code/,
+        );
+        // The reader check judged the httpOnly step: the page script breaks.
+        expect(cookie.readerCheck).toEqual(
+            expect.objectContaining({
+                status: 'breaks-reader',
+                judged: 'http-only',
+            }),
+        );
+        expect(cookie.readerCheck?.readers[0]).toEqual({
+            file: 'web/session.ts',
+            line: 2,
+            kind: 'production',
+            clientRead: true,
+        });
+        // No finalize, no independent check: only the map and the lens ran.
+        expect(
+            llm.mock.calls.map(([req]: any) => req.runName.split('-').pop()),
+        ).toEqual(['map']);
+    });
+
+    it.each([
+        [
+            'a Set-Cookie header',
+            "    res.setHeader('Set-Cookie', `sid=${sid}; Path=/; Secure`);",
+        ],
+        ['a cookie named by a constant', '    res.cookie(SESSION_COOKIE, sid);'],
+    ])(
+        'does not claim a reader search it could not make: %s',
+        async (_what, line) => {
+            const before = FILES['src/session.ts'];
+            FILES['src/session.ts'] = [
+                "import type { Response } from 'express';",
+                '',
+                'export function startSession(res: Response, sid: string) {',
+                line,
+                '}',
+            ].join('\n');
+            try {
+                const engine = new SecurityScanEngine({
+                    runLens: fakeLens(() => []),
+                    llm: fakeLlm(plan),
+                    collectSurface: jest.fn(async () => ({
+                        ...SURFACE,
+                        hits: [],
+                        files: {},
+                    })),
+                });
+                const result = await engine.run({
+                    ...baseParams(),
+                    identify,
+                    sandbox: withGrep(fakeSandbox()),
+                    meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+                } as any);
+                expect(result.findings).toHaveLength(1);
+                const [cookie] = result.findings;
+                expect(cookie.startLine).toBe(4);
+                expect(cookie.readerCheck?.searchedLiterals ?? []).toEqual([]);
+                expect(cookie.suggestedFix).toContain(
+                    'Kodus could not search the code for readers of this cookie',
+                );
+                expect(cookie.suggestedFix).not.toContain('Kodus searched');
+            } finally {
+                FILES['src/session.ts'] = before;
+            }
+        },
+    );
+
+    it('drops a lens report of the same cookie as a duplicate, before it costs a finalize-verified finding', async () => {
+        const { verifyScanFinding } = jest.requireMock('./scan-verifier');
+        verifyScanFinding.mockClear();
+        const runLens = fakeLens((file, cls) =>
+            file === 'src/session.ts' && cls === 'misconfiguration'
+                ? [
+                      {
+                          label: 'security',
+                          relevantFile: 'src/session.ts',
+                          relevantLinesStart: 4,
+                          relevantLinesEnd: 4,
+                          suggestionContent:
+                              'The sid cookie is set without httpOnly.',
+                      },
+                  ]
+                : [],
+        );
+        const base = fakeLlm(plan);
+        const llm = jest.fn(async (req: any) => {
+            const out = await base(req);
+            return req.runName.endsWith('-finalize')
+                ? { ...out, cwe: 'CWE 1004' }
+                : out;
+        });
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm: llm as any,
+            collectSurface: jest.fn(async () => ({
+                ...SURFACE,
+                hits: [],
+                files: {},
+            })),
+        });
+        const result = await engine.run({
+            ...baseParams(),
+            identify,
+            sandbox: withGrep(fakeSandbox()),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        expect(result.findings).toHaveLength(1);
+        expect(result.findings[0].verified).toBe(true);
+        expect(result.findings[0].title).toMatch(/^Cookie "sid"/);
+        expect(verifyScanFinding).not.toHaveBeenCalled();
     });
 });

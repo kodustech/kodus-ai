@@ -272,3 +272,206 @@ it('reads other ecosystems and pinned runtimes, never the owner’s own Go modul
     expect(source.uncheckedDeps).toBe(2);
     expect(source.partial).toBe(false);
 });
+
+it('counts the Terraform, Dockerfile and compose files it read', () => {
+    const s = inventory(
+        repo,
+        new Map([
+            ['infra/main.tf', 'resource "aws_s3_bucket" "a" { bucket = "a" }'],
+            ['infra/more.tf', 'resource "aws_s3_bucket" "b" { bucket = "b" }'],
+            ['Dockerfile', 'FROM node:24'],
+            ['docker-compose.yml', 'services:\n  web:\n    image: nginx:1\n'],
+            ['README.md', 'hello'],
+        ]),
+        new Map(),
+    );
+    expect(s.terraformFiles).toBe(2);
+    expect(s.containerFiles).toBe(2);
+    expect(
+        inventory(repo, new Map(), new Map()).terraformFiles,
+    ).toBeUndefined();
+});
+
+it('notes when .github/dependabot.yml lists github-actions', () => {
+    const body = (eco: string) =>
+        `version: 2\nupdates:\n  - package-ecosystem: ${eco}\n    directory: /\n`;
+    const has = (eco: string) =>
+        inventory(
+            repo,
+            new Map([['.github/dependabot.yml', body(eco)]]),
+            new Map(),
+        ).githubActionsUpdates;
+    expect(has('github-actions')).toBe(true);
+    expect(has('npm')).toBeUndefined();
+});
+
+const lock = (direct: number, transitive: number) =>
+    JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+            '': {
+                name: 'app',
+                dependencies: Object.fromEntries(
+                    Array.from({ length: direct }, (_, i) => [
+                        'd' + i,
+                        '1.0.0',
+                    ]),
+                ),
+            },
+            ...Object.fromEntries(
+                Array.from({ length: direct }, (_, i) => [
+                    'node_modules/d' + i,
+                    {
+                        version: '1.0.0',
+                        dependencies:
+                            i === 0
+                                ? Object.fromEntries(
+                                      Array.from(
+                                          { length: transitive },
+                                          (_, j) => ['t' + j, '1.0.0'],
+                                      ),
+                                  )
+                                : undefined,
+                    },
+                ]),
+            ),
+            ...Object.fromEntries(
+                Array.from({ length: transitive }, (_, j) => [
+                    'node_modules/t' + j,
+                    { version: '1.0.0' },
+                ]),
+            ),
+        },
+    });
+
+describe('what the package cap left out', () => {
+    it('counts the transitive packages past 1,500 and keeps every direct one', () => {
+        const s = inventory(
+            repo,
+            new Map([['package-lock.json', lock(10, 1700)]]),
+            new Map(),
+        );
+        expect(s.packages).toHaveLength(1500);
+        expect(s.packages.filter((p) => p.parent === 'root')).toHaveLength(10);
+        expect(s.packagesCut).toEqual({
+            listed: 1500,
+            notListed: 210,
+            directNotListed: 0,
+            invalid: 0,
+            lockfilesCut: [],
+        });
+        expect(s.partial).toBe(true);
+        expect(s.partialCauses).toEqual({ packages: true });
+    });
+
+    it('never lists a transitive package ahead of a direct one', () => {
+        const s = inventory(
+            repo,
+            new Map([['package-lock.json', lock(1400, 300)]]),
+            new Map(),
+        );
+        expect(s.packages.filter((p) => p.parent === 'root')).toHaveLength(
+            1400,
+        );
+        expect(s.packagesCut).toMatchObject({
+            listed: 1500,
+            notListed: 200,
+            directNotListed: 0,
+        });
+        const many = inventory(
+            repo,
+            new Map([['package-lock.json', lock(1600, 0)]]),
+            new Map(),
+        );
+        expect(many.packagesCut).toMatchObject({
+            listed: 1500,
+            notListed: 100,
+            directNotListed: 100,
+        });
+        expect(many.packages.every((p) => p.parent === 'root')).toBe(true);
+    });
+
+    it('names a lockfile the read budget stopped inside', () => {
+        // The first lockfile spends the whole 10,000-entry budget.
+        const s = inventory(
+            repo,
+            new Map([
+                ['package-lock.json', lock(5, 11000)],
+                ['apps/x/package-lock.json', lock(2, 0)],
+            ]),
+            new Map(),
+        );
+        expect(s.packagesCut?.lockfilesCut).toEqual([
+            'package-lock.json',
+            'apps/x/package-lock.json',
+        ]);
+        expect(s.partialCauses).toEqual({ packages: true });
+    });
+
+    it('counts an invalid name apart and leaves a clean list without a cut', () => {
+        const bad = JSON.stringify({
+            packages: {
+                '': { dependencies: { 'bad name': '1.0.0', 'ok': '1.0.0' } },
+                'node_modules/bad name': { version: '1.0.0' },
+                'node_modules/ok': { version: '1.0.0' },
+            },
+        });
+        const s = inventory(
+            repo,
+            new Map([['package-lock.json', bad]]),
+            new Map(),
+        );
+        expect(s.packagesCut).toMatchObject({ invalid: 1, notListed: 0 });
+        const clean = inventory(
+            repo,
+            new Map([['package-lock.json', lock(3, 3)]]),
+            new Map(),
+        );
+        expect(clean.packagesCut).toBeUndefined();
+        expect(clean.partialCauses).toBeUndefined();
+    });
+
+    it('starts every source with the advisory lookup marked as not done', () => {
+        expect(inventory(repo, new Map(), new Map()).advisoriesChecked).toBe(
+            false,
+        );
+    });
+});
+
+describe('what made the read partial', () => {
+    it('names a compose file that does not parse and keeps the container count', () => {
+        const files = new Map<string, string>();
+        for (let i = 0; i < 33; i++)
+            files.set('svc' + i + '/Dockerfile', 'FROM node:24\nUSER app\n');
+        files.set('deploy/docker-compose.yml', 'services: [a\n');
+        const s = inventory(repo, files, new Map());
+        expect(s.containerFiles).toBe(34);
+        expect(s.containerUnread).toEqual(['deploy/docker-compose.yml']);
+        expect(s.partialCauses).toEqual({ containers: true });
+        expect(s.partial).toBe(true);
+    });
+
+    it('blames the package list for a cut and not the container read', () => {
+        const s = inventory(
+            repo,
+            new Map([
+                ['package-lock.json', lock(1, 1600)],
+                ['Dockerfile', 'FROM node:24\n'],
+            ]),
+            new Map(),
+        );
+        expect(s.partialCauses).toEqual({ packages: true });
+        expect(s.containerFiles).toBe(1);
+        expect(s.containerUnread).toBeUndefined();
+    });
+
+    it('blames Terraform for a file that does not parse', () => {
+        const s = inventory(
+            repo,
+            new Map([['main.tf', 'resource "x" {']]),
+            new Map(),
+        );
+        expect(s.partialCauses).toEqual({ terraform: true });
+        expect(s.terraformIncomplete).toBe(true);
+    });
+});

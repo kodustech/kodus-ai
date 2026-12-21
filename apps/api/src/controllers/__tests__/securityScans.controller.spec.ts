@@ -16,7 +16,6 @@ import { SecurityScanSchedulesUseCase } from '@libs/security-scan/application/se
 describe('SecurityScansController.start', () => {
     const setup = (allowed: string[]) => {
         const startSecurityScan = {
-            estimate: jest.fn(),
             execute: jest.fn(async () => ({ uuid: 'scan-1' })),
         };
         const authorizationService = {
@@ -38,27 +37,6 @@ describe('SecurityScansController.start', () => {
         return { controller, startSecurityScan, authorizationService };
     };
 
-    it('checks the requested repository before estimating without starting a scan', async () => {
-        const { controller, startSecurityScan } = setup(['repo-allowed']);
-        const body = {
-            teamId: 'team',
-            repositoryId: 'repo-other',
-            modelId: 'model',
-        };
-        await expect(controller.estimate(body)).rejects.toThrow(
-            ForbiddenException,
-        );
-        expect(startSecurityScan.estimate).not.toHaveBeenCalled();
-        await controller.estimate({ ...body, repositoryId: 'repo-allowed' });
-        expect(startSecurityScan.estimate).toHaveBeenCalledWith(
-            { teamId: 'team', organizationId: 'org-1' },
-            'repo-allowed',
-            'model',
-            true,
-            0,
-        );
-        expect(startSecurityScan.execute).not.toHaveBeenCalled();
-    });
     it('authorizes the repository the scan runs on, and starts nothing for one the caller may not scan', async () => {
         const { controller, startSecurityScan, authorizationService } = setup([
             'repo-allowed',
@@ -525,5 +503,154 @@ describe('SecurityScansController.checks', () => {
             repository: undefined,
             keys: undefined,
         });
+    });
+});
+
+describe('SecurityScansController decisions', () => {
+    const build = (request: object, extra: Record<string, unknown> = {}) => {
+        const ensure = jest.fn();
+        const decide = jest.fn(async () => ({ accepted: true }));
+        const ignore = jest.fn(async () => ({ ignored: true }));
+        const history = jest.fn(async () => []);
+        const scanDecisions = {
+            load: jest.fn(async () => ({
+                uuid: 'i1',
+                repository: { id: 'r1' },
+            })),
+            dismiss: jest.fn(async () => ({})),
+            reopen: jest.fn(async () => ({})),
+            history: jest.fn(async () => []),
+        };
+        const controller = new SecurityScansController(
+            request as never,
+            { repositoryKeyOf: async () => ({ id: 'r1' }) } as never,
+            {} as never,
+            {} as never,
+            { ensure } as never,
+            { isEnabledFor: async () => true } as never,
+            {} as never,
+            { ignore } as never,
+            undefined,
+            { decide, history, list: jest.fn() } as never,
+            undefined,
+            scanDecisions as never,
+        );
+        return {
+            controller,
+            ensure,
+            decide,
+            ignore,
+            history,
+            scanDecisions,
+            ...extra,
+        };
+    };
+    const user = {
+        uuid: 'u1',
+        email: 'a@x.io',
+        organization: { uuid: 'org' },
+    };
+
+    it('passes who decided to accepted checks and cloud ignores, with the same permissions as before', async () => {
+        const { controller, decide, ignore, ensure } = build({ user });
+        await controller.acceptedRisks({
+            teamId: 't',
+            repositoryId: 'r1',
+            operation: 'accept',
+            config: { key: 'k' },
+        } as never);
+        expect(decide).toHaveBeenCalledWith(
+            'org',
+            { id: 'r1' },
+            { key: 'k' },
+            {
+                userId: 'u1',
+                email: 'a@x.io',
+            },
+        );
+        expect(ensure).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action: Action.Create,
+                resource: ResourceType.SecurityScan,
+            }),
+        );
+        await controller.cloudPlugins({
+            operation: 'ignore',
+            teamId: 't',
+            id: 'c_' + 'a'.repeat(32),
+            config: { key: 'k' },
+        } as never);
+        expect((ignore.mock.calls[0] as unknown[])[3]).toEqual({
+            userId: 'u1',
+            email: 'a@x.io',
+        });
+    });
+
+    it('stores the user id alone when the request has no email', async () => {
+        const { controller, decide } = build({
+            user: { uuid: 'u2', organization: { uuid: 'org' } },
+        });
+        await controller.acceptedRisks({
+            teamId: 't',
+            repositoryId: 'r1',
+            operation: 'undo',
+            config: { key: 'k', reason: 'x' },
+        } as never);
+        expect((decide.mock.calls[0] as unknown[])[3]).toEqual({
+            userId: 'u2',
+            email: undefined,
+        });
+    });
+
+    it('reads a check history with read access only', async () => {
+        const { controller, history, ensure } = build({ user });
+        await controller.acceptedRisks({
+            teamId: 't',
+            repositoryId: 'r1',
+            operation: 'history',
+            config: { key: 'k' },
+        } as never);
+        expect(history).toHaveBeenCalledWith('org', { id: 'r1' }, 'k');
+        expect(ensure).toHaveBeenCalledWith(
+            expect.objectContaining({ action: Action.Read }),
+        );
+    });
+
+    it('routes issue decisions by operation under the update right on issues', async () => {
+        const { controller, scanDecisions, ensure } = build({ user });
+        const body = {
+            issueId: 'i1',
+            category: 'false-positive',
+            reason: 'long enough reason',
+        };
+        await controller.issueDecisions({
+            ...body,
+            operation: 'dismiss',
+        } as never);
+        expect(scanDecisions.dismiss).toHaveBeenCalledWith(
+            expect.objectContaining({ uuid: 'i1' }),
+            expect.objectContaining(body),
+            { userId: 'u1', email: 'a@x.io' },
+        );
+        expect(ensure).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                action: Action.Update,
+                resource: ResourceType.Issues,
+                repoIds: ['r1'],
+            }),
+        );
+        await controller.issueDecisions({
+            issueId: 'i1',
+            operation: 'reopen',
+        } as never);
+        expect(scanDecisions.reopen).toHaveBeenCalled();
+        await controller.issueDecisions({
+            issueId: 'i1',
+            operation: 'list',
+        } as never);
+        expect(scanDecisions.history).toHaveBeenCalled();
+        expect(ensure).toHaveBeenLastCalledWith(
+            expect.objectContaining({ action: Action.Read }),
+        );
     });
 });

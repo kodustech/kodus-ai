@@ -8,11 +8,17 @@ import {
     DEEP_SCAN_NOT_ENABLED_MESSAGE,
     DeepScanGate,
 } from '@libs/security-scan/application/deep-scan.gate';
+import {
+    AUTHENTICATED_RATE_LIMITER_SERVICE_TOKEN,
+    IAuthenticatedRateLimiterService,
+} from '@libs/cli-review/domain/contracts/authenticated-rate-limiter.service.contract';
 import { ReleaseGateUseCase } from '@libs/security-scan/application/release-gate.use-case';
 import {
     DEFAULT_FAIL_ON,
     GATE_SEVERITIES,
     gateSeverity,
+    parseCommit,
+    parseMaxAge,
 } from '@libs/security-scan/domain/release-gate';
 import {
     BadRequestException,
@@ -20,6 +26,8 @@ import {
     ForbiddenException,
     Get,
     Headers,
+    HttpException,
+    HttpStatus,
     Inject,
     Query,
     UnauthorizedException,
@@ -41,13 +49,15 @@ export class CliSecurityGateController {
         private readonly teamCliKeyService: ITeamCliKeyService,
         private readonly releaseGate: ReleaseGateUseCase,
         private readonly deepScanGate: DeepScanGate,
+        @Inject(AUTHENTICATED_RATE_LIMITER_SERVICE_TOKEN)
+        private readonly rateLimiter: IAuthenticatedRateLimiterService,
     ) {}
 
     @Get()
     @ApiOperation({
         summary: 'Deep scan release gate',
         description:
-            'Whether a repository may ship as far as its deep scan knows: `fail` when it has open issues the independent check verified at or above `failOn` (default high), `pass` when it has none and its latest scan read the whole plan, `unknown` when it was never scanned or the latest scan was partial. The deep scan reads the default branch, so this gates a deploy or a release, not a pull request. Treat `unknown` as not passing. Findings the check could not verify are counted and never block.',
+            'Whether a repository may ship as far as its deep scan knows, for code only. `fail`: open issues the independent check verified at or above `failOn` (default high). `pass`: none, the latest code scan read its whole plan, and the latest report has no live key, high agent risk, failed cloud account or unchecked dependencies. `unknown`: never scanned, the scan is older than `maxAge` or not of `commit` (stale-scan), the scan was partial, or the report has one of those concerns (see `concerns`). Treat `unknown` as not passing. Compare `scan.commitSha` and `scan.finishedAt` with the commit you are releasing. The scan reads the default branch, so this gates a deploy or a release, not a pull request.',
     })
     @ApiHeader({
         name: 'x-team-key',
@@ -72,13 +82,47 @@ export class CliSecurityGateController {
         enum: GATE_SEVERITIES,
         description: `Lowest severity that fails the gate (default ${DEFAULT_FAIL_ON})`,
     })
+    @ApiQuery({
+        name: 'commit',
+        required: false,
+        type: String,
+        description:
+            'Commit you release (7 to 40 hex characters). The answer is unknown (stale-scan) unless the latest code scan is of it',
+    })
+    @ApiQuery({
+        name: 'maxAge',
+        required: false,
+        type: String,
+        description:
+            'Longest age of the latest code scan: seconds, or like 24h (60s to 90d). Older answers unknown (stale-scan)',
+    })
     async gate(
         @Headers('x-team-key') teamKey?: string,
         @Headers('authorization') authHeader?: string,
         @Query('repository') repository?: string,
         @Query('failOn') failOn?: string,
+        @Query('commit') commit?: string,
+        @Query('maxAge') maxAge?: string,
     ) {
         const key = await this.resolveKey(teamKey, authHeader);
+        // Before any read: the counter is the gate's own, not the review's.
+        const limit = await this.rateLimiter.checkRateLimit(
+            `gate:${key.teamId}`,
+        );
+        if (!limit.allowed) {
+            throw new HttpException(
+                {
+                    message: `Too many gate requests for this team. Try again after ${
+                        limit.resetAt?.toISOString() ?? 'a while'
+                    }.`,
+                    details: {
+                        remaining: limit.remaining,
+                        resetAt: limit.resetAt?.toISOString(),
+                    },
+                },
+                HttpStatus.TOO_MANY_REQUESTS,
+            );
+        }
         if (
             !key.capabilities.includes(
                 TEAM_CLI_KEY_CAPABILITIES.SECURITY_GATE_READ,
@@ -101,11 +145,26 @@ export class CliSecurityGateController {
                 `failOn must be one of ${GATE_SEVERITIES.join(', ')}`,
             );
         }
+        const asked = commit === undefined ? undefined : parseCommit(commit);
+        if (commit !== undefined && !asked) {
+            throw new BadRequestException(
+                'commit must be 7 to 40 hexadecimal characters.',
+            );
+        }
+        const maxAgeSeconds =
+            maxAge === undefined ? undefined : parseMaxAge(maxAge);
+        if (maxAge !== undefined && maxAgeSeconds === null) {
+            throw new BadRequestException(
+                'maxAge must be a number of seconds or like 24h.',
+            );
+        }
         return this.releaseGate.check({
             organizationId: key.organizationId,
             reach: key.repositoryIds,
             repository: repository.slice(0, 200),
             ...(severity ? { failOn: severity } : {}),
+            ...(asked ? { commit: asked } : {}),
+            ...(maxAgeSeconds ? { maxAgeSeconds } : {}),
         });
     }
 
@@ -120,6 +179,7 @@ export class CliSecurityGateController {
             throw new UnauthorizedException('Invalid or revoked team API key');
         }
         return {
+            teamId: data.team.uuid,
             organizationId: data.organization.uuid,
             capabilities: (data.config?.capabilities ?? []) as string[],
             // An empty or missing list reaches no repository.

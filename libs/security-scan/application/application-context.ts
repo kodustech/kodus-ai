@@ -9,7 +9,27 @@ import {
     type Source,
 } from '../domain/application-report';
 import type { ContractRepository } from '../domain/service-contracts';
-import { isAgentFile, SKILL } from '../domain/agent-surface';
+import {
+    isDeepScanDeniedPath,
+    sensitiveFileKind,
+    type DataManifestRecorder,
+} from '../domain/data-manifest';
+import {
+    CODEOWNERS_LOCATIONS,
+    ownersFor,
+    parseCodeowners,
+    type CodeownersRule,
+} from '../domain/codeowners';
+import {
+    AGENT_SCANNER_VERSION,
+    type AgentUnread,
+} from '../domain/agent-inventory';
+import {
+    agentClassOf,
+    LOCAL_ACTION,
+    isAgentFile,
+    type AgentClass,
+} from '../domain/agent-surface';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';
 import { checkKeys } from './leaked-keys';
@@ -20,7 +40,11 @@ import {
     storageName,
 } from '../domain/cloud-connection';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
-import { untrusted, type AccountReport } from './cloud-account';
+import {
+    groupBucketFindings,
+    untrusted,
+    type AccountReport,
+} from './cloud-account';
 import type { AccountSummary } from '../domain/application-report';
 import { modulesOf, type CloudConnection } from '../domain/cloud-connection';
 
@@ -48,6 +72,8 @@ function catalog(): Catalog {
 // A repository can have hundreds of unrelated CI workflows before its first lockfile.
 const SUPPLY_FILE =
     /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[\w.-]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|go\.mod|Cargo\.lock|Gemfile\.lock|composer\.lock|\.nvmrc|\.node-version|\.tool-versions)$/;
+const LOCKFILE =
+    /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|packages\.lock\.json|gradle\.lockfile)$/;
 function priority(path: string) {
     if (SUPPLY_FILE.test(path) && !path.includes('/')) return 0;
     if (SUPPLY_FILE.test(path)) return 1;
@@ -62,11 +88,62 @@ function priority(path: string) {
     return path.startsWith('.github/') ? 6 : 5;
 }
 
+/** Credential file names kept per scan and owners kept per source. */
+const MAX_SENSITIVE_FILES = 100;
+const MAX_OWNER_PATHS = 300;
+const MAX_CODEOWNERS_BYTES = 128 * 1024;
+
+/** The CODEOWNERS rules a source was read with, for places found later. */
+const ownerRules = new WeakMap<object, CodeownersRule[]>();
+
+/**
+ * The first CODEOWNERS owner of the places the check rows name (up to 300),
+ * credential file names first. Only paths a rule matches are kept.
+ */
+function ownersOfPaths(source: Source, rules: CodeownersRule[]) {
+    const paths = new Set<string>();
+    for (const file of source.sensitiveFiles ?? []) paths.add(file.path);
+    for (const risk of [
+        ...(source.secretRisks ?? []),
+        ...(source.agentRisks ?? []),
+        ...(source.containerRisks ?? []),
+        ...(source.terraformRisks ?? []),
+    ]) {
+        paths.add(risk.path);
+        for (const other of (risk as { alsoIn?: string[] }).alsoIn ?? [])
+            paths.add(other);
+    }
+    for (const r of source.resources) if (r.kind === 'image') paths.add(r.path);
+    const ownerOf: Record<string, string> = { ...source.ownerOf };
+    for (const path of paths) {
+        if (Object.keys(ownerOf).length >= MAX_OWNER_PATHS) break;
+        if (typeof path !== 'string' || path in ownerOf) continue;
+        const owner = ownersFor(rules, path)[0];
+        if (owner) ownerOf[path] = owner;
+    }
+    return ownerOf;
+}
+
+/**
+ * The source with owners for places added after its read (the credential
+ * sweep). `read` is the object readContext returned.
+ */
+export function withOwnerOf<T extends Source>(source: T, read: Source): T {
+    const rules = ownerRules.get(read);
+    if (!rules) return source;
+    const ownerOf = ownersOfPaths(source, rules);
+    return Object.keys(ownerOf).length ? { ...source, ownerOf } : source;
+}
+
 export async function readContext(
     sandbox: SandboxInstance,
     repo: Omit<ContractRepository, 'revision'>,
     signal?: AbortSignal,
     analyses?: SecurityScanRecord['analyses'],
+    /** What was read here is entered in the scan's data record. */
+    recorder?: DataManifestRecorder,
+    /** Set for a linked repository: its name in the record. */
+    repoTag?: string,
 ): Promise<Source> {
     const deadline = AbortSignal.timeout(45000);
     const readSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
@@ -74,6 +151,60 @@ export async function readContext(
     let terraformIncomplete = false;
     let revision = '',
         partial = false;
+    // Lockfiles the read did not open (cap, size, unsupported, failed), so
+    // the gap names them instead of saying only "partial".
+    const lockfilesNotRead: string[] = [];
+    // What each unread file belongs to, so the packages list and the
+    // container read are not blamed for each other's gaps.
+    const causes: NonNullable<Source['partialCauses']> = {};
+    const containersNotRead: string[] = [];
+    const mark = (path: string | 'all') => {
+        partial = true;
+        if (path === 'all') {
+            causes.packages = causes.containers = causes.terraform = true;
+        } else if (path.endsWith('.tf')) causes.terraform = true;
+        else if (LOCKFILE.test(path) || SUPPLY_FILE.test(path))
+            causes.packages = true;
+        else if (/(^|\/)Dockerfile(\.|$)|\.ya?ml$/.test(path)) {
+            causes.containers = true;
+            if (
+                containersNotRead.length < 20 &&
+                !containersNotRead.includes(path)
+            )
+                containersNotRead.push(path);
+        } else causes.other = true;
+    };
+    const unread = (path: string) => {
+        if (
+            LOCKFILE.test(path) &&
+            lockfilesNotRead.length < 20 &&
+            !lockfilesNotRead.includes(path)
+        )
+            lockfilesNotRead.push(path);
+    };
+    // Agent files in scope, and whether any of them went unread: an unread
+    // file must never look like a removed agent.
+    const agentsInScope = !analyses || analyses.includes('infrastructure');
+    let agentsUnread = false;
+    const agentFound: Partial<Record<AgentClass, number>> = {};
+    // Every agent file the tree lists, and why one was not read; what is in
+    // `files` at the end was read, the rest is listed with its cause.
+    const agentCandidates: {
+        hash: string;
+        size: number;
+        path: string;
+        rank: number;
+        cls: AgentClass;
+        denied?: true;
+    }[] = [];
+    const agentSkipped = new Map<string, AgentUnread['reason']>();
+    // Credential files, by name from the tree listing only: never read.
+    const sensitive: NonNullable<Source['sensitiveFiles']> = [];
+    let sensitiveMore = false;
+    let treeCut = false;
+    let treeRead = false;
+    let codeowners:
+        { hash: string; size: number; path: string; rank: number } | undefined;
     try {
         const dir = shSingleQuote(sandbox.repoDir);
         const git = (args: string) =>
@@ -87,7 +218,10 @@ export async function readContext(
         if (tree.exitCode !== 0) throw Error();
         const entries = tree.stdout.split('\0');
         partial = entries.pop() !== '';
+        treeCut = partial;
+        if (partial) mark('all');
         terraformIncomplete = partial;
+        agentsUnread = partial;
         let remaining = 4000000;
         const candidates: {
             hash: string;
@@ -95,33 +229,62 @@ export async function readContext(
             path: string;
             rank: number;
         }[] = [];
-        const agentCandidates: typeof candidates = [];
+        const found = agentFound;
         for (const line of entries) {
             const match =
                 /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
             if (!match) {
                 if (line.endsWith('.tf')) terraformIncomplete = true;
-                partial = true;
+                // The line is not a readable path: name it by its tail.
+                mark(line.split('\t').pop() ?? '');
                 continue;
             }
             const [, hash, size, path] = match;
-            // Agent files have their own budget: a repository's dozens of CI
-            // workflows must not push its MCP config out of the read.
+            if (agentsInScope) {
+                const kind = sensitiveFileKind(path);
+                if (kind) {
+                    if (
+                        sensitive.length < MAX_SENSITIVE_FILES &&
+                        path.length <= 300
+                    )
+                        sensitive.push({ path, kind });
+                    else sensitiveMore = true;
+                }
+            }
+            const at = CODEOWNERS_LOCATIONS.indexOf(path);
             if (
-                (!analyses || analyses.includes('infrastructure')) &&
-                isAgentFile(path)
-            ) {
+                at >= 0 &&
+                Number(size) <= MAX_CODEOWNERS_BYTES &&
+                (!codeowners ||
+                    at < CODEOWNERS_LOCATIONS.indexOf(codeowners.path))
+            )
+                codeowners = { hash, size: Number(size), path, rank: 0 };
+            // Agent files have their own budgets: a repository's dozens of CI
+            // workflows must not push its MCP config out of the read.
+            const cls = agentsInScope ? agentClassOf(path) : undefined;
+            if (cls) {
+                found[cls] = (found[cls] ?? 0) + 1;
+                // A credential file is not read, whatever kind it is filed as.
+                if (isDeepScanDeniedPath(path)) {
+                    recorder?.refuse(path, repoTag);
+                    agentsUnread = true;
+                    agentSkipped.set(path, 'denied');
+                    agentCandidates.push({
+                        hash,
+                        size: Number(size),
+                        path,
+                        rank: 0,
+                        cls,
+                        denied: true,
+                    });
+                    continue;
+                }
                 agentCandidates.push({
                     hash,
                     size: Number(size),
                     path,
-                    // Few config files, maybe many skills and workflows:
-                    // configs first, so a long list cannot crowd them out.
-                    rank: path.startsWith('.github/workflows/')
-                        ? 2
-                        : SKILL.test(path)
-                          ? 1
-                          : 0,
+                    rank: 0,
+                    cls,
                 });
                 continue;
             }
@@ -130,13 +293,17 @@ export async function readContext(
                 /(^|\/)(bun\.lockb?|npm-shrinkwrap\.json|packages\.lock\.json|gradle\.lockfile|pom\.xml)$/.test(
                     path,
                 )
-            )
-                partial = true;
+            ) {
+                mark(path);
+                unread(path);
+            }
             if (
                 (!analyses || analyses.includes('infrastructure')) &&
                 /(^|\/)templates\/.*\.(tpl|ya?ml)$/.test(path)
-            )
+            ) {
                 partial = true;
+                causes.containers = true;
+            }
             if (
                 !SUPPLY_FILE.test(path) &&
                 !/(^|\/)(Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(path)
@@ -149,6 +316,11 @@ export async function readContext(
                 )
             )
                 continue;
+            if (isDeepScanDeniedPath(path)) {
+                recorder?.refuse(path, repoTag);
+                mark(path);
+                continue;
+            }
             candidates.push({
                 hash,
                 size: Number(size),
@@ -166,28 +338,83 @@ export async function readContext(
                 size > remaining
             ) {
                 if (path.endsWith('.tf')) terraformIncomplete = true;
-                partial = true;
+                mark(path);
+                unread(path);
                 continue;
             }
             remaining -= size;
             selected.push(candidate);
         }
-        let agentBytes = 1024 * 1024,
-            agentFiles = 40;
-        agentCandidates.sort((a, b) => a.rank - b.rank);
-        for (const candidate of agentCandidates) {
-            if (
-                agentFiles <= 0 ||
-                candidate.path.length > 200 ||
-                candidate.size > 256 * 1024 ||
-                candidate.size > agentBytes
-            ) {
-                partial = true;
-                continue;
+        treeRead = true;
+        if (codeowners) selected.push(codeowners);
+        // Read order: config, skills, workflows, instructions. Inside a
+        // class the shallowest path wins, so the result does not depend on
+        // the order git lists the tree, and the root files are always read.
+        const plan: {
+            classes: AgentClass[];
+            files: number;
+            bytes: number;
+            /** Narrows the class: local actions have a budget of their own. */
+            only?: (path: string) => boolean;
+        }[] = [
+            {
+                classes: ['mcp', 'settings', 'catalogs'],
+                files: 30,
+                bytes: 256 * 1024,
+            },
+            { classes: ['skills'], files: 60, bytes: 512 * 1024 },
+            {
+                classes: ['workflows'],
+                files: 128,
+                bytes: 1024 * 1024,
+                only: (path) => !LOCAL_ACTION.test(path),
+            },
+            // Read to trace what a job's local steps do. A file past the cap
+            // is listed as not read, and its job is never called "not needed".
+            {
+                classes: ['workflows'],
+                files: 60,
+                bytes: 512 * 1024,
+                only: (path) => LOCAL_ACTION.test(path),
+            },
+            // Pattern matches on the text, no model: the cap is a read budget.
+            { classes: ['instructions'], files: 400, bytes: 4 * 1024 * 1024 },
+        ];
+        const depth = (path: string) => path.split('/').length;
+        for (const { classes, files: limit, bytes: budget, only } of plan) {
+            let bytes = budget,
+                count = limit;
+            const group = agentCandidates
+                .filter(
+                    (c) =>
+                        !c.denied &&
+                        classes.includes(c.cls) &&
+                        (!only || only(c.path)),
+                )
+                .sort(
+                    (a, b) =>
+                        depth(a.path) - depth(b.path) ||
+                        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+                );
+            for (const candidate of group) {
+                const skip: AgentUnread['reason'] | undefined =
+                    candidate.size > 256 * 1024
+                        ? 'size'
+                        : candidate.path.length > 200
+                          ? 'failed'
+                          : count <= 0
+                            ? 'count'
+                            : candidate.size > bytes
+                              ? 'bytes'
+                              : undefined;
+                if (skip) {
+                    agentSkipped.set(candidate.path, skip);
+                    continue;
+                }
+                bytes -= candidate.size;
+                count--;
+                selected.push(candidate);
             }
-            agentBytes -= candidate.size;
-            agentFiles--;
-            selected.push(candidate);
         }
         for (const group of blobGroups(selected)) {
             readSignal.throwIfAborted();
@@ -199,6 +426,10 @@ export async function readContext(
                     readSignal,
                 );
                 for (const [path, body] of contents) files.set(path, body);
+                // Parsed here into facts; those facts, not the text, reach
+                // the review prompts. Listed so the record never understates.
+                for (const path of contents.keys())
+                    recorder?.record(path, 0, 'derived', repoTag);
             } catch {
                 readSignal.throwIfAborted();
                 // A failed frame invalidates this batch only. Retry each file
@@ -213,9 +444,16 @@ export async function readContext(
                             readSignal,
                         );
                         files.set(file.path, recovered.get(file.path)!);
+                        recorder?.record(file.path, 0, 'derived', repoTag);
                     } catch {
                         readSignal.throwIfAborted();
-                        partial = true;
+                        if (isAgentFile(file.path)) {
+                            agentsUnread = true;
+                            agentSkipped.set(file.path, 'failed');
+                        } else {
+                            mark(file.path);
+                            unread(file.path);
+                        }
                         if (file.path.endsWith('.tf'))
                             terraformIncomplete = true;
                     }
@@ -225,11 +463,78 @@ export async function readContext(
     } catch {
         signal?.throwIfAborted();
         terraformIncomplete = true;
-        partial = true;
+        mark('all');
+        agentsUnread = true;
     }
+    // Read for owners only: it is not an input of the inventory.
+    const codeownersText = codeowners ? files.get(codeowners.path) : undefined;
+    if (codeowners) files.delete(codeowners.path);
     const source = inventory({ ...repo, revision }, files, catalog());
+    if (agentsInScope && treeRead) {
+        source.sensitiveFiles = sensitive;
+        if (sensitiveMore || treeCut) source.sensitiveFilesMore = true;
+    }
+    if (agentsInScope) {
+        source.agents ??= [];
+        const coverage: NonNullable<Source['agentCoverage']> = {};
+        for (const [cls, n] of Object.entries(agentFound) as [
+            AgentClass,
+            number,
+        ][])
+            coverage[cls] = { found: n, read: 0 };
+        for (const path of files.keys()) {
+            const cls = agentClassOf(path);
+            if (cls && coverage[cls]) coverage[cls]!.read++;
+        }
+        if (Object.keys(coverage).length) source.agentCoverage = coverage;
+        source.agentsScanner = AGENT_SCANNER_VERSION;
+        // The depth-then-path order the read used, so the list is the same
+        // whatever order git listed the tree in.
+        const depth = (path: string) => path.split('/').length;
+        const lists = new Map<string, AgentUnread>();
+        for (const c of [...agentCandidates].sort(
+            (a, b) =>
+                depth(a.path) - depth(b.path) ||
+                (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+        )) {
+            if (files.has(c.path)) continue;
+            // A candidate neither read nor refused for a cause failed: the
+            // tree read ended early.
+            const reason = agentSkipped.get(c.path) ?? 'failed';
+            const entry = lists.get(c.cls + reason) ?? {
+                class: c.cls,
+                paths: [],
+                reason,
+            };
+            lists.set(c.cls + reason, entry);
+            if (entry.paths.length < 50) entry.paths.push(c.path);
+            else entry.more = (entry.more ?? 0) + 1;
+        }
+        if (lists.size) source.agentUnread = [...lists.values()];
+        if (
+            agentsUnread ||
+            Object.values(coverage).some((c) => c.read < c.found)
+        )
+            source.agentsIncomplete = true;
+    }
+    if (codeownersText !== undefined) {
+        const rules = parseCodeowners(codeownersText);
+        ownerRules.set(source, rules);
+        const ownerOf = ownersOfPaths(source, rules);
+        if (Object.keys(ownerOf).length) source.ownerOf = ownerOf;
+    }
     if (terraformIncomplete) source.terraformIncomplete = true;
+    if (lockfilesNotRead.length) source.lockfilesNotRead = lockfilesNotRead;
     source.partial ||= partial;
+    if (Object.keys(causes).length)
+        source.partialCauses = { ...source.partialCauses, ...causes };
+    if (containersNotRead.length)
+        source.containerUnread = [
+            ...new Set([
+                ...(source.containerUnread ?? []),
+                ...containersNotRead,
+            ]),
+        ].slice(0, 20);
     return source;
 }
 
@@ -321,8 +626,16 @@ export async function buildReport(
     /**
      * Dependency alerts are on for the scanned repository: its owner agreed
      * to send its pinned package names to OSV, so the scan asks it too.
+     * 'unknown': the setting could not be read, so nothing is sent and the
+     * packages are reported as not checked because the lookup failed.
      */
-    osv?: boolean,
+    osv?: boolean | 'unknown',
+    /**
+     * Told each cloud account's outcome the moment its read ends, so a
+     * running scan shows a failed account at once. A failure here never
+     * fails the scan.
+     */
+    onAccount?: (account: AccountSummary) => Promise<void>,
 ): Promise<ApplicationReport> {
     const profiles = await resolveCloud(
         scan.contextProfile,
@@ -343,12 +656,18 @@ export async function buildReport(
                     p.id !== 'legacy' &&
                     store,
             )
-            .map(async (profile) =>
-                accountSummary(
+            .map(async (profile) => {
+                const summary = accountSummary(
                     profile,
                     await store!.readAccountForScan(scan, profile, signal),
-                ),
-            ),
+                );
+                try {
+                    await onAccount?.(summary);
+                } catch {
+                    // The report holds the final answer.
+                }
+                return summary;
+            }),
     );
     const groups = await Promise.all(
         profiles.map(async (profile) => {
@@ -364,6 +683,7 @@ export async function buildReport(
                           ),
                       },
                 signal,
+                scan.uuid,
             );
             const kind = storageKinds[profile.provider];
             const items = compareBuckets(sources, observations, kind);
@@ -388,7 +708,9 @@ export async function buildReport(
         ),
     );
     const keys = keyIds.length
-        ? await checkKeys(profiles, keyIds, signal).catch(() => new Map())
+        ? await checkKeys(profiles, keyIds, signal, scan.uuid).catch(
+              () => new Map(),
+          )
         : new Map();
     sources = sources.map((source) =>
         source.secretRisks
@@ -410,7 +732,9 @@ export async function buildReport(
                 source.repository.id === scan.repository.id &&
                 source.repository.host === scan.repository.host &&
                 source.packages.length
-                    ? withOsv(source, signal)
+                    ? osv === 'unknown'
+                        ? { ...source, advisoriesFailed: true as const }
+                        : withOsv(source, signal)
                     : source,
             ),
         );
@@ -465,7 +789,7 @@ async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
         };
     } catch {
         signal?.throwIfAborted();
-        return source;
+        return { ...source, advisoriesFailed: true };
     }
 }
 
@@ -484,24 +808,92 @@ export function withoutPeople(resource: string) {
     return resource.replace(/\buser:[^\s·,]+/g, 'user:(a person)');
 }
 
-function accountSummary(
+export function accountSummary(
     profile: CloudConnection,
     report: AccountReport | undefined,
 ): AccountSummary {
-    const base = { connectionId: profile.id, name: profile.name ?? profile.id };
+    const base = {
+        connectionId: profile.id,
+        name: profile.name ?? profile.id,
+        enabled: modulesOf(profile),
+    };
     if (!report) return { ...base, status: 'failed', total: 0, findings: [] };
-    const refused =
-        !!report.signIn ||
-        Object.values(report.modules).some((m) => m === 'denied');
+    // The read stopped on an error: nothing was read, and the category says why.
+    if (report.failure)
+        return {
+            ...base,
+            status: 'failed',
+            cause: report.failure.cause,
+            total: 0,
+            findings: [],
+        };
+    // A refused sign-in read nothing: failed, never partly read.
+    if (report.signIn)
+        return {
+            ...base,
+            status: 'failed',
+            signIn: report.signIn.cause ?? 'unknown',
+            cause: report.signIn.cause ?? 'unknown',
+            error: report.signIn.error,
+            ...(report.signIn.stage && { stage: report.signIn.stage }),
+            ...(report.signedWith?.detail && {
+                detail: report.signedWith.detail,
+            }),
+            ...(report.signedWith && { signedWith: report.signedWith }),
+            ...(report.region && { coverage: { region: report.region } }),
+            total: 0,
+            findings: [],
+        };
+    const posture = report.posture;
+    // Buckets left unread or past the cap, or Security Hub cut short, are a partial read.
+    const gaps =
+        (posture?.notRead ?? 0) > 0 ||
+        (posture?.leftOut ?? 0) > 0 ||
+        report.threats?.incomplete === 'error';
+    const states = Object.values(report.modules);
+    const refused = states.some((m) => m === 'denied' || m === 'failed');
+    // Every module refused: nothing was read, so it is not a partial read.
+    const nothingRead = states.length > 0 && !states.some((m) => m === 'read');
+    const modules = Object.fromEntries(
+        Object.entries(report.modules).filter(([, v]) => v),
+    ) as AccountSummary['modules'];
+    const coverage: AccountSummary['coverage'] = {
+        ...(report.region && { region: report.region }),
+        ...(posture && {
+            buckets: {
+                total: posture.buckets,
+                read: posture.checked,
+                notRead: posture.notRead ?? 0,
+                leftOut: posture.leftOut ?? 0,
+                truncated: posture.truncated,
+                ...(posture.timedOut && { timedOut: true as const }),
+                ...(posture.deniedChecks && {
+                    deniedChecks: posture.deniedChecks,
+                }),
+                ...(posture.publicAccessBlock && {
+                    publicAccessBlock: posture.publicAccessBlock,
+                }),
+            },
+        }),
+        ...(report.threats && { threats: report.threats }),
+    };
     return {
         ...base,
-        status: refused ? 'partial' : 'read',
+        status: nothingRead ? 'failed' : refused || gaps ? 'partial' : 'read',
+        ...(nothingRead && {
+            cause: states.every((m) => m === 'denied' || m === 'off')
+                ? ('all-modules-denied' as const)
+                : ('read-error' as const),
+        }),
+        ...(Object.keys(modules ?? {}).length && { modules }),
+        ...(Object.keys(coverage).length && { coverage }),
         total: report.findings.length,
-        findings: report.findings
+        findings: groupBucketFindings(report.findings)
             .slice(0, ACCOUNT_FINDINGS_LIMIT)
             .map(
                 ({
                     severity,
+                    resources,
                     kind,
                     module,
                     title,
@@ -518,6 +910,7 @@ function accountSummary(
                     module,
                     title,
                     resource: withoutPeople(resource),
+                    ...(resources ? { resources } : {}),
                     source,
                     ...(detail ? { detail: untrusted(detail) } : {}),
                     ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),

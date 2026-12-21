@@ -855,14 +855,17 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         if (r && 'code' in r && r.code) return r as EnvError;
     }
 
-    /** claim.snapshot round through the claim's replica; a cell that refuses it (no snapshots, a tainted machine) is an EnvError. */
+    /**
+     * claim.snapshot round through the claim's replica; a cell that keeps none (no snapshots, a refusal, a tainted machine) is
+     * snapshot_unavailable, and only a lost link is transport_lost.
+     */
     async snapshotRound(claimId: string, stepId: string): Promise<{ id: string; ms: number } | EnvError> {
         try {
             const r = await this.onClaim<{ id: string; ms: number } | EnvError>(claimId, '/snapshot', { stepId, purpose: 'round' }, TIMEOUT.step(10 * 60_000));
             if ('code' in r) return r;
             return { id: r.id, ms: r.ms };
         } catch (e) {
-            if (e instanceof HubRefused) return { code: 'transport_lost', stepId };
+            if (e instanceof HubRefused) return { code: 'snapshot_unavailable', cause: 'refused', refusal: 'hub_refused' };
             throw e;
         }
     }

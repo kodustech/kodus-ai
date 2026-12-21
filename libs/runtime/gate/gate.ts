@@ -138,7 +138,7 @@ export const isDecisiveField = (field: string) => !field.includes('.');
 /** The start of the reason of a probe whose given requests failed on main (report.ts reads it for the uncovered reason). */
 export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the probe was never sent there';
 
-/** The start of the reason of a probe both sides refused before its handler ran (report.ts reads it for the uncovered reason). */
+/** The start of the reason of a probe refused before its handler on both sides: the same refusal on both, or a route this PR adds that refuses every round with 401/403 while main, ready, has no such route (decideNewEndpoint; report.ts reads it for the uncovered reason). */
 export const HANDLER_NOT_REACHED = 'the request was refused before the handler on both sides';
 const HANDLER_NOT_REACHED_STATUS = /^\(status (40[1345])\)/;
 /** The status of a reason that starts with {@link HANDLER_NOT_REACHED} (`401`, `403`, `404` or `405`), else undefined. */
@@ -517,6 +517,12 @@ export function decideNewEndpoint<D extends GateDecision>(decision: D, steps: Ga
     if (!absentOnBase || prStatuses.some((s) => s === undefined)) return decision;
     const mainSays = base[0].fields.status;
     const prSays = [...new Set(prStatuses)].join('/');
+    // The route this PR adds refuses every round with the same 401 or 403: its handler never ran, so the difference
+    // is the login in front of it, not its behavior. The probe needs a credential (report.ts: not_authenticated).
+    if (new Set(prStatuses).size === 1 && (prStatuses[0] === 401 || prStatuses[0] === 403)) {
+        const { findingKind: _wall, ...walled } = decision;
+        return { ...walled, verdict: 'inconclusive', differingFields: [], reason: `${HANDLER_NOT_REACHED} (status ${prSays}): main has no such route (${mainSays}) and the route this PR adds refused every round, so the probe needs a credential` } as D;
+    }
     if (prStatuses.some((s) => s! >= 500)) {
         return { ...decision, findingKind: 'new_endpoint_error', reason: `a route this PR adds answers ${prSays} on the PR; main has no such route (${mainSays})` } as D;
     }

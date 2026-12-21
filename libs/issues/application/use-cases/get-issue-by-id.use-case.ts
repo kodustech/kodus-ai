@@ -26,6 +26,7 @@ import {
 } from '@libs/issues/domain/contracts/issues.service.contract';
 
 import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
+import { readerCheckForReader } from '@libs/issues/domain/reader-check';
 import { repositoryHost } from '@libs/issues/domain/scan-fingerprint';
 import { IIssueDetails } from '@libs/issues/domain/interfaces/kodyIssuesManagement.interface';
 import { KodyIssuesManagementService } from '@libs/issues/infrastructure/adapters/service/kodyIssuesManagement.service';
@@ -168,14 +169,30 @@ export class GetIssueByIdUseCase implements IUseCase {
                     symbol: issue.symbol,
                     startLine: issue.startLine,
                     endLine: issue.endLine,
-                    evidence: issue.evidence,
+                    evidence: issue.evidence?.readerCheck
+                        ? {
+                              ...issue.evidence,
+                              readerCheck: readerCheckForReader(
+                                  issue.evidence.readerCheck,
+                                  {
+                                      lastSeenCommitSha:
+                                          issue.lastSeenCommitSha,
+                                  },
+                              ),
+                          }
+                        : issue.evidence,
                     lastSeenAt: issue.lastSeenAt,
                     candidateFixes:
                         issue.status === IssueStatus.OPEN
                             ? issue.candidateFixes
                             : undefined,
                     verifiedFixes: issue.verifiedFixes,
+                    fixChecks: issue.fixChecks,
                     occurrences: issue.occurrences,
+                    dismissal:
+                        issue.status === IssueStatus.DISMISSED
+                            ? issue.dismissal
+                            : undefined,
                     // A reopened duplicate is its own issue again.
                     duplicateOf:
                         issue.status === IssueStatus.DISMISSED

@@ -6,7 +6,7 @@ Starts and schedule saves accept a nonempty, unique `analyses` array drawn from 
 
 ## Business policies
 
-A run or schedule can carry up to three business policies, one per line, with 400 characters per policy. The API accepts a `businessPolicies` array. Omit it to preserve a schedule or send an empty array to clear it. All policies share one extra AI request within the same budget. The policy estimate scales with the number of rules and is provisional.
+A run or schedule can carry up to three business policies, one per line, with 400 characters per policy. The API accepts a `businessPolicies` array. Omit it to preserve a schedule or send an empty array to clear it. All policies share one extra AI request within the same budget.
 
 Each policy gets its own sample of up to eight recorded observations. This can include selected inventory labels and finding titles. The model sees source aliases. The server resolves numeric citations against that policy’s sample and attaches the recorded locations. The report shows the sources, limitations and evidence for each rule. No citation means inconclusive. A citation alone never establishes compliance. Linked repository review does not analyze arbitrary calls across services or test access between authenticated sessions.
 
@@ -25,32 +25,11 @@ With only a legacy note, the model receives the topic, up to eight recorded find
 - Terraform resource labels, Dockerfile base images, Kubernetes manifest identities and Helm Chart.yaml names. Templates are not rendered. Recognized unsupported lockfiles and Helm template paths mark coverage partial for the applicable analysis. No infrastructure tools or installation scripts run during collection.
 - Each checkout allows 60 matching files, 4 MB of input, 1,500 dependency links and 300 declarations. Limits, unreadable inputs and ambiguous comparisons mark coverage partial. Collection reads the current checkout even in incremental mode. One structured AI request covers all selected inventory sections together. The model receives totals, coverage and bounded samples of package names and versions, advisory IDs, declared resources, provider and environment labels, storage names and versioning. Inventory stays available if the model fails or the budget runs out. A resumed slice reuses the saved assessment.
 
-## Cost preview
+## What reaches the model provider
 
-The run dialog requests an estimate with the same repository permission and model pricing used to start a scan. It reads default-branch Git metadata only, without checking out source, calling a model or contacting cloud accounts. The browser receives aggregate counts and cost for both modes. An unavailable tree falls back to comparable recent runs when possible. Missing model rates yield a token estimate.
+Credential files are never sent. Deep Scan refuses to read the shared list (`.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*` and the other SSH key names) and the files below, for its lenses, its verifier and every other read that feeds a prompt. Example files (`.npmrc.example`, `x.tfvars.example`) are read. The list is `DEEP_SCAN_EXTRA_SECRET_GLOBS` in `domain/data-manifest.ts`: `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `.vault-token`, `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`, `kubeconfig`, `kubeconfig.*`, `.kube/config`, `.aws/credentials`, `.docker/config.json`, `.config/gcloud/**`, `application_default_credentials.json`, `*service-account*.json`, `*serviceaccount*.json`, `*.kdbx`. A name that only looks like one (`docs/service-account-setup.json`) is refused too. A command that names one of these files is refused, and search lines from them are dropped.
 
-The preview counts one planner request per scan. For source files it uses four bytes per token, 4 KiB for missing sizes and a cap of 32,768 source tokens. Each turn includes context and half the estimated source. Above the plan limit it uses the mean across candidates. Incremental estimates discount matching Git blobs only when their recorded evidence also matches. The most recent recorded classes for each file inform the central estimate. New files use a model-specific assumption.
-
-The range illustrates light and intensive workloads. The low scenario uses one class and two turns. The high scenario uses all classes, six turns each and two further calls for one independent verification per file. Actual usage can fall outside this range. The configured spend limit controls execution. Inventory sections share a single review with a central allowance of 400 input and 768 output tokens.
-
-Only the `opencode_go/deepseek-v4.1-flash` route has a measured profile. Its initial assumptions are seven classes for unseen files, 4.5 turns per class, 230 output tokens per turn and a 60% cached input share. Other routes use four classes, three turns, 384 output tokens and no assumed cache hits. These remain heuristics. All routes use the selected model’s configured rates and context tiers.
-
-### Cost calibration, December 16, 2026
-
-The local production scan engine ran small synthetic TypeScript and Python arithmetic modules with DeepSeek V4.1 Flash through Kodus LiteLLM. The baseline is the one-call estimate from `505a902e9`. The comparison uses the worker’s spend meter, with USD per million tokens of 0.220935 input, 0.88374 output and 0.0044187 cached input. Values are metered estimates, not provider invoices. All eight recorded runs finished every unit, with seven classes per file and no findings or provider failures. Verification cost is an assumption in the intensive scenario. Large repositories, linked repositories and other models remain uncalibrated.
-
-| Split       | Source bytes per file | Requests | Input  | Output | Previous USD | Estimated USD | Metered USD | Absolute error |
-| ----------- | --------------------- | -------- | ------ | ------ | ------------ | ------------- | ----------- | -------------- |
-| Calibration | 2186                  | 29       | 99972  | 7028   | 0.001026     | 0.016030      | 0.016714    | 4.1%           |
-| Calibration | 911, 911              | 65       | 200038 | 14935  | 0.001911     | 0.030935      | 0.027518    | 12.4%          |
-| Holdout     | 1407                  | 26       | 75371  | 5989   | 0.000983     | 0.015744      | 0.013658    | 15.3%          |
-| Holdout     | 188                   | 31       | 87388  | 7274   | 0.000915     | 0.015313      | 0.011767    | 30.1%          |
-| Holdout     | 3081                  | 29       | 100835 | 7314   | 0.001075     | 0.016346      | 0.014607    | 11.9%          |
-| Holdout     | 423, 423              | 66       | 206170 | 14460  | 0.001857     | 0.030577      | 0.026541    | 15.2%          |
-| Additional  | 120                   | 27       | 74486  | 4994   | 0.000912     | 0.015285      | 0.007318    | 108.9%         |
-| Additional  | 618                   | 27       | 81003  | 7093   | 0.000939     | 0.015464      | 0.011278    | 37.1%          |
-
-The four planned holdouts reduced median absolute percentage error from 92.7% to 15.2%. Two later runs originally reserved for calibration arrived after coefficients were fixed. Including both gives six unseen cases and a more conservative 92.4% to 22.7% result. The largest miss was a 120-byte file. The model predicted about twice its metered spend. Two initial pilots lacked completion counters and are excluded. Two separate planner-only runs informed the fixed planning allowance.
+Each scan stores `dataManifest`: the provider host, the model, every repository path whose text was sent (deduplicated, with byte counts and how it was read), the paths refused, and totals. It never holds file text. At most 2,000 paths are listed, largest first; the totals always cover every path. `unattributedBytes` is command output no path could be read from, and `promptInputTokens` is what the provider metered, so the list is never read as complete without them. Files parsed locally into facts (lockfiles, infrastructure and agent files, contract files) are listed as parsed facts with no byte count. Fix checks that run after the scan closed add to `dataManifest.later`. The scan screen shows it under "What was sent to the model" and offers it as JSON.
 
 ## Cloud plugins
 
@@ -103,16 +82,14 @@ A connection reads its listed names, or the declared names when it lists none (u
 
 Local synthetic evaluation against 4c66e69cb used DeepSeek V4.1 Flash through Kodus LiteLLM. Each round repeated eight cases twice. The inventory inputs were npm with a shared dependency, pnpm with a broken sibling lockfile, mixed declarations, and all three inventory sections with simulated cloud observations. The topics were storage status, absent retention evidence, a requested file location and a relevant observation at position nine.
 
-| Metric                                        | Baseline | First iteration |
-| --------------------------------------------- | -------: | --------------: |
-| Exact collector scenarios                     |    19/21 |           21/21 |
-| Position nine cited                           |      0/2 |             2/2 |
-| Unrelated location cited                      |      2/2 |             0/2 |
-| Model responses within estimated range        |    15/16 |           16/16 |
-| Median absolute percentage error per response |   101.7% |           38.0% |
-| Median latency                                |   4.27 s |          4.83 s |
+| Metric                    | Baseline | First iteration |
+| ------------------------- | -------: | --------------: |
+| Exact collector scenarios |    19/21 |           21/21 |
+| Position nine cited       |      0/2 |             2/2 |
+| Unrelated location cited  |      2/2 |             0/2 |
+| Median latency            |   4.27 s |          4.83 s |
 
-These are report calls only. Costs use completed response counters and product rates. Repricing those same first-iteration responses by the number of inventory sections yielded 14.8% median absolute percentage error. This is an in-sample fit. The final language prompt and ranking of inventory examples have local input tests only. Cloud comparisons use simulated data. No result measures production detection rates.
+These are report calls only. The final language prompt and ranking of inventory examples have local input tests only. Cloud comparisons use simulated data. No result measures production detection rates.
 
 ## Linked repository coverage
 

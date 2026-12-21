@@ -18,6 +18,11 @@ export type SaveDataStructureOptions = {
     keepStoredState?: boolean;
     filesUnchanged?: boolean;
     /**
+     * The files and commits could not be read (the code host refused the
+     * credential): the record is marked until an event writes them.
+     */
+    filesPending?: boolean;
+    /**
      * The event is an explicit reopen (GitHub/Forgejo `reopened`, GitLab
      * `reopen`): written as open when the provider cannot be read.
      */
@@ -60,6 +65,13 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         prLevelSuggestions?: ISuggestionByPR[],
         options?: SaveDataStructureOptions,
     ): Promise<IPullRequests | null>;
+
+    /** Whether the stored pull request was saved without its files. */
+    hasPendingFiles(
+        pullRequestNumber: number,
+        repository: { id?: string | number; name?: string },
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<boolean>;
 
     extractUser(
         data: any,

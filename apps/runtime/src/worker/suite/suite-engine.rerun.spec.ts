@@ -80,6 +80,33 @@ describe('re-running what failed in the first pass', () => {
         expect(out.state).toBe('neutral');
     });
 
+    // prod 2026-12-19: PRs based a few commits after main's last full run re-ran, on both sides, the one spec main failed with their error.
+    it('a baseline of an ancestor of the merge base inside the freshness bound still saves the re-run of a spec red on main', async () => {
+        const baselines = new InMemorySuiteBaselines();
+        const older = 'c'.repeat(40);
+        const specs = { ...oks, 'old.cy.ts': { pr: [{ fail: 'boom' }], main: [{ fail: 'boom' }] }, 'reg.cy.ts': { pr: [{ fail: ERR }] } };
+        const w = world({ specs }, { deps: { baselines }, inputs: { mainHistory: ['a'.repeat(40), 'd'.repeat(40), older] } });
+        await seedMainBaseline(baselines, { organizationId: ORG, environmentId: ENV, mainSha: older, config, specs: Object.keys(specs), failing: ['old.cy.ts'] });
+        const out = await w.run();
+        expect(classOf(out)).toEqual({ 'old.cy.ts': 'pre_existing', 'reg.cy.ts': 'regression' });
+        const rows = await w.runs.results(ORG, 'sr-1');
+        expect(rows.filter((r) => r.phase !== 'shard').map((r) => `${r.phase}:${r.spec}`).sort()).toEqual(['rerun_main:reg.cy.ts', 'rerun_pr:reg.cy.ts']);
+        // Not the merge base's own baseline: the run does not claim it as the evidence it was judged against.
+        expect((await w.runs.get(ORG, 'sr-1'))?.baselineSha).toBeUndefined();
+    });
+
+    it('a baseline past the freshness bound is history: the spec red there is re-run on both sides', async () => {
+        const baselines = new InMemorySuiteBaselines();
+        const history = Array.from({ length: 23 }, (_, i) => i.toString(16).padStart(2, '0').repeat(20));
+        const specs = { ...oks, 'old.cy.ts': { pr: [{ fail: 'boom' }], main: [{ fail: 'boom' }] } };
+        const w = world({ specs }, { deps: { baselines }, inputs: { mainHistory: history } });
+        await seedMainBaseline(baselines, { organizationId: ORG, environmentId: ENV, mainSha: history[22], config, specs: Object.keys(specs), failing: ['old.cy.ts'] });
+        const out = await w.run({ mergeBase: history[0], mainSha: history[0] });
+        expect(classOf(out)).toEqual({ 'old.cy.ts': 'pre_existing' });
+        const rows = await w.runs.results(ORG, 'sr-1');
+        expect(rows.filter((r) => r.phase !== 'shard').map((r) => `${r.phase}:${r.spec}`).sort()).toEqual(['rerun_main:old.cy.ts', 'rerun_pr:old.cy.ts']);
+    });
+
     it('fails on main with another error: pre-existing changed, flagged for a person but not blocking', async () => {
         const w = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: 'the page is blank' }] } } });
         const out = await w.run();

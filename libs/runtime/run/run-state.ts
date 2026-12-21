@@ -1,10 +1,13 @@
-import { type BlockerKind, type BrowserRefusal, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type TimeoutCause, type Verdict } from '@libs/runtime/contracts/enums';
+import { type BlockerKind, type BrowserRefusal, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type TimeoutCause, UNPROVEN_SUCCESS_REASONS, type Verdict } from '@libs/runtime/contracts/enums';
+
+import { isNonServableFile } from '@libs/runtime/entry-points/no-effect';
 
 import { type ExercisedSummary, exercisedShortfall } from './exercised-lines';
 import type { LeafChangeSet } from './leaf-changes';
 import type { ReplayLanes } from './replay-lanes';
 import type { ResponseDiff } from './response-diff';
 import { type ProbeProof, sealProbeVerdict } from './side-outcome';
+import { comparedNothing, NOTHING_TESTED_LABEL, UNREACHABLE_ONLY_TITLE } from './tested-entry-points';
 
 // Run lifecycle (docs §3). Every transition is one DBOS step in the
 // runtime-worker; the Postgres projection (runtime.runtime_runs) is written by the same step.
@@ -119,6 +122,8 @@ export interface ProbeStatedIntent {
     held: number;
     /** Assertions no round could evaluate: neither held nor failed. Absent on Runs before it. */
     inconclusive?: number;
+    /** Of `inconclusive`, those the app's authentication refused (401/403) before the described behavior: not checked. */
+    authBlocked?: number;
     failures: Array<{ assertion: string; expected: string; received: string }>;
     /** Lent by a rule-only intent (never played, docs/runtime/intent-oracle.md): it explains, it is not counted as checked. */
     ruleOnly?: true;
@@ -307,6 +312,12 @@ export interface VerdictOutcome {
     neutralHold?: true;
     /** Causes that hold the check at action_required whatever the org's fallback: a PR boot the egress proxy stopped. */
     actionRequired?: string[];
+    /**
+     * A partly tested Run whose only untested entry points are ones Kody judged no request reaches (a migration,
+     * seed or script in SQL, repository tooling): its check is neutral, whatever the org's fallback, and says to review them as code
+     * (onlyUnreachableLeft). Set from the uncovered detail, never by decideRunVerdict, which does not see the plan.
+     */
+    unreachableOnly?: true;
 }
 
 const DECIDED_WITHOUT_FINDING: ReadonlySet<Verdict> = new Set<Verdict>(['not_reproduced', 'pre_existing', 'new_endpoint', 'described_change', 'intent_mismatch']);
@@ -368,8 +379,10 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
     // measured with none (or too few) of the changed lines run, it settles nothing.
     const changedCodeRan = changedLinesRan(input.exercised);
     const settled = new Set(input.probes.filter((p) => SETTLES.has(p.verdict) && (changedCodeRan || !validationOnly(p))).map((p) => p.entryPoint));
-    // An intent probe the gate could not decide holds nothing back: the oracle is advisory until measured.
-    const undecided = new Set(input.probes.filter((p) => p.verdict !== 'finding' && !DECIDED_WITHOUT_FINDING.has(p.verdict) && p.source !== 'intent').map((p) => p.entryPoint));
+    // An intent probe the gate could not decide holds nothing back: the oracle is advisory until measured. One that proved
+    // a success its text states but not the body it changed does (UNPROVEN_SUCCESS_REASONS): that request is never green.
+    const holdsBack = (p: ProbeVerdict) => p.source !== 'intent' || UNPROVEN_SUCCESS_REASONS.includes(p.reason);
+    const undecided = new Set(input.probes.filter((p) => p.verdict !== 'finding' && !DECIDED_WITHOUT_FINDING.has(p.verdict) && holdsBack(p)).map((p) => p.entryPoint));
     const uncovered = input.entryPoints.filter(
         (e) => !findings.some((f) => f.entryPoint === e) && (!settled.has(e) || undecided.has(e)),
     );
@@ -410,7 +423,7 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
         forcedNeutral.push(input.suiteNotRunWhy ? `the e2e suite could not run: ${input.suiteNotRunWhy}` : 'the e2e suite could not run');
     }
     if (input.blockedOutbound) forcedNeutral.push(`${input.blockedOutbound} blocked outbound request${input.blockedOutbound > 1 ? 's' : ''}`);
-    if (input.dependencyChangeUntested) forcedNeutral.push('dependency change not behavior-tested');
+    if (input.dependencyChangeUntested) forcedNeutral.push(DEPENDENCY_CHANGE_PHRASE);
     if (input.diffTruncated) forcedNeutral.push('diff too large to test whole');
     if (input.identityMismatch) forcedNeutral.push('the two sides ran with different drawn identities');
     // Every cause that holds the check at neutral holds the stored state too: the timeline, the
@@ -437,6 +450,74 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
     };
 }
 
+/** The fixed phrase of a dependency file (lockfile, Dockerfile, compose, CI) no probe behavior-tested. The publisher rebuilds it from the report. */
+export const DEPENDENCY_CHANGE_PHRASE = 'dependency change not behavior-tested';
+
+/** The title of a Run held only by changes no request reaches (tested-entry-points.ts, which the web reads too). */
+export { UNREACHABLE_ONLY_TITLE };
+
+/**
+ * Whether the only entry points a partly tested Run left untested are ones Kody judged no request can reach
+ * (reason no_probe, cause planner_declined, with the closed cause no_request_reaches) and that the code classes as
+ * unservable (an unmapped file that is no manifest and is on the allowlist of isNonServableFile: a migration,
+ * seed or script in SQL, repository tooling that never ships; the extractor drops documentation and tests before). App code, config and data never qualify, so the
+ * planner's judgement alone never relaxes a check. Such a Run asks nothing a
+ * rerun or a setting would change, so its check is neutral and tells the reader to review those changes as code
+ * (owner decision of 2026-12-17). It stays honest: a finding, an intended change, a probe that breaks what the PR
+ * says (an intent mismatch), an undecided probe, a blocker, a
+ * not reached or otherwise uncovered entry point, a cause that needs action, or any hold cause, an untested dependency
+ * change (a Dockerfile, a lockfile, a CI workflow, vendored code) included, keeps today's outcome. `uncovered` is the detail of every
+ * uncovered entry point (uncoveredOf): a caller with a cut list passes it only when it is whole.
+ */
+export function onlyUnreachableLeft(
+    v: Pick<VerdictOutcome, 'verdictState' | 'findings' | 'intendedFindings' | 'forcedNeutral'> & Partial<Pick<VerdictOutcome, 'actionRequired' | 'nothingToTest' | 'unproven' | 'intentMismatches'>>,
+    uncovered: readonly { entryPoint: string; reason: string; noProbeCause?: string }[],
+    /**
+     * Whether the planner gave this entry point the closed cause `no_request_reaches` (run-plan.ts CANNOT_PROVE_CAUSES).
+     * The worker reads it from the plan; the publisher, which has no plan, passes the worker's `unreachableOnly` instead.
+     */
+    declinedAsUnreachable: (entryPoint: string) => boolean,
+): boolean {
+    return (
+        v.verdictState === 'partly_tested' &&
+        !v.findings.length &&
+        !v.intendedFindings.length &&
+        !v.intentMismatches?.length &&
+        !v.actionRequired?.length &&
+        !v.nothingToTest &&
+        !v.unproven?.length &&
+        !v.forcedNeutral.length &&
+        uncovered.length > 0 &&
+        uncovered.every((u) => u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && mayBeUnreachable(u.entryPoint) && declinedAsUnreachable(u.entryPoint))
+    );
+}
+
+/**
+ * An entry point the extractor mapped to no route, job or command (`unmapped:<file>`, entry-points/extract.ts). Only
+ * such a one may count as unreachable: a route, a page, a job or a command (`METHOD /path`, `job:`, `cli:`,
+ * `dependency_surface:`) is something a request or Kody can call, whatever the planner judged. Read from the id shape
+ * the extractor writes, so the uncovered detail needs no new field.
+ */
+export const isUnmappedEntryPoint = (entryPoint: string) => entryPoint.startsWith('unmapped:');
+
+/**
+ * Manifests that install or build what runs (a version bump changes behavior no request shows the planner): never
+ * unreachable, whatever the planner judged. The lockfiles, Dockerfiles, compose and CI files are dependency surfaces
+ * already (entry-points/extract.ts DEPENDENCY_SURFACE); these are the manifests it leaves unmapped.
+ */
+const MANIFEST =
+    /(^|\/)(package\.json|go\.mod|go\.work|pyproject\.toml|setup\.py|setup\.cfg|Pipfile|Gemfile|[^/]*\.gemspec|Cargo\.toml|composer\.json|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|[^/]*\.csproj|[^/]*\.fsproj|Directory\.Packages\.props|packages\.config|global\.json|mix\.exs|deno\.jsonc?|bunfig\.toml|\.nvmrc|\.node-version|\.python-version|\.ruby-version|\.tool-versions)$/;
+
+/** The marker entry point of a diff the product cut (entry-points/extract.ts): what was cut is unknown, never unreachable. */
+const DIFF_TRUNCATED_ENTRY_POINT = 'unmapped:diff-truncated';
+
+/** An uncovered entry point that may count as one no request reaches: an unmapped file, never a manifest or the cut-diff marker. */
+const mayBeUnreachable = (entryPoint: string) => {
+    if (!isUnmappedEntryPoint(entryPoint) || entryPoint === DIFF_TRUNCATED_ENTRY_POINT) return false;
+    const file = entryPoint.slice('unmapped:'.length);
+    return !MANIFEST.test(file) && isNonServableFile(file);
+};
+
 /** "the PR's machine was denied api.example.com": the cause a check names for a PR boot the egress proxy stopped. */
 export function deniedHostsCause(hosts: readonly string[]): string {
     const shown = hosts.slice(0, 2).join(', ');
@@ -450,7 +531,7 @@ export interface CheckOutcome {
 
 type VerdictForCheck =
     | (Pick<VerdictOutcome, 'verdictState' | 'findings' | 'intendedFindings' | 'forcedNeutral'> &
-          Partial<Pick<VerdictOutcome, 'newEndpoints' | 'describedChanges' | 'intentMismatches' | 'nothingToTest' | 'actionRequired' | 'neutralHold'>>)
+          Partial<Pick<VerdictOutcome, 'newEndpoints' | 'describedChanges' | 'intentMismatches' | 'nothingToTest' | 'actionRequired' | 'neutralHold' | 'unreachableOnly'>>)
     | { verdictState: 'could_not_boot' };
 
 export interface CheckOptions {
@@ -465,6 +546,11 @@ export interface CheckOptions {
     partlyTestedCheck?: PartlyTestedCheck;
     /** A timed_out Run that waited for the queue or a cell's room is neutral: Kodus's capacity, not the PR. */
     timeoutCause?: TimeoutCause;
+    /**
+     * How many of the PR's entry points the Run compared (testedEntryPointCount). At 0 a partly tested
+     * Run is titled "Nothing tested", as the lists and the Run page call it; it changes no conclusion.
+     */
+    testedEntryPoints?: number;
 }
 
 const SEVERITY: Record<CheckConclusion, number> = { success: 0, skipped: 1, neutral: 2, action_required: 3, cancelled: 3, timed_out: 3, failure: 4 };
@@ -480,10 +566,13 @@ function stateOnlyCheck(state: RunState, opts: CheckOptions = {}): CheckOutcome 
     if (state === 'nothing_to_test') return { conclusion: 'neutral', title: NOTHING_TO_TEST_TITLE };
     if (state === 'no_regressions') return { conclusion: 'neutral', title: 'No regressions in what was tested' };
     // Nothing says whether something was left to decide: as if something was.
-    return { conclusion: partlyTestedConclusion(opts), title: 'Partly tested' };
+    return { conclusion: partlyTestedConclusion(opts), title: partlyTestedWords(state, opts) };
 }
 
 const partlyTestedConclusion = (opts: CheckOptions): CheckConclusion => opts.partlyTestedCheck ?? DEFAULT_PARTLY_TESTED_CHECK;
+
+/** "Partly tested", or "Nothing tested" when the Run compared none of the PR's entry points (comparedNothing). */
+const partlyTestedWords = (verdictState: string, opts: CheckOptions) => (comparedNothing(verdictState, opts.testedEntryPoints) ? NOTHING_TESTED_LABEL : 'Partly tested');
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -517,14 +606,15 @@ function findingsTitle(findings: Pick<ProbeVerdict, 'verdict' | 'findingKind'>[]
  * chose neutral (`opts.partlyTestedCheck`). One with nothing to test
  * (`nothingToTest`) stays neutral, and one whose PR boot the egress proxy
  * stopped (`actionRequired`) stays action_required, whatever the org chose
- * (owner decisions of 2026-11-18).
+ * (owner decisions of 2026-11-18). One whose only untested changes no request
+ * reaches (`unreachableOnly`) is neutral, whatever the org chose (2026-12-17).
  */
 export function checkConclusionFor(state: RunState, verdict?: VerdictForCheck, reason?: string, opts: CheckOptions = {}): CheckOutcome {
     const causes = (v: typeof verdict) => (v && 'forcedNeutral' in v ? [...(v.actionRequired ?? []), ...v.forcedNeutral] : []);
     const suffix = (v: typeof verdict) => (causes(v).length ? ` · ${causes(v).join(' · ')}` : '');
     const soft = (v: Exclude<NonNullable<typeof verdict>, { verdictState: 'could_not_boot' }>): CheckConclusion => {
         if (v.actionRequired?.length) return 'action_required';
-        if (v.neutralHold) return 'neutral';
+        if (v.neutralHold || v.unreachableOnly) return 'neutral';
         if (v.nothingToTest && !v.intendedFindings.length && !v.forcedNeutral.length) return 'neutral';
         return partlyTestedConclusion(opts);
     };
@@ -544,7 +634,9 @@ export function checkConclusionFor(state: RunState, verdict?: VerdictForCheck, r
         }
         if (v.verdictState === 'partly_tested') {
             const intended = v.intendedFindings.length;
-            const title = intended ? `Partly tested · ${intended} intended change${intended === 1 ? '' : 's'}` : 'Partly tested';
+            if (v.unreachableOnly && !intended) return { conclusion: soft(v), title: `${UNREACHABLE_ONLY_TITLE}${added}${suffix(v)}` };
+            const words = partlyTestedWords(v.verdictState, opts);
+            const title = intended ? `${words} · ${intended} intended change${intended === 1 ? '' : 's'}` : words;
             return { conclusion: soft(v), title: `${title}${added}${suffix(v)}` };
         }
         return {
@@ -567,7 +659,8 @@ export function checkConclusionFor(state: RunState, verdict?: VerdictForCheck, r
             return SEVERITY[stored.conclusion] > SEVERITY[computed.conclusion] ? stored : computed.conclusion === 'success' ? { ...computed, conclusion: 'neutral' } : computed;
         }
         case 'halted': {
-            const base = verdict ? fromVerdict(verdict) : { conclusion: 'neutral' as const, title: 'Partly tested' };
+            // Only changes no request reaches is a partly tested Run's outcome; a halted one keeps what it left to decide.
+            const base = verdict ? fromVerdict('unreachableOnly' in verdict ? { ...verdict, unreachableOnly: undefined } : verdict) : { conclusion: 'neutral' as const, title: 'Partly tested' };
             // Code that exfiltrated is a failure that needs attention, whatever else the Run saw.
             if (opts.securityViolation) return { conclusion: 'failure', title: `Security violation · ${base.title}` };
             // A security event never ends green: a regression stays a failure, what still needs action keeps

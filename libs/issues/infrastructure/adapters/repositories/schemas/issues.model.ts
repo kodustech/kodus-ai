@@ -67,6 +67,8 @@ export class IssuesModel extends CoreDocument {
     public candidateFixes?: IIssue['candidateFixes'];
     @Prop({ type: [Object], default: undefined })
     public verifiedFixes?: IIssue['verifiedFixes'];
+    @Prop({ type: [Object], default: undefined })
+    public fixChecks?: IIssue['fixChecks'];
 
     @Prop({ type: String, required: false })
     public fingerprint?: string;
@@ -106,6 +108,9 @@ export class IssuesModel extends CoreDocument {
 
     @Prop({ type: String })
     public lastMissedScanId?: string;
+
+    @Prop({ type: Object, required: false })
+    public dismissal?: IIssue['dismissal'];
 
     @Prop({ type: [Object], required: false })
     public occurrences?: IIssueOccurrence[];

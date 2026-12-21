@@ -62,10 +62,28 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     shows the next run with the same nextRunAt the scheduler uses. Its imports
 #     are type-only (erased, and the build skips type checks), so only the file
 #     is copied.
-#   - libs/security-scan/domain/fix-queue.ts, repository-checks.ts and
-#     read-gaps.ts — the deep-scan fix queue, repository checks and partly-read
-#     notice use the same rules as the scan. Their imports are type-only, so
-#     only the files are copied.
+#   - libs/security-scan/domain/outcome-summary.ts — what happened to earlier
+#     findings on the overview; it reads fix-queue.ts and repository-checks.ts.
+#   - libs/security-scan/domain/fix-queue.ts, repository-checks.ts,
+#     read-gaps.ts, report-changes.ts and cloud-sign-in.ts — the deep-scan fix queue, repository
+#     checks, partly-read notice, since-last-scan changes and cloud sign-in causes use the same rules
+#     as the scan. Their imports are type-only or among these copied files
+#     (fix-queue.ts reads repository-checks.ts, read-gaps.ts reads
+#     plan-forecast.ts, repository-checks.ts reads dev-place.ts, a pure
+#     path-rule leaf, and fix-queue.ts and repository-checks.ts read
+#     advice-guard.ts, the pure check that keeps an order from going out
+#     without evidence; fix-queue.ts and outcome-summary.ts read
+#     class-words.ts, the plain words per finding kind, whose only import is
+#     type-only; fix-queue.ts reads proof-age.ts, which tells a proof made on
+#     code that has changed since, and imports nothing), so only the files
+#     are copied.
+#   - libs/security-scan/domain/cloud-groups.ts — the cloud account check
+#     groups findings by check, orders them and words each group with the
+#     same rules the scoreboard scores. Its one import is advice-guard.ts,
+#     copied above, so only the file is copied.
+#   - libs/security-scan/domain/plan-forecast.ts — the deep-scan dialog and
+#     banner say what a spending limit reaches with the rules the scan made the
+#     forecast with. It imports nothing.
 #   - libs/runtime/run/run-diagnosis.ts and browser-refusal-words.ts — a Run's
 #     page explains why it stopped with the same diagnosis the hub records. Their
 #     other imports are type-only or copied files, so only those files are copied.
@@ -73,6 +91,8 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     step's cause with the worker's own rule. It imports nothing.
 #   - libs/runtime/run/host-failure-words.ts — the environment page reads a
 #     host failure back from the words the worker wrote. It imports nothing.
+#   - libs/runtime/run/tested-entry-points.ts — the Runs list and the PR list count
+#     the entry points a Run compared. It imports types only.
 #   - libs/runtime/contracts/suite-ci-events.ts — shared event defaults and path validation.
 #   - libs/runtime/contracts/blocker-signatures.ts — the Run page offers the next
 #     machine size for the same memory failures the blocker catalog does, and the
@@ -93,14 +113,24 @@ COPY libs/common/utils/csv.ts ./libs/common/utils/csv.ts
 COPY libs/core/infrastructure/config/types/general/risk-rule-ids.ts ./libs/core/infrastructure/config/types/general/risk-rule-ids.ts
 COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan-schedule.ts
 COPY libs/security-scan/domain/fix-queue.ts ./libs/security-scan/domain/fix-queue.ts
+COPY libs/security-scan/domain/class-words.ts ./libs/security-scan/domain/class-words.ts
+COPY libs/security-scan/domain/proof-age.ts ./libs/security-scan/domain/proof-age.ts
+COPY libs/security-scan/domain/outcome-summary.ts ./libs/security-scan/domain/outcome-summary.ts
 COPY libs/security-scan/domain/repository-checks.ts ./libs/security-scan/domain/repository-checks.ts
+COPY libs/security-scan/domain/dev-place.ts ./libs/security-scan/domain/dev-place.ts
+COPY libs/security-scan/domain/advice-guard.ts ./libs/security-scan/domain/advice-guard.ts
 COPY libs/security-scan/domain/read-gaps.ts ./libs/security-scan/domain/read-gaps.ts
+COPY libs/security-scan/domain/cloud-sign-in.ts ./libs/security-scan/domain/cloud-sign-in.ts
+COPY libs/security-scan/domain/cloud-groups.ts ./libs/security-scan/domain/cloud-groups.ts
+COPY libs/security-scan/domain/report-changes.ts ./libs/security-scan/domain/report-changes.ts
+COPY libs/security-scan/domain/plan-forecast.ts ./libs/security-scan/domain/plan-forecast.ts
 COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci-events.ts
 COPY libs/runtime/contracts/blocker-signatures.ts ./libs/runtime/contracts/blocker-signatures.ts
 COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts
 COPY libs/runtime/run/browser-refusal-words.ts ./libs/runtime/run/browser-refusal-words.ts
 COPY libs/runtime/run/failure-cause.ts ./libs/runtime/run/failure-cause.ts
 COPY libs/runtime/run/host-failure-words.ts ./libs/runtime/run/host-failure-words.ts
+COPY libs/runtime/run/tested-entry-points.ts ./libs/runtime/run/tested-entry-points.ts
 COPY libs/identity/domain/account-password.ts ./libs/identity/domain/account-password.ts
 
 WORKDIR /usr/src/app/apps/web

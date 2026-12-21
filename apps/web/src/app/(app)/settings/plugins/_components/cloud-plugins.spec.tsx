@@ -201,6 +201,42 @@ it("verifies Azure on pasting the deployment output", async () => {
     });
 });
 
+it("never shows access verified when the sign-in was refused", async () => {
+    const clientId = "a0000000-0000-4000-8000-000000000001";
+    mockSave
+        .mockResolvedValueOnce({
+            id: "az",
+            provider: "azure",
+            consoleUrl: "https://portal.azure.com",
+            template: {},
+        })
+        .mockResolvedValueOnce({
+            verified: true,
+            observed: 0,
+            total: 0,
+            cause: "token-rejected",
+        });
+    render(<CloudPlugins />);
+    fireEvent.click(
+        screen.getByRole("button", { name: "Connect Microsoft Azure" }),
+    );
+    for (const [label, value] of [
+        [/Environment name/, "Prod"],
+        [/Tenant ID/, clientId],
+        [/Subscription ID/, clientId],
+        [/Resource group/, "myrg"],
+        [/Blob storage accounts/, "myaccount"],
+    ] as const)
+        fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByText("Continue"));
+    fireEvent.change(await screen.findByLabelText(/Deployment client ID/), {
+        target: { value: clientId },
+    });
+    await screen.findByText(/Sign-in refused/);
+    expect(screen.queryByText(/Access verified/)).toBeNull();
+    expect(screen.queryByText(/Scans read every bucket/)).toBeNull();
+});
+
 it("refuses bucket ARNs before calling the API and says why", async () => {
     mockSave.mockClear();
     render(<CloudPlugins />);
@@ -248,7 +284,9 @@ it("offers the AWS deploy as commands for the connection's account, region and t
     expect(
         screen.getByText(/credentials for account 123456789012/),
     ).toBeTruthy();
-    expect(screen.getByText(/as an IAM administrator/)).toBeTruthy();
+    expect(
+        screen.getByText(/signed in as an administrator of this account/),
+    ).toBeTruthy();
     expect(screen.getByText(/Finish within 24\s+hours/)).toBeTruthy();
 });
 
@@ -307,7 +345,7 @@ it("sends the chosen modules and the Terraform source with the connection", asyn
     fireEvent.change(screen.getByLabelText(/AWS account ID/), {
         target: { value: "123456789012" },
     });
-    fireEvent.click(screen.getByRole("checkbox", { name: /Threats/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Security alerts/ }));
     fireEvent.click(screen.getByRole("radio", { name: /Terraform/ }));
     fireEvent.click(
         await screen.findByRole("checkbox", { name: "example/app" }),
@@ -389,9 +427,9 @@ it("waits for AWS before turning on a module added to a connected account, and t
             .getByRole("radio", { name: /Terraform/ })
             .getAttribute("aria-checked"),
     ).toBe("true");
-    fireEvent.click(screen.getByRole("checkbox", { name: /Threats/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Security alerts/ }));
     fireEvent.click(screen.getByText("Save changes"));
-    await screen.findByText("Threats: waiting for AWS");
+    await screen.findByText("Security alerts: waiting for AWS");
     expect(mockSave).toHaveBeenCalledWith("team", {
         operation: "update",
         id,
@@ -410,10 +448,10 @@ it("waits for AWS before turning on a module added to a connected account, and t
     fireEvent.click(open);
     fireEvent.focus(window);
     await screen.findByText(/not granted yet/);
-    expect(screen.getByText("Threats: waiting for AWS")).toBeTruthy();
+    expect(screen.getByText("Security alerts: waiting for AWS")).toBeTruthy();
     fireEvent.click(screen.getByText("Test again"));
     await screen.findByText(/Every module you chose is active/);
-    expect(screen.queryByText("Threats: waiting for AWS")).toBeNull();
+    expect(screen.queryByText("Security alerts: waiting for AWS")).toBeNull();
     expect(screen.queryByText("Update the grants")).toBeNull();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
@@ -453,7 +491,7 @@ it("opens a connection with a change still waiting on the stack update, and can 
     });
     render(<CloudPlugins />);
     expect(
-        screen.getByText(/Threats waiting for the stack update/),
+        screen.getByText(/Security alerts waiting for the stack update/),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
     await screen.findByText("Update the grants");
@@ -495,5 +533,45 @@ it("leaves the account read to the deep scan and points there", async () => {
     expect(screen.queryByText(/Cost Explorer/)).toBeNull();
     // The sheet neither starts a read nor shows its findings.
     expect(mockSave).not.toHaveBeenCalled();
+    mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
+});
+
+it("names the role and the issuer to delete before and after disconnecting, and keeps them on screen", async () => {
+    const issuer = "https://app.example/api/proxy/api/cloud-identity/c_1";
+    const refetch = jest.fn();
+    mockConnections.mockReturnValue({
+        data: [
+            {
+                id: "c_" + "a".repeat(32),
+                provider: "aws",
+                name: "Production",
+                count: 0,
+                verified: true,
+                target: "Account 123456789012 · us-east-1",
+                roleName: "kodus-x",
+                issuer,
+            },
+        ],
+        refetch,
+    });
+    answer({
+        removed: true,
+        roleName: "kodus-x",
+        issuer,
+        account: "Account 123456789012 · us-east-1",
+        verified: true,
+    });
+    render(<CloudPlugins />);
+    fireEvent.click(screen.getByText("Manage"));
+    fireEvent.click(await screen.findByText("Disconnect environment"));
+    expect(
+        screen.getByText(/Nothing is deleted in your AWS\s+account/),
+    ).toBeTruthy();
+    const line = `To remove the access, delete the CloudFormation stack that created role kodus-x and the identity provider ${issuer}.`;
+    expect(screen.getByText(line)).toBeTruthy();
+    fireEvent.click(screen.getByText("Confirm disconnect"));
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.queryByText("Confirm disconnect")).toBeNull();
+    mockConnections.mockReset();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });

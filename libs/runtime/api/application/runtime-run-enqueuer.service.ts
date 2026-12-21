@@ -1,4 +1,4 @@
-import { Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 
 import type { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { ConnectionRepositoryHint } from '@libs/integrations/domain/integrations/contracts/integration.service.contracts';
@@ -6,7 +6,7 @@ import {
     IOutboxMessageRepository,
     OUTBOX_MESSAGE_REPOSITORY_TOKEN,
 } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
-import { RUNTIME_RUN_TARGET_STORE_TOKEN, runTargetOf, type RunTarget, type RunTargetStore } from '@libs/runtime-publish/domain/run-target';
+import { RUNTIME_RUN_TARGET_STORE_TOKEN, runTargetOf, type PublishEnvironmentRef, type RunTarget, type RunTargetStore } from '@libs/runtime-publish/domain/run-target';
 import { randomUUID } from 'crypto';
 
 import {
@@ -17,6 +17,9 @@ import {
     type RuntimeRunCancelRequested,
     type RuntimeRunRequested,
 } from '@libs/runtime/run';
+
+import { publishSlotOf } from './publish-slot';
+import { RUNTIME_PRODUCT_ENVIRONMENT_STORE, type ProductEnvironmentStore } from '../domain/ports';
 
 export const RUNTIME_PLATFORM_RESOLVER = Symbol.for('RuntimeApi.PlatformResolver');
 
@@ -61,7 +64,17 @@ export class RuntimeRunEnqueuer {
         private readonly outbox: Pick<IOutboxMessageRepository, 'create' | 'createBatch'>,
         @Inject(RUNTIME_PLATFORM_RESOLVER)
         private readonly platforms: RuntimePlatformResolver,
+        // Without it (the older tests) every Run publishes under its repository's slot, as before several environments.
+        @Optional() @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE)
+        private readonly environments?: Pick<ProductEnvironmentStore, 'get' | 'listByRepository'>,
     ) {}
+
+    /** The comment and check slot of the Run's environment, when it shares its primary repository (publish-slot.ts). */
+    private async publishEnvironmentOf(request: RuntimeRunRequested): Promise<PublishEnvironmentRef | undefined> {
+        if (!this.environments?.listByRepository) return undefined;
+        const env = await this.environments.get(request.organizationId, request.environment.environmentId);
+        return env ? publishSlotOf(this.environments, env, request.repository.id) : undefined;
+    }
 
     /**
      * The platform of the Git connection that serves this repository. Throws NoGitConnectionForRunException when none
@@ -76,7 +89,7 @@ export class RuntimeRunEnqueuer {
     async enqueue(request: RuntimeRunRequested): Promise<void> {
         const parsed = RuntimeRunRequestedSchema.parse(request);
         const platform = await this.platformOf({ organizationId: parsed.organizationId, teamId: parsed.teamId }, parsed.repository);
-        await this.targets.record(runTargetOf(parsed, platform));
+        await this.targets.record(runTargetOf(parsed, platform, await this.publishEnvironmentOf(parsed)));
         await this.outbox.create(runtimeRunOutboxMessage(parsed, RuntimeEventName.RunRequested, parsed.runId));
     }
 

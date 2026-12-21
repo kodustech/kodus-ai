@@ -21,6 +21,10 @@ export interface LlmRequest {
     messages: LlmMessage[];
     /** This turn's output budget, over the gateway's default; the product lowers it to what the Run's budget has left. */
     maxOutputTokens?: number;
+    /** Ends the turn when it aborts (a stopped Run, the caller's own timeout). */
+    signal?: AbortSignal;
+    /** No send, and no wait, past this time (epoch ms): the turn's own timeout ends there too. */
+    deadline?: number;
 }
 
 export interface LlmResponse {

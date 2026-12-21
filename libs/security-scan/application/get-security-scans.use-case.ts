@@ -15,11 +15,15 @@ import { isValidObjectId } from 'mongoose';
 
 import {
     fixPrompt,
+    cloudRequestedOf,
+    liveCheckOf,
     repositoryChecks,
+    visiblePlaces,
     type CheckIssue,
 } from '../domain/repository-checks';
 import {
     SecurityScanRecord,
+    SecurityScanReportView,
     SecurityScanStatus,
 } from '../domain/security-scan.types';
 import {
@@ -52,6 +56,14 @@ export type RepositoryChecks = {
     /** Empty when there is nothing to fix. */
     prompt: string;
 };
+
+/**
+ * The `parts` a read of one scan asks for. Exact and opt-in: any other value,
+ * a repeated one or none reads the whole scan, as before.
+ */
+export function scanReadParts(value: unknown): 'report' | undefined {
+    return value === 'report' ? 'report' : undefined;
+}
 
 @Injectable()
 export class GetSecurityScansUseCase {
@@ -145,6 +157,7 @@ export class GetSecurityScansUseCase {
                 (r) =>
                     r.contractReport ||
                     r.applicationReport ||
+                    r.cloudProgress?.length ||
                     r.businessPolicies?.length ||
                     r.customInstructions ||
                     r.instructionReview,
@@ -167,9 +180,56 @@ export class GetSecurityScansUseCase {
         issueRepositoryIds: string[] | null = [],
         { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
     ): Promise<SecurityScanRecord> {
+        return this.load(
+            organizationId,
+            scanId,
+            repositoryIds,
+            issueRepositoryIds,
+            cloudAccounts,
+            false,
+        );
+    }
+
+    /**
+     * `get` without the run's working state and the data manifest: what the
+     * report views read, read under the same rules.
+     */
+    async getReport(
+        organizationId: string,
+        scanId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null = [],
+        { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
+    ): Promise<SecurityScanReportView> {
+        const {
+            units: _units,
+            progress: _progress,
+            dataManifest: _manifest,
+            ...report
+        } = await this.load(
+            organizationId,
+            scanId,
+            repositoryIds,
+            issueRepositoryIds,
+            cloudAccounts,
+            true,
+        );
+        return report;
+    }
+
+    private async load(
+        organizationId: string,
+        scanId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null,
+        cloudAccounts: boolean,
+        reportOnly: boolean,
+    ): Promise<SecurityScanRecord> {
         // Not an id a scan could have: as unknown as one that does not exist.
         const scan = isValidObjectId(scanId)
-            ? await this.scans.findById(scanId)
+            ? await (reportOnly
+                  ? this.scans.findById(scanId, { reportOnly })
+                  : this.scans.findById(scanId))
             : null;
         const scope = await this.repositoryScope(organizationId, repositoryIds);
         if (
@@ -183,7 +243,9 @@ export class GetSecurityScansUseCase {
         if (
             !scan.contractReport &&
             !scan.applicationReport &&
+            !scan.cloudProgress?.length &&
             !scan.instructionReview &&
+            !scan.dataManifest &&
             !scan.businessPolicies?.length &&
             !scan.customInstructions
         )
@@ -205,8 +267,42 @@ export class GetSecurityScansUseCase {
         organizationId: string,
         repositoryIds: string[] | undefined,
         issueRepositoryIds: string[] | null,
-        filter: { repository?: string; keys?: string[] } = {},
-    ): Promise<RepositoryChecks[]> {
+        filter?: {
+            repository?: string;
+            keys?: string[];
+            /** Page of repositories, in latest-scan order: default 0, 20 and at most 50. */
+            offset?: number;
+            limit?: number;
+        },
+        /** Answer `{repositories, total}`; false keeps the plain array of old clients. */
+        envelope?: false,
+    ): Promise<RepositoryChecks[]>;
+    async checks(
+        organizationId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null,
+        filter: {
+            repository?: string;
+            keys?: string[];
+            offset?: number;
+            limit?: number;
+        },
+        envelope: true,
+    ): Promise<{ repositories: RepositoryChecks[]; total: number }>;
+    async checks(
+        organizationId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null,
+        filter: {
+            repository?: string;
+            keys?: string[];
+            offset?: number;
+            limit?: number;
+        } = {},
+        envelope = false,
+    ): Promise<
+        RepositoryChecks[] | { repositories: RepositoryChecks[]; total: number }
+    > {
         const wanted = filter.repository?.trim().toLowerCase();
         const latest = new Map<string, SecurityScanRecord>();
         for (const scan of await this.list(
@@ -237,7 +333,18 @@ export class GetSecurityScansUseCase {
         }
         const keys = filter.keys?.length ? new Set(filter.keys) : undefined;
         const out: RepositoryChecks[] = [];
-        for (const scan of [...latest.values()].slice(0, 20)) {
+        // The scan list reads the 100 most recent scans (see list), so the
+        // repositories counted here are those with a finished scan among them.
+        const scansOfRepositories = [...latest.values()];
+        const pageSize = Math.min(
+            Math.max(Math.trunc(filter.limit ?? 20) || 20, 1),
+            50,
+        );
+        const offset = Math.max(Math.trunc(filter.offset ?? 0) || 0, 0);
+        for (const scan of scansOfRepositories.slice(
+            offset,
+            offset + pageSize,
+        )) {
             const full = await this.get(
                 organizationId,
                 scan.uuid,
@@ -250,10 +357,16 @@ export class GetSecurityScansUseCase {
             const accepted = await this.accepted
                 ?.activeKeys(organizationId, scan.repository)
                 .catch(() => new Set<string>());
-            const all = repositoryChecks(sources).filter(
-                (i) => !keys || keys.has(i.key),
-            );
-            const issues = all.filter((i) => !accepted?.has(i.key));
+            const all = repositoryChecks(
+                sources,
+                liveCheckOf(
+                    full.applicationReport?.accounts,
+                    cloudRequestedOf(scan.analyses),
+                ),
+            ).filter((i) => !keys || keys.has(i.key));
+            // A place is left out only by a mark of its own; the prompt is
+            // written from what is left.
+            const { issues, hidden } = visiblePlaces(all, accepted);
             out.push({
                 repository: {
                     id: scan.repository.id,
@@ -264,21 +377,42 @@ export class GetSecurityScansUseCase {
                 finishedAt: scan.finishedAt,
                 partial: !!full.applicationReport?.partial,
                 issues,
-                ...(all.length > issues.length
-                    ? { accepted: all.length - issues.length }
-                    : {}),
+                ...(hidden ? { accepted: hidden } : {}),
                 prompt: issues.length ? fixPrompt(issues) : '',
             });
         }
-        return out;
+        return envelope
+            ? { repositories: out, total: scansOfRepositories.length }
+            : out;
     }
 
+    /** Carries `hasReport` through every strip below: it holds no report content. */
     private visibleReport(
         scan: SecurityScanRecord,
         scope: ScanRepositoryKey[] | undefined,
         issues: ScanRepositoryKey[] | undefined,
         cloudAccounts = false,
-    ) {
+    ): SecurityScanRecord {
+        const hasReport = !!scan.applicationReport || !!scan.hasReport;
+        const shown = markAdvisories(
+            this.stripReport(scan, scope, issues, cloudAccounts),
+        );
+        return hasReport && !shown.hasReport
+            ? { ...shown, hasReport: true }
+            : shown;
+    }
+
+    private stripReport(
+        scan: SecurityScanRecord,
+        scope: ScanRepositoryKey[] | undefined,
+        issues: ScanRepositoryKey[] | undefined,
+        cloudAccounts = false,
+    ): SecurityScanRecord {
+        // A running scan's cloud outcomes name accounts: managers only.
+        if (scan.cloudProgress && !cloudAccounts) {
+            const { cloudProgress: _progress, ...rest } = scan;
+            scan = rest;
+        }
         const report = scan.contractReport;
         // What the scan read of a cloud account, and the review written from
         // it, are shown only to who may see the account check itself.
@@ -345,6 +479,28 @@ export class GetSecurityScansUseCase {
             .map((allowed) => new Set(allowed.map(keyOf)));
         const visible = (repo: ScanRepositoryKey) =>
             allowedSets.every((allowed) => allowed.has(keyOf(repo)));
+        // Paths of linked repositories name files the reader may not see:
+        // a reader limited to some repositories gets this one's paths only.
+        if (
+            (scan.dataManifest?.paths.some((p) => p.repo) ||
+                scan.dataManifest?.refused.some((p) => p.repo)) &&
+            allowedSets.length
+        ) {
+            const manifest = scan.dataManifest;
+            const own = manifest.paths.filter((p) => !p.repo);
+            scan = {
+                ...scan,
+                dataManifest: {
+                    ...manifest,
+                    paths: own,
+                    refused: manifest.refused.filter((p) => !p.repo),
+                    truncated:
+                        (manifest.truncated ?? 0) +
+                        manifest.paths.length -
+                        own.length,
+                },
+            };
+        }
         // List results omit the inventory sources. Never show derived text if
         // the reader cannot see the underlying repositories and issues.
         if (
@@ -415,4 +571,32 @@ export class GetSecurityScansUseCase {
             candidate.host === repository.host
         );
     }
+}
+
+/**
+ * A stored source that never recorded the advisory lookup says so in the API:
+ * `advisoriesChecked: false`, unless a catalog answers for it. Readers that
+ * test truthiness see no change.
+ */
+export function markAdvisories(scan: SecurityScanRecord): SecurityScanRecord {
+    const report = scan.applicationReport;
+    if (
+        !report?.sources?.length ||
+        report.catalog ||
+        report.sources.every(
+            (s) => !s.packages || s.advisoriesChecked !== undefined,
+        )
+    )
+        return scan;
+    return {
+        ...scan,
+        applicationReport: {
+            ...report,
+            sources: report.sources.map((s) =>
+                s.packages && s.advisoriesChecked === undefined
+                    ? { ...s, advisoriesChecked: false }
+                    : s,
+            ),
+        },
+    };
 }

@@ -1,3 +1,4 @@
+import { observedAdvice } from '../domain/advice-guard';
 import {
     IAMClient,
     GetAccountSummaryCommand,
@@ -5,6 +6,7 @@ import {
     ListEntitiesForPolicyCommand,
 } from '@aws-sdk/client-iam';
 import type { AccountFinding, AccountReport } from './cloud-account';
+import { moduleFailure } from '../domain/cloud-sign-in';
 
 type Credentials = {
     accessKeyId: string;
@@ -26,6 +28,62 @@ const IAM_CONSOLE = 'https://us-east-1.console.aws.amazon.com/iam/home';
  * assume through single sign-on is the recommended setup, not a finding.
  * A call the cloud refuses marks the module denied, never clean.
  */
+type PasswordPolicy = {
+    MinimumPasswordLength?: number;
+    RequireSymbols?: boolean;
+    RequireNumbers?: boolean;
+    RequireUppercaseCharacters?: boolean;
+    RequireLowercaseCharacters?: boolean;
+    AllowUsersToChangePassword?: boolean;
+    MaxPasswordAge?: number;
+    HardExpiry?: boolean;
+};
+
+/**
+ * UpdateAccountPasswordPolicy resets every option left out to its default, so
+ * with a policy in place the command carries every current setting. Only
+ * numbers and booleans read from IAM are written into it.
+ */
+export function passwordPolicyCommand(
+    policy: PasswordPolicy | null | undefined,
+) {
+    const base = `aws iam update-account-password-policy --minimum-password-length ${MIN_PASSWORD_LENGTH} --password-reuse-prevention 24`;
+    if (!policy) return base;
+    const flag = (name: string, value?: boolean) =>
+        value === undefined ? '' : ` --${value ? '' : 'no-'}${name}`;
+    const age =
+        typeof policy.MaxPasswordAge === 'number' && policy.MaxPasswordAge > 0
+            ? ` --max-password-age ${Math.trunc(policy.MaxPasswordAge)}`
+            : '';
+    return (
+        base +
+        flag('require-symbols', !!policy.RequireSymbols) +
+        flag('require-numbers', !!policy.RequireNumbers) +
+        flag(
+            'require-uppercase-characters',
+            !!policy.RequireUppercaseCharacters,
+        ) +
+        flag(
+            'require-lowercase-characters',
+            !!policy.RequireLowercaseCharacters,
+        ) +
+        flag(
+            'allow-users-to-change-password',
+            !!policy.AllowUsersToChangePassword,
+        ) +
+        age +
+        flag('hard-expiry', !!policy.HardExpiry)
+    );
+}
+
+function passwordPolicyText(policy: PasswordPolicy | null | undefined) {
+    const alt =
+        ' Or in the console: IAM, Account settings, Edit password policy.';
+    return policy
+        ? `Require at least ${MIN_PASSWORD_LENGTH} characters and block reuse of the last 24 passwords. This command sets every option, because AWS resets any option you leave out. Run aws iam get-account-password-policy first and check the values below still match. Users who sign in through single sign-on are not affected.${alt}`
+        : `No policy exists, so AWS defaults apply. Run aws iam get-account-password-policy first to confirm; the command below sets length and reuse only.${alt}`;
+}
+
 export async function governance(
     credentials: Credentials,
     abortSignal: AbortSignal,
@@ -73,7 +131,9 @@ export async function governance(
                 resource: 'root',
                 detail: 'A root access key cannot be limited by any policy: if it leaks, the account is lost. CIS AWS 1.4.',
                 fix: {
-                    text: 'Find what uses the key (its last use is in the root user’s security credentials), move that to a role or a user with only the permissions it needs, then delete the root key.',
+                    text: observedAdvice(
+                        'Find what uses the key (its last use is in the root user’s security credentials), move that to a role or a user with only the permissions it needs, then delete the root key.',
+                    ),
                     url: IAM_CONSOLE + '#/security_credentials',
                 },
             });
@@ -104,9 +164,9 @@ export async function governance(
                         : `IAM user passwords may have ${policy?.MinimumPasswordLength ?? 0} characters.`) +
                     ' CIS AWS 1.8.',
                 fix: {
-                    text: `Require at least ${MIN_PASSWORD_LENGTH} characters and block reuse of recent passwords. Users who sign in through single sign-on are not affected.`,
+                    text: passwordPolicyText(policy),
                     url: IAM_CONSOLE + '#/account_settings',
-                    command: `aws iam update-account-password-policy --minimum-password-length ${MIN_PASSWORD_LENGTH} --password-reuse-prevention 24`,
+                    command: passwordPolicyCommand(policy),
                 },
             });
 
@@ -150,8 +210,8 @@ export async function governance(
             });
         report.findings.push(...findings);
         report.modules.governance = 'read';
-    } catch {
-        report.modules.governance = 'denied';
+    } catch (error) {
+        report.modules.governance = moduleFailure(error);
     } finally {
         iam.destroy();
     }

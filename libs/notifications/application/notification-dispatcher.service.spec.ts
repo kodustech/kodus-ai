@@ -45,12 +45,10 @@ const makeDispatcher = () => {
     };
 
     const deliveryRepo: jest.Mocked<INotificationDeliveryRepository> = {
-        create: jest
-            .fn()
-            .mockImplementation(async (row) => ({
-                ...row,
-                uuid: `delivery-${row.channel}-${Math.random().toString(36).slice(2, 8)}`,
-            })),
+        create: jest.fn().mockImplementation(async (row) => ({
+            ...row,
+            uuid: `delivery-${row.channel}-${Math.random().toString(36).slice(2, 8)}`,
+        })),
         updateStatus: jest.fn().mockResolvedValue(undefined),
         scheduleRetry: jest.fn().mockResolvedValue(undefined),
         claimRetryBatch: jest.fn().mockResolvedValue([]),
@@ -258,8 +256,7 @@ describe('NotificationDispatcherService', () => {
 
     describe('audience-driven events (defaultRoles)', () => {
         // SPEND_LIMIT_THRESHOLD_REACHED → defaultRoles [OWNER], informational.
-        const SPEND_THRESHOLD =
-            NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED;
+        const SPEND_THRESHOLD = NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED;
         // SPEND_LIMIT_EXCEEDED_FINAL → defaultRoles [OWNER], critical.
         const SPEND_EXCEEDED = NotificationEvent.SPEND_LIMIT_EXCEEDED_FINAL;
 
@@ -700,12 +697,64 @@ describe('NotificationDispatcherService', () => {
         },
     );
 
+    it.each([
+        ['a member who reads the repository', 'Author@Example.org', ['author']],
+        ['a member who lost access to it', 'revoked@example.org', []],
+        ['an address of no member', 'stranger@example.org', []],
+    ] as const)(
+        'tells the owner of new Deep Scan findings only when the address is %s',
+        async (_case, email, expected) => {
+            const t = makeDispatcher();
+            const dispatcher = new NotificationDispatcherService(
+                [t.emailAdapter, t.inAppAdapter],
+                t.deliveryRepo,
+                t.routingRuleRepo,
+                t.usersService as unknown as IUsersService,
+                t.sseService,
+                t.metricsCollector as unknown as MetricsCollectorService,
+                restrictionsBy((id) =>
+                    id === 'revoked' ? { allowsRepository: () => false } : null,
+                ) as any,
+            );
+            t.usersService.find.mockResolvedValueOnce(
+                ['owner', 'author', 'revoked'].map((uuid) => ({
+                    uuid,
+                    email: uuid + '@example.org',
+                    role: uuid === 'owner' ? 'owner' : 'contributor',
+                })) as any,
+            );
+            await dispatcher.dispatch(
+                baseMessage({
+                    event: NotificationEvent.DEEP_SCAN_OWNED_FINDINGS,
+                    repository: { id: '123' },
+                    payload: {
+                        repoName: 'acme/api',
+                        scanId: 'abc',
+                        scheduled: false,
+                        owner: 'author',
+                        total: 1,
+                        tiers: { proven: 1, assumes: 0, questions: 0 },
+                        lines: [],
+                    },
+                    recipients: [{ kind: 'email', email }],
+                }),
+            );
+            // Never the organization's owners: the notice names one person.
+            for (const adapter of [t.emailAdapter, t.inAppAdapter]) {
+                expect(
+                    adapter.deliver.mock.calls.map(
+                        ([delivery]) => delivery.userId,
+                    ),
+                ).toEqual(expected);
+            }
+        },
+    );
+
     describe('mixed events (directed recipient + config audience)', () => {
         // A defaultRoles event that ALSO carries an explicit directed
         // recipient: the directed user is delivered even when their role is
         // not a default role, while the config audience is gated as usual.
-        const SPEND_THRESHOLD =
-            NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED; // defaultRoles [OWNER]
+        const SPEND_THRESHOLD = NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED; // defaultRoles [OWNER]
 
         it('delivers to the directed recipient AND the config audience', async () => {
             const t = makeDispatcher();
@@ -1123,9 +1172,10 @@ describe('NotificationDispatcherService', () => {
             });
 
             // Find the call whose metadata contains the alert tag.
-            const alertCall = errorSpy.mock.calls.find((args) =>
-                args[0]?.metadata?.alert ===
-                'critical_notification_terminal_failure',
+            const alertCall = errorSpy.mock.calls.find(
+                (args) =>
+                    args[0]?.metadata?.alert ===
+                    'critical_notification_terminal_failure',
             );
             expect(alertCall).toBeDefined();
             expect(alertCall[0].metadata.severity).toBe('page');
@@ -1175,9 +1225,7 @@ describe('NotificationDispatcherService', () => {
             const handleSpy = jest
                 .spyOn(t.dispatcher, 'handleDeliveryFailure')
                 .mockResolvedValue(undefined);
-            t.emailAdapter.deliver.mockRejectedValueOnce(
-                new Error('bounced'),
-            );
+            t.emailAdapter.deliver.mockRejectedValueOnce(new Error('bounced'));
 
             await t.dispatcher.redeliver(baseDelivery as any, 3);
 

@@ -1,6 +1,7 @@
 import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import { CloudConnections } from '@libs/security-scan/application/cloud-connections';
 import { AcceptedRisks } from '@libs/security-scan/application/accepted-risks';
+import { ScanIssueDecisions } from '@libs/issues/application/scan-issue-decisions';
 import { ThreatModels } from '@libs/security-scan/application/threat-models';
 import {
     ANALYSES,
@@ -61,7 +62,10 @@ import {
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { StartSecurityScanUseCase } from '@libs/security-scan/application/start-security-scan.use-case';
-import { GetSecurityScansUseCase } from '@libs/security-scan/application/get-security-scans.use-case';
+import {
+    GetSecurityScansUseCase,
+    scanReadParts,
+} from '@libs/security-scan/application/get-security-scans.use-case';
 import { CancelSecurityScanUseCase } from '@libs/security-scan/application/cancel-security-scan.use-case';
 import {
     DEEP_SCAN_NOT_ENABLED_MESSAGE,
@@ -278,6 +282,7 @@ export class CloudPluginDto {
         'update',
         'report',
         'ignore',
+        'history',
     ])
     operation:
         | 'list'
@@ -287,7 +292,8 @@ export class CloudPluginDto {
         | 'prepare'
         | 'update'
         | 'report'
-        | 'ignore';
+        | 'ignore'
+        | 'history';
     @IsOptional() @Matches(/^c_[a-f0-9]{32}$/) id?: string;
     @IsOptional() @IsString() clientId?: string;
     @IsOptional() @IsObject() config?: Record<string, unknown>;
@@ -295,9 +301,17 @@ export class CloudPluginDto {
 export class AcceptedRiskDto {
     @IsString() teamId: string;
     @IsString() repositoryId: string;
-    @IsIn(['list', 'accept', 'undo'])
-    operation: 'list' | 'accept' | 'undo';
+    @IsIn(['list', 'accept', 'undo', 'history'])
+    operation: 'list' | 'accept' | 'undo' | 'history';
     @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
+export class IssueDecisionDto {
+    @IsString() issueId: string;
+    @IsIn(['dismiss', 'reopen', 'list'])
+    operation: 'dismiss' | 'reopen' | 'list';
+    @IsOptional() @IsString() category?: string;
+    @IsOptional() @IsString() reason?: string;
+    @IsOptional() @IsString() reviewOn?: string;
 }
 export class ThreatModelDto {
     @IsString() teamId: string;
@@ -371,7 +385,16 @@ export class SecurityScansController {
         private readonly advisoryMonitor?: AdvisoryMonitor,
         private readonly acceptedRisk?: AcceptedRisks,
         private readonly threatModels?: ThreatModels,
+        private readonly scanDecisions?: ScanIssueDecisions,
     ) {}
+
+    /** Who decided: recorded with the decision, never a permission. */
+    private get actor() {
+        return {
+            userId: this.request.user?.uuid,
+            email: this.request.user?.email,
+        };
+    }
 
     /** The caller's organization, once the deep scan is enabled for it. */
     private async organizationId(): Promise<string> {
@@ -482,7 +505,13 @@ export class SecurityScansController {
                 scope,
                 body.id,
                 body.config,
-                this.request.user?.email,
+                this.actor,
+            );
+        if (body.operation === 'history')
+            return this.cloudConnections.ignoredHistory(
+                scope,
+                body.id,
+                body.config,
             );
         throw new BadRequestException();
     }
@@ -498,7 +527,10 @@ export class SecurityScansController {
     async acceptedRisks(@Body() body: AcceptedRiskDto) {
         await this.authorizationService.ensure({
             user: this.request.user,
-            action: body.operation === 'list' ? Action.Read : Action.Create,
+            action:
+                body.operation === 'list' || body.operation === 'history'
+                    ? Action.Read
+                    : Action.Create,
             resource: ResourceType.SecurityScan,
             repoIds: [body.repositoryId],
         });
@@ -510,14 +542,48 @@ export class SecurityScansController {
         );
         if (body.operation === 'list')
             return this.acceptedRisk.list(organizationId, repository);
+        if (body.operation === 'history')
+            return this.acceptedRisk.history(
+                organizationId,
+                repository,
+                body.config?.key,
+            );
         return this.acceptedRisk.decide(
             organizationId,
             repository,
             body.operation === 'undo'
                 ? { ...(body.config ?? {}), undo: true }
                 : (body.config ?? {}),
-            this.request.user?.email,
+            this.actor,
         );
+    }
+
+    @Post('issue-decisions')
+    @ApiOperation({
+        summary: 'Dismiss or reopen a code finding',
+        description:
+            'A finding of a deep scan is dismissed with a category, a reason and an optional review date after which it reopens, or reopened. Each is kept in the decision log with who did it. History lists them. Needs the right to update issues of its repository.',
+    })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async issueDecisions(@Body() body: IssueDecisionDto) {
+        if (!this.scanDecisions) throw new BadRequestException();
+        const organizationId = await this.organizationId();
+        const issue = await this.scanDecisions.load(
+            organizationId,
+            body.issueId,
+        );
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: body.operation === 'list' ? Action.Read : Action.Update,
+            resource: ResourceType.Issues,
+            repoIds: [issue.repository.id],
+        });
+        if (body.operation === 'list')
+            return this.scanDecisions.history(issue);
+        if (body.operation === 'reopen')
+            return this.scanDecisions.reopen(issue, this.actor);
+        return this.scanDecisions.dismiss(issue, body, this.actor);
     }
 
     @Post('threat-model')
@@ -550,28 +616,6 @@ export class SecurityScansController {
                 ? { ...(body.config ?? {}), clear: true }
                 : (body.config ?? {}),
             this.request.user?.email,
-        );
-    }
-
-    @Post('estimate')
-    @UseGuards(PolicyGuard)
-    @CheckPolicies(canStartScan)
-    async estimate(@Body() body: StartSecurityScanDto) {
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [body.repositoryId],
-        });
-        return this.startSecurityScan.estimate(
-            {
-                organizationId: await this.organizationId(),
-                teamId: body.teamId,
-            },
-            body.repositoryId,
-            body.modelId,
-            body.analyses?.includes('code') ?? true,
-            body.analyses?.filter((a) => a !== 'code').length ?? 0,
         );
     }
 
@@ -646,7 +690,7 @@ export class SecurityScansController {
     @ApiOperation({
         summary: 'Repository checks',
         description:
-            "The deterministic checks (AI agent files, containers, images) of each repository's latest finished scan you can see, with a prompt for your own coding agent. Narrow with repository (id, name or owner/name) and keys (comma-separated issue keys).",
+            "The deterministic checks (AI agent files, containers, images) of each repository's latest finished scan you can see, with a prompt for your own coding agent. Narrow with repository (id, name or owner/name) and keys (comma-separated issue keys). Twenty repositories answer by default: page with offset and limit (at most 50), and send envelope=1 to receive {repositories, total} instead of the plain array.",
     })
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
@@ -654,24 +698,46 @@ export class SecurityScansController {
     async checks(
         @Query('repository') repositoryParam?: unknown,
         @Query('keys') keysParam?: unknown,
+        @Query('offset') offsetParam?: unknown,
+        @Query('limit') limitParam?: unknown,
+        @Query('envelope') envelopeParam?: unknown,
     ) {
         // A repeated query parameter arrives as an array; only a string is read.
         const repository =
             typeof repositoryParam === 'string' ? repositoryParam : undefined;
         const keys = typeof keysParam === 'string' ? keysParam : undefined;
-        return this.getSecurityScans.checks(
-            await this.organizationId(),
-            (await this.visibleRepositories()) ?? undefined,
-            await this.issueRepositories(),
-            {
-                repository: repository?.slice(0, 200),
-                keys: keys
-                    ?.split(',')
-                    .map((k) => k.trim())
-                    .filter(Boolean)
-                    .slice(0, 100),
-            },
-        );
+        const whole = (v: unknown) => {
+            const n = typeof v === 'string' ? Number(v) : NaN;
+            return Number.isInteger(n) && n >= 0 ? n : undefined;
+        };
+        const filter = {
+            repository: repository?.slice(0, 200),
+            keys: keys
+                ?.split(',')
+                .map((k) => k.trim())
+                .filter(Boolean)
+                .slice(0, 100),
+            offset: whole(offsetParam),
+            limit: whole(limitParam),
+        };
+        const organizationId = await this.organizationId();
+        const visible = (await this.visibleRepositories()) ?? undefined;
+        const issues = await this.issueRepositories();
+        // Old clients read an array: the envelope is opt-in.
+        return envelopeParam === '1'
+            ? this.getSecurityScans.checks(
+                  organizationId,
+                  visible,
+                  issues,
+                  filter,
+                  true,
+              )
+            : this.getSecurityScans.checks(
+                  organizationId,
+                  visible,
+                  issues,
+                  filter,
+              );
     }
 
     @Get('schedules')
@@ -854,6 +920,7 @@ export class SecurityScansController {
         const {
             applicationReport: _applicationReport,
             contractReport: _contractReport,
+            dataManifest: _dataManifest,
             ...record
         } = cancelled;
         return record;
@@ -862,13 +929,18 @@ export class SecurityScansController {
     @Get(':id')
     @ApiOperation({
         summary: 'Get a security scan',
-        description: 'Status, spend, coverage and outcome of one scan.',
+        description:
+            'Status, spend, coverage and outcome of one scan. Send parts=report to leave out the per-unit work state and the data manifest.',
     })
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
-    async get(@Param('id') id: string) {
-        const scan = await this.getSecurityScans.get(
+    async get(@Param('id') id: string, @Query('parts') partsParam?: unknown) {
+        const read =
+            scanReadParts(partsParam) === 'report'
+                ? this.getSecurityScans.getReport.bind(this.getSecurityScans)
+                : this.getSecurityScans.get.bind(this.getSecurityScans);
+        const scan = await read(
             await this.organizationId(),
             id,
             (await this.visibleRepositories()) ?? undefined,

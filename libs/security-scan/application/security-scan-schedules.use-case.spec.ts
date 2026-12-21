@@ -81,6 +81,90 @@ function setup() {
 
 const now = new Date('2026-11-24T03:01:00Z');
 
+describe('creator access re-check', () => {
+    const owner = { toObject: () => ({ uuid: 'owner' }) };
+    const withAccess = (user: unknown, allowed: boolean | Error) => {
+        const ctx = setup();
+        const users = { findOne: jest.fn(async () => user) };
+        const authorization = {
+            check: jest.fn(async () => {
+                if (allowed instanceof Error) throw allowed;
+                return allowed;
+            }),
+        };
+        const useCase = new SecurityScanSchedulesUseCase(
+            ctx.schedules as any,
+            ctx.start as any,
+            ctx.gate as any,
+            ctx.scans as any,
+            undefined,
+            users as any,
+            authorization as any,
+        );
+        ctx.schedules.findDue.mockResolvedValue([
+            schedule({ createdBy: { userId: 'owner' } }),
+        ]);
+        return { ...ctx, useCase, users, authorization };
+    };
+    it.each([
+        ['the creator is gone', null, true],
+        ['the creator no longer passes the check', owner, false],
+    ])('skips the run when %s', async (_name, user, allowed) => {
+        const { useCase, schedules, start, authorization } = withAccess(
+            user,
+            allowed,
+        );
+        expect(await useCase.runDue(now)).toBe(0);
+        expect(start.execute).not.toHaveBeenCalled();
+        expect(schedules.recordRun).toHaveBeenCalledWith(
+            'sch-1',
+            expect.objectContaining({
+                lastError: expect.stringContaining(
+                    'no longer has access to scan this repository',
+                ),
+                lastErrorCode: 'creator-access-lost',
+            }),
+        );
+        if (user)
+            expect(authorization.check).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    action: 'create',
+                    resource: 'security_scan',
+                    repoIds: ['repo-1'],
+                }),
+            );
+    });
+    it('starts the run when the creator still has the grant', async () => {
+        const { useCase, start, users } = withAccess(owner, true);
+        expect(await useCase.runDue(now)).toBe(1);
+        expect(start.execute).toHaveBeenCalledTimes(1);
+        expect(users.findOne).toHaveBeenCalledWith({
+            uuid: 'owner',
+            organization: { uuid: 'org-1' },
+        });
+    });
+    it('keeps the old behavior for a schedule without a recorded creator', async () => {
+        const { useCase, schedules, start, users } = withAccess(owner, false);
+        schedules.findDue.mockResolvedValue([schedule()]);
+        expect(await useCase.runDue(now)).toBe(1);
+        expect(users.findOne).not.toHaveBeenCalled();
+        expect(start.execute).toHaveBeenCalledTimes(1);
+    });
+    it('marks any other failure as start-failed and a busy wait with no code', async () => {
+        const failed = withAccess(owner, new Error('db down'));
+        await failed.useCase.runDue(now);
+        expect(failed.schedules.recordRun).toHaveBeenCalledWith(
+            'sch-1',
+            expect.objectContaining({ lastErrorCode: 'start-failed' }),
+        );
+        const busy = withAccess(owner, true);
+        busy.start.execute.mockRejectedValue(new ConflictException('x'));
+        await busy.useCase.runDue(now);
+        expect(busy.schedules.recordError).toHaveBeenCalled();
+        expect(busy.schedules.recordRun).not.toHaveBeenCalled();
+    });
+});
+
 describe('SecurityScanSchedulesUseCase', () => {
     it('never starts an older inventory schedule with an uncapped model', async () => {
         const { useCase, schedules, start } = setup();
@@ -221,6 +305,7 @@ describe('SecurityScanSchedulesUseCase', () => {
             lastRunAt: now.toISOString(),
             lastError:
                 'The model picked for this scan is not in your AI providers any more.',
+            lastErrorCode: 'start-failed',
         });
     });
 

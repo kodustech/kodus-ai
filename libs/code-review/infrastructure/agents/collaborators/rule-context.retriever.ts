@@ -34,6 +34,11 @@ export interface RetrievedSlice {
     content: string;
     /** True when the per-shard budget cut this slice short (KRC-29). */
     truncated: boolean;
+    /**
+     * Written by Kodus, not read from the repository: the judge gets it as a
+     * fact about the file, outside the repository-text fence.
+     */
+    fact?: boolean;
 }
 
 export interface ShardContext {
@@ -436,6 +441,20 @@ function siblingCandidates(filename: string): string[] {
 }
 
 /**
+ * A test file reaches a companion-test rule with no slice, and the judge then
+ * treats it as a module missing its own test (#2313). Say what it is instead.
+ */
+function testFileSlice(file: FileChange): RetrievedSlice {
+    return {
+        kind: 'sibling-file',
+        label: `companion files of ${file.filename}`,
+        content: `This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        truncated: false,
+        fact: true,
+    };
+}
+
+/**
  * Whether the expected sibling path exists, and whether this PR changed it
  * (KRC-26).
  */
@@ -444,9 +463,11 @@ async function retrieveSiblingFile(
     lookup: RepoLookup,
     changedFilenames: string[],
 ): Promise<RetrievedSlice[]> {
+    if (isTestLikePath(file.filename)) return [testFileSlice(file)];
+
     const candidates = siblingCandidates(file.filename);
-    // The file is itself a test, or carries no extension to build a companion
-    // path from: there is no sibling to report on, and nothing is hidden.
+    // The file carries no extension to build a companion path from: there is
+    // no sibling to report on, and nothing is hidden.
     if (candidates.length === 0) return [];
 
     const changed = new Set(changedFilenames);
@@ -480,6 +501,9 @@ function applyBudget(
 ): RetrievedSlice[] {
     let used = 0;
     return slices.map((slice) => {
+        // A fact is a fixed sentence, not repository text: it must survive
+        // a budget the slices before it used up.
+        if (slice.fact) return slice;
         const remaining = Math.max(0, budgetChars - used);
         if (slice.content.length <= remaining) {
             used += slice.content.length;
@@ -545,8 +569,15 @@ export async function retrieveForShard(
     if (wanted.length === 0) return { slices: [], unmet: [] };
 
     // A file this PR ADDED is already whole inside the diff, so there is
-    // nothing outside it to retrieve and nothing to skip the rule over.
-    if (file.status === 'added') return { slices: [], unmet: [] };
+    // nothing outside it to retrieve and nothing to skip the rule over. A new
+    // test file still has to be named as one, or the judge asks for its test.
+    if (file.status === 'added') {
+        const slices =
+            declared.has('sibling-file') && isTestLikePath(file.filename)
+                ? [testFileSlice(file)]
+                : [];
+        return { slices, unmet: [] };
+    }
 
     const failed = new Map<KodyRuleContextNeed, RepoLookupCause>();
     const collected: RetrievedSlice[] = [];

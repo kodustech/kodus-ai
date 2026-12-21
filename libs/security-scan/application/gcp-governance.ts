@@ -1,3 +1,4 @@
+import { observedAdvice } from '../domain/advice-guard';
 import type { CloudConnection } from '../domain/cloud-connection';
 import type { AccountFinding, AccountReport } from './cloud-account';
 import { federate } from './cloud-read';
@@ -96,7 +97,9 @@ export async function gcpGovernance(
                         resource: role + ' → ' + member,
                         detail: `${member === 'allUsers' ? 'Anyone on the internet' : 'Anyone with a Google account'} holds ${role} on the whole project.`,
                         fix: {
-                            text: 'Remove the binding. If something must be public, grant it on that one resource, never on the project.',
+                            text: observedAdvice(
+                                'Remove the binding. If something must be public, grant it on that one resource, never on the project.',
+                            ),
                             url: iamUrl,
                         },
                     });
@@ -162,7 +165,9 @@ export async function gcpGovernance(
                             ? ` This one was created ${days} days ago.`
                             : ''),
                     fix: {
-                        text: 'Move what uses the key to Workload Identity Federation or an attached service account, then delete the key. If it must stay, rotate it.',
+                        text: observedAdvice(
+                            'Move what uses the key to Workload Identity Federation or an attached service account, then delete the key. If it must stay, rotate it.',
+                        ),
                         url:
                             CONSOLE +
                             '/iam-admin/serviceaccounts/details/' +
@@ -222,7 +227,9 @@ export async function gcpGovernance(
                 resource: text(rule.name) || 'firewall rule',
                 detail: 'An ingress rule allows 0.0.0.0/0: every instance it targets can be reached from anywhere.',
                 fix: {
-                    text: 'Limit the source ranges to your own addresses, or remove the rule and reach instances through IAP TCP forwarding (35.235.240.0/20).',
+                    text: observedAdvice(
+                        'Limit the source ranges to your own addresses, or remove the rule and reach instances through IAP TCP forwarding (35.235.240.0/20).',
+                    ),
                     url:
                         CONSOLE +
                         '/net-security/firewall-manager/firewall-policies/list?project=' +

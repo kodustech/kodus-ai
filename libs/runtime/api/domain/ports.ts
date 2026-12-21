@@ -1,3 +1,4 @@
+import type { EnvironmentScope } from './environment-scope';
 import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { KeptCheckOutcomeKind, KeptCheckProbe, KeptCheckStaleReason } from '@libs/runtime/contracts/kept-check';
@@ -62,14 +63,18 @@ export type { RunProjectionReader, RunStreamStore, RuntimeRunProjection };
  * in-memory one of the tests) is read with `list`.
  */
 export type RunSummaryReader = RunProjectionReader & {
-    listSummaries?(filter: RunListFilter, reportFields: readonly string[]): Promise<RuntimeRunProjection[]>;
+    /** `eachFields`: of each object of these report arrays (`findings`, `probes`), only these keys, so a count reads two keys and not the evidence. */
+    listSummaries?(filter: RunListFilter, reportFields: readonly string[], eachFields?: RunReportEachFields): Promise<RuntimeRunProjection[]>;
     /** get() of one org's Run with only these report fields (none: its columns only). */
     getSummary?(runId: string, scope: RunScope, reportFields: readonly string[]): Promise<RuntimeRunProjection | null>;
 };
 
+/** Report arrays of the projection a summary may pick keys from, and the keys of each object it reads. */
+export type RunReportEachFields = Partial<Record<'findings' | 'probes', readonly string[]>>;
+
 /** `listSummaries` when the reader has it, else `list` (whole reports). */
-export const listRunSummaries = (reader: RunSummaryReader, filter: RunListFilter, reportFields: readonly string[]) =>
-    reader.listSummaries ? reader.listSummaries(filter, reportFields) : reader.list(filter);
+export const listRunSummaries = (reader: RunSummaryReader, filter: RunListFilter, reportFields: readonly string[], eachFields?: RunReportEachFields) =>
+    reader.listSummaries ? reader.listSummaries(filter, reportFields, eachFields) : reader.list(filter);
 /** @deprecated the API holds a RunProjectionReader; the writer belongs to the runtime-worker. */
 export type { RunProjectionStore };
 
@@ -244,6 +249,8 @@ export interface RuntimeEnvironmentRef {
     /** Current image and exposed services, when the reader knows them. */
     imageId?: string;
     expose?: RuntimeRunRequested['environment']['expose'];
+    /** The compose services the serving setup recorded, with where their code lives; absent on an older setup. */
+    services?: RuntimeRunRequested['environment']['services'];
 }
 
 export interface RuntimeEnvironmentReader {
@@ -506,8 +513,13 @@ export interface RepoCheckout {
     submodules?: readonly string[];
     /** The environment whose serving setup's recipe decides, when `setup` is not passed. */
     environmentId?: string;
-    /** The environment's setup: its recipe when it is not the repository's (inferred, authored, submitted). */
-    setup?: { sha?: string; recipe?: { state?: string; content?: string; origin?: string } | null } | null;
+    /**
+     * The environment's setup: `sha` is the setup commit on the default branch, the only commit whose recipe and .gitmodules
+     * say which submodules there are and which repository each one is (the other commits give only their pins); `recipe` is
+     * the recipe it booted. Absent, without `sha`, or with a `state` other than active (and no active serving setup for
+     * `environmentId`): no submodule token.
+     */
+    setup?: { sha?: string; state?: string; recipe?: { state?: string; content?: string; origin?: string } | null } | null;
 }
 
 /** The Git connection a source comes from: with the ticket's org, team and repository, the parts of its source scope (`sourceScope`). */
@@ -902,6 +914,11 @@ export interface ProductEnvironment {
      * uses this bundle until it is changed or removed.
      */
     submittedRecipe?: SubmittedRecipe | null;
+    /**
+     * Which PRs of its repository need this environment (environment-scope.ts): a repository can be the primary of
+     * several environments (a monorepo's apps, one product in two shapes). Null or absent: every PR, as before.
+     */
+    scope?: EnvironmentScope | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -941,6 +958,7 @@ export type ProductEnvironmentSettings = Partial<{
     suiteCi: boolean | null;
     suiteCiEvents: SuiteCiEvent[] | null;
     suiteCiPolicy: SuiteCiPolicy | null;
+    scope: EnvironmentScope | null;
 }>;
 
 /** Every read and write names the org: another org's environment reads as absent and is never written. */
@@ -954,7 +972,12 @@ export interface ProductEnvironmentStore {
     getMany?(organizationId: string, environmentIds: readonly string[]): Promise<ProductEnvironment[]>;
     /** findByRepository() of several repositories of one org, in one read: at most one environment per repository. */
     findByRepositories?(organizationId: string, repositoryIds: readonly string[]): Promise<ProductEnvironment[]>;
-    /** Idempotent on (organizationId, repositoryId): returns the existing row when there is one. */
+    /** Every environment the repository is the primary of, the oldest first (the one findByRepository answers). */
+    listByRepository?(organizationId: string, repositoryId: string): Promise<ProductEnvironment[]>;
+    /**
+     * A new environment row. The repository's first environment is made through ensureEnvironment (idempotent on the
+     * repository); another one of the same repository (`additional`) always makes a row.
+     */
     create(input: Omit<ProductEnvironment, 'environmentId' | 'createdAt' | 'updatedAt' | 'state' | 'setupRequestedAt'>): Promise<ProductEnvironment>;
     markSetupRequested(organizationId: string, environmentId: string, at: Date): Promise<void>;
     /** Keeps the recipe a developer's agent sent (env_recipe_submit); the next setup reads it. */

@@ -1,5 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { readContext } from './application-context';
+import {
+    isDeepScanDeniedPath,
+    type DataManifestRecorder,
+} from '../domain/data-manifest';
 import { runReadingExit } from './sandbox-run';
 import { createLogger } from '@libs/core/log/logger';
 import { randomUUID } from 'node:crypto';
@@ -115,6 +119,9 @@ async function snapshot(
     sandbox: SandboxInstance,
     repo: Omit<ContractRepository, 'revision'>,
     signal?: AbortSignal,
+    /** The scan's data record; `repoTag` names a linked repository in it. */
+    recorder?: DataManifestRecorder,
+    repoTag?: string,
 ): Promise<Snapshot> {
     // Read back whatever the exit: `git grep` exits 1 for no match, and E2B
     // throws on that, which counted every linked repository with no declared
@@ -158,9 +165,18 @@ async function snapshot(
     }
     const interfaces: Declaration[] = [];
     const entries = paths.slice(0, MAX_FILES).filter((entry) => {
-        if (entry.startsWith(revision + ':')) return true;
-        partial = true;
-        return false;
+        if (!entry.startsWith(revision + ':')) {
+            partial = true;
+            return false;
+        }
+        // A credential file is never read, even when it declares an interface.
+        const file = entry.slice(revision.length + 1);
+        if (isDeepScanDeniedPath(file)) {
+            recorder?.refuse(file, repoTag);
+            partial = true;
+            return false;
+        }
+        return true;
     });
     if (!entries.length) return { declarations: interfaces, partial };
     // Every file in one round trip: its size, then its bytes in base64, NUL
@@ -186,6 +202,8 @@ async function snapshot(
             continue;
         }
         const file = entry.slice(revision.length + 1);
+        // Parsed here into declarations; those reach the contract prompts.
+        recorder?.record(file, 0, 'derived', repoTag);
         try {
             const parsed = declarations(
                 { repository: { ...repo, revision }, file },
@@ -524,6 +542,7 @@ export class LinkedRepositories {
         scan: SecurityScanRecord,
         scope: Key[] | undefined,
         signal?: AbortSignal,
+        recorder?: DataManifestRecorder,
     ): Promise<LinkedSnapshots> {
         const deadline = AbortSignal.timeout(120_000);
         const readSignal = signal
@@ -587,11 +606,19 @@ export class LinkedRepositories {
                                     key,
                                     readSignal,
                                     scan.analyses,
+                                    recorder,
+                                    repo.fullName,
                                 ),
                             );
                         if (!scan.analyses || scan.analyses.includes('code'))
                             result.snapshots.push(
-                                await snapshot(sandbox, key, readSignal),
+                                await snapshot(
+                                    sandbox,
+                                    key,
+                                    readSignal,
+                                    recorder,
+                                    repo.fullName,
+                                ),
                             );
                     } finally {
                         await sandbox.cleanup();
@@ -625,6 +652,7 @@ export class LinkedRepositories {
         sandbox: SandboxInstance,
         linked: LinkedSnapshots,
         signal?: AbortSignal,
+        recorder?: DataManifestRecorder,
     ): Promise<ContractReport> {
         const report: ContractReport & {
             serviceLinks: ReturnType<typeof serviceLinks>;
@@ -644,6 +672,7 @@ export class LinkedRepositories {
                 sandbox,
                 { id, platform, host, fullName },
                 readSignal,
+                recorder,
             );
             report.partial ||= origin.partial;
             for (const other of linked.snapshots) {

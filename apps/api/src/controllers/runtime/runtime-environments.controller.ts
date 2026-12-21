@@ -28,7 +28,7 @@ import { ProposeInferredRecipeUseCase } from '@libs/runtime/api/application/use-
 import { ListEnvironmentLessonsUseCase, UpdateEnvironmentLessonUseCase } from '@libs/runtime/api/application/use-cases/lessons.use-cases';
 import { SimulateRuntimeRunUseCase } from '@libs/runtime/api/application/use-cases/simulate.use-case';
 import { EnvironmentRepositoriesUseCase } from '@libs/runtime/api/application/use-cases/environment-repositories.use-cases';
-import { GetRuntimeEnvironmentSuiteUseCase, ResumeSuiteSelectionUseCase } from '@libs/runtime/api/application/use-cases/suite.use-cases';
+import { GetRuntimeEnvironmentSuiteUseCase, SuiteBenchmarkUseCase, ResumeSuiteSelectionUseCase } from '@libs/runtime/api/application/use-cases/suite.use-cases';
 
 import { ApiStandardResponses } from '../../docs/api-standard-responses.decorator';
 import {
@@ -44,6 +44,7 @@ import {
     ApplyBlockerFixDto,
     CreateRuntimeEnvironmentDto,
     SimulateRunDto,
+    SuiteBenchmarkDto,
     UpdateEnvironmentRecipeDto,
     UpdateEnvironmentRepositoryDto,
     UpdateEnvironmentSettingsDto,
@@ -80,6 +81,7 @@ export class RuntimeEnvironmentsController {
         private readonly repositoriesUseCase: EnvironmentRepositoriesUseCase,
         private readonly listStatusesUseCase: ListEnvironmentStatusesUseCase,
         private readonly environmentSuiteUseCase: GetRuntimeEnvironmentSuiteUseCase,
+        private readonly suiteBenchmark: SuiteBenchmarkUseCase,
         private readonly resumeSuiteSelectionUseCase: ResumeSuiteSelectionUseCase,
         private readonly catalog: SuiteCatalogUseCases,
         private readonly configurationUseCase: EnvironmentConfigurationUseCase,
@@ -153,6 +155,7 @@ export class RuntimeEnvironmentsController {
             repositoryId: body.repositoryId,
             repositories: body.repositories,
             recipe: body.recipe,
+            ...(body.scope !== undefined ? { scope: body.scope } : {}),
         });
     }
 
@@ -258,7 +261,7 @@ export class RuntimeEnvironmentsController {
     updateEnvironmentSettings(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentSettingsDto) {
         // Only the fields sent: an absent field is left as it is, a null pool size is the plan's default.
         // The validated DTO carries every declared field, undefined when not sent: those are absent.
-        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection', 'scope'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
         return this.updateEnvironmentSettingsUseCase.execute({ user: req.user, environmentId: id, body: fields });
     }
 
@@ -267,6 +270,21 @@ export class RuntimeEnvironmentsController {
     @ApiOperation({ summary: "Get an environment's e2e suite", description: "Settings, e2e suite: what the recipe declares (read-only here: the gate and the shard ceiling are edited in .kodus/workspace.yaml), the last baseline, whether spec selection is on or paused by the shadow check, and whether the suite runs on every push." })
     getEnvironmentSuite(@Req() req: UserRequest, @Param('id') id: string) {
         return this.environmentSuiteUseCase.execute({ user: req.user, environmentId: id });
+    }
+
+    @Post(':id/suite/benchmarks')
+    @HttpCode(202)
+    @CheckPolicies(checkPermissions({ action: Action.Manage, resource: ResourceType.RuntimeEnvironment }))
+    @ApiOperation({ summary: 'Measure CI on a pinned PR head without publishing a check' })
+    startSuiteBenchmark(@Req() req: UserRequest, @Param('id') id: string, @Body() body: SuiteBenchmarkDto) {
+        return this.suiteBenchmark.start({ user: req.user, environmentId: id, body });
+    }
+
+    @Get(':id/suite/benchmarks/:suiteRunId')
+    @CheckPolicies(checkPermissions({ action: Action.Manage, resource: ResourceType.RuntimeEnvironment }))
+    @ApiOperation({ summary: 'Read the private CI measurement for this environment' })
+    getSuiteBenchmark(@Req() req: UserRequest, @Param('id') id: string, @Param('suiteRunId') suiteRunId: string) {
+        return this.suiteBenchmark.result({ user: req.user, environmentId: id, suiteRunId });
     }
 
     @Post(':id/suite/selection/resume')

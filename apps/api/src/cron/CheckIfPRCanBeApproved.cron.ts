@@ -36,6 +36,19 @@ import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approva
 import { isByokConfig, LLM_TASK } from '@libs/llm/byok-config';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
 import pLimit from 'p-limit';
+import {
+    APPROVAL_RESTORED_REASON,
+    approvalRiskAtHead,
+    holdsReviewedCode,
+    lastKodyApproval,
+    riskAtSnapshot,
+    sameCommit,
+} from '@libs/code-review/domain/approval/restore-approval';
+import { currentApprovalDecision } from '@libs/code-review/domain/approval/pr-decision-view';
+import {
+    IPullRequestManagerService,
+    PULL_REQUEST_MANAGER_SERVICE_TOKEN,
+} from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 
 import {
     AUTOMATION_SERVICE_TOKEN,
@@ -187,6 +200,11 @@ const MAX_RISK_REASSESSMENTS_PER_ORG = 5;
 const RISK_RETRY_BASE_MS = 2 * 60 * 1000;
 const RISK_RETRY_MAX_MS = 60 * 60 * 1000;
 const RISK_RETRY_MAX_ATTEMPTS = 6;
+// #3101: a PR whose approval stands, or whose code changed, is not read again
+// for the same commits until this long has passed. An approval still standing
+// is read again sooner: some hosts remove it a few seconds after the push.
+const RESTORE_RECHECK_APPROVED_MS = 12 * 60 * 1000;
+const RESTORE_RECHECK_SETTLED_MS = 6 * 60 * 60 * 1000;
 
 /** What the cron decides with; `deferred` waits for the next run, silently. */
 type SharedRiskLookup = {
@@ -257,6 +275,31 @@ export class CheckIfPRCanBeApprovedCronProvider {
     >();
     private reasonWriteDeadline = Number.POSITIVE_INFINITY;
     private riskReassessments = { total: 0, byOrg: new Map<string, number>() };
+    /** When each PR snapshot was last read for #3101, and until when it waits. */
+    private readonly restoreChecks = new Map<string, number>();
+    private readonly restoreUnreadable = new Map<string, number>();
+    /** Runs a setting refused, and the paths whose settings refused them. */
+    private readonly restoreSettled = new Map<
+        string,
+        { until: number; paths: string[] }
+    >();
+    /**
+     * The proof that a snapshot holds the reviewed code, by reviewed run and
+     * the four shas: the host removed the approval on push, and the interdiff
+     * held. Neither changes until a sha does, so a PR waiting on a thread or
+     * a label does not read the history and both diffs on every pass.
+     */
+    private readonly restoreProofs = new Map<
+        string,
+        {
+            until: number;
+            interdiff: NonNullable<
+                Awaited<
+                    ReturnType<IPullRequestManagerService['getRebaseInterdiff']>
+                >
+            >;
+        }
+    >();
 
     constructor(
         @Inject(TEAM_SERVICE_TOKEN)
@@ -285,6 +328,9 @@ export class CheckIfPRCanBeApprovedCronProvider {
         private readonly approvalPolicies?: ApprovalPoliciesService,
         private readonly ownChangeRequest?: OwnChangeRequestService,
         private readonly prRiskAssessment?: PrRiskAssessmentService,
+        @Optional()
+        @Inject(PULL_REQUEST_MANAGER_SERVICE_TOKEN)
+        private readonly pullRequestManager?: IPullRequestManagerService,
     ) {}
 
     /** The identity an assessment of the live PR would have; none without a risk model. */
@@ -765,19 +811,57 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         // including a sensitive-path hold. Only executions
                         // with a saved decision enter the later no-comment
                         // guard; that guard still rejects unclean reviews.
-                        const noSuggestionRefs = eligiblePullRequestRefs.filter(
-                            (ref) => ref.mayAllowNoComments,
+                        // A PR Kody approved is read too, with or without
+                        // findings: the host may have taken that approval
+                        // away when the branch moved (#3101).
+                        const refKey = (ref: {
+                            repositoryId?: string;
+                            pullRequestNumber?: number;
+                        }) => `${ref.repositoryId}:${ref.pullRequestNumber}`;
+                        const prKey = (pr: {
+                            repository?: { id?: string };
+                            number?: number;
+                        }) => `${pr?.repository?.id}:${pr?.number}`;
+                        const mayAllowNoCommentKeys = new Set(
+                            eligiblePullRequestRefs
+                                .filter((ref) => ref.mayAllowNoComments)
+                                .map(refKey),
                         );
-                        const noSuggestionPrs = noSuggestionRefs.length
+                        const kodyApprovedKeys = new Set(
+                            eligiblePullRequestRefs
+                                .filter((ref) => ref.kodyApproved)
+                                .map(refKey),
+                        );
+                        const noSuggestionRefs = eligiblePullRequestRefs.filter(
+                            (ref) =>
+                                ref.mayAllowNoComments ||
+                                (ref.kodyApproved && this.pullRequestManager),
+                        );
+                        const noSuggestionPrsRead = noSuggestionRefs.length
                             ? ((await this.pullRequestService.findPullRequestsWithoutDeliveredSuggestionsForApproval(
                                   organizationId,
                                   noSuggestionRefs,
                                   PullRequestState.OPENED,
                               )) ?? [])
                             : [];
+                        const noSuggestionPrs = noSuggestionPrsRead.filter(
+                            (pr) => mayAllowNoCommentKeys.has(prKey(pr)),
+                        );
                         const openPullRequests = [
                             ...(openPullRequestsWithSuggestions ?? []),
                             ...noSuggestionPrs,
+                        ];
+                        const restoreCandidates = [
+                            ...new Map(
+                                [
+                                    ...(openPullRequestsWithSuggestions ?? []),
+                                    ...noSuggestionPrsRead,
+                                ]
+                                    .filter((pr) =>
+                                        kodyApprovedKeys.has(prKey(pr)),
+                                    )
+                                    .map((pr) => [prKey(pr), pr]),
+                            ).values(),
                         ];
 
                         this.logger.log({
@@ -793,20 +877,24 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         });
 
                         if (
-                            !openPullRequests ||
-                            openPullRequests?.length === 0
+                            !openPullRequests?.length &&
+                            !restoreCandidates.length
                         ) {
                             return;
                         }
 
-                        const eligibleOpenPullRequests =
-                            openPullRequests.filter((pr) =>
-                                eligiblePullRequestKeys.has(
-                                    `${pr?.repository?.id}:${pr?.number}`,
-                                ),
-                            );
+                        const eligibleOpenPullRequests = (
+                            openPullRequests ?? []
+                        ).filter((pr) =>
+                            eligiblePullRequestKeys.has(
+                                `${pr?.repository?.id}:${pr?.number}`,
+                            ),
+                        );
 
-                        if (!eligibleOpenPullRequests.length) {
+                        if (
+                            !eligibleOpenPullRequests.length &&
+                            !restoreCandidates.length
+                        ) {
                             return;
                         }
 
@@ -825,18 +913,88 @@ export class CheckIfPRCanBeApprovedCronProvider {
                             Promise<OrganizationAndTeamData>
                         >();
 
+                        const connectionFor = (repository: {
+                            id: string;
+                            name?: string;
+                        }) => {
+                            if (!connectionByRepository.has(repository.id)) {
+                                connectionByRepository.set(
+                                    repository.id,
+                                    this.scopeToRepositoryConnection(
+                                        workspace,
+                                        repository,
+                                    ),
+                                );
+                            }
+                            return connectionByRepository.get(repository.id);
+                        };
+
+                        const repositoryConfigById = new Map<
+                            string,
+                            (typeof codeReviewConfig.repositories)[number]
+                        >();
+                        for (const repo of codeReviewConfig.repositories) {
+                            if (repo?.id)
+                                repositoryConfigById.set(repo.id, repo);
+                        }
+
+                        // #3101 first: a PR given its approval back here needs
+                        // nothing from the checks below this pass.
+                        const restored = new Set<string>();
+                        await Promise.allSettled(
+                            restoreCandidates.map((pr) =>
+                                prLimit(async () => {
+                                    if (cronRunGate.stopping) return;
+                                    const repositoryConfig =
+                                        repositoryConfigById.get(
+                                            pr?.repository?.id,
+                                        );
+                                    if (!repositoryConfig) return;
+                                    const organizationAndTeamData =
+                                        await connectionFor(pr.repository);
+                                    const done =
+                                        await this.restoreApprovalRemovedOnPush(
+                                            {
+                                                organizationAndTeamData,
+                                                pr,
+                                                teamAutomationId:
+                                                    teamAutomation.uuid,
+                                                configFor: (paths) =>
+                                                    this.codeBaseConfigService.getConfig(
+                                                        organizationAndTeamData,
+                                                        {
+                                                            id: repositoryConfig.id,
+                                                            name: repositoryConfig.name,
+                                                        },
+                                                        repositoryConfig
+                                                            .directories?.length
+                                                            ? paths.map(
+                                                                  (
+                                                                      filename,
+                                                                  ) => ({
+                                                                      filename,
+                                                                  }),
+                                                              )
+                                                            : [],
+                                                    ),
+                                            },
+                                        );
+                                    if (done) restored.add(prKey(pr));
+                                }),
+                            ),
+                        );
+
                         // Process PRs in parallel (bounded by prLimit)
                         await Promise.allSettled(
                             eligibleOpenPullRequests.map((pr) =>
                                 prLimit(async () => {
                                     if (cronRunGate.stopping) return;
+                                    if (restored.has(prKey(pr))) return;
                                     const repository = pr?.repository;
 
                                     const codeReviewConfigFromRepo =
-                                        codeReviewConfig?.repositories?.find(
-                                            (codeReviewConfigRepo) =>
-                                                codeReviewConfigRepo?.id ===
-                                                repository?.id,
+                                        repositoryConfigById.get(
+                                            repository?.id,
                                         );
 
                                     if (!codeReviewConfigFromRepo) {
@@ -1798,6 +1956,659 @@ export class CheckIfPRCanBeApprovedCronProvider {
         }
     }
 
+    /**
+     * #3101: the Git provider took Kody's approval away on its own when the
+     * branch moved (a push, a rebase, a lower stacked branch rewritten), and
+     * the PR still holds exactly the code Kody reviewed and approved. The
+     * approval comes back without a new review, after everything that can
+     * change without the code changing is checked again: the findings, the
+     * policies on the PR as it is now, and a risk assessment made for this
+     * description and these settings. Returns whether it approved.
+     */
+    private async restoreApprovalRemovedOnPush(input: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        pr: IPullRequestWithDeliveredSuggestions;
+        teamAutomationId: string;
+        /** The settings that apply to these changed paths. */
+        configFor: (paths: string[]) => Promise<CodeReviewConfig>;
+    }): Promise<boolean> {
+        const { organizationAndTeamData, pr, teamAutomationId } = input;
+        if (!this.pullRequestManager) return false;
+        const platformType = pr.provider as PlatformType;
+        // Forgejo cannot read the PR diff at an earlier head
+        // (getPullRequestFilesAtCommit), so it can never show the code is the
+        // one Kody reviewed: no host call is spent on it.
+        if (platformType === PlatformType.FORGEJO) return false;
+        const repository = { id: pr.repository.id, name: pr.repository.name };
+        const request = {
+            organizationAndTeamData,
+            teamAutomationId,
+            repository,
+            prNumber: pr.number,
+        };
+        const metadata = {
+            organizationAndTeamData,
+            repositoryId: repository.id,
+            prNumber: pr.number,
+        };
+        const skip = (reason: string, extra?: Record<string, unknown>) => {
+            this.logger.log({
+                message: `Kody's approval on PR#${pr.number} is not restored: ${reason}`,
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                metadata: { ...metadata, ...extra },
+            });
+            return false;
+        };
+        // Set once the run is known: whatever the outcome, the PR is read on
+        // the host again only after the cooldown.
+        let pauseRun: (() => void) | undefined;
+        try {
+            const reviewed =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        status: [
+                            AutomationStatus.SUCCESS,
+                            AutomationStatus.PARTIAL_ERROR,
+                        ],
+                        teamAutomation: { uuid: teamAutomationId },
+                        pullRequestNumber: pr.number,
+                        repositoryId: repository.id,
+                    },
+                );
+            if (!reviewed || !reviewExecutionAllowsApproval(reviewed))
+                return false;
+            // One read of the PR on the host per run and cooldown: a PR whose
+            // answer cannot change yet costs no provider call on every pass.
+            // A push records a run (skipped when the code is the same), so the
+            // newest run of any kind is in the key: a push ends the cooldown.
+            const newestRun =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        teamAutomation: { uuid: teamAutomationId },
+                        pullRequestNumber: pr.number,
+                        repositoryId: repository.id,
+                    },
+                );
+            const runKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewed.uuid}:${newestRun?.uuid ?? ''}`;
+            if (this.restoreCoolingDown(runKey)) return false;
+            pauseRun = () =>
+                this.pauseRestore(runKey, RESTORE_RECHECK_APPROVED_MS);
+            // A setting refused on an earlier pass: until it changes, the
+            // settings are read again, not the host. A push records a run and
+            // ends it.
+            const refusedBefore = this.restoreSettled.get(runKey);
+            if (refusedBefore && refusedBefore.until > Date.now()) {
+                const now = await input.configFor(refusedBefore.paths);
+                if (
+                    !now ||
+                    now.reviewSettingsError ||
+                    (await this.settingRefusal(
+                        now,
+                        platformType,
+                        organizationAndTeamData,
+                    ))
+                )
+                    return false;
+            }
+            this.restoreSettled.delete(runKey);
+            // Any newer run that failed, or is still going, speaks for the PR,
+            // even with skipped ones (the rebase changed nothing) after it.
+            const reviewedIsNewest = async () =>
+                (
+                    await this.automationExecutionService.findLatestExecutionByFilters(
+                        {
+                            status: Object.values(AutomationStatus).filter(
+                                (status) => status !== AutomationStatus.SKIPPED,
+                            ),
+                            teamAutomation: { uuid: teamAutomationId },
+                            pullRequestNumber: pr.number,
+                            repositoryId: repository.id,
+                        },
+                    )
+                )?.uuid === reviewed.uuid;
+            if (!(await reviewedIsNewest())) return false;
+            const data = reviewed.dataExecution ?? {};
+            const reviewedHead = this.getLastAnalyzedCommitSha(
+                data.lastAnalyzedCommit,
+            );
+            const reviewedBase: string | undefined =
+                data.reviewedBaseSha || undefined;
+            if (!reviewedHead || !reviewedBase) return false;
+            // Kody approved on this run: the review's own decision, the
+            // approval check's, or an approval a later hold replaced. A hold
+            // written after the push ("the PR changed") does not erase it.
+            const decided = currentApprovalDecision(data);
+            const recheck = data.approvalRecheck;
+            const approvedHere =
+                currentApprovalDecision({
+                    approvalDecision: data.approvalDecision,
+                })?.kind === 'approve' ||
+                recheck?.kind === 'approve' ||
+                !!recheck?.lastApproved ||
+                (!data.approvalDecision &&
+                    sameCommit(data.kodyApproved?.headSha, reviewedHead));
+            if (!approvedHere) return false;
+            // Where Kody's approval was last given, the review's own included:
+            // an approval withdrawn there was not taken away by a push.
+            const lastApproval = lastKodyApproval(data);
+
+            const live = await runWithBoundedTimeout(
+                this.codeManagementService.getPullRequest(
+                    { ...request, includeLabels: true },
+                    platformType,
+                ),
+                FINAL_PROVIDER_TIMEOUT_MS,
+                'approval restore snapshot',
+            );
+            const headSha = live?.head?.sha;
+            const baseSha = live?.base?.sha;
+            if (!headSha || !baseSha) return false;
+            // Nothing moved: the checks below this pass own the PR.
+            if (
+                sameCommit(headSha, reviewedHead) &&
+                sameCommit(baseSha, reviewedBase)
+            )
+                return false;
+            // Kody's last approval was at this very head: no push took it
+            // away, Kody's account withdrew it. Only GitHub also dismisses
+            // when the base alone moves; the other hosts reset on a push.
+            if (
+                sameCommit(lastApproval?.reviewedHeadSha, headSha) &&
+                (platformType !== PlatformType.GITHUB ||
+                    sameCommit(lastApproval?.reviewedBaseSha, baseSha))
+            )
+                return skip('the approval was withdrawn at the approved code');
+            const checkKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewedHead}:${reviewedBase}:${headSha}:${baseSha}`;
+            if (this.restoreCoolingDown(checkKey)) return false;
+            const waitFor = (ms: number) => this.pauseRestore(checkKey, ms);
+            if (
+                await this.hasInProgressReviewExecution({
+                    teamAutomationId,
+                    pullRequestNumber: pr.number,
+                    repositoryId: repository.id,
+                })
+            )
+                return false;
+
+            const proofKey = `${checkKey}:${reviewed.uuid}`;
+            const proven = this.restoreProofs.get(proofKey);
+            let interdiff =
+                proven && proven.until > Date.now()
+                    ? proven.interdiff
+                    : undefined;
+            if (!interdiff) {
+                const state = await runWithBoundedTimeout(
+                    this.codeManagementService.getOwnApprovalState(
+                        {
+                            ...request,
+                            lastApprovedHeadSha: lastApproval?.reviewedHeadSha,
+                        },
+                        platformType,
+                    ),
+                    FINAL_PROVIDER_TIMEOUT_MS,
+                    'approval restore history',
+                );
+                if (state !== 'removed-on-push') {
+                    // A host may list the reset a few minutes after the push:
+                    // a fresh answer is read again soon, a lasting one less
+                    // and less often. Unread (Bitbucket Data Center never
+                    // reads it) waits as long as a run does.
+                    if (state)
+                        waitFor(
+                            state === 'approved'
+                                ? RESTORE_RECHECK_APPROVED_MS
+                                : this.growingWait(`${checkKey}:state`),
+                        );
+                    return false;
+                }
+
+                const read = await this.pullRequestManager.getRebaseInterdiff(
+                    organizationAndTeamData,
+                    pr.repository,
+                    { ...live, number: pr.number },
+                    reviewedHead,
+                    reviewedBase,
+                );
+                if (!holdsReviewedCode(read)) {
+                    // A diff that differs waits for the next push; an
+                    // unreadable one (a host cap, a timeout) is read again
+                    // later, each time a while longer, up to the settled wait.
+                    waitFor(
+                        read
+                            ? RESTORE_RECHECK_SETTLED_MS
+                            : this.growingWait(checkKey),
+                    );
+                    return skip(
+                        read
+                            ? 'the PR changed since the review'
+                            : 'the PR diff could not be read',
+                        {
+                            reviewedHead,
+                            reviewedBase,
+                            headSha,
+                            baseSha,
+                            filesToReview: read?.files.length,
+                            revertedFiles: read?.revertedFiles.length,
+                            droppedFiles: read?.droppedFiles.length,
+                            renamedFiles: read?.renamedFiles?.length,
+                            statusChangedFiles:
+                                read?.statusChangedFiles?.length,
+                            incompleteFiles: read?.incompleteFiles?.length,
+                            reshapedFiles: read?.reshapedFiles?.length,
+                            currentFiles: read?.currentFiles?.length,
+                        },
+                    );
+                }
+                interdiff = read;
+                this.keepRestoreProof(proofKey, read);
+            }
+            const changedPaths = approvalPathsOf(interdiff.currentFiles);
+            const config = await input.configFor(changedPaths);
+            // A settings read that failed is read again on the next pass.
+            if (!config || config.reviewSettingsError) return false;
+            const refusal = await this.settingRefusal(
+                config,
+                platformType,
+                organizationAndTeamData,
+            );
+            if (refusal) {
+                this.keepRestoreSettled(runKey, changedPaths);
+                return skip(refusal);
+            }
+
+            const loadComments = () =>
+                runWithBoundedTimeout(
+                    platformType === PlatformType.GITHUB
+                        ? this.codeManagementService.getPullRequestReviewThreads(
+                              request,
+                              platformType,
+                          )
+                        : this.codeManagementService.getPullRequestReviewComments(
+                              request,
+                              platformType,
+                          ),
+                    FINAL_PROVIDER_TIMEOUT_MS,
+                    'approval restore findings',
+                );
+            const snapshot = { headSha, baseSha };
+            const risk = riskAtSnapshot(
+                data.riskAssessment,
+                { headSha: reviewedHead, baseSha: reviewedBase },
+                snapshot,
+            );
+            const riskStillHolds = async () =>
+                config.riskAssessmentActive === true &&
+                !(await this.sharedRiskIsCurrent({
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber: pr.number,
+                    pullRequest: live,
+                    config,
+                    risk,
+                }));
+
+            const named = usesNamedApprovalPolicies(config);
+            const configured = approvalPolicyFromConfig(config);
+            const policy = approvalPolicyForPlatform(configured, platformType);
+            const policyActive = !!(
+                policy?.labels?.length ||
+                policy?.authors?.length ||
+                policy?.assessRisk ||
+                policy?.sensitivePaths?.length
+            );
+            let decision: ApprovalDecision;
+            if (named) {
+                if (!this.approvalPolicies) return false;
+                const summary = data.approvalReviewSummary;
+                if (!summary?.complete || summary.prFindings > 0)
+                    return skip('the review has PR-level findings');
+                const findingsHold = await deliveredReviewFindingsHoldReason(
+                    pr.suggestions ?? [],
+                    summary,
+                    platformType,
+                    loadComments,
+                );
+                if (findingsHold) return skip(findingsHold);
+                if (await riskStillHolds())
+                    return skip(
+                        'the PR description or the risk settings changed',
+                    );
+                const evaluated = await this.approvalPolicies.evaluate({
+                    organizationAndTeamData,
+                    repository: pr.repository,
+                    pullRequest: { ...live, number: pr.number },
+                    config,
+                    platformType,
+                    reviewClean: true,
+                    risk,
+                    fullPrFiles: interdiff.currentFiles,
+                    heavy: data.heavy,
+                    previousEligibility: data.approvalPolicyEligibility,
+                });
+                if (evaluated.decision.kind !== 'approve')
+                    return skip(evaluated.decision.reason);
+                decision = evaluated.decision;
+            } else {
+                const delivered = (pr.suggestions ?? []).filter(
+                    (suggestion) => suggestion?.comment?.id,
+                );
+                const findingsHold = await deliveredReviewFindingsHoldReason(
+                    delivered,
+                    { lineFindings: 0 },
+                    platformType,
+                    loadComments,
+                );
+                if (findingsHold) return skip(findingsHold);
+                decision = {
+                    kind: 'approve',
+                    reason: APPROVAL_RESTORED_REASON,
+                };
+                // Risk is judged whenever it is on, whatever else the team set
+                // (turning risk on already makes the policy active).
+                const needsSharedRisk =
+                    config.riskAssessmentActive === true &&
+                    (config.riskAssessmentSource !== 'legacy' ||
+                        !!data.riskAssessment);
+                if (needsSharedRisk && (await riskStillHolds()))
+                    return skip(
+                        'the PR description or the risk settings changed',
+                    );
+                const veto = risk
+                    ? riskApprovalVeto(
+                          config.riskAssessmentActive === true,
+                          risk,
+                          { headSha, baseSha, description: live },
+                      )
+                    : undefined;
+                if (veto) return skip(veto);
+                if (policyActive) {
+                    if (policy.labels?.length && !live.labels)
+                        return skip('the PR labels could not be read');
+                    const evaluated = evaluateReviewedHeadApproval({
+                        approvalActive: true,
+                        reviewedDecision: decided,
+                        policy,
+                        author:
+                            live.user?.login ??
+                            (live.user as { username?: string } | undefined)
+                                ?.username,
+                        labels: live.labels,
+                        changedPaths,
+                        reviewClean: true,
+                        // Carried only once the shared risk it came from was
+                        // found current; an older one may predate a change to
+                        // the risk rules, and then the restore holds.
+                        risk: needsSharedRisk
+                            ? approvalRiskAtHead(data.approvalRisk, headSha)
+                            : undefined,
+                        currentHeadSha: headSha,
+                    });
+                    if (evaluated.kind !== 'approve')
+                        return skip(evaluated.reason);
+                    decision = {
+                        ...evaluated,
+                        reviewedHeadSha: headSha,
+                        reviewedBaseSha: baseSha,
+                        reviewedMetadataKey: approvalPrMetadataKey(live),
+                    };
+                }
+            }
+
+            // A rule that wants a person (scope, sensitive paths, risk) never
+            // ends in an approval here; the check stays in case one ever does.
+            if (decision.requiresHumanApproval)
+                return skip('the PR needs a human approval');
+            // The checks above take provider round trips: the PR must still be
+            // the one they judged, and no newer run (a rerun on this head that
+            // failed or found something) may have replaced this review.
+            // Whenever the restore declines, the normal approval checks below
+            // this pass judge the PR, and a new push gets a normal review.
+            if (
+                (await this.hasInProgressReviewExecution({
+                    teamAutomationId,
+                    pullRequestNumber: pr.number,
+                    repositoryId: repository.id,
+                })) ||
+                !(await reviewedIsNewest())
+            )
+                return false;
+            const finalPr = await runWithBoundedTimeout(
+                this.codeManagementService.getPullRequest(
+                    { ...request, includeLabels: true },
+                    platformType,
+                ),
+                FINAL_PROVIDER_TIMEOUT_MS,
+                'approval restore final snapshot',
+            );
+            if (
+                finalPr?.head?.sha !== headSha ||
+                finalPr?.base?.sha !== baseSha ||
+                approvalPrMetadataKey(finalPr) !== approvalPrMetadataKey(live)
+            )
+                return false;
+
+            const approvalAttemptAt = new Date().toISOString();
+            try {
+                await this.codeManagementService.approvePullRequest(
+                    { ...request, headSha },
+                    platformType,
+                );
+            } catch (error) {
+                this.logger.warn({
+                    message: `The provider refused to restore Kody's approval on PR#${pr.number}`,
+                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    error,
+                    metadata,
+                });
+            }
+            const readStatus = () =>
+                this.codeManagementService
+                    .getReviewStatusByPullRequest(request, platformType)
+                    .catch(() => undefined);
+            let confirmed = await readStatus();
+            if (!confirmed) confirmed = await readStatus();
+            if (confirmed !== PullRequestReviewState.APPROVED) {
+                // The approval may have landed unseen: the history is read
+                // again before another one is given.
+                this.restoreProofs.delete(proofKey);
+                waitFor(RESTORE_RECHECK_APPROVED_MS);
+                return skip('the provider did not confirm the approval');
+            }
+            // GitLab, Azure Repos and Bitbucket approve without a sha: a push
+            // or a new run between the last read and the approval would leave
+            // it on code no check judged. Then Kody withdraws it.
+            const afterPr = await runWithBoundedTimeout(
+                this.codeManagementService.getPullRequest(
+                    request,
+                    platformType,
+                ),
+                FINAL_PROVIDER_TIMEOUT_MS,
+                'approval restore confirmation snapshot',
+            ).catch(() => undefined);
+            // A read that fails counts as moved: the approval is withdrawn.
+            const stillNewest = await reviewedIsNewest().catch(() => false);
+            if (
+                afterPr?.head?.sha !== headSha ||
+                afterPr?.base?.sha !== baseSha ||
+                !stillNewest
+            ) {
+                await this.codeManagementService
+                    .dismissOwnPullRequestApprovals({
+                        ...request,
+                        reason: 'The PR changed while Kody restored its approval.',
+                    })
+                    .catch((error) =>
+                        this.logger.warn({
+                            message: `Could not withdraw the approval restored on PR#${pr.number} after it changed`,
+                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            error,
+                            metadata,
+                        }),
+                    );
+                return skip('the PR changed while the approval was restored');
+            }
+            const restoredDecision: ApprovalDecision = {
+                ...decision,
+                reviewedHeadSha: headSha,
+                reviewedBaseSha: baseSha,
+            };
+            await this.recordRecheck(reviewed, restoredDecision);
+            // The app shows the newest finished run: a skipped one after the
+            // review may carry a hold from before the restore. Only a skipped
+            // run takes the restored decision, never a review that finished
+            // meanwhile with its own.
+            const newestFinished =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        status: [
+                            AutomationStatus.SUCCESS,
+                            AutomationStatus.PARTIAL_ERROR,
+                            AutomationStatus.ERROR,
+                            AutomationStatus.SKIPPED,
+                        ],
+                        teamAutomation: { uuid: teamAutomationId },
+                        pullRequestNumber: pr.number,
+                        repositoryId: repository.id,
+                    },
+                );
+            if (
+                newestFinished?.uuid &&
+                newestFinished.uuid !== reviewed.uuid &&
+                newestFinished.status === AutomationStatus.SKIPPED &&
+                (await reviewedIsNewest())
+            )
+                await this.recordRecheck(newestFinished, restoredDecision);
+            if (named || policyActive)
+                await this.postConditionalApprovalReason(
+                    request,
+                    platformType,
+                    restoredDecision,
+                    undefined,
+                    approvalAttemptAt,
+                );
+            this.logger.log({
+                message: `Restored Kody's approval on PR#${pr.number}: the provider removed it when the branch moved, and the PR still holds the reviewed code`,
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                metadata: {
+                    ...metadata,
+                    platformType,
+                    reviewedHead,
+                    reviewedBase,
+                    headSha,
+                    baseSha,
+                },
+            });
+            return true;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not check whether Kody's approval on PR#${pr.number} should be restored`,
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                error,
+                metadata,
+            });
+            // A failed read (a 429 included) waits like any other pass.
+            return false;
+        } finally {
+            pauseRun?.();
+        }
+    }
+
+    /**
+     * Why the team's settings refuse a restore, whatever the PR holds: only a
+     * change to the settings, or a push, lifts it.
+     */
+    private async settingRefusal(
+        config: CodeReviewConfig,
+        platformType: PlatformType,
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string | undefined> {
+        if (!config.pullRequestApprovalActive) return 'approvals are off';
+        if (usesNamedApprovalPolicies(config))
+            return this.approvalPolicies
+                ? undefined
+                : 'approval policies are unavailable';
+        const configured = approvalPolicyFromConfig(config);
+        if (
+            platformType === PlatformType.AZURE_REPOS &&
+            configured.labels?.length
+        )
+            return 'Azure Repos cannot read PR labels';
+        const policy = approvalPolicyForPlatform(configured, platformType);
+        const policyActive = !!(
+            policy?.labels?.length ||
+            policy?.authors?.length ||
+            policy?.assessRisk ||
+            policy?.sensitivePaths?.length
+        );
+        if (
+            policyActive &&
+            !(await this.conditionalApprovalAccess.isEnabled(
+                organizationAndTeamData,
+            ))
+        )
+            return 'conditional approval is not enabled';
+        return undefined;
+    }
+
+    private keepRestoreSettled(key: string, paths: string[]): void {
+        if (this.restoreSettled.size >= 5000) this.restoreSettled.clear();
+        this.restoreSettled.set(key, {
+            until: Date.now() + RESTORE_RECHECK_SETTLED_MS,
+            paths,
+        });
+    }
+
+    private keepRestoreProof(
+        key: string,
+        interdiff: NonNullable<
+            Awaited<
+                ReturnType<IPullRequestManagerService['getRebaseInterdiff']>
+            >
+        >,
+    ): void {
+        const now = Date.now();
+        if (this.restoreProofs.size >= 500)
+            for (const [stored, proof] of this.restoreProofs)
+                if (proof.until <= now) this.restoreProofs.delete(stored);
+        if (this.restoreProofs.size >= 500)
+            this.restoreProofs.delete(this.restoreProofs.keys().next().value);
+        this.restoreProofs.set(key, {
+            until: now + RESTORE_RECHECK_SETTLED_MS,
+            interdiff,
+        });
+    }
+
+    /** 12 minutes, doubling with each read of the same answer, up to 6 hours. */
+    private growingWait(key: string): number {
+        if (this.restoreUnreadable.size >= 5000) this.restoreUnreadable.clear();
+        const failures = (this.restoreUnreadable.get(key) ?? 0) + 1;
+        this.restoreUnreadable.set(key, failures);
+        return Math.min(
+            RESTORE_RECHECK_APPROVED_MS * 2 ** (failures - 1),
+            RESTORE_RECHECK_SETTLED_MS,
+        );
+    }
+
+    private restoreCoolingDown(key: string): boolean {
+        return (this.restoreChecks.get(key) ?? 0) > Date.now();
+    }
+
+    private pauseRestore(key: string, ms: number): void {
+        if (this.restoreChecks.size >= 5000) {
+            const now = Date.now();
+            for (const [stored, until] of this.restoreChecks)
+                if (until <= now) this.restoreChecks.delete(stored);
+            if (this.restoreChecks.size >= 5000)
+                this.restoreChecks.delete(
+                    this.restoreChecks.keys().next().value,
+                );
+        }
+        const until = Date.now() + ms;
+        // A longer pause set earlier on this key stays.
+        if ((this.restoreChecks.get(key) ?? 0) < until)
+            this.restoreChecks.set(key, until);
+    }
+
     private async shouldApprovePR({
         organizationAndTeamData,
         pr,
@@ -2711,9 +3522,16 @@ export class CheckIfPRCanBeApprovedCronProvider {
         if (!execution?.uuid) return;
         // A skipped run may have stored no data at all.
         const data = (execution.dataExecution ??= {});
+        const previous = data.approvalRecheck;
+        // A hold that replaces an approval, the check's or the review's own,
+        // keeps where Kody approved: the approval restore reads it after a
+        // push (#3101).
+        const lastApproved =
+            decision.kind === 'approve' ? undefined : lastKodyApproval(data);
         // Through JSON, so what is compared is what the database stores.
         const next = JSON.parse(
             JSON.stringify({
+                lastApproved,
                 kind: decision.kind,
                 reason: decision.reason,
                 matchedPolicy: decision.matchedPolicy,

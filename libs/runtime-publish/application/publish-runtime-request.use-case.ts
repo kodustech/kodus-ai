@@ -358,6 +358,7 @@ export class PublishRuntimeRequestUseCase {
             platformType,
             // What ran beside the PR comes from the product's record too, never from the Runtime's report.
             ...(stored.workspace?.length ? { workspace: stored.workspace } : {}),
+            ...(stored.publishEnvironment ? { publishEnvironment: stored.publishEnvironment } : {}),
             ...(preview ? { preview } : {}),
         };
     }

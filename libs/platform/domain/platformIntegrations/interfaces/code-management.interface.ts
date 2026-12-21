@@ -1,4 +1,5 @@
 import { Reaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
+import type { OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
     FileChange,
@@ -628,6 +629,20 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
     }): Promise<PullRequestReviewState | null>;
+
+    /**
+     * Where Kody's own approval stands, and whether the host took it away on
+     * its own when the branch moved (#3101). Absent where the host's history
+     * cannot tell an automatic removal from a person's (Bitbucket Data Center).
+     */
+    getOwnApprovalState?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        /** The head Kody last approved by our records, when a host's history
+         *  cannot show an approval Kody's account withdrew (Bitbucket Cloud). */
+        lastApprovedHeadSha?: string;
+    }): Promise<OwnApprovalState | null>;
 
     dismissOwnPullRequestApprovals?(params: {
         organizationAndTeamData: OrganizationAndTeamData;

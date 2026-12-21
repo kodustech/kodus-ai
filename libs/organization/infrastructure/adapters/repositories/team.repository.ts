@@ -98,9 +98,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
             if (teamsSelected.length === 1) {
                 teamSelected = teamsSelected[0];
             } else if (teamsSelected.length > 1) {
-                teamSelected = teamsSelected.find(
-                    (team) => team.status === STATUS.ACTIVE,
-                );
+                // The active team; with none active, the oldest pending one, as a lone pending team is returned.
+                teamSelected =
+                    teamsSelected.find(
+                        (team) => team.status === STATUS.ACTIVE,
+                    ) ?? teamsSelected[0];
             }
 
             return mapSimpleModelToEntity(teamSelected, TeamEntity);

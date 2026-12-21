@@ -54,10 +54,23 @@ describe('resolveScanModel', () => {
     });
 
     it('prices the served replacement instead of a retired saved model id', async () => {
-        resolveModel.mockResolvedValue({byokConfig: {provider: 'openai_compatible', model: 'accounts/fireworks/models/glm-5p2'}, main: {modelName: 'openai_compatible:glm-5p2'}});
-        const pricing = { resolve: jest.fn(async () => ({priced: false})) };
-        await resolveScanModel({organizationAndTeamData: {organizationId: 'org-1'}, permissionValidationService: {} as any, pricingResolver: pricing as any});
-        expect(pricing.resolve).toHaveBeenCalledWith('accounts/fireworks/models/glm-5p3', undefined);
+        resolveModel.mockResolvedValue({
+            byokConfig: {
+                provider: 'openai_compatible',
+                model: 'accounts/fireworks/models/glm-5p2',
+            },
+            main: { modelName: 'openai_compatible:glm-5p2' },
+        });
+        const pricing = { resolve: jest.fn(async () => ({ priced: false })) };
+        await resolveScanModel({
+            organizationAndTeamData: { organizationId: 'org-1' },
+            permissionValidationService: {} as any,
+            pricingResolver: pricing as any,
+        });
+        expect(pricing.resolve).toHaveBeenCalledWith(
+            'accounts/fireworks/models/glm-5p3',
+            undefined,
+        );
     });
 
     it('has no price for rates with one missing, negative or not a number', async () => {
@@ -79,11 +92,24 @@ describe('resolveScanModel', () => {
             (await priced({ input: rate(1e-6), output: rate(2e-6) })).rates,
         ).toBeNull();
         expect(
-            (await priced({ input: rate(-1), output: rate(2e-6), cacheRead: rate(0), cacheWrite: rate(0) })).rates,
+            (
+                await priced({
+                    input: rate(-1),
+                    output: rate(2e-6),
+                    cacheRead: rate(0),
+                    cacheWrite: rate(0),
+                })
+            ).rates,
         ).toBeNull();
         expect(
-            (await priced({ input: rate(1e-6), output: rate(2e-6), cacheRead: rate(1e-7), cacheWrite: rate(1e-6) })).rates,
+            (
+                await priced({
+                    input: rate(1e-6),
+                    output: rate(2e-6),
+                    cacheRead: rate(1e-7),
+                    cacheWrite: rate(1e-6),
+                })
+            ).rates,
         ).not.toBeNull();
     });
 });
-

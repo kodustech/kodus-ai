@@ -61,6 +61,77 @@ function modelWith(existing: Record<string, unknown> | null) {
 }
 
 describe('IssuesRepository — security-scan findings', () => {
+    it('counts a dismissal past its review date as open for the gate', async () => {
+        const row = (id: string, status: IssueStatus, until?: string) => ({
+            _id: id,
+            title: id,
+            severity: 'high',
+            status,
+            ...(until ? { dismissal: { until } } : {}),
+        });
+        const model = {
+            find: jest.fn(() => ({
+                lean: () =>
+                    exec([
+                        row('open', IssueStatus.OPEN),
+                        row('lapsed', IssueStatus.DISMISSED, '2020-01-01'),
+                        row('future', IssueStatus.DISMISSED, '2999-01-01'),
+                    ]),
+            })),
+        };
+        const repository = new IssuesRepository(model as any);
+        const out = await repository.findOpenScanFindingVerdicts({
+            organizationId: 'org-1',
+            repositoryPlatform: PlatformType.GITHUB,
+            repositoryHost: 'github.com',
+            repositoryId: 'repo-1',
+        } as any);
+        expect(out.map((o) => o.uuid)).toEqual(['open', 'lapsed']);
+    });
+
+    it('gives the gate the code each proof was made on and last seen at', async () => {
+        const provenAt = {
+            commitSha: 'aaa',
+            files: [{ path: 'src/a.ts', blob: 'b1' }],
+        };
+        const seenAt = {
+            commitSha: 'bbb',
+            files: [{ path: 'src/a.ts', blob: 'b2' }],
+        };
+        const model = {
+            find: jest.fn(() => ({
+                lean: () =>
+                    exec([
+                        {
+                            _id: 'i1',
+                            title: 't',
+                            severity: 'high',
+                            status: IssueStatus.OPEN,
+                            evidence: { verified: true, provenAt, seenAt },
+                        },
+                    ]),
+            })),
+        };
+        const repository = new IssuesRepository(model as any);
+        const [out] = await repository.findOpenScanFindingVerdicts({
+            organizationId: 'org-1',
+            repositoryPlatform: PlatformType.GITHUB,
+            repositoryHost: 'github.com',
+            repositoryId: 'repo-1',
+        } as any);
+        expect(out).toEqual(expect.objectContaining({ provenAt, seenAt }));
+        const [, projection] = model.find.mock.calls[0] as unknown as [
+            any,
+            any,
+        ];
+        expect(projection).toEqual(
+            expect.objectContaining({
+                'evidence.provenAt': 1,
+                'evidence.seenAt': 1,
+            }),
+        );
+    });
+
     it('points a sighted issue at the commit the sighting scan read', async () => {
         const model = modelWith({
             _id: 'i-1',
@@ -291,6 +362,81 @@ describe('IssuesRepository — security-scan findings', () => {
             'lastSeenAt',
             'lastSeenScanId',
         ]);
+    });
+
+    const dismissal = (until?: string) => ({
+        category: 'accepted-risk',
+        reason: 'Reviewed with the owner',
+        ...(until ? { until } : {}),
+        by: { userId: 'u1' },
+        at: '2030-01-01T00:00:00.000Z',
+    });
+
+    it('keeps a dismissed finding dismissed before its review date', async () => {
+        const until = new Date(Date.now() + 86_400_000).toISOString();
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(until),
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('dismissed');
+        expect(result.dismissalLapsed).toBeUndefined();
+    });
+
+    it('reopens a dismissed finding a scan sights after its review date', async () => {
+        const until = new Date(Date.now() - 86_400_000).toISOString();
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(until),
+            consecutiveScanMisses: 2,
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('reopened');
+        expect(result.dismissalLapsed).toEqual({ until });
+        const [filter, update] = model.findOneAndUpdate.mock
+            .calls[0] as unknown as [any, any];
+        // Lands only while it is still the dismissed issue that was read.
+        expect(filter.status).toBe(IssueStatus.DISMISSED);
+        expect(update.$set).toMatchObject({
+            status: IssueStatus.OPEN,
+            consecutiveScanMisses: 0,
+        });
+        expect(update.$unset).toEqual({ dismissal: '' });
+    });
+
+    it('keeps a dismissal without a review date dismissed', async () => {
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(),
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('dismissed');
+    });
+
+    it('clears the dismissal when a finding is reopened', async () => {
+        const findByIdAndUpdate = jest.fn(async () => ({ _id: 'i-1' }));
+        const repository = new IssuesRepository({
+            ...modelWith(null),
+            findByIdAndUpdate,
+        } as any);
+
+        await repository.reopenScanIssue('i-1');
+
+        const update = (findByIdAndUpdate.mock.calls[0] as any[])[1];
+        expect(update.$set).toMatchObject({ status: IssueStatus.OPEN });
+        expect(update.$unset).toEqual({ resolvedAt: '', dismissal: '' });
     });
 
     it('updates the issue another worker created first instead of failing', async () => {
@@ -884,6 +1030,98 @@ describe('IssuesRepository.markScanFindingsSeen', () => {
             }),
         ).resolves.toEqual({ sighted: 0, reopened: 0 });
         expect(updateMany).not.toHaveBeenCalled();
+    });
+});
+
+describe('IssuesRepository: which version of the code a proof was made on', () => {
+    const scope = {
+        organizationId: 'org-1',
+        repositoryPlatform: PlatformType.GITHUB,
+        repositoryHost: 'github.com',
+        repositoryId: 'repo-1',
+    };
+    const repositoryScope = {
+        'organizationId': 'org-1',
+        'repository.platform': PlatformType.GITHUB,
+        'repository.host': 'github.com',
+        'repository.id': 'repo-1',
+        'source': IssueSource.SECURITY_SCAN,
+    };
+    const stamp = {
+        commitSha: 'c2',
+        files: [{ path: 'src/a.ts', blob: 'b2' }],
+    };
+
+    it('reads the open findings proven at another commit than this scan', async () => {
+        const exec = jest.fn(async () => [
+            {
+                fingerprint: 'fp-1',
+                evidence: {
+                    provenAt: {
+                        commitSha: 'c1',
+                        files: [{ path: 'src/a.ts', blob: 'b1' }],
+                    },
+                },
+            },
+            { fingerprint: 'fp-2', evidence: {} },
+        ]);
+        const chain = { maxTimeMS: () => chain, lean: () => chain, exec };
+        const find = jest.fn(() => chain);
+        const repository = new IssuesRepository({ find } as any);
+
+        const out = await repository.findScanFindingProofsBefore({
+            ...scope,
+            commitSha: 'c2',
+        });
+
+        expect(out).toEqual([
+            {
+                fingerprint: 'fp-1',
+                provenAt: {
+                    commitSha: 'c1',
+                    files: [{ path: 'src/a.ts', blob: 'b1' }],
+                },
+            },
+        ]);
+        expect((find.mock.calls[0] as unknown as any[])[0]).toEqual({
+            ...repositoryScope,
+            'status': IssueStatus.OPEN,
+            'evidence.provenAt.commitSha': { $exists: true, $ne: 'c2' },
+        });
+    });
+
+    it('records what the scan saw the files at, never over a proof made at this commit', async () => {
+        const bulkWrite = jest.fn(async () => ({}));
+        const repository = new IssuesRepository({ bulkWrite } as any);
+
+        await repository.recordScanFindingsSeenAt({
+            ...scope,
+            commitSha: 'c2',
+            seenAt: { 'fp-1': stamp },
+        });
+
+        const [ops] = bulkWrite.mock.calls[0] as unknown as [any[]];
+        expect(ops).toEqual([
+            {
+                updateOne: {
+                    filter: {
+                        ...repositoryScope,
+                        'fingerprint': 'fp-1',
+                        'evidence.provenAt.commitSha': {
+                            $exists: true,
+                            $ne: 'c2',
+                        },
+                    },
+                    update: { $set: { 'evidence.seenAt': stamp } },
+                },
+            },
+        ]);
+        await repository.recordScanFindingsSeenAt({
+            ...scope,
+            commitSha: 'c2',
+            seenAt: {},
+        });
+        expect(bulkWrite).toHaveBeenCalledTimes(1);
     });
 });
 

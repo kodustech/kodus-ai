@@ -139,7 +139,8 @@ the SHA asserted by a webhook, or a repository copy of the managed files. The ef
 `origin: submitted` so that the same validation, shard ceiling and resource limits apply.
 
 A default branch push goes through the existing setup trigger, its release gate, coalescing and
-`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`. Setting that limit to zero disables push setups. Saving the flag does
+`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`, spread over the day (one push setup per 24 h / limit after the latest setup; a
+recipe change is not held). Setting that limit to zero disables push setups. Saving the flag does
 not itself enable PR suites. A missing, unreadable or invalid YAML blocks setup before download token issuance.
 The product does not silently substitute the old YAML. The editor displays the last setup read-only. To change
 the auxiliary files, send the whole file set and reaffirm the flag. To stop tracking, PUT the intended YAML with
@@ -277,12 +278,22 @@ product with the org's BYOK key, which never reaches the worker.
   network, revokes the token, and lays Kody's files and the recipe over it (`prepare.go:194-270`).
 - **Git submodules:** GitHub's tarball leaves a submodule's directory empty. A recipe lists the ones the build needs in
   `submodules: [legacy/app/packages/commons]` (opt-in; `update = none` in `.gitmodules` does not stop it). Wherever
-  the product mints the repository's download token (setup, Run, suite, env_up, preview), it reads `.gitmodules` and
-  the gitlink at each commit the token fetches, mints a token for each submodule's repository through the org's GitHub
-  App installation (by owner/name: the repository does not need to be selected in Kodus), and seals them with the
-  repository's (`libs/runtime/api/application/submodule-tokens.ts`, `libs/runtime/contracts/repo-token-bundle.ts`).
-  An installation that does not reach the repository, a URL that is not github.com, or a path that is no submodule
-  fails the setup naming the path; nothing boots with the directory empty. The worker sends the submodules of the
+  the product mints the repository's download token (setup, Run, suite, env_up, preview), it mints a token for each
+  submodule's repository through the org's GitHub App installation (by owner/name: the repository does not need to be
+  selected in Kodus) and seals them with the repository's (`libs/runtime/api/application/submodule-tokens.ts`,
+  `libs/runtime/contracts/repo-token-bundle.ts`). Submodule repositories come from the setup commit (the environment's
+  setup on the default branch, the same commit whose recipe PR Runs boot with): its recipe lists the paths and its
+  `.gitmodules` gives each path's repository. A pull request changes only the commit a submodule points to: at every
+  other commit the token fetches (a Run's base, the PR head) only the gitlink's pin is read. A path the PR adds is not
+  fetched; a path the PR removes, or points to another repository, gets no pin on that side (a warn log names the path),
+  so unless the recipe that side boots no longer lists it, the side ends `submodule_unavailable` (the cell or, for a
+  suite token shared by main and the PR head, the worker; partly tested, never a regression) while the base side runs
+  (the PR's change applies once it is on the default branch and the environment is set up again). Only an active setup
+  names the setup commit. Until a default-branch push that changes a submodule's URL or adds one is set up, Runs,
+  baselines and previews use the active setup's submodules: a changed URL is not fetched until the new setup is active,
+  and an added path is not fetched. With no setup commit no submodule token is minted, and a list the caller passes or
+  the setup's recipe gives fails saying so (no recipe a commit carries is read). An installation that does not reach the repository, a URL that is not github.com, or a
+  path that is no submodule at the setup commit fails the setup naming the path; nothing boots with the directory empty. The worker sends the submodules of the
   claim's commit as `claim.acquire submodules`, only to a cell that names the `submodules` feature (the hub refuses
   any other, `submodules_unsupported`). The cell fetches each after the repository, with the same extractor and
   revocation, into a fresh directory it then moves into the path (`internal/agent/submodules.go`); a path that
@@ -291,8 +302,8 @@ product with the org's BYOK key, which never reaches the worker.
   A PR side whose submodule did not come (`submodule_fetch`, `submodule_unavailable`, `submodules_unsupported`) is
   never a regression: `CELL_FAULT_SIGNATURES` (`report.ts`) holds them, so the Run is partly tested and names the path.
   Dev 2026-12-17: a setup fetched the pin and its build read the submodule's file; a Run on a pin bump fetched each
-  side's own pin (`submodule.fetched`, two SHAs); a PR pointing the submodule at a missing repository ended `partly_tested`
-  with `download status 404`. Not proven live: the GitHub App installation token per submodule (the dev stack used a PAT
+  side's own pin (`submodule.fetched`, two SHAs). A PR pointing the submodule at another repository gets no pin on its side,
+  and its base side keeps its own (spec `submodule-tokens.spec.ts`; not yet seen on the dev stack). Not proven live: the GitHub App installation token per submodule (the dev stack used a PAT
   org) and `suite.pr_selection.areas.root` (spec only).
 - Compose `Up` runs sandbox, build, render, data, up, record (`internal/drivers/dockergvisor/up.go:25-46`).
 - Image pulls: compose never pulls (every service runs with `pull_policy: never`); the cell pulls each image-only service itself, except one whose `image:` is the `image:` of a service the same project builds. That one runs the build's image, so a recipe can build an image once and share it (`app: {build, image: x}`, `cypress: {image: x}`) without a registry round trip (`internal/compose/sandbox/image.go`, `sharedBuilt`).

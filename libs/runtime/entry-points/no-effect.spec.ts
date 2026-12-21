@@ -1,4 +1,4 @@
-import { baseContentOf, codeChangedLines, isDocumentation, noEffectReason } from './no-effect';
+import { baseContentOf, codeChangedLines, isDocumentation, isNonServableFile, keepsItsPathAndContent, noEffectReason } from './no-effect';
 
 // Whether a changed file can alter what runs, by its parser: a change that
 // moves only comments, blank lines or layout has none (planner-eval.md fix 1).
@@ -71,6 +71,13 @@ describe('noEffectReason', () => {
         expect(isDocumentation('docs/guide.md')).toBe(false);
     });
 
+    it("an agent's notes are documentation even under src/: no request reaches them", () => {
+        expect(isDocumentation('apps/runtime/src/shared/persistence/AGENTS.md')).toBe(true);
+        expect(isDocumentation('src/CLAUDE.md')).toBe(true);
+        expect(isDocumentation('app/GEMINI.md')).toBe(true);
+        expect(isDocumentation('src/agents-guide.md')).toBe(false);
+    });
+
     it.each([
         ['a Go embed path', 'main.go', 'package main\n\n//go:embed static/v1/*\nvar files embed.FS', 'package main\n\n//go:embed static/v2/*\nvar files embed.FS'],
         ['a Go build constraint', 'main.go', '//go:build linux\n\npackage main', '//go:build darwin\n\npackage main'],
@@ -102,5 +109,69 @@ describe('codeChangedLines', () => {
         const head = '// a\nconst x = 2;\n\nconst y = 1;';
         const patch = '@@ -1,3 +1,4 @@\n+// a\n-const x = 1;\n+const x = 2;\n \n const y = 1;';
         expect(codeChangedLines({ path: 'a.ts', patch, content: head })).toEqual([2]);
+    });
+});
+
+describe('isNonServableFile (an allowlist: only what never ships may count as unreachable)', () => {
+    it.each([
+        'tsconfig.json', 'tsconfig.build.json', 'nest-cli.json', 'angular.json', 'babel.config.json', '.babelrc',
+        'nginx.conf', 'nginx/default.conf', 'haproxy.cfg', 'php.ini', 'uwsgi.ini', 'vercel.json', 'netlify.toml', 'app.yaml',
+        'serverless.yml', 'openapi.yaml', 'config/packages/security.yaml', 'config/routes.yaml', 'WEB-INF/web.xml',
+        'locales/en.json', 'messages/pt.yml', 'i18n/fr.json', 'appsettings.json', 'config/default.json', 'lib/data/countries.json',
+        'server/rules.json', 'packages/core/catalog.json', 'db/seeds/roles.csv', '.dockerignore', '.gitattributes', '.gitignore',
+        'pubspec.yaml', 'pnpm-workspace.yaml', '.yarnrc.yml', 'environment.yml', 'rust-toolchain.toml', '.cargo/config.toml',
+        'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'stack.yaml', 'requirements.txt', 'prompts/review.md',
+        'docs/runbook.md', 'scripts/migrate.psql', '.husky/pre-commit', '.devcontainer/devcontainer.json', '.gitlab-ci.yml',
+        '.github/workflows/ci.yml', '.github/actions/setup/action.yml', '.github/setup/action.yaml', '.github/scripts/release.sh',
+        '.github/hooks/prepare.js', 'scripts/boot.ts', 'src/db/migrations/003.sql', 'src/queries/get_user.sql', 'app/sql/orders.sql',
+        'apps/api/src/persistence/grants.sql', 'internal/views/report.sql',
+    ])('%s does not qualify', (path) => {
+        expect(isNonServableFile(path)).toBe(false);
+    });
+
+    it.each([
+        'scripts/grants.sql', 'db/migrations/002_roles.SQL', 'prisma/migrations/20260101_init/migration.sql', 'supabase/migrations/001_roles.sql',
+        '.github/CODEOWNERS', '.github/dependabot.yml', '.github/labeler.yml',
+        '.github/ISSUE_TEMPLATE/bug.md', '.vscode/settings.json', '.idea/workspace.xml', '.editorconfig', '.prettierrc', '.prettierrc.json',
+        'apps/web/.eslintrc.cjs', '.markdownlint.yaml',
+    ])('%s qualifies', (path) => {
+        expect(isNonServableFile(path)).toBe(true);
+    });
+
+    // A .sql file qualifies only inside a migration, seed or script directory: anywhere else it may be a query the app
+    // embeds or loads (sqlc and go:embed, aiosql, yesql, HugSQL, pg-promise QueryFile, Java resources).
+    it.each([
+        'internal/db/queries/users.sql', 'lib/queries/get_user.sql', 'resources/sql/users.sql', 'cmd/server/schema.sql',
+        'apps/api/sql/x.sql', 'packages/db/queries/x.sql', 'db/schema.sql', 'schema.sql', 'test/fixtures/schema.sql',
+        'server/scripts/cleanup.sql', 'db/queries/migrations/001.sql', 'internal/db/migrations/001_init.sql',
+        'src/main/resources/db/migration/V1__init.sql', 'lib/seeds/roles.sql', 'scripts/sql/report.sql', 'app/db/migrate/001.sql',
+    ])('the SQL file %s does not qualify: it sits where an app keeps the queries it runs, or in no migration, seed or script directory', (path) => {
+        expect(isNonServableFile(path)).toBe(false);
+    });
+
+    it.each([
+        'db/migrate/20260101120000_add_roles.sql', 'db/seeds/002_roles.sql', 'db/seed/roles.sql', 'seeds/roles.sql', 'migrations/001.sql',
+        'scripts/runtime/grants.sql', 'apps/api/scripts/backfill.sql', 'packages/db/migrations/001_init.sql', 'services/billing/scripts/fix.sql',
+    ])('the SQL file %s qualifies: it is a migration, a seed or a repository script', (path) => {
+        expect(isNonServableFile(path)).toBe(true);
+    });
+});
+
+describe('keepsItsPathAndContent (only a file edited or added in place may count as unreachable)', () => {
+    it('an added or edited file with readable changed rows keeps its path and content', () => {
+        expect(keepsItsPathAndContent({ patch: '@@ -0,0 +1,1 @@\n+GRANT SELECT ON runs TO reader;' })).toBe(true);
+        expect(keepsItsPathAndContent({ patch: '@@ -1,2 +1,2 @@\n-GRANT SELECT ON runs TO writer;\n+GRANT SELECT ON runs TO reader;\n COMMIT;' })).toBe(true);
+    });
+
+    it.each([
+        ['a renamed file', { previousPath: 'src/queries/002.sql', patch: '@@ -1,1 +1,1 @@\n-a\n+b' }],
+        ['a renamed file with no change of content', { previousPath: 'src/queries/002.sql', patch: '' }],
+        ['a deleted file', { patch: '@@ -1,2 +0,0 @@\n-GRANT SELECT ON runs TO reader;\n-COMMIT;' }],
+        ['a file with no patch (too large or binary)', { patch: '' }],
+        ['a file with no patch at all', {}],
+        ['a patch with no changed row (a mode change)', { patch: '@@ -1,1 +1,1 @@\n COMMIT;' }],
+        ['a patch that does not parse', { patch: '@@ -1,1 +1,1 @@\n?what' }],
+    ])('%s does not', (_label, file) => {
+        expect(keepsItsPathAndContent(file)).toBe(false);
     });
 });

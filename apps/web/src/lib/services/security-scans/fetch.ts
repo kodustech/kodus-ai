@@ -4,7 +4,6 @@ import { pathToApiUrl } from "src/core/utils/helpers";
 import type {
     AdvisoryMonitoring,
     SaveScanSchedulePayload,
-    ScanEstimate,
     SecurityScan,
     SecurityScanSchedule,
     StartSecurityScanPayload,
@@ -14,12 +13,31 @@ import type {
 // only when called in the browser.
 export const securityScansPath = () => pathToApiUrl("/security-scans");
 
-export const getSecurityScan = async (id: string): Promise<SecurityScan> => {
+/** A scan as the report views read it: no data manifest, no unit progress. */
+export type SecurityScanReport = Omit<SecurityScan, "dataManifest">;
+
+/**
+ * `parts: "report"` reads the report part only: a fraction of the whole
+ * document. Cache it under `securityScanReportQuery`, not the whole scan's key.
+ */
+export async function getSecurityScan(
+    id: string,
+    options: { parts: "report" },
+): Promise<SecurityScanReport>;
+// Last: what a mock of it types as.
+export async function getSecurityScan(id: string): Promise<SecurityScan>;
+export async function getSecurityScan(
+    id: string,
+    options?: { parts?: "report" },
+): Promise<SecurityScan | SecurityScanReport> {
     const response = await axiosAuthorized.fetcher<{ data: SecurityScan }>(
         `${securityScansPath()}/${encodeURIComponent(id)}`,
+        options?.parts === "report"
+            ? { params: { parts: "report" } }
+            : undefined,
     );
     return response.data;
-};
+}
 
 export const startSecurityScan = async (
     payload: StartSecurityScanPayload,
@@ -82,19 +100,6 @@ export const removeSecurityScanSchedule = async (
         { params: { teamId } },
     );
 };
-
-export async function estimateSecurityScan(
-    payload: Pick<
-        StartSecurityScanPayload,
-        "repositoryId" | "teamId" | "modelId" | "analyses"
-    >,
-) {
-    const response = await axiosAuthorized.post<{ data: ScanEstimate }>(
-        securityScansPath() + "/estimate",
-        payload,
-    );
-    return response.data;
-}
 
 export async function configureAdvisories(id: string, enabled: boolean) {
     const response = await axiosAuthorized.post<{ data: AdvisoryMonitoring }>(

@@ -27,9 +27,32 @@ import {
 import type { ScanRepositoryKey } from '../infrastructure/security-scan.repository';
 import { assertion, issuerFor } from './cloud-identity';
 import { guidedConfig, onboarding } from './cloud-onboarding';
-import { expired as reviewDue, reviewBy } from '../domain/accepted-risk';
+import { reviewBy } from '../domain/accepted-risk';
+import {
+    actorOf,
+    deriveState,
+    historyView,
+    mergeHistory,
+    nextAction,
+    riskView,
+    type DecisionActor,
+    type DecisionEntry,
+    type EntryView,
+} from '../domain/decision-state';
+import { DecisionLog, subjectKeyOf } from './decision-log';
 import { checkModules, type ModuleState } from './cloud-modules';
-import { readAccount, type AccountReport } from './cloud-account';
+import {
+    describeSignIn,
+    readAccount,
+    signedWithOf,
+    type AccountReport,
+} from './cloud-account';
+import {
+    failureCause,
+    isStackIssuer,
+    type AccountCause,
+    type SignedWith,
+} from '../domain/cloud-sign-in';
 import { TerraformCode } from './terraform-code';
 import { traceToCode } from './terraform-map';
 
@@ -55,6 +78,12 @@ type Entry = Binding & {
     /** Modules requested on a verified connection, waiting for the cloud to grant them. */
     pending?: CloudConfig['modules'];
     checkedAt?: Date;
+    /**
+     * The issuer put in the template when it was last handed out. Display
+     * only: issuerFor derives the issuer in use, and nothing signs or
+     * fetches with this value.
+     */
+    stackIssuer?: string;
 };
 /** The last account check of a connection: one document per connection. */
 type ReportEntry = Binding & {
@@ -63,6 +92,17 @@ type ReportEntry = Binding & {
     startedAt: Date;
     finishedAt?: Date;
     report?: AccountReport;
+    /** Why the last read failed: a closed category, never a message. */
+    failure?: {
+        cause: AccountCause;
+        error?: string;
+        region?: string;
+        /** Whose side the sign-in broke on. Older records lack it. */
+        stage?: 'kodus' | 'aws';
+        retried?: true;
+        /** The issuer and role the sign-in used, and the closed detail. Older records lack it. */
+        signedWith?: SignedWith;
+    };
     /** Issues the team decided not to act on, by issue key, with why. */
     ignored?: Ignored[];
 };
@@ -75,6 +115,34 @@ type Ignored = {
     until?: Date;
 };
 const MAX_IGNORED = 500;
+/** A read that returned nothing: only its cause, so the last good report stays stored. */
+const failed = (cause: AccountCause): AccountReport => ({
+    checkedAt: new Date().toISOString(),
+    modules: {},
+    findings: [],
+    failure: { cause },
+});
+/**
+ * What the customer deletes to remove the access: the role name (last
+ * segment of its ARN) and the issuer URL. Public values; the issuer is
+ * derived now and left out when Kodus's own address is not usable.
+ */
+export function roleAndIssuer(id: string, config: CloudConfig) {
+    let issuer: string | undefined;
+    try {
+        issuer = issuerFor(id);
+    } catch {
+        issuer = undefined;
+    }
+    const roleName =
+        config.provider === 'aws'
+            ? config.roleArn.split('/').pop() || undefined
+            : undefined;
+    return {
+        ...(roleName && { roleName }),
+        ...(issuer && { issuer }),
+    };
+}
 /** Where a connection points, so the screen can name the account it reads. */
 function target(config: CloudConfig) {
     if (config.provider === 'aws')
@@ -134,7 +202,11 @@ export class CloudConnections {
         @InjectConnection() private readonly connection: Connection,
         @Inject(CLOUD_SIGNER_TOKEN) private readonly signer: CloudSigner,
         @Optional() private readonly terraform?: TerraformCode,
-    ) {}
+        @Optional() decisions?: DecisionLog,
+    ) {
+        this.log = decisions ?? new DecisionLog(connection);
+    }
+    private readonly log: DecisionLog;
     private get entries() {
         return this.connection.collection<Entry>('deep_scan_cloud_connections');
     }
@@ -149,14 +221,16 @@ export class CloudConnections {
      * the cloud has proven, traces the findings to the connection's
      * Terraform, and keeps the result as the connection's account check: the
      * Deep scan Cloud tab reads it from there, under the plugin settings
-     * permission. A failed read is kept as failed and returns undefined, so
-     * the scan goes on without it.
+     * permission. A failed read is kept as failed with its cause and returns a
+     * report that carries only that cause, so the scan goes on and the last
+     * good report stays, unless that report is itself a refused sign-in or an
+     * empty read.
      */
     async readAccountForScan(
-        org: Scope,
+        org: Scope & { uuid?: string },
         profile: CloudConnection,
         signal?: AbortSignal,
-    ): Promise<AccountReport | undefined> {
+    ): Promise<AccountReport> {
         const binding = bind(org);
         const filter = { ...binding, connectionId: profile.id };
         this.reportIndex ??= this.reports
@@ -169,7 +243,10 @@ export class CloudConnections {
                 { $set: { status: 'running', startedAt: new Date() } },
                 { upsert: true },
             );
-            const report = await readAccount(profile, { signal });
+            const report = await readAccount(profile, {
+                signal,
+                scanId: org.uuid,
+            });
             // A cancelled scan read part of the account: the last full read stays.
             if (signal?.aborted) {
                 await this.reports.updateOne(filter, [
@@ -182,18 +259,67 @@ export class CloudConnections {
                                     'failed',
                                 ],
                             },
+                            // A kept good report ends the old failure: the
+                            // status says done, so no cause may stay beside it.
+                            failure: {
+                                $cond: [
+                                    { $ifNull: ['$report', false] },
+                                    '$$REMOVE',
+                                    '$failure',
+                                ],
+                            },
                         },
                     },
                 ]);
-                return undefined;
+                return failed('cancelled');
+            }
+            // A refused sign-in read nothing: failed, never a finished empty
+            // read. The last good report stays, as on the paths above.
+            if (report.signIn) {
+                await this.reports.updateOne(filter, {
+                    $set: {
+                        status: 'failed',
+                        finishedAt: new Date(),
+                        failure: {
+                            cause: report.signIn.cause ?? 'unknown',
+                            error: report.signIn.error,
+                            ...(report.signIn.stage && {
+                                stage: report.signIn.stage,
+                            }),
+                            ...(report.signIn.retried && { retried: true }),
+                            ...(report.region && { region: report.region }),
+                            ...(report.signedWith && {
+                                signedWith: report.signedWith,
+                            }),
+                        },
+                    },
+                });
+                // A kept report that itself records a refused sign-in, or
+                // read nothing, is no good report: it would show beside the
+                // failure as if the account had been read.
+                await this.reports.updateOne(
+                    {
+                        ...filter,
+                        $or: [
+                            { 'report.signIn': { $exists: true } },
+                            {
+                                'report.modules': {},
+                                'report.findings': { $size: 0 },
+                            },
+                        ],
+                    },
+                    { $unset: { report: '' } },
+                );
+                return report;
             }
             // Code is a bonus: a failed read leaves the findings untraced.
             const code = await this.terraform
                 ?.read(binding, profile.iac ?? { kind: 'none' })
                 .catch(() => ({ declarations: [], files: 0, partial: true }));
-            if (code && !report.signIn) traceToCode(report, code);
+            if (code) traceToCode(report, code);
             await this.reports.updateOne(filter, {
                 $set: { status: 'done', finishedAt: new Date(), report },
+                $unset: { failure: '' },
             });
             return report;
         } catch (error) {
@@ -203,12 +329,17 @@ export class CloudConnections {
                 error,
                 metadata: { connectionId: profile.id },
             });
+            const cause = signal?.aborted ? 'cancelled' : failureCause(error);
             await this.reports
                 .updateOne(filter, {
-                    $set: { status: 'failed', finishedAt: new Date() },
+                    $set: {
+                        status: 'failed',
+                        failure: { cause },
+                        finishedAt: new Date(),
+                    },
                 })
                 .catch(() => undefined);
-            return undefined;
+            return failed(cause);
         }
     }
     /** The connection's last account check, or none. */
@@ -228,35 +359,121 @@ export class CloudConnections {
                 ? { finishedAt: found.finishedAt.toISOString() }
                 : {}),
             ...(found.report ? { report: found.report } : {}),
-            ignored: (found.ignored ?? []).map(
-                ({ key, reason, by, at, until }) => ({
-                    key,
-                    reason,
-                    ...(by ? { by } : {}),
-                    at: at.toISOString(),
-                    ...(until
-                        ? {
-                              until: until.toISOString(),
-                              expired: reviewDue(until),
-                          }
-                        : {}),
-                }),
-            ),
+            ...(found.failure ? { failure: found.failure } : {}),
+            ignored: await this.ignoredOf(org, id, found.ignored ?? []),
         };
     }
     /**
+     * The issues of a connection the team decided not to act on: each one's
+     * entries in the decision log, with the older marks read as the first.
+     */
+    private async ignoredOf(org: Scope, id: string, legacy: Ignored[]) {
+        const organizationId = bind(org).organizationId;
+        const logged = await this.log.find({
+            organizationId,
+            kind: 'cloud',
+            connectionId: id,
+        });
+        const byKey = new Map<
+            string,
+            { legacy?: Ignored; log: DecisionEntry[] }
+        >();
+        for (const doc of legacy) byKey.set(doc.key, { legacy: doc, log: [] });
+        for (const row of logged) {
+            const slot = byKey.get(row.subject.key) ?? { log: [] };
+            slot.log.push(row.entry);
+            byKey.set(row.subject.key, slot);
+        }
+        const views = [];
+        for (const [key, slot] of byKey) {
+            const history = mergeHistory(slot.legacy, slot.log);
+            const view = riskView(key, history);
+            if (!view) continue;
+            views.push(view);
+            const state = deriveState(history);
+            // The date passed: written once so the history says it; the
+            // date alone decides what is shown.
+            if (state.expired && state.last && state.last.action !== 'expired')
+                await this.log
+                    .insert(
+                        {
+                            organizationId,
+                            subject: { kind: 'cloud', key, connectionId: id },
+                            action: 'expired',
+                            previousUntil: state.last.until,
+                            by: 'system',
+                            at: state.last.until ?? new Date(),
+                        },
+                        { after: state.last.seq },
+                    )
+                    .catch(() => undefined);
+        }
+        return views.sort((a, b) => b.at.localeCompare(a.at));
+    }
+    private async cloudHistory(
+        org: Scope,
+        id: string,
+        key: string,
+        legacy: Ignored[],
+    ) {
+        const organizationId = bind(org).organizationId;
+        const logged = await this.log.find({
+            organizationId,
+            subjectKey: subjectKeyOf({
+                kind: 'cloud',
+                key,
+                connectionId: id,
+            }),
+        });
+        return mergeHistory(
+            legacy.find((i) => i.key === key),
+            logged.map((r) => r.entry),
+        );
+    }
+    /** What happened to one issue of the connection, newest first (at most 50). */
+    async ignoredHistory(
+        org: Scope,
+        id: string,
+        input: unknown,
+    ): Promise<EntryView[]> {
+        await this.lookup(org, id);
+        const parsed = z
+            .object({ key: z.string().trim().min(1).max(400) })
+            .strict()
+            .safeParse(input);
+        if (!parsed.success)
+            throw new BadRequestException('Choose the issue to ignore.');
+        const found = await this.reports.findOne({
+            ...bind(org),
+            connectionId: id,
+        });
+        return historyView(
+            await this.cloudHistory(
+                org,
+                id,
+                parsed.data.key,
+                found?.ignored ?? [],
+            ),
+        ).slice(0, 50);
+    }
+    /**
      * Marks an issue of the connection's account check as not acted on, with
-     * the reason, or takes the mark back. Kept apart from the report, so the
-     * next check keeps it.
+     * the reason, or takes the mark back. Each is an entry of the decision
+     * log, kept apart from the report, so the next check keeps it and nothing
+     * is overwritten.
      */
     async ignore(
         org: Scope,
         id: string,
         input: unknown,
-        by: string | undefined,
+        by:
+            | DecisionActor
+            | { userId?: string; email?: string }
+            | string
+            | undefined,
     ) {
         const binding = bind(org);
-        await this.lookup(org, id);
+        const connection = await this.lookup(org, id);
         const parsed = z
             .object({
                 key: z.string().trim().min(1).max(400),
@@ -269,6 +486,10 @@ export class CloudConnections {
         if (!parsed.success)
             throw new BadRequestException('Choose the issue to ignore.');
         const { key, reason, undo } = parsed.data;
+        if (undo && !reason)
+            throw new BadRequestException(
+                'Say why this is no longer accepted.',
+            );
         if (!undo && !reason)
             throw new BadRequestException(
                 'Say why this issue is not acted on.',
@@ -281,37 +502,58 @@ export class CloudConnections {
             throw new BadRequestException(
                 'Choose a review date within the next year.',
             );
-        const filter = { ...binding, connectionId: id };
-        await this.reports.updateOne(filter, { $pull: { ignored: { key } } });
-        if (!undo) {
-            const result = await this.reports.updateOne(
-                {
-                    ...filter,
-                    $expr: {
-                        $lt: [
-                            { $size: { $ifNull: ['$ignored', []] } },
-                            MAX_IGNORED,
-                        ],
-                    },
-                },
-                {
-                    $push: {
-                        ignored: {
-                            key,
-                            reason: reason!,
-                            ...(by ? { by: by.slice(0, 200) } : {}),
-                            at: new Date(),
-                            ...(until ? { until } : {}),
-                        },
-                    },
-                },
-            );
-            if (!result.matchedCount)
-                throw new BadRequestException(
-                    'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
-                );
+        const actor = by === 'system' ? 'system' : actorOf(by);
+        const found = await this.reports.findOne({
+            ...binding,
+            connectionId: id,
+        });
+        const history = await this.cloudHistory(
+            org,
+            id,
+            key,
+            found?.ignored ?? [],
+        );
+        const state = deriveState(history);
+        const subject = { kind: 'cloud' as const, key, connectionId: id };
+        if (undo) {
+            // Already revoked, or never decided: nothing more to record.
+            if (state.last && state.last.action !== 'revoked')
+                await this.log.insert({
+                    organizationId: binding.organizationId,
+                    subject,
+                    action: 'revoked',
+                    reason,
+                    by: actor,
+                    accountLabel: target(connection.config),
+                });
+            return { ignored: false };
         }
-        return { ignored: !undo };
+        if (!found)
+            throw new BadRequestException(
+                'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
+            );
+        if (
+            !history.length &&
+            (await this.ignoredOf(org, id, found.ignored ?? [])).length >=
+                MAX_IGNORED
+        )
+            throw new BadRequestException(
+                'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
+            );
+        const action = nextAction(state);
+        await this.log.insert({
+            organizationId: binding.organizationId,
+            subject,
+            action,
+            reason,
+            ...(until ? { until } : {}),
+            ...(action === 'renewed' && state.last?.until
+                ? { previousUntil: state.last.until }
+                : {}),
+            by: actor,
+            accountLabel: target(connection.config),
+        });
+        return { ignored: true };
     }
     /** Whether connections can be created here: the screen disables Connect otherwise. */
     get available() {
@@ -341,6 +583,7 @@ export class CloudConnections {
                 provider: config.provider,
                 count: config.buckets.length,
                 target: target(config),
+                ...roleAndIssuer(id, config),
                 modules: modulesOf(config),
                 ...(active ? { active } : {}),
                 ...(pending ? { waiting: waitingOf(config, pending) } : {}),
@@ -385,6 +628,7 @@ export class CloudConnections {
                 id,
                 config,
                 identity: { signer: 'openbao-transit' },
+                stackIssuer: issuer,
                 verified: false,
                 createdAt: new Date(),
             });
@@ -448,15 +692,25 @@ export class CloudConnections {
               }
             : requested;
         if (!config.modules) delete config.modules;
+        const issuer = issuerFor(id);
         const result = await this.entries.updateOne(
             { ...bind(org), id },
             waits
-                ? { $set: { config, pending: requested.modules } }
-                : { $set: { config }, $unset: { pending: '' } },
+                ? {
+                      $set: {
+                          config,
+                          pending: requested.modules,
+                          stackIssuer: issuer,
+                      },
+                  }
+                : {
+                      $set: { config, stackIssuer: issuer },
+                      $unset: { pending: '' },
+                  },
         );
         if (!result.matchedCount) throw unavailable();
         return {
-            ...(await onboarding(id, issuerFor(id), requested)),
+            ...(await onboarding(id, issuer, requested)),
             change: {
                 added,
                 removed,
@@ -494,6 +748,9 @@ export class CloudConnections {
     }
     async disconnect(org: Scope, id: string) {
         const entry = await this.lookup(org, id, { includeExpired: true });
+        const named = entry.identity
+            ? roleAndIssuer(id, entry.config)
+            : { roleName: undefined, issuer: undefined };
         const result = await this.entries.deleteOne({ ...bind(org), id });
         if (!result.deletedCount) throw unavailable();
         await this.reports
@@ -509,7 +766,12 @@ export class CloudConnections {
                     metadata: { connectionId: id },
                 }),
             );
-        return { removed: true };
+        return {
+            removed: true,
+            ...named,
+            account: target(entry.config),
+            verified: !!entry.verified,
+        };
     }
     private async lookup(
         org: Scope,
@@ -566,6 +828,9 @@ export class CloudConnections {
         return {
             ...config,
             id,
+            ...(isStackIssuer(entry.stackIssuer) && {
+                stackIssuer: entry.stackIssuer,
+            }),
             issueAssertion: () => assertion(id, config, this.signer),
         };
     }
@@ -581,8 +846,14 @@ export class CloudConnections {
         const { config, identity, pending } = await this.lookup(org, id);
         if (!identity) throw unavailable();
         const requested = pending ? { ...config, modules: pending } : config;
+        // The template handed out again names the current issuer: record it.
+        const issuer = issuerFor(id);
+        await this.entries.updateOne(
+            { ...bind(org), id },
+            { $set: { stackIssuer: issuer } },
+        );
         return {
-            ...(await onboarding(id, issuerFor(id), requested)),
+            ...(await onboarding(id, issuer, requested)),
             ...(pending
                 ? {
                       change: {
@@ -615,9 +886,15 @@ export class CloudConnections {
                 : entry,
         );
         // Posture must hold (every listed name, or the account listing); other modules report on their own.
-        const { modules, observed } = await checkModules(profile);
-        // A verified connection keeps working on its current grants while a change waits.
-        const verified = pending ? true : modules.posture === true;
+        const { modules, observed, signInError } = await checkModules(
+            profile,
+            'test',
+        );
+        // A verified connection keeps working on its current grants while a
+        // change waits, but only while the sign-in itself still works.
+        const verified = pending
+            ? signInError === undefined
+            : modules.posture === true;
         const granted =
             !!pending &&
             modulesOf({ modules: pending }).every((m) => modules[m] === true);
@@ -646,11 +923,25 @@ export class CloudConnections {
             );
             if (!result.matchedCount) throw unavailable();
         }
+        // What the sign-in used is public and shown either way; the cause only when it failed.
+        const signed =
+            profile.provider === 'aws' ? signedWithOf(profile) : undefined;
+        const why =
+            profile.provider === 'aws' && signInError !== undefined
+                ? describeSignIn(signInError)
+                : undefined;
         return {
             verified,
             observed,
             total: config.buckets.length,
             modules,
+            ...(why && {
+                cause: why.cause,
+                ...(why.detail && { detail: why.detail }),
+            }),
+            ...(signed?.issuer && { issuer: signed.issuer }),
+            ...(signed?.stackIssuer && { stackIssuer: signed.stackIssuer }),
+            ...(signed && { roleArn: signed.roleArn }),
             ...(pending
                 ? {
                       waiting: granted

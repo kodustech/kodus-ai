@@ -1,0 +1,225 @@
+{
+ "commit": "e980fa5d7564197f4b7519dac314f36b5078d01f",
+ "findings": [
+  {
+   "title": "SAML SSO handoff cookie exposes 7-day refresh token to sibli",
+   "steps": [
+    {
+     "file": "apps/api/src/controllers/auth.controller.ts",
+     "line": 243,
+     "note": "POST /auth/sso/saml/callback/:organizationId is @Public and guarded only by SamlAuthGuard; no origin/CSRF check is performed."
+    },
+    {
+     "file": "apps/api/src/controllers/auth.controller.ts",
+     "line": 285,
+     "note": "ssoLoginUseCase.execute returns { accessToken, refreshToken } (libs/ee/sso/use-cases/sso-login.use-case.ts:155-169)."
+    },
+    {
+     "file": "apps/api/src/controllers/auth.controller.ts",
+     "line": 287,
+     "note": "Both tokens are serialised into a plain JSON payload intended for client-side reading."
+    },
+    {
+     "file": "apps/api/src/controllers/auth.controller.ts",
+     "line": 289,
+     "note": "Cookie Domain is derived from the request Host header and frontendUrl via deriveSsoCookieDomain (apps/api/src/utils/derive-sso-cookie-domain.ts:56-68), yielding the shared parent suffix such as .kodus.io."
+    },
+    {
+     "file": "apps/api/src/controllers/auth.controller.ts",
+     "line": 295,
+     "note": "res.cookie('sso_handoff', payload, { httpOnly: false, sameSite: 'lax', maxAge: 15s, domain: cookieDomain }) writes the tokens into a document.cookie-readable, sibling-subdomain-scoped cookie."
+    },
+    {
+     "file": "apps/web/src/app/(auth)/sso-callback/page.tsx",
+     "line": 17,
+     "note": "Client-side getCookie() reads the handoff, confirming why httpOnly is false; any script on any host under the derived suffix can do the same, and a sibling host can also pre-set the cookie (login CSRF)."
+    }
+   ]
+  },
+  {
+   "title": "Claim can OOM shared egress process via npm/PyPI index buffe",
+   "steps": [
+    {
+     "file": "apps/runtime-cell/cmd/egress/main.go",
+     "line": 209,
+     "note": "Registers the /npm/ mirror handler (and /pypi/ at line 220), reachable by traffic from untrusted claims."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/packages.go",
+     "line": 69,
+     "note": "ServeHTTP accepts requests from non-sealed claims, and route() accepts any package name with no pin or allow-list."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/packages.go",
+     "line": 188,
+     "note": "Falls back to defaultPackageMax = 512 MiB when MaxBytes is unset."
+    },
+    {
+     "file": "apps/runtime-cell/cmd/egress/mirror_server.go",
+     "line": 15,
+     "note": "The per-source limit of 128 connections permits many independent index fetches."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/packages.go",
+     "line": 207,
+     "note": "Index responses are fully buffered with io.ReadAll(io.LimitReader(resp.Body, limit+1))."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/packages.go",
+     "line": 213,
+     "note": "bytes.ReplaceAll creates another full copy of the buffered body for each rewrite."
+    }
+   ]
+  },
+  {
+   "title": "Claim can exhaust shared egress disk with uncounted mirror b",
+   "steps": [
+    {
+     "file": "apps/runtime-cell/cmd/egress/main.go",
+     "line": 197,
+     "note": "The shared egress host exposes the mirror handler at /v2/ using the cell-wide disk cache opened at line 192."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/oci.go",
+     "line": 146,
+     "note": "OCIProxy.ServeHTTP accepts GET /v2/<repo>/blobs/sha256:<64 hex> for any repository named by the claim's Dockerfile."
+    },
+    {
+     "file": "apps/runtime-cell/internal/policy/policy.go",
+     "line": 118,
+     "note": "PinsImage returns true for any digest of a pinned repository, leaving the requested digest entirely attacker-controlled."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/cache.go",
+     "line": 58,
+     "note": "serveCached starts a detached flight whose body calls fetchDigest."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/cache.go",
+     "line": 160,
+     "note": "fetchDigest downloads the requested digest from Docker Hub and streams it into put()."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/cache.go",
+     "line": 181,
+     "note": "put() io.Copy's up to maxBytes()+1 (4 GiB) into a new temporary file under <cache-dir>/tmp before Commit."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/cache.go",
+     "line": 319,
+     "note": "fetchContext() uses context.Background() with a 10-minute timeout, so the download survives the requester disconnecting."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/blobstore.go",
+     "line": 181,
+     "note": "The cache size bound is applied only in add() after Commit, so temporary-file writes are uncounted until the blob lands."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/blobstore.go",
+     "line": 259,
+     "note": "A digest that is not part of the pinned image is rejected only after the entire blob has been downloaded."
+    }
+   ]
+  },
+  {
+   "title": "Claim can exhaust egress memory via unbounded OCI token cach",
+   "steps": [
+    {
+     "file": "apps/runtime-cell/cmd/egress/main.go",
+     "line": 197,
+     "note": "Registers the OCI proxy handler for /v2/ requests in the shared egress process."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/oci.go",
+     "line": 146,
+     "note": "ServeHTTP handles accepted /v2/<repo>/... requests from the claim."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/oci.go",
+     "line": 195,
+     "note": "The stream path calls o.token(ctx, name) with the claim-chosen repository name."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/oci.go",
+     "line": 326,
+     "note": "On a cache miss, the proxy fetches a Docker Hub pull token for that repository name."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/oci.go",
+     "line": 334,
+     "note": "The full token is stored in o.tokens[name], which is never pruned or bounded."
+    }
+   ]
+  },
+  {
+   "title": "Probe query can return unbounded column values, OOMing the o",
+   "steps": [
+    {
+     "file": "apps/runtime-cell/internal/observer/server.go",
+     "line": 38,
+     "note": "POST /v1/run accepts the decoded probe from the attacker and dispatches it to r.RunStep (server.go:64)"
+    },
+    {
+     "file": "apps/runtime-cell/internal/observer/observer.go",
+     "line": 429,
+     "note": "runSQL executes the attacker-supplied query against the observer's read-only SQL connection; CheckReadOnlySQL and sqlSideDetecting only check the prefix/single-statement and block file/server readers, so SELECT repeat('x', N) or SELECT * over a large text value passes"
+    },
+    {
+     "file": "apps/runtime-cell/internal/observer/observer.go",
+     "line": 439,
+     "note": "The row loop bounds only the row count (MaxRows = 1000); each row's values are scanned whole into vals with no size cap, so a single row can materialise hundreds of MB"
+    },
+    {
+     "file": "apps/runtime-cell/internal/observer/observer.go",
+     "line": 455,
+     "note": "jsonValue copies each value (bytes.ToValidUTF8 then json.Marshal), roughly tripling the allocation per value before appending to out.Rows, exhausting the single observer process's memory"
+    }
+   ]
+  },
+  {
+   "title": "Claim machine can exhaust shared egress disk and uplink via ",
+   "steps": [
+    {
+     "file": "cmd/egress/main.go",
+     "line": 197,
+     "note": "The OCI mirror is mounted at /v2/, exposing blob fetches to claim machines."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/oci.go",
+     "line": 146,
+     "note": "OCIProxy.ServeHTTP receives GET /v2/<repo>/blobs/sha256:<digest> and routes it to serveCached."
+    },
+    {
+     "file": "apps/runtime-cell/internal/policy/policy.go",
+     "line": 118,
+     "note": "PinsImage permits any digest of a repository named by the claim's Dockerfiles."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/cache.go",
+     "line": 75,
+     "note": "On a cache miss, serveCached starts a shared fetch flight with no concurrency or in-flight byte limit."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/cache.go",
+     "line": 76,
+     "note": "The flight uses fetchContext, a detached context with a 10-minute timeout, so it survives the requester closing its socket."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/cache.go",
+     "line": 161,
+     "note": "fetchDigest copies the registry response body into a temporary file up to maxBytes."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/oci.go",
+     "line": 114,
+     "note": "maxBytes defaults to 4 GiB, allowing each abandoned flight to write enormous temporary files."
+    },
+    {
+     "file": "apps/runtime-cell/internal/mirror/blobstore.go",
+     "line": 162,
+     "note": "DiskStore.Create writes an uncapped temporary file; the store maximum is enforced only after commit."
+    }
+   ]
+  }
+ ]
+}

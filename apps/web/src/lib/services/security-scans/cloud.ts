@@ -25,6 +25,11 @@ export type Connection = {
     verified?: boolean;
     /** The account, project or resource group it reads. */
     target?: string;
+    /** The AWS region it is read in, when the API says. */
+    region?: string;
+    /** What to delete to remove the access: the role's name and the issuer URL. */
+    roleName?: string;
+    issuer?: string;
     /** When an unverified connection is removed. */
     expiresAt?: string;
     verifiedAt?: string;
@@ -70,12 +75,14 @@ export type AccountFinding = {
     severity: "critical" | "high" | "medium" | "low";
     title: string;
     resource: string;
+    /** One setting on many buckets: the names, sorted. `resource` says how many. */
+    resources?: string[];
     source: string;
     detail?: string;
     observedAt?: string;
     kind?: "threat" | "exposure" | "account" | "vulnerability" | "hygiene";
     /** Provider text and links: render as plain text, open links in a new tab. */
-    fix?: { text?: string; url?: string; command?: string };
+    fix?: { text?: string; url?: string; command?: string; then?: string };
     package?: string;
     fixedIn?: string;
     /** Where the resource is declared in the connection's Terraform. */
@@ -83,11 +90,36 @@ export type AccountFinding = {
 };
 export type AccountReport = {
     checkedAt: string;
-    modules: Partial<Record<CloudModule, "read" | "denied" | "off">>;
+    modules: Partial<Record<CloudModule, "read" | "denied" | "failed" | "off">>;
     findings: AccountFinding[];
-    posture?: { buckets: number; checked: number; truncated: boolean };
-    threats?: { source: "Security Hub" | "GuardDuty" | "none" };
-    signIn?: { error: string };
+    /** The region the account was read in. Older reports lack it. */
+    region?: string;
+    /** `checked` is buckets read in full. Older reports lack the rest. */
+    posture?: {
+        buckets: number;
+        checked: number;
+        notRead?: number;
+        leftOut?: number;
+        truncated: boolean;
+        timedOut?: true;
+        deniedChecks?: ("policy" | "encryption" | "versioning" | "logging")[];
+    };
+    threats?: {
+        source: "Security Hub" | "GuardDuty" | "none";
+        filter?: string;
+        pages?: number;
+        capped?: true;
+        incomplete?: "error";
+        hub?: "not-available";
+    };
+    /** What a refused sign-in was made with and the closed detail of the answer. */
+    signedWith?: import("./cloud-sign-in").SignedWith;
+    signIn?: {
+        error: string;
+        cause?: import("./cloud-sign-in").SignInCause;
+        stage?: "kodus" | "aws";
+        retried?: true;
+    };
     /** The connection's Terraform: files read, findings traced, partial read. */
     code?: { files: number; mapped: number; partial: boolean };
 };
@@ -98,6 +130,15 @@ export type AccountCheck =
           startedAt: string;
           finishedAt?: string;
           report?: AccountReport;
+          /** Why the last read failed: a closed category. Older checks lack it. */
+          failure?: {
+              cause: import("./cloud-sign-in").AccountCause;
+              error?: string;
+              region?: string;
+              stage?: "kodus" | "aws";
+              retried?: true;
+              signedWith?: import("./cloud-sign-in").SignedWith;
+          };
           /** `until`: when the team decides again; `expired` once it passed. */
           ignored?: {
               key: string;
@@ -106,5 +147,6 @@ export type AccountCheck =
               at: string;
               until?: string;
               expired?: boolean;
+              history?: number;
           }[];
       };

@@ -5,9 +5,12 @@ import {
 } from '@aws-sdk/client-sts';
 import { S3Client, GetBucketVersioningCommand } from '@aws-sdk/client-s3';
 import type { CloudConnection } from '../domain/cloud-connection';
+import { CloudSignerUnavailableError } from '../infrastructure/cloud-signer';
+import { CloudIssuerAddressError } from './cloud-identity';
 export async function readStorage(
     profile: CloudConnection,
     signal?: AbortSignal,
+    scanId?: string,
 ) {
     const timeout = AbortSignal.timeout(20000);
     const abortSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
@@ -22,7 +25,7 @@ export async function readStorage(
         const sts = new STSClient({ region, maxAttempts: 2 });
         let s3: S3Client | undefined;
         try {
-            const c = await awsCredentials(profile, sts, abortSignal);
+            const c = await awsCredentials(profile, sts, abortSignal, scanId);
             s3 = new S3Client({
                 region,
                 // A bucket outside the connection's region answers 301 with its own region: retry there.
@@ -76,22 +79,65 @@ export async function readStorage(
     return observations;
 }
 
+/**
+ * The token Kodus signs itself could not be issued: our side, never an AWS
+ * answer. `name` is the original error's name; the message is dropped.
+ */
+export class SignInStageError extends Error {
+    constructor(
+        readonly kind: 'kodus-address' | 'kodus-signer' | 'kodus-token',
+        name: string,
+    ) {
+        super(kind);
+        this.name = name;
+    }
+}
+
+async function issueToken(profile: Aws) {
+    try {
+        return await profile.issueAssertion!();
+    } catch (error) {
+        const name = String((error as Error)?.name || 'Error');
+        throw new SignInStageError(
+            error instanceof CloudIssuerAddressError
+                ? 'kodus-address'
+                : error instanceof CloudSignerUnavailableError
+                  ? 'kodus-signer'
+                  : 'kodus-token',
+            name,
+        );
+    }
+}
+
 export type Aws = Extract<CloudConnection, { provider: 'aws' }>;
+
+/**
+ * The session name AWS records in CloudTrail for a read: the scan id, so the
+ * customer can tell which scan read. Allowed characters only, 64 at most.
+ */
+export function roleSessionName(scanId?: string) {
+    const id = (scanId ?? '').replace(/[^\w+=,.@-]/g, '-');
+    return ('deep-scan' + (id ? '-' + id : '')).slice(0, 64);
+}
+
 export async function awsCredentials(
     profile: Aws,
     sts: STSClient,
     abortSignal: AbortSignal,
+    scanId?: string,
 ) {
     const params = {
         RoleArn: profile.roleArn,
-        RoleSessionName: 'deep-scan',
+        RoleSessionName: roleSessionName(scanId),
         DurationSeconds: 900,
     };
+    // Our token first, so an error from it is never read as AWS's answer.
+    const token = profile.issueAssertion ? await issueToken(profile) : '';
     const { Credentials: c } = profile.issueAssertion
         ? await sts.send(
               new AssumeRoleWithWebIdentityCommand({
                   ...params,
-                  WebIdentityToken: await profile.issueAssertion(),
+                  WebIdentityToken: token,
               }),
               { abortSignal },
           )
@@ -109,7 +155,15 @@ export async function awsCredentials(
 }
 
 /** Whether the provider accepts this connection's identity: the deployment exists and trusts Kodus. */
-export async function authenticate(profile: CloudConnection) {
+export async function authenticate(profile: CloudConnection, label?: string) {
+    return (await authenticateWith(profile, label)).ok;
+}
+
+/** The same check, with the error that refused it, so Test connection can name the cause. */
+export async function authenticateWith(
+    profile: CloudConnection,
+    label?: string,
+): Promise<{ ok: true } | { ok: false; error: unknown }> {
     const abortSignal = AbortSignal.timeout(20000);
     try {
         if (profile.provider === 'aws') {
@@ -118,14 +172,14 @@ export async function authenticate(profile: CloudConnection) {
                 maxAttempts: 2,
             });
             try {
-                await awsCredentials(profile, sts, abortSignal);
+                await awsCredentials(profile, sts, abortSignal, label);
             } finally {
                 sts.destroy();
             }
         } else await federate(profile, abortSignal);
-        return true;
-    } catch {
-        return false;
+        return { ok: true };
+    } catch (error) {
+        return { ok: false, error };
     }
 }
 

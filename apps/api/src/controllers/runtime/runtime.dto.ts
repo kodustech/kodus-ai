@@ -16,6 +16,7 @@ import {
     IsString,
     Max,
     MaxLength,
+    Matches,
     Min,
     ValidateIf,
     IsObject,
@@ -158,6 +159,17 @@ export class CreateRuntimeEnvironmentDto {
         description: 'Optional recipe YAML (and .kodus/ build files) stored in Kodus DB.',
     })
     recipe?: { content: string; files?: Array<{ path: string; content: string }> };
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({
+        type: Object,
+        nullable: true,
+        example: { paths: ['legacy/app/**'], ignore: ['**/*.md'], diffMentions: ['isSelfHosted'] },
+        description:
+            "Which pull requests of its repository need this environment, when the repository has several (a monorepo's apps, one product in two shapes): changed files matching `paths`, or a changed line naming a word in `diffMentions`; files matching `ignore` never count. null: every pull request.",
+    })
+    scope?: { paths?: string[]; ignore?: string[]; diffMentions?: string[] } | null;
 }
 
 /** One .kodus/ build file. A class, not an inline type: implicit conversion turned each item of an untyped array into []. */
@@ -316,6 +328,17 @@ export class UpdateEnvironmentSettingsDto {
         description: 'Run only the specs the change reaches (true) or the whole suite on every pull request (false). The Runtime applies it; the stored state is read from GET /runtime/environments/:id/suite.',
     })
     suiteSelection?: boolean;
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({
+        type: Object,
+        nullable: true,
+        example: { paths: ['legacy/app/**'], ignore: ['**/*.md'], diffMentions: ['isSelfHosted'] },
+        description:
+            "Which pull requests of its repository need this environment, when the repository has several (a monorepo's apps, one product in two shapes): changed files matching `paths`, or a changed line naming a word in `diffMentions`; files matching `ignore` never count. null: every pull request.",
+    })
+    scope?: { paths?: string[]; ignore?: string[]; diffMentions?: string[] } | null;
 }
 
 export class ApplyBlockerFixDto {
@@ -721,4 +744,34 @@ export class SetSuiteQuarantinePolicyDto extends VersionedFlowDto {
     @IsInt() @Min(1) @Max(20) recoveryTarget!: number;
     @IsInt() @Min(1) @Max(20) entryFlakyCount!: number;
     @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+}
+
+export class SuiteBenchmarkDto {
+    @IsUUID()
+    requestId!: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(2147483647)
+    prNumber!: number;
+
+    @Matches(/^[0-9a-f]{40}$/)
+    headSha!: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(24)
+    maxShards!: number;
+
+    @IsOptional()
+    @IsBoolean()
+    reuseRunner?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayMaxSize(500)
+    @ArrayUnique()
+    @Matches(/^(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_][A-Za-z0-9_./@+-]{0,255}$/, { each: true })
+    specs?: string[];
 }

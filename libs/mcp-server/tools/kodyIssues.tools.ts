@@ -19,6 +19,7 @@ import {
     IIssue,
     IssueSource,
 } from '@libs/issues/domain/interfaces/issues.interface';
+import { issueForAgent } from '@libs/issues/domain/scan-issue-for-agent';
 
 import {
     McpToolDefinition,
@@ -259,7 +260,7 @@ export class KodyIssuesTools {
                 readOnlyHint: true,
             },
             description:
-                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
+                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries a readiness tier: proven, assumes (holds under the stated assumption), recheck (proven on an older version of the code, which has changed since; confirm it is still there before acting on it) or blocked (only its open question is given; read the code at its place before changing anything). Otherwise it carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
             inputSchema,
             outputSchema: z.object({
                 success: z.boolean(),
@@ -293,7 +294,7 @@ export class KodyIssuesTools {
                 return {
                     success: true,
                     count: issues.length,
-                    data: issues,
+                    data: issues.map((issue) => issueForAgent(issue)),
                 };
             }),
         };
@@ -323,7 +324,7 @@ export class KodyIssuesTools {
                     : null;
                 return {
                     success: !!issue,
-                    data: issue,
+                    data: issue ? issueForAgent(issue) : null,
                 };
             }),
         };
@@ -360,13 +361,19 @@ export class KodyIssuesTools {
                 ) {
                     return { success: false, data: null };
                 }
+                if (
+                    args.status === IssueStatus.DISMISSED &&
+                    (await this.isScanIssue(args.issueId, args.organizationId))
+                ) {
+                    return { success: false, data: null };
+                }
                 const updated = await this.issuesService.updateStatus(
                     args.issueId,
                     args.status,
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };
@@ -409,7 +416,7 @@ export class KodyIssuesTools {
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };
@@ -441,13 +448,16 @@ export class KodyIssuesTools {
                 ) {
                     return { success: false, data: null };
                 }
+                if (await this.isScanIssue(args.issueId, args.organizationId)) {
+                    return { success: false, data: null };
+                }
                 const updated = await this.issuesService.updateStatus(
                     args.issueId,
                     IssueStatus.DISMISSED,
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };
@@ -471,6 +481,18 @@ export class KodyIssuesTools {
             return null; // malformed id
         }
         return issue?.organizationId === organizationId ? issue : null;
+    }
+
+    /**
+     * A deep scan finding is dismissed in the app, with a category, a reason
+     * and an entry in the decision log: this tool leaves none of those.
+     */
+    private async isScanIssue(
+        issueId: string,
+        organizationId: string,
+    ): Promise<boolean> {
+        const issue = await this.findOwnIssue(issueId, organizationId);
+        return issue?.source === IssueSource.SECURITY_SCAN;
     }
 
     private async ownsIssue(

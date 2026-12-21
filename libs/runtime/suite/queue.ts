@@ -1,4 +1,5 @@
 import { estimateDurations, type SpecStats, type SuiteSpecFile } from './balance';
+import { type SuiteBatchOverride, withBatchOverride } from './runners';
 
 // The dynamic spec queue's pure rules (docs/runtime/e2e-suites.md section 6, "Dynamic queue"): what goes into a suite run's
 // queue and in which order, how much a shard takes at once, and what happens to a claim that is not finished in time. The
@@ -43,17 +44,19 @@ export function queueEntries(i: { specs: readonly SuiteSpecFile[]; stats: SpecSt
 
 /**
  * How many of the next entries one pull takes: from the head of the queue until their estimates add up to `targetMs` (the first is
- * always taken, so a long spec goes alone), at most `maxSpecs`. An entry with no estimate counts as the whole target. The store
- * applies the same rule in SQL; this is its reference.
+ * always taken, so a long spec goes alone), at most `maxSpecs`. An entry with no estimate counts as `unknownMs`, by default the whole
+ * target (a run with nothing measured pulls one spec at a time); a recipe that names `suite.batch.specs` counts it as 0, so its count
+ * holds from the first run. The store applies the same rule in SQL; this is its reference.
  */
-export function batchSize(next: ReadonlyArray<{ estMs?: number }>, o: { targetMs?: number; maxSpecs?: number } = {}): number {
+export function batchSize(next: ReadonlyArray<{ estMs?: number }>, o: { targetMs?: number; maxSpecs?: number; unknownMs?: number } = {}): number {
     const target = o.targetMs ?? QUEUE_BATCH_TARGET_MS;
     const max = o.maxSpecs ?? QUEUE_BATCH_MAX_SPECS;
+    const unknown = o.unknownMs ?? target;
     let before = 0;
     let n = 0;
     for (const e of next) {
         if (n >= max || (n > 0 && before >= target)) break;
-        before += e.estMs ?? target;
+        before += e.estMs ?? unknown;
         n++;
     }
     return n;
@@ -111,10 +114,12 @@ export function splitAtCap(batchInOrder: readonly string[], reported: ReadonlySe
 
 // A smaller plan can change whether a share splits. Try the largest plan first,
 // counting the same ordered batches the store would hand to its first hosts.
-export function queuePlan(entries: readonly Pick<QueueEntry, 'estMs'>[], wanted: number, totalMs: number | undefined, pullStartMs?: number) {
+// The recipe's `suite.batch` (`batch`) replaces the sizes it names in every plan tried, so the
+// shard count is the one its batches can feed.
+export function queuePlan(entries: readonly Pick<QueueEntry, 'estMs'>[], wanted: number, totalMs: number | undefined, pullStartMs?: number, batch?: SuiteBatchOverride) {
     const limit = Number.isFinite(wanted) ? Math.min(entries.length, Math.floor(wanted)) : 1;
     for (let shards = Math.max(1, limit); ; shards--) {
-        const pull = pullSize({ totalMs, shards, specCount: entries.length, ...(pullStartMs !== undefined ? { pullStartMs } : {}) });
+        const pull = withBatchOverride(pullSize({ totalMs, shards, specCount: entries.length, ...(pullStartMs !== undefined ? { pullStartMs } : {}) }), batch);
         let offset = 0;
         let batches = 0;
         while (offset < entries.length && batches < shards) {

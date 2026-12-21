@@ -135,6 +135,10 @@ function setup(engineResult: any, scan = scanRecord()) {
     const issuesService = {
         upsertScanFinding: jest.fn(async () => ({ outcome: 'created' })),
         resolveUnseenScanFindings: jest.fn(async () => 2),
+        findScanFindingProofsBefore: jest.fn(
+            async (..._args: unknown[]) => [] as any[],
+        ),
+        recordScanFindingsSeenAt: jest.fn(async (..._args: unknown[]) => {}),
         markScanFindingsSeen: jest.fn(async (..._args: unknown[]) => ({
             sighted: 0,
             reopened: 0,
@@ -156,6 +160,7 @@ function setup(engineResult: any, scan = scanRecord()) {
     const kodyIssuesManagement = {
         clearIssuesCache: jest.fn(async () => undefined),
     };
+    const decisions = { insert: jest.fn(async () => ({ seq: 1 })) };
 
     (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
         run: jest.fn(async (params: any) => {
@@ -190,9 +195,14 @@ function setup(engineResult: any, scan = scanRecord()) {
         issuesService as any,
         kodyIssuesManagement as any,
         linkedRepositories as any,
+        undefined,
+        undefined,
+        undefined,
+        decisions as any,
     );
 
     return {
+        decisions,
         processor,
         linkedRepositories,
         scans,
@@ -388,6 +398,59 @@ describe('SecurityScanJobProcessor', () => {
             run.mockRestore();
         }
     });
+    it('runs the code scan when the inventory summary comes back empty', async () => {
+        const { processor, scans } = setup(
+            { result: finishedResult() },
+            scanRecord({
+                analyses: ['code', 'supply'],
+                requestedBy: { userId: 'owner' },
+                contextProfile: 'repository',
+            }),
+        );
+        await trackRecord(scans);
+        const empty = Object.assign(new Error('No output generated.'), {
+            name: 'AI_NoOutputGeneratedError',
+        });
+        const run = jest.spyOn(LLM, 'run').mockRejectedValue(empty);
+        try {
+            await processor.process('job-1');
+            const saved = await scans.findById();
+            expect(saved).toMatchObject({
+                status: SecurityScanStatus.COMPLETED,
+                applicationReport: { reviewSkipped: 'unavailable' },
+            });
+            expect(saved).not.toHaveProperty('applicationReport.review');
+            expect(
+                run.mock.calls.filter(
+                    ([req]) => req.runName === 'deep-scan.inventory-review',
+                ),
+            ).toHaveLength(1);
+        } finally {
+            run.mockRestore();
+        }
+    });
+    it('still fails a code scan on an unexpected summary error', async () => {
+        const { processor, scans } = setup(
+            { result: finishedResult() },
+            scanRecord({
+                analyses: ['code', 'supply'],
+                requestedBy: { userId: 'owner' },
+                contextProfile: 'repository',
+            }),
+        );
+        await trackRecord(scans);
+        const run = jest
+            .spyOn(LLM, 'run')
+            .mockRejectedValue(new TypeError('x is undefined'));
+        try {
+            await processor.process('job-1');
+            const saved = await scans.findById();
+            expect(saved).toMatchObject({ status: SecurityScanStatus.FAILED });
+            expect(saved).not.toHaveProperty('applicationReport.reviewSkipped');
+        } finally {
+            run.mockRestore();
+        }
+    });
     it('writes no issue from a slice still running after its job timed out', async () => {
         const { processor, issuesService, scans } = setup({});
         let resume!: () => void;
@@ -524,6 +587,34 @@ describe('SecurityScanJobProcessor', () => {
         expect(reported.map((r) => r.fingerprint)).toEqual(['fp-open']);
     });
 
+    it('writes an expired entry once when a dismissal past its review date reopens the issue', async () => {
+        const { processor, issuesService, decisions } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 1 },
+                    [{ ...finding, storedAs: 'fp-open' }],
+                ],
+            ],
+            result: finishedResult(),
+        });
+        issuesService.upsertScanFinding.mockResolvedValueOnce({
+            issue: { uuid: 'issue-1' },
+            outcome: 'reopened',
+            dismissalLapsed: { until: '2030-01-01T23:59:59.999Z' },
+        } as any);
+
+        await processor.process('job-1');
+
+        expect(decisions.insert).toHaveBeenCalledTimes(1);
+        expect(decisions.insert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                subject: { kind: 'issue', key: 'issue-1' },
+                action: 'expired',
+                by: 'system',
+            }),
+        );
+    });
+
     it('refreshes an issue a finding is stored as, without first marking it sighted', async () => {
         const { processor, issuesService } = setup({
             unitEvents: [
@@ -546,6 +637,77 @@ describe('SecurityScanJobProcessor', () => {
             expect.objectContaining({
                 fingerprints: ['fp-y'],
                 foundAgain: true,
+            }),
+        );
+    });
+
+    it('stores the code a finding was checked against', async () => {
+        const provenAt = {
+            commitSha: 'abc123',
+            files: [{ path: 'src/orders.controller.ts', blob: 'b1' }],
+        };
+        const { processor, issuesService } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 1 },
+                    [{ ...finding, provenAt }],
+                ],
+            ],
+            result: finishedResult(),
+        });
+
+        await processor.process('job-1');
+
+        expect(issuesService.upsertScanFinding).toHaveBeenCalledWith(
+            expect.objectContaining({
+                evidence: expect.objectContaining({ provenAt }),
+            }),
+        );
+    });
+
+    it('records what this checkout holds of the files an earlier proof was made on, though no unit read them', async () => {
+        const { processor, issuesService, sandbox } = setup({
+            unitEvents: [],
+            result: finishedResult(),
+        });
+        issuesService.findScanFindingProofsBefore.mockResolvedValueOnce([
+            {
+                fingerprint: 'fp-old',
+                provenAt: {
+                    commitSha: 'c0',
+                    files: [
+                        { path: 'src/orders.controller.ts', blob: 'b1' },
+                        { path: 'src/gone.ts', blob: 'g1' },
+                    ],
+                },
+            },
+        ]);
+        const listing =
+            [
+                '100644 b2 0\tsrc/orders.controller.ts',
+                '100644 c1 0\tsrc/other.ts',
+            ].join('\u0000') + '\u0000';
+        sandbox.run.mockImplementation((async (params: any) =>
+            String(params?.command ?? params).includes('ls-files')
+                ? { stdout: listing, exitCode: 0 }
+                : { stdout: 'abc123\n', exitCode: 0 }) as any);
+
+        await processor.process('job-1');
+
+        expect(issuesService.findScanFindingProofsBefore).toHaveBeenCalledWith(
+            expect.objectContaining({ commitSha: 'abc123' }),
+        );
+        expect(issuesService.recordScanFindingsSeenAt).toHaveBeenCalledWith(
+            expect.objectContaining({
+                commitSha: 'abc123',
+                seenAt: {
+                    'fp-old': {
+                        commitSha: 'abc123',
+                        files: [
+                            { path: 'src/orders.controller.ts', blob: 'b2' },
+                        ],
+                    },
+                },
             }),
         );
     });
@@ -579,8 +741,11 @@ describe('SecurityScanJobProcessor', () => {
         });
         const key = 'AKIA' + 'Z3K9QW7XTRB2M4PL';
         (sandbox.run as jest.Mock).mockImplementation(async (command: any) =>
-            String(command).startsWith('rg ')
-                ? { stdout: `/repo/.env:2:${key}\n`, exitCode: 0 }
+            String(command).startsWith('( rg ')
+                ? {
+                      stdout: `/repo/.env:2:${key}\nkodus-rg-exit:0\n`,
+                      exitCode: 0,
+                  }
                 : { stdout: 'abc123\n', exitCode: 0 },
         );
 
@@ -879,7 +1044,12 @@ describe('SecurityScanJobProcessor', () => {
         );
         expect(scans.update).toHaveBeenCalledWith(
             'scan-1',
-            { commitSha: 'abc123', units: [], progress: [], reported: [] },
+            expect.objectContaining({
+                commitSha: 'abc123',
+                units: [],
+                progress: [],
+                reported: [],
+            }),
             undefined,
             expect.objectContaining({ ownedBy: 'job-1' }),
         );
@@ -1936,6 +2106,45 @@ describe('SecurityScanJobProcessor: one issue per root cause', () => {
         expect(lastUpdate(scans).outcome.created).toBe(0);
     });
 
+    it("gives every place of one issue the issue's severity and keeps the place's own", async () => {
+        const { processor, scans } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 2 },
+                    [
+                        {
+                            ...finding,
+                            filePath: 'src/a.go',
+                            startLine: 465,
+                            severity: 'medium',
+                            occurrenceOf: 'fp-holder',
+                        },
+                        {
+                            ...finding,
+                            filePath: 'src/b.go',
+                            startLine: 62,
+                            severity: 'high',
+                            occurrenceOf: 'fp-holder',
+                        },
+                    ],
+                ],
+            ],
+            result: finishedResult(),
+        });
+
+        await processor.process('job-1');
+
+        const [, , , reported] = scans.recordUnit.mock.calls[0] as unknown as [
+            unknown,
+            unknown,
+            unknown,
+            any[],
+        ];
+        expect(reported.map((r) => r.severity)).toEqual(['high', 'high']);
+        expect(reported[0].ownSeverity).toBe('medium');
+        expect(reported[1].ownSeverity).toBeUndefined();
+    });
+
     it('records the areas the scan did not read to the end', async () => {
         const { processor, scans } = setup({
             unitEvents: [],
@@ -2445,4 +2654,300 @@ it('promotes a late finding across batches, ignoring raw descriptions and preser
         late,
     ]);
     expect(sample).toEqual([late, ...previous.slice(0, 7)]);
+});
+
+describe('SecurityScanJobProcessor forecast and lens trace', () => {
+    const forecast = {
+        plan: 2,
+        hitBearing: 2,
+        lensRuns: 12,
+        hitBearingLensRuns: 12,
+        lensCounts: '66',
+        usdPerLensRun: { low: 0.04, high: 0.06 },
+        basis: 'default',
+    };
+    const trace = (authz: number) => ({
+        maxSteps: 30,
+        stepsByClass: {
+            authz: Object.assign(new Array(32).fill(0), { 8: authz }),
+        },
+        reported: [],
+    });
+    const units = [
+        { id: 'u1', classes: ['authz', 'injection', 'ssrf'] },
+        { id: 'u2', classes: ['authz', 'injection', 'ssrf'] },
+    ];
+
+    it('stores the forecast with what the scan did, and the lens trace', async () => {
+        const { processor, scans } = setup({
+            result: finishedResult({
+                units,
+                progress: [
+                    { unitId: 'u1', state: 'done', findings: 0 },
+                    {
+                        unitId: 'u2',
+                        state: 'skipped_budget',
+                        findings: 0,
+                        lensesRun: ['authz'],
+                    },
+                ],
+                stoppedByBudget: true,
+                finished: false,
+                forecast,
+                lensTrace: trace(2),
+            }),
+        });
+
+        await processor.process('job-1');
+
+        const coverage = lastUpdate(scans).coverage;
+        expect(coverage.forecast).toEqual({
+            ...forecast,
+            // Three lenses of the done unit and the one the other ran.
+            actual: { lensRuns: 4, usd: expect.any(Number) },
+        });
+        expect(coverage.lensTrace.stepsByClass.authz[8]).toBe(2);
+    });
+
+    it('keeps the plan forecast on a continuation and adds its lens trace to the earlier one', async () => {
+        const { processor, scans } = setup(
+            {
+                result: finishedResult({
+                    units,
+                    progress: units.map((u) => ({
+                        unitId: u.id,
+                        state: 'done',
+                        findings: 0,
+                    })),
+                    lensTrace: trace(1),
+                }),
+            },
+            scanRecord({
+                commitSha: 'abc123',
+                units: units as any,
+                coverage: {
+                    examinedFiles: [],
+                    unitsTotal: 2,
+                    unitsDone: 0,
+                    unitsFailed: 0,
+                    unitsSkippedByBudget: 0,
+                    languages: ['typescript'],
+                    forecast: forecast as any,
+                    lensTrace: trace(3) as any,
+                },
+            }),
+        );
+
+        await processor.process('job-1');
+
+        const coverage = lastUpdate(scans).coverage;
+        expect(coverage.forecast.plan).toBe(2);
+        expect(coverage.forecast.actual.lensRuns).toBe(6);
+        expect(coverage.lensTrace.stepsByClass.authz[8]).toBe(4);
+    });
+
+    it('counts only the lens runs of this scan as what it did, not those a carried-on plan arrived with', async () => {
+        const { processor, scans } = setup(
+            {
+                result: finishedResult({
+                    units,
+                    progress: units.map((u) => ({
+                        unitId: u.id,
+                        state: 'done',
+                        findings: 0,
+                    })),
+                    forecast: { ...forecast, inheritedLensRuns: 3 },
+                }),
+            },
+            scanRecord({
+                commitSha: 'abc123',
+                units: units as any,
+                coverage: {
+                    examinedFiles: [],
+                    unitsTotal: 2,
+                    unitsDone: 1,
+                    unitsFailed: 0,
+                    unitsSkippedByBudget: 0,
+                    languages: ['typescript'],
+                    forecast: { ...forecast, inheritedLensRuns: 3 } as any,
+                },
+            }),
+        );
+
+        await processor.process('job-1');
+
+        // Both units are done (6 lens runs); the first one's 3 came with the plan.
+        expect(lastUpdate(scans).coverage.forecast.actual.lensRuns).toBe(3);
+    });
+
+    it('gives the engine the median cost per lens run of the repository last scans, on the same model', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        const earlier = (lensRuns: number, usd: number) => ({
+            uuid: `old-${lensRuns}`,
+            modelName: 'openai_compatible:deepseek-v4-flash',
+            coverage: { forecast: { actual: { lensRuns, usd } } },
+        });
+        (scans as any).findRecent = jest.fn(async () => [
+            { uuid: 'scan-1', modelName: 'x', coverage: undefined },
+            earlier(50, 2.5),
+            earlier(40, 2),
+            earlier(20, 2),
+        ]);
+        const run = jest.fn(async () => finishedResult());
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run,
+        }));
+
+        await processor.process('job-1');
+
+        const params = (run.mock.calls[0] as any[])[0];
+        expect(params.lensCostBasis.usdPerLensRun).toBeCloseTo(0.05, 6);
+        expect((scans as any).findRecent).toHaveBeenCalledWith(
+            'org-1',
+            [{ platform: 'GITHUB', host: 'github.com', id: 'repo-1' }],
+            6,
+        );
+    });
+
+    it('scans without a basis when reading the last scans fails', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        (scans as any).findRecent = jest.fn(async () => {
+            throw new Error('mongo down');
+        });
+        const run = jest.fn(async () => finishedResult());
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run,
+        }));
+
+        await processor.process('job-1');
+
+        expect((run.mock.calls[0] as any[])[0].lensCostBasis).toBeUndefined();
+    });
+});
+
+describe('what a scan sent to the model', () => {
+    const readsInEngine =
+        (stop = false) =>
+        () =>
+            (SecurityScanEngine as unknown as jest.Mock).mockImplementation(
+                () => ({
+                    run: jest.fn(async (params: any) => {
+                        params.dataManifest.record('src/a.ts', 120, 'tool');
+                        params.dataManifest.refuse('.npmrc');
+                        await params.onUnitDone(
+                            { unitId: 'u1', state: 'done', findings: 0 },
+                            [],
+                            [],
+                            undefined,
+                        );
+                        return finishedResult({ stoppedByBudget: stop });
+                    }),
+                }),
+            );
+
+    it('hands the engine a record, and writes it with each unit', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        readsInEngine()();
+        await processor.process('job-1');
+        const [, , changes] = scans.recordUnit.mock.calls[0] as any;
+        expect(changes.dataManifest).toMatchObject({
+            paths: [{ path: 'src/a.ts', bytes: 120, reads: 1 }],
+            refused: [{ path: '.npmrc', count: 1 }],
+            totals: { pathsSent: 1, bytesSent: 120, refusedCount: 1 },
+        });
+        expect(changes.dataManifest.provider).toEqual(expect.any(String));
+    });
+
+    it('never writes a smaller record after a larger one when units finish together', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        const landed: number[] = [];
+        let first = true;
+        scans.recordUnit.mockImplementation(async (...args: any[]) => {
+            // The first write is slow: the second one would overtake it.
+            if (first) {
+                first = false;
+                await new Promise((r) => setTimeout(r, 30));
+            }
+            landed.push(args[2].dataManifest.totals.bytesSent);
+            return true;
+        });
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run: jest.fn(async (params: any) => {
+                const done = (unitId: string, bytes: number) => {
+                    params.dataManifest.record(
+                        `src/${unitId}.ts`,
+                        bytes,
+                        'tool',
+                    );
+                    return params.onUnitDone(
+                        { unitId, state: 'done', findings: 0 },
+                        [],
+                        [],
+                        undefined,
+                    );
+                };
+                const a = done('a', 100);
+                await new Promise((r) => setTimeout(r, 10));
+                await Promise.all([a, done('b', 30)]);
+                return finishedResult();
+            }),
+        }));
+        await processor.process('job-1');
+        expect(landed.length).toBeGreaterThanOrEqual(2);
+        expect(landed).toEqual([...landed].sort((x, y) => x - y));
+    });
+
+    it('keeps the record when the scan stops at its limit or fails', async () => {
+        const stopped = setup({ result: finishedResult() });
+        readsInEngine(true)();
+        await stopped.processor.process('job-1');
+        expect(lastUpdate(stopped.scans).dataManifest.totals.bytesSent).toBe(
+            120,
+        );
+        const failed = setup({ result: finishedResult() });
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run: jest.fn(async (params: any) => {
+                params.dataManifest.record('src/b.ts', 30, 'tool');
+                throw new Error('engine down');
+            }),
+        }));
+        await failed.processor.process('job-1');
+        expect(lastUpdate(failed.scans)).toMatchObject({
+            status: SecurityScanStatus.FAILED,
+            dataManifest: { totals: { bytesSent: 30 } },
+        });
+    });
+
+    it('carries on the record an earlier job of the scan wrote', async () => {
+        const stored = {
+            provider: 'api.example.test',
+            model: 'm',
+            paths: [{ path: 'src/old.ts', bytes: 10, reads: 1, via: ['tool'] }],
+            refused: [],
+            totals: {
+                pathsSent: 1,
+                bytesSent: 10,
+                refusedCount: 0,
+                unattributedBytes: 0,
+                promptInputTokens: 0,
+            },
+        };
+        const { processor, scans } = setup(
+            { result: finishedResult() },
+            scanRecord({ dataManifest: stored } as any),
+        );
+        readsInEngine()();
+        await processor.process('job-1');
+        const [, , changes] = scans.recordUnit.mock.calls[0] as any;
+        expect(changes.dataManifest.totals).toMatchObject({
+            pathsSent: 2,
+            bytesSent: 130,
+        });
+    });
+
+    it('still runs a scan stored before the record existed', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        await processor.process('job-1');
+        expect(lastUpdate(scans).status).toBe(SecurityScanStatus.COMPLETED);
+    });
 });

@@ -3,7 +3,20 @@ import { parseToObject } from 'hcl2-parser';
 import { terraformRisks, type TerraformRisk } from './terraform-surface';
 import type { ContractRepository } from './service-contracts';
 import type { PackageReach } from './advisory-details';
-import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
+import {
+    agentRisks,
+    isAgentFile,
+    MAX_STATIC_KEY_ROWS,
+    type AgentRisk,
+} from './agent-surface';
+import {
+    agentEntries,
+    MAX_AGENT_ENTRIES,
+    MAX_AGENT_RISKS,
+    type AgentChange,
+    type AgentEntry,
+    type AgentUnread,
+} from './agent-inventory';
 import {
     containerRisks,
     DOCKERFILE,
@@ -44,10 +57,84 @@ export type Source = {
     repository: ContractRepository;
     packages: Component[];
     resources: Declaration[];
+    /** Any cause below, kept for readers from before the split. */
     partial: boolean;
+    /** What set `partial`; absent on scans from before the split. */
+    partialCauses?: {
+        packages?: true;
+        containers?: true;
+        terraform?: true;
+        other?: true;
+    };
+    /** Dockerfiles, compose files and manifests that did not parse (up to 20 paths). */
+    containerUnread?: string[];
+    /** What the 1,500-package list and the read budget left out; absent on older scans. */
+    packagesCut?: {
+        listed: number;
+        notListed: number;
+        directNotListed: number;
+        invalid: number;
+        /** Lockfiles the read budget stopped inside (up to 20 paths). */
+        lockfilesCut: string[];
+    };
     terraformIncomplete?: boolean;
+    /** Lockfiles the read did not open (up to 20); absent on scans before it. */
+    lockfilesNotRead?: string[];
+    /** Terraform files read and parsed; absent on scans before it. */
+    terraformFiles?: number;
+    /** Dockerfiles and compose files read; absent on scans before it. */
+    containerFiles?: number;
     /** What the repository lets its AI agents do; see agent-surface.ts. */
     agentRisks?: AgentRisk[];
+    /** The agents, skills and MCP servers it declares; see agent-inventory.ts. */
+    agents?: AgentEntry[];
+    /** It declared more than the inventory keeps. */
+    agentsMore?: true;
+    /** An agent file was not read or did not parse: absent is not removed. */
+    agentsIncomplete?: true;
+    /** Agent files found and read, per kind. Absent on scans before it. */
+    agentCoverage?: Partial<
+        Record<
+            | 'workflows'
+            | 'skills'
+            | 'mcp'
+            | 'settings'
+            | 'instructions'
+            | 'catalogs',
+            { found: number; read: number }
+        >
+    >;
+    /** What changed since the last scan of this repository that recorded agents. */
+    agentChanges?: AgentChange[];
+    /**
+     * That scan's id, so the change list says what it compares against.
+     * Always the report's baseline on new scans. `carried` is set only on
+     * reports stored before that rule: the nearest earlier scan was used.
+     * `unavailable`: the baseline recorded no agents, so nothing was compared.
+     */
+    agentsSince?: {
+        scanId: string;
+        at: string;
+        incomplete?: true;
+        carried?: true;
+        unavailable?: true;
+        /** The scanner version of that scan; absent is version 1. */
+        scanner?: number;
+    };
+    /** The scanner version that read this scan's agent files. */
+    agentsScanner?: number;
+    /** Agent files found but not read, by class and cause (50 paths each). */
+    agentUnread?: AgentUnread[];
+    /** .github/dependabot.yml was read and lists github-actions. */
+    githubActionsUpdates?: true;
+    /**
+     * Credential files the tree lists by name (up to 100). Never read: the
+     * name is all the scan has. Absent on scans from before it.
+     */
+    sensitiveFiles?: { path: string; kind: string }[];
+    sensitiveFilesMore?: true;
+    /** The first CODEOWNERS owner of the paths of check rows (up to 300). */
+    ownerOf?: Record<string, string>;
     /** How the repository runs its containers; see container-surface.ts. */
     containerRisks?: ContainerRisk[];
     /** How the repository's Terraform sets up its cloud. */
@@ -55,10 +142,13 @@ export type Source = {
     /** Credentials written anywhere in the checkout, by kind; see secret-sweep.ts. */
     secretRisks?: {
         rule: string;
-        severity: 'high' | 'medium';
+        severity: 'high' | 'medium' | 'low';
         path: string;
         line: number;
         facts: string[];
+        /** The same row in other languages of the docs (up to 20 paths). */
+        alsoIn?: string[];
+        alsoInMore?: true;
         /** An AWS key ID's first and last four characters; never the whole ID. */
         hint?: string;
         /** What a connected account said about that key; see leaked-keys.ts. */
@@ -66,10 +156,14 @@ export type Source = {
     }[];
     /** The checkout had more credential places than the sweep keeps. */
     secretsMore?: true;
+    /** The credential search stopped early (timeout or error): the list may be short. */
+    secretsUnread?: true;
     /** Dependencies left out of advisory checks: private sources, own modules, unpinned. */
     uncheckedDeps?: number;
     /** Its packages were looked up on OSV during the scan (Dependency alerts on). */
-    advisoriesChecked?: true;
+    advisoriesChecked?: boolean;
+    /** Dependency alerts were on, but OSV did not answer during the scan. */
+    advisoriesFailed?: true;
     /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
     runtimes?: Runtime[];
 };
@@ -101,7 +195,52 @@ export type AccountSummary = {
     name: string;
     /** read: every module answered; partial: the cloud refused some; failed: nothing read. */
     status: 'read' | 'partial' | 'failed';
+    /** Why the cloud refused the sign-in, when that is why nothing was read. */
+    signIn?: import('./cloud-sign-in').SignInCause;
+    /** The error name of a refused sign-in, for the failed row. Older scans lack it. */
+    error?: string;
+    /** Whose side a refused sign-in broke on. Older scans lack it. */
+    stage?: 'kodus' | 'aws';
+    /** Why the account was not read in full. Older scans lack it. */
+    cause?: import('./cloud-sign-in').AccountCause;
+    /** Which modules were read, not granted, failed or off. Older scans lack it. */
+    modules?: Partial<
+        Record<
+            import('./cloud-connection').CloudModule,
+            'read' | 'denied' | 'failed' | 'off'
+        >
+    >;
+    /** The modules the connection asked for: a failed sign-in read none of them. Older scans lack it. */
+    enabled?: import('./cloud-connection').CloudModule[];
+    /** What AWS's answer narrowed a refused sign-in down to, in a closed set. */
+    detail?: import('./cloud-sign-in').SignInDetail;
+    /** The public values the sign-in was made with. Older scans lack it. */
+    signedWith?: import('./cloud-sign-in').SignedWith;
     total: number;
+    /** What the read covered: region, buckets and the Security Hub filter. Older scans lack it. */
+    coverage?: {
+        region?: string;
+        buckets?: {
+            total: number;
+            read: number;
+            notRead: number;
+            leftOut: number;
+            truncated: boolean;
+            timedOut?: true;
+            /** Bucket settings that did not answer: policy, encryption, versioning, logging. */
+            deniedChecks?: string[];
+            /** Of the buckets with a public policy: Block Public Access read or not. Counts only. */
+            publicAccessBlock?: { read: number; notRead: number };
+        };
+        threats?: {
+            source: 'Security Hub' | 'GuardDuty' | 'none';
+            filter?: string;
+            pages?: number;
+            capped?: true;
+            incomplete?: 'error';
+            hub?: 'not-available';
+        };
+    };
     findings: {
         severity: 'critical' | 'high' | 'medium' | 'low';
         kind?: string;
@@ -109,6 +248,8 @@ export type AccountSummary = {
         module?: string;
         title: string;
         resource: string;
+        /** One setting on many buckets: their names, sorted. `resource` says how many. */
+        resources?: string[];
         source: string;
         /** Provider text, untrusted: what kind of finding it is. */
         detail?: string;
@@ -166,6 +307,8 @@ export type AttackChain = {
 };
 export type ApplicationReport = {
     review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
+    /** The written summary was not produced; the rest of the scan ran. */
+    reviewSkipped?: 'unavailable';
     sources: Source[];
     partial: boolean;
     catalog: boolean;
@@ -174,6 +317,8 @@ export type ApplicationReport = {
     cloudPriorities?: CloudPriority[];
     /** Attacks that combine code, cloud, credentials and agent files. */
     attackChains?: AttackChain[];
+    /** What moved since the last scan of the repository; see report-changes.ts. */
+    since?: import('./report-changes').ReportSince;
     buckets: {
         name: string;
         provider?: string;
@@ -184,8 +329,13 @@ export type ApplicationReport = {
     }[];
 };
 export type Catalog = Map<string, string[]>;
+/** The read budget ran out inside a lockfile. */
+class BudgetCut extends Error {}
+
 const valid = (s: unknown): s is string =>
     typeof s === 'string' && /^[\w@./:+-]{1,160}$/.test(s);
+
+const COMPOSE_FILE = /(^|\/)(docker-)?compose[^/]*\.ya?ml$/i;
 
 export function inventory(
     repository: ContractRepository,
@@ -197,6 +347,19 @@ export function inventory(
         packages: [],
         resources: [],
         partial: false,
+        advisoriesChecked: false,
+    };
+    const cut = {
+        listed: 0,
+        notListed: 0,
+        directNotListed: 0,
+        invalid: 0,
+        lockfilesCut: [] as string[],
+    };
+    const causes: NonNullable<Source['partialCauses']> = {};
+    const cause = (c: keyof typeof causes) => {
+        causes[c] = true;
+        source.partial = true;
     };
     // Reserve space for direct dependencies from later workspace lockfiles.
     const indirect: Component[] = [];
@@ -208,13 +371,15 @@ export function inventory(
         dev?: boolean,
         ecosystem?: Ecosystem,
     ) {
-        if (
-            !valid(name) ||
-            !valid(version) ||
-            !valid(parent) ||
-            (parent === 'root' ? source.packages : indirect).length >= 1500
-        ) {
-            source.partial = true;
+        if (!valid(name) || !valid(version) || !valid(parent)) {
+            cut.invalid++;
+            cause('packages');
+            return;
+        }
+        if ((parent === 'root' ? source.packages : indirect).length >= 1500) {
+            cut.notListed++;
+            if (parent === 'root') cut.directNotListed++;
+            cause('packages');
             return;
         }
         (parent === 'root' ? source.packages : indirect).push({
@@ -226,6 +391,11 @@ export function inventory(
             ...(dev ? { dev: true as const } : {}),
             ...(ecosystem && ecosystem !== 'npm' ? { ecosystem } : {}),
         });
+    }
+    function containerUnread(path: string) {
+        cause('containers');
+        const list = (source.containerUnread ??= []);
+        if (list.length < 20 && !list.includes(path)) list.push(path);
     }
     function pinRuntime(runtime: Runtime | undefined) {
         if (!runtime) return;
@@ -253,8 +423,10 @@ export function inventory(
         line?: number,
     ) {
         if (!valid(kind) || !valid(name) || source.resources.length >= 300) {
-            if (path.endsWith('.tf')) source.terraformIncomplete = true;
-            source.partial = true;
+            if (path.endsWith('.tf')) {
+                source.terraformIncomplete = true;
+                cause('terraform');
+            } else cause('other');
             return;
         }
         source.resources.push({
@@ -269,12 +441,37 @@ export function inventory(
     let remaining = 10000;
     let yamlEntries = 10000;
     for (const [path, body] of files) {
+        if (
+            /^\.github\/dependabot\.ya?ml$/.test(path) &&
+            /package-ecosystem\s*:\s*['"]?github-actions\b/.test(body)
+        )
+            source.githubActionsUpdates = true;
         if (isAgentFile(path)) {
-            const risks = agentRisks(path, body);
+            source.agents ??= [];
+            const entries = agentEntries(path, body);
+            if (!entries) source.agentsIncomplete = true;
+            for (const entry of entries ?? []) {
+                if (source.agents.length >= MAX_AGENT_ENTRIES) {
+                    source.agentsMore = true;
+                    break;
+                }
+                source.agents.push(entry);
+            }
+            let staticRows = (source.agentRisks ?? []).filter(
+                (r) => r.rule === 'workflow-static-cloud-key',
+            ).length;
+            const risks = agentRisks(path, body, files).filter(
+                (r) =>
+                    r.rule !== 'workflow-static-cloud-key' ||
+                    staticRows++ < MAX_STATIC_KEY_ROWS,
+            );
             if (risks.length) {
                 source.agentRisks ??= [];
                 source.agentRisks.push(
-                    ...risks.slice(0, 100 - source.agentRisks.length),
+                    ...risks.slice(
+                        0,
+                        MAX_AGENT_RISKS - source.agentRisks.length,
+                    ),
                 );
             }
             if (!/\.ya?ml$/.test(path)) continue;
@@ -282,7 +479,10 @@ export function inventory(
             DOCKERFILE.test(path) ||
             (/\.ya?ml$/.test(path) && !/(^|\/)pnpm-lock\.yaml$/.test(path))
         ) {
-            const { risks, images } = containerRisks(path, body);
+            const { risks, images, unparsed } = containerRisks(path, body);
+            if (unparsed) containerUnread(path);
+            if (DOCKERFILE.test(path) || COMPOSE_FILE.test(path))
+                source.containerFiles = (source.containerFiles ?? 0) + 1;
             if (risks.length) {
                 source.containerRisks ??= [];
                 source.containerRisks.push(
@@ -296,7 +496,8 @@ export function inventory(
             }
         }
         if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
-            source.partial = true;
+            cause('packages');
+            if (cut.lockfilesCut.length < 20) cut.lockfilesCut.push(path);
             continue;
         }
         if (RUNTIME_FILE.test(path)) {
@@ -315,7 +516,7 @@ export function inventory(
                     source.uncheckedDeps =
                         (source.uncheckedDeps ?? 0) + lock.skipped;
                 for (const p of lock.packages) {
-                    if (--remaining <= 0) throw Error();
+                    if (--remaining <= 0) throw new BudgetCut();
                     add(
                         path,
                         p.direct ? 'root' : 'lockfile',
@@ -338,8 +539,8 @@ export function inventory(
                         ...(importer && pkg.devDependencies),
                     };
                     for (const name of Object.keys(deps)) {
-                        if (--remaining <= 0 || location.length > 512)
-                            throw Error();
+                        if (--remaining <= 0) throw new BudgetCut();
+                        if (location.length > 512) throw Error();
                         let dir = location;
                         let entry;
                         while (true) {
@@ -356,7 +557,7 @@ export function inventory(
                                 .join('/node_modules/');
                         }
                         if (!entry) {
-                            source.partial = true;
+                            cause('packages');
                             continue;
                         }
                         const parent = !importer
@@ -381,7 +582,7 @@ export function inventory(
                     ...Object.entries<any>(lock.importers),
                     ...Object.entries<any>(lock.snapshots),
                 ]) {
-                    if (--remaining <= 0) throw Error();
+                    if (--remaining <= 0) throw new BudgetCut();
                     const parent = Object.hasOwn(lock.importers, key)
                         ? 'root'
                         : key.split('(')[0];
@@ -390,12 +591,12 @@ export function inventory(
                         ...pkg.devDependencies,
                         ...pkg.optionalDependencies,
                     })) {
-                        if (--remaining <= 0) throw Error();
+                        if (--remaining <= 0) throw new BudgetCut();
                         const version = String(ref?.version ?? ref).split(
                             '(',
                         )[0];
                         if (!/^\d+\.\d+\.\d+/.test(version)) {
-                            source.partial = true;
+                            cause('packages');
                             continue;
                         }
                         // A direct devDependency; pnpm does not mark
@@ -411,6 +612,7 @@ export function inventory(
             } else if (path.endsWith('.tf')) {
                 const [doc, error] = parseToObject(body);
                 if (error || !doc) throw Error();
+                source.terraformFiles = (source.terraformFiles ?? 0) + 1;
                 const tfRisks = terraformRisks(path, body, doc);
                 if (tfRisks.length) {
                     source.terraformRisks ??= [];
@@ -458,7 +660,7 @@ export function inventory(
                                     !['Enabled', 'Suspended'].includes(status)
                                 ) {
                                     source.terraformIncomplete = true;
-                                    source.partial = true;
+                                    cause('terraform');
                                     continue;
                                 }
                                 declare(path, kind, bucket, status);
@@ -489,25 +691,50 @@ export function inventory(
                     if (--yamlEntries < 0 || depth > 16) throw Error();
                     if (doc?.apiVersion === 'v1' && doc.kind === 'List') {
                         if (!Array.isArray(doc.items)) {
-                            source.partial = true;
+                            containerUnread(path);
                             return;
                         }
                         for (const item of doc.items) visit(item, depth + 1);
                     } else if (doc?.apiVersion && doc.kind)
                         declare(path, doc.kind, doc.metadata?.name);
-                    else if (depth) source.partial = true;
+                    else if (depth) containerUnread(path);
                     else if (path.endsWith('Chart.yaml'))
                         declare(path, 'Helm', doc?.name);
                 };
                 for (const doc of yaml.loadAll(body)) visit(doc, 0);
             }
-        } catch {
-            if (path.endsWith('.tf')) source.terraformIncomplete = true;
-            source.partial = true;
+        } catch (error) {
+            if (path.endsWith('.tf')) {
+                source.terraformIncomplete = true;
+                cause('terraform');
+            } else if (
+                lockfileEcosystem(path) ||
+                /(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(path)
+            ) {
+                cause('packages');
+                if (
+                    error instanceof BudgetCut &&
+                    cut.lockfilesCut.length < 20 &&
+                    !cut.lockfilesCut.includes(path)
+                )
+                    cut.lockfilesCut.push(path);
+            } else if (/\.ya?ml$/.test(path) || DOCKERFILE.test(path))
+                containerUnread(path);
+            else cause('other');
         }
     }
-    if (source.packages.length + indirect.length > 1500) source.partial = true;
-    source.packages.push(...indirect.slice(0, 1500 - source.packages.length));
+    // Direct packages never give way to transitive ones: the transitive list
+    // fills what the direct list left.
+    const room = Math.max(0, 1500 - source.packages.length);
+    if (indirect.length > room) {
+        cut.notListed += indirect.length - room;
+        cause('packages');
+    }
+    source.packages.push(...indirect.slice(0, room));
+    cut.listed = source.packages.length;
+    if (cut.notListed || cut.invalid || cut.lockfilesCut.length)
+        source.packagesCut = cut;
+    if (Object.keys(causes).length) source.partialCauses = causes;
     return source;
 }
 
