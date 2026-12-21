@@ -70,8 +70,10 @@ func TestBodyTokensLearnAuthAndAccessKeys(t *testing.T) {
 		`"token":{"hash":"synthetic-token-hash-0001"},"session":{"cookie":"synthetic-session-cookie-0001"},` +
 		`"author":"Maria Silva","accessLevel":"ADMINISTRATOR","teamAccess":[{"path":"/settings/git"}],"device":"Chrome on macOS"}}`
 	got := BodyTokens(body)
-	for _, want := range []string{"synthetic-authkey-0001", "synthetic-authkey-0002", "synthetic-accesskey-0001", "synthetic-accesskey-0002",
-		"synthetic-authcode-0001", "synthetic-authcode-0002", "synthetic-token-hash-0001", "synthetic-session-cookie-0001"} {
+	for _, want := range []string{
+		"synthetic-authkey-0001", "synthetic-authkey-0002", "synthetic-accesskey-0001", "synthetic-accesskey-0002",
+		"synthetic-authcode-0001", "synthetic-authcode-0002", "synthetic-token-hash-0001", "synthetic-session-cookie-0001",
+	} {
 		if !slices.Contains(got, want) {
 			t.Fatalf("%q not learned: %v", want, got)
 		}
