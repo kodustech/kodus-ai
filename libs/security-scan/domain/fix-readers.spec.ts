@@ -512,6 +512,49 @@ describe('helpers', () => {
             ['ERR_BAD_THING', 'sso_handoff', 'x-request-id'].sort(),
         );
     });
+    it('keeps a three-letter cookie name, never a three-letter option', () => {
+        const lines = [
+            "res.cookie('sid', sid, { secure: true, sameSite: 'lax' });",
+            "res.setHeader('Age', n); const n = 'abc';",
+        ];
+        expect(keyedLiterals(lines, 1, 2).map((l) => l.value)).toEqual([
+            'sid',
+        ]);
+    });
+    it('finds the page script that reads a three-letter session cookie', async () => {
+        const { deps } = repo({
+            'src/session.ts': [
+                "import type { Response } from 'express';",
+                '',
+                'export function startSession(res: Response, sid: string) {',
+                "    res.cookie('sid', sid, { secure: true, sameSite: 'lax' });",
+                '}',
+            ].join('\n'),
+            'web/session.ts': [
+                'export function currentSession() {',
+                '    return document.cookie.match(/(?:^|; )sid=([^;]+)/)?.[1];',
+                '}',
+            ].join('\n'),
+        });
+        const check = await checkReaders(
+            {
+                filePath: 'src/session.ts',
+                startLine: 4,
+                endLine: 4,
+                fix: 'Add httpOnly: true where this cookie is set. First check that no script in the browser reads this cookie.',
+            },
+            'abc123',
+            deps,
+        );
+        expect(check?.status).toBe('breaks-reader');
+        expect(check?.searchedLiterals).toEqual(['sid']);
+        expect(check?.readers[0]).toEqual({
+            file: 'web/session.ts',
+            line: 2,
+            kind: 'production',
+            clientRead: true,
+        });
+    });
     it('never keeps a signing secret that sits on a cookie line', () => {
         const lines = [
             "app.use(cookieParser('hunter2-signing-key-9x'));",

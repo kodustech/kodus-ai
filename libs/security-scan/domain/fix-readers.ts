@@ -22,6 +22,8 @@ export const READER_CHECK_LIMITS = {
     /** Lines of grep output read per search. */
     maxGrepLines: 500,
     minLiteral: 4,
+    /** A cookie name is looked up by itself: `sid` is the common session cookie. */
+    minCookieLiteral: 3,
     maxLiteral: 64,
 };
 
@@ -54,6 +56,7 @@ interface Literal {
 const IGNORED_LITERALS = new Set(
     [
         'strict',
+        'lax',
         'none',
         'true',
         'false',
@@ -199,8 +202,12 @@ export function keyedLiterals(
         let m: RegExpExecArray | null;
         while ((m = quoted.exec(line))) {
             const value = m[2];
+            const min =
+                kindOf(value, line) === 'cookie'
+                    ? READER_CHECK_LIMITS.minCookieLiteral
+                    : READER_CHECK_LIMITS.minLiteral;
             if (
-                value.length < READER_CHECK_LIMITS.minLiteral ||
+                value.length < min ||
                 value.length > READER_CHECK_LIMITS.maxLiteral ||
                 !SHAPE.test(value) ||
                 (m[1] === '`' && value.includes('${')) ||
