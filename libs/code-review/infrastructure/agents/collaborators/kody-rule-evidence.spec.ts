@@ -1081,4 +1081,30 @@ describe('Kody Rule evidence recovery', () => {
             judged(judge).excerpts.map(({ path }: { path: string }) => path),
         ).toEqual(['src/grades/average.ts', 'src/config/env.schema.ts']);
     });
+
+    it('keeps the reads of a collector that read source when its grep was cut', async () => {
+        jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
+            async (_spec: any, _input: any, ctx: any) => {
+                ctx.services.readEvidence.push({
+                    path: 'src/grades/average.ts',
+                    content:
+                        '3: const ttl = Number(process.env.GRADE_CACHE_TTL);',
+                });
+                ctx.services.grepCalls.push({
+                    args: { pattern: 'process.env' },
+                    output: `${grepHit}\n... (60 more matches hidden — narrow with a more specific regex)`,
+                });
+                return submitted(keepTrue) as never;
+            },
+        );
+        const read = reader();
+        jest.spyOn(LLM, 'run').mockResolvedValue({
+            ...violation,
+            path: 'src/grades/average.ts',
+            line: 3,
+        } as never);
+
+        await expect(verify(read)).resolves.toBe('verified');
+        expect(read).not.toHaveBeenCalled();
+    });
 });

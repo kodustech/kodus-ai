@@ -382,9 +382,8 @@ export function kodyRuleEvidenceVerifier(
 
     /** The deterministic read of what the collector's greps matched and
      *  it did not read, and of the cited window when it did not read the
-     *  cited line. `incomplete` when any match cannot be read, so the
-     *  candidate is withheld instead of judged on part of what the grep
-     *  pointed at. Reads are kept only when all of them finished before the
+     *  cited line. `incomplete` when any match cannot be read; then nothing
+     *  is added. Reads are kept only when all of them finished before the
      *  signal, so a cut recovery adds nothing. */
     async function recoverEvidence(
         cited: ReadTarget & { line: number },
@@ -654,9 +653,14 @@ export function kodyRuleEvidenceVerifier(
                             stop,
                         ]),
                     );
-                    if (incomplete) return 'insufficient_evidence' as const;
+                    // With nothing read by the collector, its greps are
+                    // all the judge would go on: a match that cannot be
+                    // read withholds the candidate. A collector that read
+                    // source keeps its reads, as before this recovery.
+                    if (incomplete && recovering)
+                        return 'insufficient_evidence' as const;
                     readEvidence.push(...recovered);
-                    recoveredReads.push(...recovered);
+                    if (recovering) recoveredReads.push(...recovered);
                 }
             }
         }
