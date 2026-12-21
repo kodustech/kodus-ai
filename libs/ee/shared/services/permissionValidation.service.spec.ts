@@ -1,6 +1,5 @@
 import '@libs/llm/providers'; // self-register provider modules (routing capability gate)
 import { LLM_TASK } from '@libs/llm/llm-tasks';
-import { resolveTaskSlot as resolveTaskSlotFromConfig } from '@libs/llm/resolve-task-model';
 import {
     PermissionValidationService,
     ValidationErrorType,
@@ -333,12 +332,16 @@ describe('PermissionValidationService — self-hosted returns the org BYOK slot'
 
         expect(res).toEqual({
             allowed: true,
-            byokConfig: resolveTaskSlotFromConfig(
-                ownKey as any,
-                LLM_TASK.codeReview,
-            ).slot,
+            byokConfig: {
+                provider: 'anthropic',
+                apiKey: 'enc',
+                model: 'claude-sonnet-5',
+                byokModelId: 'm1',
+                credentialId: 'c1',
+                route: LLM_TASK.codeReview,
+                usedFallback: false,
+            },
         });
-        expect(res.byokConfig?.model).toBe('claude-sonnet-5');
     });
 
     it('no BYOK configured → allowed, no slot (env model)', async () => {
