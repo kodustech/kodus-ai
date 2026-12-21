@@ -462,6 +462,77 @@ describe('extractModifiedFunctionNames', () => {
             ).toEqual(['parsePrice', 'formatPrice']);
         });
 
+        it('does not take a closed sibling function as the holder of a change in a later block', () => {
+            expect(
+                orderOf('src/totals.ts', [
+                    '@@ -1,6 +1,7 @@',
+                    ' export function outerTotals(rows) {',
+                    '   const sumAmounts = () => rows.reduce((a, r) => a + r.amount, 0);',
+                    '   if (rows.length > 0) {',
+                    '+    rows.sort(byDate);',
+                    '   }',
+                    '   return sumAmounts();',
+                    ' }',
+                ]),
+            ).toEqual(['outerTotals', 'sumAmounts']);
+        });
+
+        it('finds the method a change sits in through an Allman-braced block', () => {
+            expect(
+                orderOf('Billing/Subscription.cs', [
+                    '@@ -7,9 +7,10 @@ public class Subscription',
+                    '     public DateOnly RenewsOn { get; set; }',
+                    ' ',
+                    '     public void Renew(int months)',
+                    '     {',
+                    '         if (months > 0)',
+                    '         {',
+                    '+            RenewsOn = RenewsOn.AddMonths(months);',
+                    '         }',
+                ]),
+            ).toEqual(['Renew', 'Subscription', 'RenewsOn']);
+        });
+
+        it('marks the function an added nested definition sits in as touched', () => {
+            expect(
+                orderOf('src/invoices.ts', [
+                    '@@ -1,6 +1,7 @@',
+                    ' export function parseInvoice(raw) {',
+                    '   return JSON.parse(raw);',
+                    ' }',
+                    ' export function loadInvoices(rows) {',
+                    '+  const formatRow = (row) => row.id;',
+                    '   return rows.map(formatRow);',
+                    ' }',
+                ]),
+            ).toEqual(['formatRow', 'loadInvoices', 'parseInvoice']);
+        });
+
+        it('reads a large hunk in one pass, not once per changed line', () => {
+            // 10,000 named siblings above 10,000 changed lines: walking back
+            // from every changed line would test each sibling every time.
+            const pad = (i: number) => String(i).padStart(5, '0');
+            const siblings = Array.from(
+                { length: 10_000 },
+                (_, i) => `     def row_${pad(i)}(self): return ${i}`,
+            );
+            const changes = Array.from(
+                { length: 10_000 },
+                (_, i) => `+    total_${pad(i)} = ${i}`,
+            );
+            const started = Date.now();
+
+            const names = orderOf('app/generated.py', [
+                '@@ -1,10000 +1,20000 @@ class GeneratedRows:',
+                ...siblings,
+                ...changes,
+            ]);
+
+            expect(names.slice(0, 2)).toEqual(['GeneratedRows', 'row_00000']);
+            expect(names).toHaveLength(10_001);
+            expect(Date.now() - started).toBeLessThan(3000);
+        });
+
         it('puts the function a later hunk header holds before an untouched one in an earlier hunk', () => {
             expect(
                 orderOf('src/price.ts', [
