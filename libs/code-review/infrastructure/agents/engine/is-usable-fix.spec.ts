@@ -163,28 +163,44 @@ describe('checkFix', () => {
         it.each([
             'c', 'c++', 'javascript', 'typescript', 'java', 'go', 'rust',
             'css', 'php', 'kotlin', 'swift', 'c#', 'sql', ' TypeScript ',
-            undefined,
         ])('detects an adjacent block comment for %s', (language) => {
             expect(checkFix('x=a;', 'x=a/* retry', language)).toBe('truncated');
             expect(checkFix('run(', 'run(/* retry', language)).toBe('truncated');
         });
 
+        it.each([
+            ['Dockerfile', 'COPY build/ /app/', 'COPY dist/* /app/'],
+            ['Makefile', 'rm -f build/x.o', 'rm -f build/*.o'],
+        ])(
+            'accepts a glob in a %s when the finding carries no language',
+            (_file, existing, improved) => {
+                expect(checkFix(existing, improved, '')).toBeNull();
+                expect(checkFix(existing, improved)).toBeNull();
+            },
+        );
+
         it('flags a fix cut inside an unterminated block comment', () => {
             const existingCode = 'if (a) {\n  run();';
             const improvedCode = 'if (a) {\n  run();\n  /* retry the call';
-            expect(checkFix(existingCode, improvedCode)).toBe('truncated');
+            expect(checkFix(existingCode, improvedCode, 'typescript')).toBe(
+                'truncated',
+            );
         });
 
         it('accepts a closed block comment in a fix that inherits the imbalance', () => {
             const existingCode = 'if (a) {\n  run();';
             const improvedCode = 'if (a) {\n  run();\n  /* retry the call */';
-            expect(checkFix(existingCode, improvedCode)).toBeNull();
+            expect(
+                checkFix(existingCode, improvedCode, 'typescript'),
+            ).toBeNull();
         });
 
         it('accepts a dangling block comment opener the replaced lines already had', () => {
             const existingCode = 'if (a) {\n  /* note';
             const improvedCode = 'if (a) {\n  /* note\n  run();';
-            expect(checkFix(existingCode, improvedCode)).toBeNull();
+            expect(
+                checkFix(existingCode, improvedCode, 'typescript'),
+            ).toBeNull();
         });
 
         it('flags a fix cut inside a block when the original was balanced', () => {

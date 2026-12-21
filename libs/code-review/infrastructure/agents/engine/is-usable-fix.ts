@@ -336,11 +336,11 @@ function isStructurallyBroken(
     // A `/*` that survives comment stripping never closed: applied, it would
     // comment out the rest of the file. Equal bracket signatures must not
     // excuse it, unless the replaced lines already carried the same dangling
-    // opener. Without a language, retain the original conservative check.
+    // opener. Only for languages known to have block comments: a file with no
+    // known language (`Dockerfile`, `Makefile`) can hold a `dir/*` glob.
     const blockCommentLanguage =
-        !language?.trim() ||
         /^(?:c|c\+\+|cpp|cxx|objective-c|objective-c\+\+|javascript|javascriptreact|js|jsx|typescript|typescriptreact|ts|tsx|java|go|golang|rust|css|scss|php|kotlin|swift|c#|csharp|sql)$/i.test(
-            language.trim(),
+            (language ?? '').trim(),
         );
     if (
         blockCommentLanguage &&
@@ -416,7 +416,7 @@ function startsWithListMarker(code: string): boolean {
  * `language` (the finding's own `CodeSuggestion.language`) is optional and
  * controls Rust single-quote handling and enables the dangling block-comment
  * check only for languages with block comments. An omitted or blank language
- * retains that check and the general (non-Rust) quote handling.
+ * skips that check and keeps the general (non-Rust) quote handling.
  */
 export function checkFix(
     existingCode: string | null | undefined,
