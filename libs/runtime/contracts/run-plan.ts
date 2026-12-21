@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, browserSelectorProblem } from './browser-exploration';
+import { MAX_ENVIRONMENT_ACCOUNTS } from './environment-bindings';
+import { ROLE_LIMITS } from '@libs/runtime/protocol/recipe';
 
 import { ANY_METHOD, requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import type { EntryPoint } from '@libs/runtime/entry-points/extract';
@@ -597,8 +599,11 @@ export const RunPlanRequestSchema = z.strictObject({
     changedPaths: z.array(z.string().min(1).max(1_024)).max(501),
     diff: z.string().max(RUN_PLAN_LIMITS.diffChars),
     targets: z.array(z.strictObject({ service: z.string().min(1).max(128), port: z.number().int().min(1).max(65_535), kind: z.string().min(1).max(32) })).max(32),
-    /** The probe roles the recipe declares (docs/runtime/probe-roles.md); absent: none. */
-    roles: z.array(RunPlanRoleSchema).max(8).optional(),
+    /**
+     * The probe roles the planner may name (docs/runtime/probe-roles.md): the recipe's, then the environment's test accounts
+     * (header roles and email & password logins, kind 'session'); absent: none. At most what both may hold together.
+     */
+    roles: z.array(RunPlanRoleSchema).max(ROLE_LIMITS.roles + MAX_ENVIRONMENT_ACCOUNTS).optional(),
     /**
      * The recipe declares the test user's login (docs/runtime/environment-login.md): every browser probe signs in before
      * its steps. Only where it signs in and what shows once signed in; never a selector it fills or a credential. Absent: none.

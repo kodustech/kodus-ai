@@ -130,7 +130,7 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
     };
     /** A Run claim that carries one environment credential (a probe binding): the hub mints its token before sending. */
     let lastSocket: FakeSocket | undefined;
-    const runWithBinding = async (binding: Record<string, unknown> = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }) => {
+    const runWithBinding = async (binding: Record<string, unknown> | Array<Record<string, unknown>> = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }) => {
         lastSocket = (await connect()).sock;
         return hub.acquire('cell-a', {
             organizationId: 'org-a',
@@ -142,7 +142,7 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
             expose: [],
             repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
             repoToken: 'tok',
-            environmentBindings: [binding as never],
+            environmentBindings: (Array.isArray(binding) ? binding : [binding]) as never,
         });
     };
     return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store, dispatched: (type: string) => lastSocket?.last(type) };
@@ -279,11 +279,24 @@ describe("the token a claim's secrets are read with", () => {
         expect(ctx.logs).toContainEqual(expect.objectContaining({ level: 'error', msg: 'claim.secrets.token_unminted' }));
     });
 
-    it('a login binding reaches a runtime claim only on a cell that names loginSessions', async () => {
+    it('a login binding reaches a runtime claim only on a cell that names loginSessions; another cell gets the claim without it', async () => {
         jest.setTimeout(10_000);
         const login = () => ({ consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, emailRef: randomUUID() });
-        const without = setup(refs([]), ['environmentBindings'], tokens());
-        expect(await without.runWithBinding(login())).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable' }] });
+        // A cell without the feature still gets the claim: the login is left out (its role is withheld by the worker), never the Run blocked.
+        const t = tokens();
+        const without = setup(refs([]), ['environmentBindings'], t);
+        const probe = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 };
+        const sent = await Promise.race([without.runWithBinding([login(), probe]).then((r) => r), new Promise((r) => setTimeout(() => r('sent'), 300))]);
+        expect(sent).toBe('sent');
+        expect(without.dispatched('claim.acquire').body.environmentBindings).toEqual([probe]);
+        expect(t.minted[0].environment?.refs).toEqual([`${probe.ref}-v1`]);
+        expect(without.logs).toContainEqual(expect.objectContaining({ msg: 'claim.login_bindings_dropped', dropped: 1 }));
+        // Only a login binding: the claim goes with no binding and no token at all.
+        const t2 = tokens();
+        const onlyLogin = setup(refs([]), ['environmentBindings'], t2);
+        await Promise.race([onlyLogin.runWithBinding(login()), new Promise((r) => setTimeout(r, 300))]);
+        expect(onlyLogin.dispatched('claim.acquire').body).not.toHaveProperty('environmentBindings');
+        expect(t2.minted).toHaveLength(0);
         // The same cell with the feature passes the check and waits for the cell's answer, which this harness never gives.
         const withIt = setup(refs([]), ['environmentBindings', 'loginSessions'], tokens());
         const outcome = await Promise.race([withIt.runWithBinding(login()).then(() => 'answered'), new Promise((r) => setTimeout(() => r('sent'), 300))]);

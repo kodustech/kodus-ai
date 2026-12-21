@@ -567,6 +567,14 @@ export class ClaimService {
         const conn = this.connections.require(cellId);
         let at = this.now().getTime();
         const ids = { cellId, claimId, runId: req.runId, orgId: req.organizationId, environmentId: req.environmentId };
+        // A cell that does not name loginSessions cannot hold a login: its bindings are left out of the claim (and of the token),
+        // so the worker withholds just those roles (its sign-in answers unavailable) and the Run goes on, instead of blocking.
+        if (req.environmentBindings?.some((b) => b.consumer === 'login') && !supports(session, 'loginSessions')) {
+            const kept = req.environmentBindings.filter((b) => b.consumer !== 'login');
+            this.log('warn', 'claim.login_bindings_dropped', { ...ids, dropped: req.environmentBindings.length - kept.length });
+            const { environmentBindings: _dropped, ...rest } = req;
+            req = kept.length ? { ...rest, environmentBindings: kept } : rest;
+        }
         const refused = await this.refusalBeforeAdmission(session, ids, req);
         if (refused) return refused;
         // The image store's credential, and for a suite shard the PR image its builder is pushing (waited for here, before any

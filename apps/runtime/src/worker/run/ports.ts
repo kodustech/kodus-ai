@@ -262,5 +262,5 @@ export interface RunDeps {
     /** The product model-turn gateway the login learner talks to (task runtime.plan); absent: no login is learned. */
     loginModel?: WorkerModelTurnClient;
     /** A test seam: replaces the gateway loop of the learner (never set in production). */
-    loginLoop?: (a: { role: string; runId: string; attempt: number; runToken: string }) => import('../agent/login-learner').LoginModelLoop;
+    loginLoop?: (a: { role: string; runId: string; attempt: number; runToken: string; signal?: AbortSignal }) => import('../agent/login-learner').LoginModelLoop;
 }
