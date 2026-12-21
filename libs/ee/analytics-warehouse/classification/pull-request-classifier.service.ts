@@ -261,10 +261,12 @@ export class PullRequestClassifierService {
         try {
             return await resolveModel(organizationId);
         } catch (err) {
+            // Only the error class: a BYOK read can fail with key material in
+            // the message.
             this.logger.warn(
-                `classifier could not read the BYOK model for org ${organizationId}; using the env model: ${
-                    err instanceof Error ? err.message : String(err)
-                }`,
+                `classifier could not read the BYOK model for org ${organizationId}; using the env model (${
+                    err instanceof Error ? err.name : typeof err
+                })`,
             );
             return undefined;
         }

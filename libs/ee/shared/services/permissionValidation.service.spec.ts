@@ -1,4 +1,6 @@
 import '@libs/llm/providers'; // self-register provider modules (routing capability gate)
+import { LLM_TASK } from '@libs/llm/llm-tasks';
+import { resolveTaskSlot as resolveTaskSlotFromConfig } from '@libs/llm/resolve-task-model';
 import {
     PermissionValidationService,
     ValidationErrorType,
@@ -329,11 +331,14 @@ describe('PermissionValidationService — self-hosted returns the org BYOK slot'
             'KodyIssuesManagementService',
         );
 
-        expect(res.allowed).toBe(true);
-        expect(res.byokConfig).toMatchObject({
-            provider: 'anthropic',
-            model: 'claude-sonnet-5',
+        expect(res).toEqual({
+            allowed: true,
+            byokConfig: resolveTaskSlotFromConfig(
+                ownKey as any,
+                LLM_TASK.codeReview,
+            ).slot,
         });
+        expect(res.byokConfig?.model).toBe('claude-sonnet-5');
     });
 
     it('no BYOK configured → allowed, no slot (env model)', async () => {
@@ -347,12 +352,16 @@ describe('PermissionValidationService — self-hosted returns the org BYOK slot'
         expect(res).toEqual({ allowed: true });
     });
 
-    it('a failed BYOK read does not block the run', async () => {
+    it('a failed BYOK read does not block the run, and the log carries no error text', async () => {
+        const canary = 'sk-canary-3166';
         const findByKey = jest
             .fn()
             // The BYOK integrity probe reads first and fails open on its own.
-            .mockRejectedValue(new Error('db down'));
+            .mockRejectedValue(new Error(`decrypt failed for ${canary}`));
         const svc = makeService({ valid: false }, findByKey);
+        const warn = jest
+            .spyOn((svc as any).logger, 'warn')
+            .mockImplementation(() => undefined);
 
         const res = await svc.validateExecutionPermissions(
             orgTeam,
@@ -361,6 +370,21 @@ describe('PermissionValidationService — self-hosted returns the org BYOK slot'
         );
 
         expect(res).toEqual({ allowed: true });
+        const selfHostedWarn = warn.mock.calls.find(([entry]: any[]) =>
+            String(entry?.message).startsWith('Self-hosted: could not read'),
+        );
+        expect(selfHostedWarn?.[0]).toEqual({
+            message:
+                'Self-hosted: could not read the BYOK config; using the env model',
+            context: 'KodyIssuesManagementService',
+            metadata: {
+                organizationId: orgTeam.organizationId,
+                teamId: orgTeam.teamId,
+                task: LLM_TASK.codeReview,
+                errorName: 'Error',
+            },
+        });
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(canary);
     });
 
     it('author without a seat → still denied, no slot read', async () => {

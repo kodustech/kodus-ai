@@ -813,15 +813,18 @@ export class PermissionValidationService {
                 ? { allowed: true, byokConfig }
                 : { allowed: true };
         } catch (error) {
+            // Only the error class: a BYOK read can fail with key material in
+            // the message.
             this.logger.warn({
                 message:
                     'Self-hosted: could not read the BYOK config; using the env model',
                 context: contextName || PermissionValidationService.name,
-                error: error as Error,
                 metadata: {
                     organizationId: organizationAndTeamData?.organizationId,
                     teamId: organizationAndTeamData?.teamId,
                     task,
+                    errorName:
+                        error instanceof Error ? error.name : typeof error,
                 },
             });
             return { allowed: true };
