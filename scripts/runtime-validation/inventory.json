@@ -148,6 +148,7 @@
             "apps/runtime/src/worker/agent/http-run-repo-tokens.spec.ts",
             "apps/runtime/src/worker/agent/http-setup-repo-tokens.spec.ts",
             "apps/runtime/src/worker/agent/login-learner.spec.ts",
+            "apps/runtime/src/worker/agent/login-model-loop.spec.ts",
             "apps/runtime/src/worker/agent/model-turn-frames.spec.ts",
             "apps/runtime/src/worker/agent/plan-recon.spec.ts",
             "apps/runtime/src/worker/agent/runtime-agent.harness.spec.ts",
@@ -552,6 +553,7 @@
             "libs/runtime/api/__tests__/model-turn-http.spec.ts",
             "libs/runtime/api/__tests__/multi-repo-environments.spec.ts",
             "libs/runtime/api/__tests__/openbao-secret-vault.adapter.spec.ts",
+            "libs/runtime/api/__tests__/pg-login-scripts.reader.spec.ts",
             "libs/runtime/api/__tests__/planner-source.spec.ts",
             "libs/runtime/api/__tests__/pool-controller.spec.ts",
             "libs/runtime/api/__tests__/pool-policy.spec.ts",
@@ -924,7 +926,8 @@
             "apps/runtime-cell/browser-runner/run-job.test.mjs",
             "apps/runtime-cell/browser-runner/runner-job.test.mjs",
             "apps/runtime-cell/browser-runner/service-routes.test.mjs",
-            "apps/runtime-cell/browser-runner/steps.test.mjs"
+            "apps/runtime-cell/browser-runner/steps.test.mjs",
+            "apps/runtime-cell/browser-runner/login-redirect.test.mjs"
         ],
         "browser-smoke": [
             "apps/runtime-cell/browser-runner/build-context.dockersmoke.test.mjs"
