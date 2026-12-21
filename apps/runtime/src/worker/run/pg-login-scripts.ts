@@ -27,7 +27,7 @@ export interface LoginScripts {
      * A session opened with the stored script on both sides: any failure note on the learned row is over (an unreadable
      * credential, or a failure under another recipe digest), and the script counts as used (retention keeps a used script).
      */
-    clearUnavailable(scope: LoginScope): Promise<void>;
+    clearUnavailable(scope: LoginScope, since?: Date): Promise<void>;
     /** A learning that gave up, or a replay that failed on base: the next Run learns again. */
     markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }, since?: Date): Promise<void>;
 }
@@ -78,13 +78,17 @@ export class PgLoginScripts implements LoginScripts {
         );
     }
 
-    async clearUnavailable(scope: LoginScope): Promise<void> {
+    async clearUnavailable(scope: LoginScope, since?: Date): Promise<void> {
         // updated_at moves on every session that opened: retention counts a year from the last use, and the screen compares an
         // account's last save with it (a session that opened after the save is evidence for the account as it is now).
+        // `since` (databaseTime, taken before the sign-in began): a failure noted after it comes from a newer attempt, and stays.
         await this.pool.query(
-            `UPDATE runtime.runtime_login_scripts SET failure_code = NULL, failure_step = NULL, updated_at = now()
+            `UPDATE runtime.runtime_login_scripts
+             SET failure_code = CASE WHEN $4::timestamptz IS NULL OR updated_at <= $4::timestamptz THEN NULL ELSE failure_code END,
+                 failure_step = CASE WHEN $4::timestamptz IS NULL OR updated_at <= $4::timestamptz THEN NULL ELSE failure_step END,
+                 updated_at = now()
              WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND state = 'learned'`,
-            [scope.organizationId, scope.environmentId, scope.role],
+            [scope.organizationId, scope.environmentId, scope.role, since ?? null],
         );
     }
 

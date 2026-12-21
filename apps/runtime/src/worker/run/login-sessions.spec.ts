@@ -20,7 +20,7 @@ function setup(results: Record<string, 'open' | 'fail'>, code = 'not_signed_in')
     const marked: unknown[] = [];
     const notes: string[] = [];
     const failedSince: Array<Date | undefined> = [];
-    const scripts: LoginScripts = { get: async () => script as never, databaseTime: async () => dbNow, saveLearned: async () => undefined, markUnavailable: async () => void notes.push('unavailable'), clearUnavailable: async () => void notes.push('cleared'), markFailed: async (_s, _d, f, at) => void (marked.push(f), failedSince.push(at)) };
+    const scripts: LoginScripts = { get: async () => script as never, databaseTime: async () => dbNow, saveLearned: async () => undefined, markUnavailable: async () => void notes.push('unavailable'), clearUnavailable: async (_s, since) => void (notes.push('cleared'), failedSince.push(since)), markFailed: async (_s, _d, f, at) => void (marked.push(f), failedSince.push(at)) };
     const env = {
         openSession: async (claimId: string) => {
             calls.push(claimId);
@@ -79,10 +79,17 @@ describe('login sessions in a Run', () => {
         await precheckLogins(common(s));
         expect(s.marked).toEqual([]);
     });
-    it('both sides opening clears an earlier credential note', async () => {
+    it('both sides opening clears an earlier credential note, not one noted after the sign-in began', async () => {
         const s = setup({ base: 'open', pr: 'open' });
         await precheckLogins(common(s));
         expect(s.notes).toEqual(['cleared']);
+        expect(s.failedSince).toEqual([dbNow]);
+    });
+    it('a stopped or late Run signs no role in', async () => {
+        const s = setup({ base: 'open', pr: 'open' });
+        expect(await precheckLogins({ ...common(s), stopped: () => true })).toEqual([]);
+        expect(s.calls).toEqual([]);
+        expect(s.notes).toEqual([]);
     });
     it('a base failure marks the script stale for the next Run', async () => {
         const s = setup({ base: 'fail', pr: 'open' });

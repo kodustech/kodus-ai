@@ -17,8 +17,8 @@ const caller = { organizationId: 'o', environmentId: 'e', credentials: true } as
 describe('environment configuration view: learned login state', () => {
     it('shows learned (with the date), failed (closed code and step) and not_learned on email_password accounts only', async () => {
         const view = await useCase({
-            admin: { state: 'learned', at: '2026-12-01T00:00:00.000Z' },
-            viewer: { state: 'failed', code: 'not_signed_in', step: 3 },
+            admin: { state: 'learned', at: '2026-12-01T00:00:00.000Z', checkedAt: '2026-12-01T00:00:00.000Z' },
+            viewer: { state: 'failed', code: 'not_signed_in', step: 3, checkedAt: '2026-12-01T00:00:00.000Z' },
         }).view(caller);
         const by = Object.fromEntries(view.accounts.map((a) => [a.role, a]));
         expect(by.admin.login).toEqual({ state: 'learned', at: '2026-12-01T00:00:00.000Z' });
@@ -38,6 +38,15 @@ describe('environment configuration view: learned login state', () => {
         const by = Object.fromEntries(view.accounts.map((a) => [a.role, a]));
         expect(by.admin.login).toEqual({ state: 'not_learned' });
         expect(by.viewer.login).toEqual({ state: 'learned', at: '2025-12-01T00:00:00.000Z' });
+    });
+    it('reads a state whose time cannot be read as not_learned: nothing shows it is newer than the save', async () => {
+        const view = await useCase({
+            admin: { state: 'learned', at: '2026-12-01T00:00:00.000Z' },
+            viewer: { state: 'failed', code: 'not_signed_in', step: 3, checkedAt: 'not a date' },
+        }).view(caller);
+        const by = Object.fromEntries(view.accounts.map((a) => [a.role, a]));
+        expect(by.admin.login).toEqual({ state: 'not_learned' });
+        expect(by.viewer.login).toEqual({ state: 'not_learned' });
     });
     it('logs a login state read that failed, so the unavailable chip is never silent', async () => {
         const uc = useCase('throws') as any;

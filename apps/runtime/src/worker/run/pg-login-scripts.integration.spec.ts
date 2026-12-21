@@ -144,6 +144,15 @@ const scriptFor = (role: string, path = '/login') => ({
         await store.clearUnavailable(scope);
         expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
     });
+    it('a session that began before a newer failure was noted leaves that note', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        const began = await store.databaseTime();
+        await store.markUnavailable(scope, 'd1');
+        await store.clearUnavailable(scope, began);
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
+        await store.clearUnavailable(scope, await store.databaseTime());
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+    });
     it('reads its learning start from the database clock, which is the clock verified_at is written with', async () => {
         const began = await store.databaseTime();
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);

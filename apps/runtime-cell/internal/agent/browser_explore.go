@@ -46,7 +46,9 @@ func (a *Agent) runBrowserExplore(ctx context.Context, c *claims.Claim, b *proto
 	}
 	if role := b.Request.Role; role != nil {
 		sess, open := c.SessionOf(*role)
-		if _, bound := loginBindingOf(c, *role); !bound || !open || !ok || sess.Service != target.Service {
+		// As a role's probe: a session the browser cannot restore (an app that keeps its token in sessionStorage) would
+		// explore signed out and show the planner the login page as the role's view.
+		if _, bound := loginBindingOf(c, *role); !bound || !open || !ok || sess.Service != target.Service || !browserStateCarriesSession(sess.StorageState, sess.Authorization) {
 			refused = true
 		} else {
 			state = sess.StorageState

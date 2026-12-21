@@ -88,6 +88,21 @@ describe('login learner', () => {
         expect(out.slice(0, 4).every((t) => t.startsWith('Refused'))).toBe(true);
         expect(out.at(-1)).toContain('No exploration rounds left');
     });
+    it('a Run stopped while the session opened saves nothing', async () => {
+        const saved: unknown[] = [];
+        const failed: unknown[] = [];
+        const stop = new AbortController();
+        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async (_s, _d, f) => void failed.push(f) };
+        const r = await learnLogin({
+            env: { openSession: async () => (stop.abort(), { status: 'open', durationMs: 1 }), exploreBrowser: async () => ({}) } as never,
+            loop: async (_p, handle) => void (await handle('save_login', script)),
+            store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login',
+            guard: (t) => t, signal: stop.signal,
+        });
+        expect(r.status).toBe('failed');
+        expect(saved).toHaveLength(0);
+        expect(failed).toHaveLength(0);
+    });
     it('a canary thrown by the guard aborts with nothing stored as learned', async () => {
         const saved: unknown[] = [];
         const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };

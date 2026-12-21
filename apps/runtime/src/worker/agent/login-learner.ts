@@ -14,6 +14,13 @@ import type { EnvError, EnvironmentRuntime } from '@libs/runtime/environment';
 import type { LoginScope, LoginScripts } from '../run/pg-login-scripts';
 import { stableStepId } from '../run/step-id';
 
+/** The first `chars` of `text`, never ending on half a surrogate pair. */
+const cutText = (text: string, chars: number) => {
+    let end = Math.min(chars, text.length);
+    if (end < text.length && end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    return text.slice(0, end);
+};
+
 // The login learner (docs/runtime/environment-login.md "Learned login"): a short model loop on the BASE claim that writes a
 // sign-in with placeholders. The model never holds a value: the prompt names the role, the path and the two placeholders;
 // the cell swaps them in the machine; what comes back is masked and canary-checked before the model reads it.
@@ -98,7 +105,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
             const request: BrowserExploreRequest = rest;
             const r = await env.exploreBrowser!(a.baseClaimId, request, stableStepId(a.runId, a.attempt, `login:${scope.role}:${learning}:explore:${explores}`));
             if ('code' in r && !('status' in r)) return `The exploration could not run (${(r as EnvError).code}).`;
-            return a.guard(JSON.stringify(r)).slice(0, 12_000);
+            return cutText(a.guard(JSON.stringify(r)), 12_000);
         }
         if (saves >= LOGIN_LEARNER_LIMITS.saveAttempts) return 'No save attempts left.';
         saves += 1;
@@ -108,6 +115,8 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         if (!request.success) return `Refused: ${request.error.issues[0]?.message ?? 'not a valid sign-in'}.`;
         const opened = await env.openSession!(a.baseClaimId, request.data, stableStepId(a.runId, a.attempt, `login:${scope.role}:${learning}:save:${saves}`));
         if ('status' in opened && opened.status === 'open') {
+            // The Run may have stopped while the session opened: nothing it learned after that is saved.
+            a.signal?.throwIfAborted();
             await a.store.saveLearned(scope, a.recipeDigest, script.data, startedAt);
             last = { status: 'learned' };
             done = true;

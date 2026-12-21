@@ -128,8 +128,8 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
         await rel;
         return req.claimId as string;
     };
-    /** A Run claim that carries one environment credential (a probe binding): the hub mints its token before sending. */
     let lastSocket: FakeSocket | undefined;
+    /** A Run claim that carries one environment credential (a probe binding): the hub mints its token before sending. */
     const runWithBinding = async (binding: Record<string, unknown> | Array<Record<string, unknown>> = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }) => {
         lastSocket = (await connect()).sock;
         return hub.acquire('cell-a', {

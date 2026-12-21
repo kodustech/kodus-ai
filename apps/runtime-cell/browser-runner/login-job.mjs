@@ -53,12 +53,20 @@ export function checkLoginJob(raw) {
 export const MAX_STATE_WITH_INDEXEDDB = 768 * 1024;
 
 /**
- * The context's storage state with IndexedDB (Firebase Auth keeps its signed-in user there), or without it when an app's
- * IndexedDB (an offline cache) would not fit what the cell reads: cookies and localStorage still sign in.
+ * The context's storage state with IndexedDB (Firebase Auth keeps its signed-in user there). When an app's IndexedDB
+ * would not fit what the cell reads, its largest databases (an offline cache) are left out one by one until it fits, so
+ * the small database that holds the signed-in user stays beside the cookies and localStorage.
  */
 export async function sessionState(context) {
-    const full = await context.storageState({ indexedDB: true });
-    return Buffer.byteLength(JSON.stringify(full), 'utf8') <= MAX_STATE_WITH_INDEXEDDB ? full : context.storageState();
+    const state = await context.storageState({ indexedDB: true });
+    const bytes = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8');
+    const databases = (state.origins ?? []).flatMap((o) => (o.indexedDB ?? []).map((db) => ({ o, db, size: bytes(db) })));
+    databases.sort((a, b) => b.size - a.size);
+    for (const { o, db } of databases) {
+        if (bytes(state) <= MAX_STATE_WITH_INDEXEDDB) break;
+        o.indexedDB = o.indexedDB.filter((d) => d !== db);
+    }
+    return state;
 }
 
 /** A session credential the frontend sent: a scheme and a token (or a bare token), never Basic, never an empty one. */

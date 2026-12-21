@@ -38,11 +38,17 @@ export async function precheckLogins(a: {
     runId: string;
     attempt: number;
     log?: { info(o: Record<string, unknown>): void };
+    /** The Run was stopped or reached its deadline: no role after it is signed in (the replay that follows stops there too). */
+    stopped?: () => boolean;
 }): Promise<Array<{ role: string; code: string; step?: number }>> {
     const failures: Array<{ role: string; code: string; step?: number }> = [];
     const known = new Set(a.roles.sessionRoleNames());
     for (const role of new Set(a.used)) {
         if (!known.has(role)) continue;
+        if (a.stopped?.()) {
+            a.log?.info({ msg: 'login.precheck.stopped', runId: a.runId, role });
+            break;
+        }
         // The database's time before the sign-in is tried: a script another Run verifies meanwhile is newer than this failure.
         const attemptStarted = (await a.scripts.databaseTime?.()) ?? new Date();
         const base = await a.roles.ensureSession(a.env, a.claims.base, role, 'precheck');
@@ -50,7 +56,7 @@ export async function precheckLogins(a: {
         if (base.ok && pr.ok) {
             // A withhold from before the script existed (the planner's recon tried the role before learning) no longer holds.
             a.roles.liftSession(role);
-            await a.scripts.clearUnavailable({ ...a.scope, role });
+            await a.scripts.clearUnavailable({ ...a.scope, role }, attemptStarted);
             continue;
         }
         const bad = !base.ok ? base : pr;

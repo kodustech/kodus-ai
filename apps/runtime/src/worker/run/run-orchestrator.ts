@@ -2051,7 +2051,9 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
             if (used.length && (deps.loginModel || deps.loginLoop))
                 await learnUsedLogins(run, ready, used, loginDigest);
             if (used.length)
-                await precheckLogins({ env: deps.env, roles: run.roles, used, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}) });
+                await precheckLogins({ env: deps.env, roles: run.roles, used, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}),
+                    // Each sign-in waits up to its own timeout: a stopped or late Run does not start the next role's.
+                    stopped: () => deps.cancellationSignal?.()?.aborted === true || (run.deadlineAt !== undefined && deps.now().getTime() >= run.deadlineAt) });
         }
         await replayProbes(run, ready, t, behavior, securityOf, providedPlan ? 0 : (req.keptChecks?.length ?? 0));
         // A side that never answers stops the replay (the kept checks and intent probes would only wait for it), but what the probes

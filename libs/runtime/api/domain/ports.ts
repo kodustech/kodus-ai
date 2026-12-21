@@ -826,7 +826,7 @@ export interface LoginScriptsReader {
     states(
         organizationId: string,
         environmentId: string,
-    ): Promise<Record<string, { state: 'learned' | 'failed'; at?: string; code?: string; step?: number; checkedAt?: string }>>;
+    ): Promise<Record<string, { state: 'learned' | 'failed'; at?: string; code?: string; step?: number; checkedAt: string }>>;
 }
 export const RUNTIME_LOGIN_SCRIPTS_READER = Symbol.for('RuntimeApi.LoginScriptsReader');
 

@@ -11,6 +11,8 @@ import {maskerOf} from './login.mjs';
 // The content part (what the page displays after the steps) has its own
 // bound; the CLI may need a larger stdout bound to return it whole.
 const CONTENT_CHARS=8000,CONTENT_BYTES=1<<20;
+// The first n UTF-16 units of s, never ending on half a surrogate pair.
+const cut=(s,n)=>{let e=Math.min(n,s.length);if(e<s.length&&e>0&&/[\uD800-\uDBFF]/.test(s[e-1]))e--;return s.slice(0,e);};
 const KINDS=new Set(['goto','click','fill','select','press','waitFor']);
 const selectorProblem=value=>/^\s*@e[0-9]+\s*$/.test(value)||value.includes('>>')||/^(?:internal:|[A-Za-z_][A-Za-z0-9_-]*\s*=|\/\/|\.\/\/|\(\s*\/\/)/i.test(value.trim());
 const stop=status=>{const error=new Error('browser exploration '+status);error.status=status;throw error};
@@ -87,7 +89,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         for(const step of request.steps){await cli(command(step,app.origin));result.actionsCompleted++;}
         const observed=await cli(['snapshot','-i']);
         if(typeof observed.snapshot!=='string'||!observed.refs||typeof observed.refs!=='object'||Array.isArray(observed.refs))stop('failed');
-        const snapshot=mask(observed.snapshot);result.snapshot=snapshot.slice(0,8000);result.truncated=snapshot.length>8000;
+        const snapshot=mask(observed.snapshot);result.snapshot=cut(snapshot,8000);result.truncated=snapshot.length>8000;
         // The interactive part lists only controls, so the outcome of the steps
         // (a status text, a new row) needs the non-interactive tree. It is an
         // optional observation: without time for it, or when the CLI cannot
@@ -95,7 +97,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         if(remaining()<2000||result.cliCalls>=190)result.content.truncated=true;
         else{
             try{const shown=await cli(['snapshot','-c'],{maxBytes:CONTENT_BYTES});const text=typeof shown.snapshot==='string'?mask(shown.snapshot):undefined;
-                result.content=text!==undefined?{text:text.slice(0,CONTENT_CHARS),truncated:text.length>CONTENT_CHARS}:{text:'',truncated:true};}
+                result.content=text!==undefined?{text:cut(text,CONTENT_CHARS),truncated:text.length>CONTENT_CHARS}:{text:'',truncated:true};}
             catch(error){if(denied||error?.status!=='failed')throw error;result.content={text:'',truncated:true};}
             active();
         }
@@ -113,7 +115,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
                     const selector='['+attribute+'="'+cssString(value)+'"]';if(selector.length>1024)continue;
                     if(remaining()<2000||result.cliCalls>=190){result.truncated=true;break optional;}
                     const counted=await cli(['get','count',selector]);
-                    if(counted.count===1){result.candidates.push({ref,selector,...(typeof metadata.role==='string'?{role:metadata.role.slice(0,64)}:{}),...(typeof metadata.name==='string'?{name:mask(metadata.name).slice(0,256)}:{})});break;}
+                    if(counted.count===1){result.candidates.push({ref,selector,...(typeof metadata.role==='string'?{role:cut(metadata.role,64)}:{}),...(typeof metadata.name==='string'?{name:cut(mask(metadata.name),256)}:{})});break;}
                 }
             }
         }

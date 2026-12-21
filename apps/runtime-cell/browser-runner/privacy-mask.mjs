@@ -172,7 +172,7 @@ export function installMask(cfg) {
     const fixText = (n) => {
         const p = n.parentNode;
         if (p && p.nodeType === 1) {
-            if (SKIP[p.nodeName]) return;
+            if (Object.hasOwn(SKIP, p.nodeName)) return;
             if (p.nodeName === 'TEXTAREA') return hide(p); // its text is its default value
             if (p.nodeName === 'OPTION' || p.nodeName === 'OPTGROUP') { const sel = selectOf(p); if (sel) hideSelect(sel); }
         }
@@ -185,7 +185,7 @@ export function installMask(cfg) {
         const tag = el.nodeName;
         const painted = paintOf(el.ownerDocument);
         for (const a of Array.from(el.attributes)) {
-            if (KEEP_ATTR.test(a.name) || (a.name === 'value' && KEEP_VALUE[tag])) continue;
+            if (KEEP_ATTR.test(a.name) || (a.name === 'value' && Object.hasOwn(KEEP_VALUE, tag))) continue;
             if (painted) {
                 if (!PAINTED_ATTR.test(a.name)) { if (has.test(a.value)) coverAttr(el.ownerDocument, a.name); continue; }
                 const next = swapText(a.value);
