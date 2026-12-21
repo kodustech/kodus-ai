@@ -255,6 +255,39 @@ export interface ISecurityScanRepository {
      */
     failStale(organizationId: string, after: StaleScanWindows): Promise<number>;
     /**
+     * Queued scans of every organization no job holds, untouched for
+     * `quietForMs`, oldest first, at most `limit`: the ones whose next job
+     * may never come.
+     */
+    findUnclaimedQueued(
+        quietForMs: number,
+        limit: number,
+    ): Promise<UnclaimedQueuedScan[]>;
+    /**
+     * Fails a scan found by findUnclaimedQueued, in one write that checks it
+     * is still queued, held by no live job and untouched for `quietForMs`:
+     * a job that claimed it, or a hand-off that queued it again, since it
+     * was read leaves it as it is. Its spend and what it reported stay.
+     * Returns whether it was failed.
+     */
+    failUnclaimedQueued(
+        uuid: string,
+        quietForMs: number,
+        error: string,
+    ): Promise<boolean>;
+    /**
+     * Records that the scan's next job was seen unstarted with nothing
+     * waiting in the queue, under the same check as failUnclaimedQueued,
+     * without moving the scan's `updatedAt`. Returns whether it was written.
+     */
+    markUnstartedJobSeen(
+        uuid: string,
+        jobId: string,
+        quietForMs: number,
+    ): Promise<boolean>;
+    /** Forgets that sighting: the job was seen waiting or started since. */
+    clearUnstartedJobSeen(uuid: string): Promise<void>;
+    /**
      * Writes one cloud account's outcome to the active scan as the read
      * records it, replacing the entry of the same connection. A scan that
      * ended keeps what its report says: nothing is written to it.
@@ -311,6 +344,35 @@ export type StaleScanWindows = {
 };
 
 const ACTIVE = [SecurityScanStatus.QUEUED, SecurityScanStatus.RUNNING];
+
+export type UnclaimedQueuedScan = {
+    uuid: string;
+    organizationId: string;
+    /** When the scan last changed: queued, or handed to its next job. */
+    updatedAt: Date;
+    unstartedJobSeen?: { jobId: string; at: Date };
+};
+
+/**
+ * Queued, held by no live job, untouched for `quietForMs`. A queued scan
+ * normally has no holder (the hand-off unsets it); an expired lease counts
+ * as none, a live one never does.
+ */
+function unclaimedQueuedFilter(quietForMs: number, now: Date) {
+    return {
+        status: SecurityScanStatus.QUEUED,
+        // Every queued scan has one: the partial index on it holds only
+        // the active scans, so the cross-organization read stays small.
+        activeKey: { $exists: true },
+        updatedAt: { $lt: new Date(now.getTime() - quietForMs) },
+        $or: [
+            { runningJobId: { $exists: false } },
+            { runningJobId: null },
+            { runningJobId: '' },
+            { leaseExpiresAt: { $lt: now } },
+        ],
+    };
+}
 
 /**
  * A repository within an organization: its platform, the instance of it
@@ -1074,6 +1136,101 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             count++;
             await this.notifications?.ended(toRecord(doc));
         }
+    }
+
+    async findUnclaimedQueued(
+        quietForMs: number,
+        limit: number,
+    ): Promise<UnclaimedQueuedScan[]> {
+        const docs = await this.model
+            .find(unclaimedQueuedFilter(quietForMs, new Date()), {
+                _id: 1,
+                organizationId: 1,
+                updatedAt: 1,
+                unstartedJobSeen: 1,
+            })
+            .sort({ updatedAt: 1, _id: 1 })
+            .limit(limit)
+            .lean()
+            .exec();
+        return (docs as any[]).map((d) => ({
+            uuid: String(d._id),
+            organizationId: d.organizationId,
+            updatedAt: new Date(d.updatedAt),
+            ...(d.unstartedJobSeen?.jobId
+                ? {
+                      unstartedJobSeen: {
+                          jobId: String(d.unstartedJobSeen.jobId),
+                          at: new Date(d.unstartedJobSeen.at),
+                      },
+                  }
+                : {}),
+        }));
+    }
+
+    async markUnstartedJobSeen(
+        uuid: string,
+        jobId: string,
+        quietForMs: number,
+    ): Promise<boolean> {
+        const result = await this.model
+            .updateOne(
+                { _id: uuid, ...unclaimedQueuedFilter(quietForMs, new Date()) },
+                { $set: { unstartedJobSeen: { jobId, at: new Date() } } },
+                // The quiet window and the stale window read updatedAt.
+                { timestamps: false },
+            )
+            .exec();
+        return result.matchedCount > 0;
+    }
+
+    async clearUnstartedJobSeen(uuid: string): Promise<void> {
+        await this.model
+            .updateOne(
+                { _id: uuid, unstartedJobSeen: { $exists: true } },
+                { $unset: { unstartedJobSeen: '' } },
+                { timestamps: false },
+            )
+            .exec();
+    }
+
+    async failUnclaimedQueued(
+        uuid: string,
+        quietForMs: number,
+        error: string,
+    ): Promise<boolean> {
+        // Only the process whose write ended the scan owns its notification.
+        const doc = await this.model
+            .findOneAndUpdate(
+                { _id: uuid, ...unclaimedQueuedFilter(quietForMs, new Date()) },
+                {
+                    $set: {
+                        status: SecurityScanStatus.FAILED,
+                        error,
+                        finishedAt: new Date().toISOString(),
+                    },
+                    $unset: {
+                        activeKey: '',
+                        runningJobId: '',
+                        leaseExpiresAt: '',
+                        unstartedJobSeen: '',
+                    },
+                },
+                {
+                    returnDocument: 'after',
+                    projection: {
+                        organizationId: 1,
+                        repository: 1,
+                        requestedBy: 1,
+                        scheduleId: 1,
+                        status: 1,
+                    },
+                },
+            )
+            .exec();
+        if (!doc) return false;
+        await this.notifications?.ended(toRecord(doc));
+        return true;
     }
 }
 

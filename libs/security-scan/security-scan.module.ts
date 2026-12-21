@@ -66,6 +66,7 @@ import { GetSecurityScansUseCase } from './application/get-security-scans.use-ca
 import { CancelSecurityScanUseCase } from './application/cancel-security-scan.use-case';
 import { DeepScanGate } from './application/deep-scan.gate';
 import { SecurityScanSchedulesUseCase } from './application/security-scan-schedules.use-case';
+import { LostScanJobs } from './application/lost-scan-jobs';
 import {
     SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN,
     SecurityScanScheduleRepository,
@@ -145,6 +146,7 @@ import {
             useClass: SecurityScanScheduleRepository,
         },
         SecurityScanSchedulesUseCase,
+        LostScanJobs,
     ],
     exports: [
         ScanFixReview,
@@ -161,6 +163,7 @@ import {
         CancelSecurityScanUseCase,
         DeepScanGate,
         SecurityScanSchedulesUseCase,
+        LostScanJobs,
     ],
 })
 export class SecurityScanModule {}
