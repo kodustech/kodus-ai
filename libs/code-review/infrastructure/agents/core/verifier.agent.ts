@@ -23,7 +23,6 @@ import type {
 } from '@libs/agent-harness/domain/contracts/verifier.contract';
 import { BudgetPolicy } from '@libs/agent-harness/infrastructure/policies/budget.policy';
 import { ForceTextFinalizePolicy } from '@libs/agent-harness/infrastructure/policies/force-text-finalize.policy';
-import { requiresAppendOnlyHistory } from '@libs/llm/providers/anthropic/traits';
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 
 import {
@@ -44,7 +43,10 @@ import {
 } from '@libs/agent-harness/infrastructure/verify/llm-verdict';
 import { createLogger } from '@libs/core/log/logger';
 import type { FinderSuggestion } from '@libs/code-review/infrastructure/agents/core/finder.agent';
-import { supportsStrictToolsForRun } from '@libs/code-review/infrastructure/agents/core/model-strictness';
+import {
+    requiresAppendOnlyHistoryForRun,
+    supportsStrictToolsForRun,
+} from '@libs/code-review/infrastructure/agents/core/model-strictness';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import {
     buildLangfuseTelemetry,
@@ -175,9 +177,10 @@ export function buildVerifierAgentSpec(
         maxSteps: params.maxSteps ?? 6,
         // Preserved thinking: the last step keeps its tools (see AgentSpec);
         // the force-text note still asks for the verdict.
-        appendOnlyHistory:
-            requiresAppendOnlyHistory(params.modelId) ||
-            requiresAppendOnlyHistory(params.fallbackModelId),
+        appendOnlyHistory: requiresAppendOnlyHistoryForRun(
+            params.modelId,
+            params.fallbackModelId,
+        ),
         // CAPTURE: the runner materializes submitVerdict's payload into
         // RunState.artifacts — extractVerdict reads that, never re-scans steps.
         resultToolName: VERIFY_DONE_TOOL,
