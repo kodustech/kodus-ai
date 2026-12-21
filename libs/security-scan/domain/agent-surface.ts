@@ -483,7 +483,7 @@ const NO_TOKEN_ACTIONS = [
  * can sign in with the identity token on its own.
  */
 const RUN_LOCAL =
-    /^(?:(?:echo|printf|cd|ls|cat|pwd|mkdir|cp|mv|rm|touch|test|true|false|export|set|unset|source|exit|sleep|tar|unzip|zip|grep|sed|awk|jq|tee|wc|sort|head|tail|date|chmod|which|if|then|else|elif|fi|for|while|do|done|case|esac)\b|[[{}()]|[A-Za-z_][A-Za-z0-9_]*=|git\s+(?:status|diff|log|fetch|config|rev-parse|describe|checkout|branch|show|ls-files|submodule|remote)\b|(?:npm|pnpm|yarn|bun)\s+(?:ci|install|i|add|test|lint|build|typecheck|format|audit)\b|(?:pip3?|poetry|uv|bundle|go|cargo|dotnet|mvn|gradle)\s+(?:install|sync|build|test|check|fmt|clippy|vet|lint|restore|compile|verify)\b|(?:tsc|eslint|oxlint|prettier|jest|vitest|pytest|ruff|mypy)\b)/;
+    /^(?:(?:echo|printf|cd|ls|cat|pwd|mkdir|cp|mv|rm|touch|test|true|false|export|set|unset|exit|sleep|tar|unzip|zip|grep|sed|awk|jq|tee|wc|sort|head|tail|date|chmod|which|fi|done|esac)\b|[A-Za-z_][A-Za-z0-9_]*=|git\s+(?:status|diff|log|fetch|config|rev-parse|describe|checkout|branch|show|ls-files|submodule|remote)\b|(?:npm|pnpm|yarn|bun)\s+(?:ci|install|i|add|test|lint|build|typecheck|format|audit)\b|(?:pip3?|poetry|uv|bundle|go|cargo|dotnet|mvn|gradle)\s+(?:install|sync|build|test|check|fmt|clippy|vet|lint|restore|compile|verify)\b|(?:tsc|eslint|oxlint|prettier|jest|vitest|pytest|ruff|mypy)\b)/;
 
 const MAX_TRACE_DEPTH = 3;
 const MAX_UNTRACED = 5;
@@ -497,11 +497,28 @@ function localCandidates(ref: string): string[] | undefined {
     return /\.ya?ml$/.test(p) ? [p] : [p + '/action.yml', p + '/action.yaml'];
 }
 
+/**
+ * The command a segment runs: shell keywords, grouping and VAR=value in
+ * front are stripped, so "CI=1 pnpm release" or "then cargo publish" is
+ * read as the command it runs. `source` and `.` run a script: never local.
+ */
+const SHELL_LEAD =
+    /^(?:(?:if|then|else|elif|do|while|until|time|!)(?:\s+|$)|[({]\s*|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s*)/;
+function lead(segment: string): string {
+    let x = segment.trim();
+    for (let i = 0; i < 10; i++) {
+        const m = SHELL_LEAD.exec(x);
+        if (!m || !m[0]) break;
+        x = x.slice(m[0].length).trim();
+    }
+    return x.replace(/^[)}]+$/, '');
+}
+
 /** A run step with a command Kodus cannot see through, in a short label. */
 function runUntraced(run: string): string | undefined {
     const segments = run
         .split(/\r?\n|&&|\|\||;|\|/)
-        .map((x) => x.trim())
+        .map(lead)
         .filter((x) => x && !x.startsWith('#'));
     // A step that asks for the token itself is read as the consumer.
     const bad = segments.find(

@@ -1082,13 +1082,17 @@ describe('workflow supply chain', () => {
                 'lerna publish',
                 'yarn deploy',
                 'echo hi && pnpm release',
+                'CI=true pnpm release',
+                'if true; then cargo publish; fi',
+                '{ cargo publish; }',
+                'source ./scripts/release.sh',
             ])('a run step "%s" is not seen through', (cmd) => {
                 const r = risks(
                     file([
                         job(
                             'report',
                             ['permissions:', '  id-token: write'],
-                            ['- uses: actions/checkout@v4', '- run: ' + cmd],
+                            ['- uses: actions/checkout@v4', '- run: ' + JSON.stringify(cmd)],
                         ),
                         job('other', [], ['- uses: o/a@v1']),
                     ]),
@@ -1108,7 +1112,7 @@ describe('workflow supply chain', () => {
                             ['permissions:', '  id-token: write'],
                             [
                                 '- uses: actions/checkout@v4',
-                                '- run: pnpm install && pnpm test',
+                                '- run: CI=1 pnpm install && if true; then pnpm test; fi',
                             ],
                         ),
                         job('other', [], ['- uses: o/a@v1']),
