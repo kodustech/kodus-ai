@@ -92,7 +92,7 @@ sequenceDiagram
    session on its own claim only, and the side that cannot sends nothing. Every sign-in is its own step (a resumed Run
    signs in again). A cell that does not name `loginSessions` gets the claim without the login bindings: the role is
    withheld (`unavailable`), the Run goes on. Its probes are not sent; their entry points are inconclusive with cause
-   `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`). There is no separate `login_failed` cause. A replay that fails on base marks the script stale and the next Run learns again, but only when the failure is the sign-in's own (`login_page`, `field_missing`, `not_a_password_field`, `step_failed`, `not_signed_in`). A `timeout`, `unavailable` or `runner_failed` leaves the script alone, and `credential_unavailable` is noted for the screen without touching it.
+   `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`, the step counted from 1 as on the account screen; the cell numbers steps from 0). There is no separate `login_failed` cause. A replay that fails on base marks the script stale and the next Run learns again, but only when the failure is the sign-in's own (`login_page`, `field_missing`, `not_a_password_field`, `step_failed`, `not_signed_in`). A `timeout`, `unavailable` or `runner_failed` leaves the script alone, and `credential_unavailable` is noted for the screen without touching it.
 
 ### Stored
 
