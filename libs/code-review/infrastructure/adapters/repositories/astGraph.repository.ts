@@ -71,6 +71,8 @@ interface GraphRevision {
     sha?: string;
     expectedSha?: string | null;
     signal?: AbortSignal;
+    /** kodus-graph version that parsed a full build. */
+    parserVersion?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -449,6 +451,9 @@ export class AstGraphRepository {
             astGraphNodeCount: counts.nodeCount,
             astGraphEdgeCount: counts.edgeCount,
         };
+        // Only a full build rewrites every file's rows with one parser.
+        if (fullBuild && revision.parserVersion)
+            update.astGraphParserVersion = revision.parserVersion;
         // A full build in flight owns the final state. An incremental may
         // still restore READY from FAILED: its rows leave the graph current.
         if (fullBuild || locked.astGraphStatus !== AstGraphStatus.BUILDING)
