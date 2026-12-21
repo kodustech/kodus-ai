@@ -583,7 +583,7 @@ async function reachGraph(source: TimedSource, changedPaths: readonly string[], 
         }
         // No graph adds no route, so the plan is unchanged and the file stays unmapped (never settled).
         const g = await pending.catch(() => undefined);
-        // No graph, or one the deadline cut, is not kept: the next round builds it again under its own deadline.
+        // No graph, or a cut one (deadline, failed read, calls out), is not kept: the next round builds it again.
         if ((!g || g.cut) && source.cacheKey) cache.delete(source.cacheKey);
         if (!g) return undefined;
         return await reach(source, g, changedPaths, wanted, spend);

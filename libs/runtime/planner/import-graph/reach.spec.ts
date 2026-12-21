@@ -292,6 +292,23 @@ export default [
         });
     });
 
+    it('keeps no graph whose calls ran out before the configs were read, so the next round resolves the aliases', async () => {
+        const files: Record<string, string> = {
+            'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}',
+            'lib/money.ts': 'export const price = 1;',
+            'src/server.ts': "import { price } from '@lib/money';\napp.get('/price', price);",
+        };
+        const cache = new ImportGraphCache();
+        // No whole-tree call: the listings of '', 'lib' and 'src' take the 3 calls round 0 has, so no config is read.
+        const base = treeOf(files, { paths: false });
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache, budget: { calls: 3 } }, ['lib/money.ts'])).toEqual({});
+        expect(base.reads).not.toContain('tsconfig.json');
+        // Round 1, with the default calls: the graph is built again with the aliases.
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({
+            'lib/money.ts': [{ route: 'GET /price', file: 'src/server.ts', hops: 1 }],
+        });
+    });
+
     /** A target, 700 files that rank before its importer, and the importer that declares the route. */
     const farImporter = () => {
         const files: Record<string, string> = { 'src/a/target.ts': 'export const t = 1;' };
