@@ -159,8 +159,39 @@ ${fn('UserRepo.get', 'loadSession')}
             expect(result.indexOf('UserRepo.get (src/user-repo.ts)')).toBe(0);
             expect(result).toContain('loadSession (src/loadSession.ts:3');
             expect(result).toContain(
-                '(+1 more matches: UserRepo.getByEmail (src/user-repo.ts); ask for one by its full name)',
+                '(+1 more matches: UserRepo.getByEmail (src/user-repo.ts); ask with the name and file as listed, e.g. "UserRepo.getByEmail (src/user-repo.ts)")',
             );
         }
+    });
+    it('reaches a same-named function past the first three by its name and file', async () => {
+        const route = (dir: string) =>
+            `  <ChangedFunction name="GET" file="app/api/${dir}/route.ts" lines="1-5" tested="false" status="modified">
+    <Callers count="1">
+      <Caller name="load${dir}" file="app/${dir}/page.tsx" line="3" confidence="0.90" tier="import" />
+    </Callers>
+  </ChangedFunction>`;
+        const tools = buildAgentTools(
+            makeRemoteCommands(),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            `<CallGraph>
+${['users', 'orders', 'billing', 'teams'].map(route).join('\n')}
+</CallGraph>`,
+        );
+
+        const first = await tools.getCallers.execute({ functionName: 'GET' });
+        expect(first).toContain(
+            '(+1 more matches: GET (app/api/teams/route.ts); ask with the name and file as listed, e.g. "GET (app/api/teams/route.ts)")',
+        );
+        expect(first).not.toContain('loadteams');
+
+        const teams = await tools.getCallers.execute({
+            functionName: 'GET (app/api/teams/route.ts)',
+        });
+        expect(teams.indexOf('GET (app/api/teams/route.ts)')).toBe(0);
+        expect(teams).toContain('loadteams (app/teams/page.tsx:3');
+        expect(teams).not.toContain('loadusers');
     });
 });
