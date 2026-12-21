@@ -96,6 +96,9 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 	}
 	log.Info("workload.runtime", "runtime", shown, "gvisor", workload == "", "holder_runtime", "runsc")
 	org, environment := bakeAdoptScope(hostSealUnitFile, st.Cert, st.Owner)
+	// The driver trims as the watchdog does: a build under the disk margin
+	// gets back what was deleted inside the work file before it is stopped.
+	trim := trimmer(diskOptions{trimPaths: []string{st.WorkDir, st.DockerDataRoot}})
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
 		WorkloadRuntime: workload, HostMemoryMB: hostMB, HostCPUs: runtime.NumCPU(),
 		BakeStateDir: filepath.Join(st.StateDir, "bakes"), IOLimits: st.MicroVM.gvisorIOLimits(),
@@ -104,7 +107,7 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 		PersistBuildState: st.GVisorBuildState, BuildStateKeep: st.GVisorBuildStateKeep, BuildStateViewsDir: st.GVisorBuildStateViewsDir, BuildStateMinFreeBytes: int64(st.GVisorBuildStateMinFreeGB) << 30,
 		BuildCacheRemote: st.GVisorBuildCacheRemote, BuildCacheRemoteAuth: remoteAuth,
 		BakeShare: st.GVisorBakeShare, BakeSharePull: st.GVisorBakeSharePull, BakeShareAuth: shareAuth,
-		MaxImageBytes: int64(st.GVisorMaxImageGB) << 30, ContainerDiskSize: st.GVisorContainerDisk, DiskMinFreeBytes: int64(st.DiskMinFreeGB) << 30, DiskPerRunBytes: int64(st.DiskPerRunFreeGB) << 30, PruneHostBuildCache: st.GVisorPruneHostBuildCache,
+		MaxImageBytes: int64(st.GVisorMaxImageGB) << 30, ContainerDiskSize: st.GVisorContainerDisk, DiskMinFreeBytes: int64(st.DiskMinFreeGB) << 30, DiskPerRunBytes: int64(st.DiskPerRunFreeGB) << 30, DiskTrim: trim, PruneHostBuildCache: st.GVisorPruneHostBuildCache,
 		ServiceLogMaxSize: st.GVisorServiceLogMaxSize, ServiceLogMaxFile: st.GVisorServiceLogMaxFile,
 		ImageTransfer: st.GVisorImageTransfer, RegistryImage: st.GVisorRegistryImage, RegistryKeepBytes: int64(st.GVisorRegistryKeepGB) << 30,
 		ObserverImage: st.GVisorObserverImage, ObserverTLSDir: st.GVisorObserverTLS, CellImages: []string{st.GVisorBrowserImage}, Log: log.With("driver", dockergvisor.Kind),

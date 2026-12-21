@@ -1,3 +1,4 @@
+import { SessionOpenRequestSchema } from '@libs/runtime/contracts/login-session';
 import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
 import { BrowserExploreRequestSchema } from '@libs/runtime/contracts/browser-exploration';
 import { MemberCleanupPendingError } from '../../shared/errors';
@@ -279,6 +280,13 @@ export class InternalController {
     async exploreBrowser(@Param('claimId') claimId: string, @Body() body: unknown) {
         const b = parseBody(z.strictObject({ ...Tenant, request: BrowserExploreRequestSchema, stepId: z.uuid() }), body);
         return this.hub.exploreBrowser(ref(claimId, b), b.request, b.stepId).catch(mapped);
+    }
+
+    @Post('claims/:claimId/session-open')
+    @HttpCode(200)
+    async openSession(@Param('claimId') claimId: string, @Body() body: unknown) {
+        const b = parseBody(z.strictObject({ ...Tenant, request: SessionOpenRequestSchema, stepId: z.uuid() }), body);
+        return this.hub.openSession(ref(claimId, b), b.request, b.stepId).catch(mapped);
     }
 
     @Post('claims/:claimId/exec')

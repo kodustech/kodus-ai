@@ -1,4 +1,4 @@
-import { RunPlanRequestSchema, type RunPlanRequest, type RunPlanResponse } from '@libs/runtime/contracts/run-plan';
+import { RUN_PLAN_LIMITS, RunPlanRequestSchema, type RunPlanRequest, type RunPlanResponse } from '@libs/runtime/contracts/run-plan';
 
 import { CanaryLeakError, HmacCanaryVault } from '../canary/canary';
 import { stableStepId } from '../run/step-id';
@@ -222,7 +222,7 @@ describe('RuntimeAgent on the product planner', () => {
 
         expect(e.execs).toEqual([{ claimId: 'base', stepId: stableStepId(RUN_ID, 1, 'agent:plan:explore:0'), command: 'ls /usr/share/grafana' }]);
         const second = p.calls[1].body as RunPlanRequest;
-        expect(second).toMatchObject({ round: 1, execLeft: 4, notes: 'route in pkg/api/api.go', observations: [{ command: 'ls /usr/share/grafana', exitCode: 0, stdout: 'bin\nconf\npublic' }] });
+        expect(second).toMatchObject({ round: 1, execLeft: RUN_PLAN_LIMITS.maxExplore - 1, notes: 'route in pkg/api/api.go', observations: [{ command: 'ls /usr/share/grafana', exitCode: 0, stdout: 'bin\nconf\npublic' }] });
         expect(second.changedPaths).toEqual(['pkg/api/health.go']);
         expect(plan.probes.map((x) => [x.entryPoint, x.via])).toEqual([['GET /api/health', 'pkg/api/health.go']]);
         expect(plan).toMatchObject({ explored: 1, rejected: [], usage: { inputTokens: 20, outputTokens: 4 } });
@@ -255,13 +255,13 @@ describe('RuntimeAgent on the product planner', () => {
     it('numbers the commands of a later round after the earlier ones', async () => {
         const p = planner([
             { status: 'explore', commands: ['a', 'b'], usage, steps: 1 },
-            { status: 'explore', commands: ['c', 'd', 'e', 'f'], usage, steps: 1 },
+            { status: 'explore', commands: ['c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'], usage, steps: 1 },
             { status: 'no_plan', reason: 'the step budget ran out', rejected: [], usage, steps: 20 },
         ]);
         const e = env();
         await new RuntimeAgent(noLlm, e, p.client).plan(input);
-        // Five commands at most over the whole plan: the second round gets three.
-        expect(e.execs.map((x: any) => x.stepId)).toEqual([0, 1, 2, 3, 4].map((i) => stableStepId(RUN_ID, 1, `agent:plan:explore:${i}`)));
+        // Eight commands at most over the whole plan: the second round gets six of the eight it asked for.
+        expect(e.execs.map((x: any) => x.stepId)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map((i) => stableStepId(RUN_ID, 1, `agent:plan:explore:${i}`)));
         expect((p.calls[2].body as RunPlanRequest).execLeft).toBe(0);
     });
 

@@ -17,6 +17,14 @@ describe('planReuseKey', () => {
         expect(planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /b'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' })).not.toBe(key);
     });
 
+    it('changes with the environment\'s test accounts the planner is told, and keeps its stored value with none', () => {
+        const base = { headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' };
+        expect(planReuseKey({ ...base, accounts: { roles: [], logins: [] } })).toBe(key);
+        const admin = planReuseKey({ ...base, accounts: { roles: [], logins: ['admin'] } });
+        expect(admin).not.toBe(key);
+        expect(planReuseKey({ ...base, accounts: { roles: [], logins: ['admin', 'editor'] } })).not.toBe(admin);
+        expect(planReuseKey({ ...base, accounts: { roles: [['api', 'app', 'Authorization', 'Bearer']], logins: ['admin'] } })).not.toBe(admin);
+    });
     it('changes with the recipe: a role or a note added to it reaches the planner', () => {
         const withRecipe = (recipe: string) => planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1', recipe });
         expect(withRecipe('version: 1\n')).not.toBe(key);

@@ -1,4 +1,4 @@
-import { checkPlanSubmission, validUnreachableTargets } from './run-plan';
+import { checkPlanSubmission, RUN_PLAN_LIMITS, RunPlanRequestSchema, RunPlanResponseSchema, validUnreachableTargets } from './run-plan';
 
 const scope = { mapped: ['POST /orders'], unmappedFiles: [] };
 const probe = {
@@ -396,5 +396,18 @@ describe('the closed cause of a cannotProve entry', () => {
         const plan = checkPlanSubmission({ probes: [], cannotProve: files.map((f) => `${f}: no request`), cannotProveCauses: causes }, { mapped: [], unmappedFiles: files });
         expect(plan.declinedCauses).toHaveLength(50);
         expect(plan.declinedCauses[0]).toEqual({ entryPoint: 'unmapped:scripts/s0.sql', cause: 'other' });
+    });
+});
+
+describe('commands on the base machine a plan may run', () => {
+    const body = (execLeft: number) => ({ runId: '11111111-1111-4111-8111-111111111111', round: 0, entryPoints: [], changedPaths: [], diff: '', targets: [], execLeft, observations: [] });
+    const explore = (n: number) => ({ status: 'explore', commands: Array.from({ length: n }, (_, i) => `wget -qO- http://localhost:3000/r${i}`), usage: { inputTokens: 0, outputTokens: 0 }, steps: 1 });
+
+    it('allows 8 over the plan (5 left too few to try the route that runs the change), never more', () => {
+        expect(RUN_PLAN_LIMITS.maxExplore).toBe(8);
+        expect(RunPlanRequestSchema.safeParse(body(8)).success).toBe(true);
+        expect(RunPlanRequestSchema.safeParse(body(9)).success).toBe(false);
+        expect(RunPlanResponseSchema.safeParse(explore(8)).success).toBe(true);
+        expect(RunPlanResponseSchema.safeParse(explore(9)).success).toBe(false);
     });
 });

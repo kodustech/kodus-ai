@@ -568,7 +568,9 @@ says is kept.
   main's spec files read from the repository tree (no listing host). The worker decides before any host starts
   (`SuiteService.baselineIsDue`, pure rule `baselineDue`): **due** when there is no complete baseline yet (`first`), the suite
   digest changed (`digest_changed`: a spec added, the command changed), selection is on and the coverage map is missing,
-  of another digest or past D12's 3 days (`map_missing`, `map_digest`, `map_stale`), or the last full run is older than
+  of another digest or past D12's 3 days (`map_missing`, `map_digest`, `map_stale`; not when the newest baseline of this digest
+  already tried and recorded only an incomplete map, `mapUnavailable`: a suite with no coverage dumps would otherwise run in
+  full on every new template, prod 2026-12-19), or the last full run is older than
   `RUNTIME_SUITE_BASELINE_CADENCE_HOURS` (default 24, `cadence`). An explicit operator full baseline validates the active setup and reruns all specs on its main commit. It has its own run ID and leaves queued automatic requests alone. Otherwise the request ends `skipped` with reason `lazy`
   (shown on the environment page) and nothing runs. `suite.baseline: false` still turns it off.
 - **What main said, per spec.** `runtime_suite_main_observations` (migration 66), append-only, one row per spec per run:

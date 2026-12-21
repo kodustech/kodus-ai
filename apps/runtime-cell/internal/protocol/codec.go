@@ -191,6 +191,8 @@ func refine(body any) error {
 	switch b := body.(type) {
 	case *BrowserExploreBody:
 		return refineBrowserExploreRequest(b.Request)
+	case *SessionOpenBody:
+		return refineSessionOpen(b)
 	case *ProbeRunBody:
 		if b.Probe.Spec.SQL != nil {
 			return CheckReadOnlySQL(b.Probe.Spec.SQL.Query)
@@ -198,6 +200,18 @@ func refine(body any) error {
 	case *ClaimAcquireBody:
 		if (b.BindingToken != nil) != (len(b.EnvironmentBindings) > 0) || (len(b.EnvironmentBindings) > 0 && b.Consumer == ConsumerSetup) {
 			return fmt.Errorf("environmentBindings: invalid claim authority")
+		}
+		logins := 0
+		for _, eb := range b.EnvironmentBindings {
+			if err := refineLoginBinding(eb); err != nil {
+				return err
+			}
+			if eb.Consumer == ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin {
+				logins++
+			}
+		}
+		if logins > MaxLoginBindings {
+			return fmt.Errorf("environmentBindings: a claim carries at most %d login bindings", MaxLoginBindings)
 		}
 		if b.DiagnosticHold != nil && *b.DiagnosticHold && b.Consumer != ConsumerSetup {
 			return fmt.Errorf("diagnosticHold: only a setup claim may ask for a diagnostic hold")
@@ -384,6 +398,12 @@ func refineSandboxToolLayers(b *SandboxAcquireBody) error {
 // checkStepResult: a probe result comes from the observer, an exec result
 // from the VM, never both.
 func checkStepResult(b *StepResultBody) error {
+	if b.Session != nil {
+		if b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Sandbox != nil || b.Snapshot != nil || b.Exercised != nil || b.Executor != ExecutorObserver {
+			return fmt.Errorf("session: a session result is an exclusive observer result")
+		}
+		return refineSessionResult(*b.Session)
+	}
 	if b.Exercised != nil && (b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Sandbox != nil || b.Snapshot != nil || b.Executor != ExecutorVM) {
 		return fmt.Errorf("exercised: an exercised result is an exclusive vm result")
 	}

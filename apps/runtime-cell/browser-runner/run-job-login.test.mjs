@@ -31,6 +31,7 @@ function fake({ failSubmit = false } = {}) {
         }) });
         context.clock = { setFixedTime: async () => {} };
         context.routeWebSocket = async () => {};
+        context.addInitScript = async (_fn, arg) => { (context.inits ??= []).push(arg); };
         context.route = async () => {};
         context.storageState = async () => ({ cookies: [{ name: 'sid', value: 'state' }], origins: [] });
         context.tracing = { start: async () => calls.push([rec.id, 'trace.start']), stop: async ({ path }) => { calls.push([rec.id, 'trace.stop']); await writeFile(path, 'trace'); } };
@@ -116,4 +117,55 @@ test('a job without login is not touched: one context, the trace on', async () =
     assert.equal(f.contexts.length, 1);
     assert.equal(f.contexts[0].opts.storageState, undefined);
     assert.ok(f.calls.some(([, k]) => k === 'trace.start'));
+});
+
+test('a job from an open session starts from its storage state, records no trace, and may not also carry a login', async () => {
+    const { checkJob, JobError } = await import('./steps.mjs');
+    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.kody.internal:3000', timeoutMs: 30_000 };
+    const state = { cookies: [{ name: 's', value: 'v', domain: 'app.kody.internal' }], origins: [] };
+    assert.deepEqual(checkJob({ ...base, storageState: state }).storageState, state);
+    assert.throws(() => checkJob({ ...base, storageState: { cookies: 'x' } }), JobError);
+    assert.throws(() => checkJob({ ...base, storageState: state, login: { path: '/login', emailSelector: '#e', passwordSelector: '#p', submitSelector: 'b', signedInSelector: '#m', email: 'qa@example.test', password: 'synthetic-pass-0001' } }), JobError);
+});
+
+test('the recorded context hides the account email and its local part, from the login or the cell\'s mask list', async () => {
+    const f = fake();
+    await run(f);
+    const recorded = f.contexts[f.contexts.length - 1];
+    assert.deepEqual(recorded.context.inits[0].values, [EMAIL]);
+    const g = fake();
+    await run(g, job({ login: undefined, storageState: { cookies: [], origins: [] }, privacyMask: ['owner@example.test'] }));
+    assert.deepEqual(g.contexts[0].context.inits[0].values, ['owner@example.test']);
+});
+
+test('a round from an open session reports the storage its context ended with, for the cell to mask', async () => {
+    const f = fake();
+    const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.kody.internal' }], origins: [] };
+    const out = await run(f, job({ login: undefined, storageState: state }));
+    assert.deepEqual(out.result.sessionEnd.cookies.map((c) => c.value), ['state']);
+    const plain = await run(fake());
+    assert.equal(plain.result.sessionEnd, undefined);
+});
+
+test('a cookie the app set and replaced during the round is reported to the cell before the HAR is blanked, and is not in the kept HAR', async () => {
+    const f = fake();
+    const har = { log: { entries: [{ request: { url: ORIGIN + '/home', headers: [], cookies: [] }, response: { headers: [{ name: 'Set-Cookie', value: 'sid=replaced-cookie-0001; Path=/; HttpOnly' }], cookies: [{ name: 'sid', value: 'replaced-cookie-0001' }] } }] } };
+    const original = f.chromium.launch;
+    f.chromium.launch = async () => {
+        const browser = await original();
+        const make = browser.newContext;
+        browser.newContext = async (o) => {
+            const context = await make(o);
+            const close = context.close;
+            context.close = async () => { await close(); if (o.recordHar) await writeFile(o.recordHar.path, JSON.stringify(har)); };
+            return context;
+        };
+        return browser;
+    };
+    const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.kody.internal' }], origins: [] };
+    const out = await run(f, job({ login: undefined, storageState: state }));
+    assert.deepEqual(out.result.rotatedCookies, ['replaced-cookie-0001']);
+    const kept = out.files.find(([name]) => name === 'har.json');
+    assert.ok(kept && !kept[1].toString().includes('replaced-cookie-0001'));
+    assert.equal((await run(fake())).result.rotatedCookies, undefined);
 });

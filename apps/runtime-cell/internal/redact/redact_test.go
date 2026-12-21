@@ -262,3 +262,49 @@ func TestMaskingWriterWithNothingToMaskPassesThrough(t *testing.T) {
 		}
 	}
 }
+
+// A Token value is masked as a whole token in any letter case: not inside a longer word, not as a path segment, and
+// the same value with other neighbours (punctuation, space, the ends) is.
+func TestKnownTokenMasksAWholeTokenOnly(t *testing.T) {
+	r := New(Known{Label: "login", Value: "admin", Token: true})
+	for _, kept := range []string{"/admin/users", "Administrator", "badmin", "admin_panel", "admin2", "a/admin", "latest admin1"} {
+		if out, n := r.String(kept); out != kept || n != 0 {
+			t.Errorf("%q became %q", kept, out)
+		}
+	}
+	for text, want := range map[string]string{
+		"Hello admin":    "Hello [redacted:login]",
+		"ADMIN, welcome": "[redacted:login], welcome",
+		"(Admin)":        "([redacted:login])",
+		"admin":          "[redacted:login]",
+		"a=admin&b=1":    "a=[redacted:login]&b=1",
+	} {
+		if out, n := r.String(text); out != want || n != 1 {
+			t.Errorf("%q became %q (%d), want %q", text, out, n, want)
+		}
+	}
+}
+
+// A local part with URL-reserved characters is masked in the spellings a URL or a form body carries it, still as a
+// whole token only.
+func TestKnownTokenMasksItsEncodedSpellings(t *testing.T) {
+	r := New(Known{Label: "login", Value: "qa+kody", Token: true})
+	for text, want := range map[string]string{
+		"hi qa+kody":         "hi [redacted:login]",
+		"?u=qa%2Bkody&x=1":   "?u=[redacted:login]&x=1",
+		"?u=qa%2bkody&x=1":   "?u=[redacted:login]&x=1",
+		"u=QA%2BKODY":        "u=[redacted:login]",
+		"form: qa kody":      "form: [redacted:login]",
+		"form: qa%20kody ok": "form: [redacted:login] ok",
+		"Hello, Qa Kody!":    "Hello, [redacted:login]!",
+	} {
+		if out, n := r.String(text); out != want || n != 1 {
+			t.Errorf("%q became %q (%d), want %q", text, out, n, want)
+		}
+	}
+	for _, kept := range []string{"/qa%2Bkody/x", "xqa%2Bkody", "qa%2Bkody1", "qa kodys"} {
+		if out, n := r.String(kept); out != kept || n != 0 {
+			t.Errorf("%q became %q", kept, out)
+		}
+	}
+}

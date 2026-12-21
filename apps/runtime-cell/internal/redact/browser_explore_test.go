@@ -44,3 +44,27 @@ func TestExplorationContentIsRedactedAndClippedWithItsOwnFlag(t *testing.T) {
 		t.Fatalf("a content cut belongs to content.truncated only: %+v", out)
 	}
 }
+
+// An account named after its role (admin@acme.test) does not cost the planner the app's own "admin" elements: a
+// selector that names the local part is kept as it is, and one that holds the email is still dropped.
+func TestExplorationKeepsSelectorsThatOnlyNameTheLocalPart(t *testing.T) {
+	r := New(Known{Label: "login", Value: "admin@acme.test", Fold: true}, Known{Label: "login", Value: "admin", Token: true})
+	b := &protocol.StepResultBody{BrowserExploration: &protocol.BrowserExploreResult{Status: protocol.BrowserExploreStatusObserved, Snapshot: "Hello admin", Candidates: []protocol.BrowserExploreCandidate{
+		{Ref: "e1", Selector: `[data-testid="admin-settings"]`},
+		{Ref: "e2", Selector: `#admin-menu`},
+		{Ref: "e3", Selector: `[value="admin@acme.test"]`},
+		{Ref: "e4", Selector: `#save`},
+	}}}
+	r.StepResult(b)
+	out := b.BrowserExploration
+	var refs []string
+	for _, c := range out.Candidates {
+		refs = append(refs, c.Ref+" "+c.Selector)
+	}
+	if got := strings.Join(refs, ", "); got != `e1 [data-testid="admin-settings"], e2 #admin-menu, e4 #save` || !out.Truncated {
+		t.Fatalf("candidates %s truncated %v", got, out.Truncated)
+	}
+	if strings.Contains(out.Snapshot, "admin") {
+		t.Fatalf("the local part still shows in the page text: %q", out.Snapshot)
+	}
+}

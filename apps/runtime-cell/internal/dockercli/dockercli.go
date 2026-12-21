@@ -984,7 +984,11 @@ type BuildRun struct {
 	// root, so a later build finds them; uid 1000 must be able to write it.
 	// Empty: the state lives and dies with the builder container.
 	StateDir string
-	// GCKeepStorage bounds the state BuildKit keeps ("20GB"); empty: its default.
+	// GCKeepStorage bounds the state BuildKit keeps ("20GB"), as its GC's
+	// maxUsedSpace; empty: its default. Not gckeepstorage: since BuildKit 0.17
+	// that is reservedSpace, what the GC always leaves, and with it set BuildKit
+	// drops its default cap, so the state grew without bound (about 3 GB a
+	// template generation, measured on the dev stack 2026-12-19).
 	GCKeepStorage string
 	// DiskSize caps the builder's writable layer (ValidDiskSize), where
 	// BuildKit keeps its state when StateDir is empty; empty: none.
@@ -1117,7 +1121,7 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		if !keepStorage.MatchString(b.GCKeepStorage) {
 			return fmt.Errorf("dockercli: gc keep storage %q is not <n>MB|GB|TB", b.GCKeepStorage)
 		}
-		workerOCI += fmt.Sprintf("  gc = true\n  gckeepstorage = %q\n", b.GCKeepStorage)
+		workerOCI += fmt.Sprintf("  gc = true\n  maxUsedSpace = %q\n", b.GCKeepStorage)
 	}
 	if b.CABundle != "" {
 		workerOCI += fmt.Sprintf("  execCABundle = %q\n", BuilderCABundle)

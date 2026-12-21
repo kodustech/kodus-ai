@@ -34,12 +34,16 @@ type Generations struct {
 	// clock stamps generation and trash names; seq keeps two of the same
 	// instant apart.
 	clock clock.Clock
+	// removing is what a retirement is deleting in the background (Sweep
+	// leaves it); removals waits for those deletions.
+	removing map[string]bool
+	removals sync.WaitGroup
 }
 
 // New keeps the caches under root and retires generations into trash; clk
 // nil is the wall clock.
 func New(root, trash string, clk clock.Clock) *Generations {
-	return &Generations{root: root, trash: trash, held: map[string]int{}, clock: clock.Or(clk)}
+	return &Generations{root: root, trash: trash, held: map[string]int{}, clock: clock.Or(clk), removing: map[string]bool{}}
 }
 
 const (
@@ -120,18 +124,37 @@ func (c *Generations) Promote(from, dir string) error {
 	return nil
 }
 
-// retireLocked takes a generation out of the tree; Sweep removes its bytes.
+// retireLocked takes a generation out of the tree and deletes its bytes in
+// the background, off the build's path. They used to wait for the cell's
+// sweep, beside the generation that replaced it: a setup's end held the
+// environment's cache twice. What a restart interrupts, Sweep removes.
 func (c *Generations) retireLocked(gen string) error {
 	if err := os.MkdirAll(c.trash, 0o700); err != nil {
 		return err
 	}
 	c.seq++
 	to := filepath.Join(c.trash, fmt.Sprintf("%s-%d-%d", filepath.Base(gen), c.clock.Now().UnixNano(), c.seq))
-	if err := os.Rename(gen, to); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Rename(gen, to); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
+	c.removing[to] = true
+	c.removals.Add(1)
+	go func() {
+		defer c.removals.Done()
+		_ = os.RemoveAll(to) // left in the trash on failure: Sweep retries it
+		c.mu.Lock()
+		delete(c.removing, to)
+		c.mu.Unlock()
+	}()
 	return nil
 }
+
+// WaitRemovals returns once every retired generation's deletion has ended,
+// for a caller that must see the disk settled (a test, a cell that stops).
+func (c *Generations) WaitRemovals() { c.removals.Wait() }
 
 // Sweep retires what no build holds and no link names under root:
 // generations a crash left behind, and the files of the layout before
@@ -148,7 +171,13 @@ func (c *Generations) Sweep() error {
 	}
 	trash, _ := os.ReadDir(c.trash)
 	for _, e := range trash {
-		errs = append(errs, os.RemoveAll(filepath.Join(c.trash, e.Name())))
+		p := filepath.Join(c.trash, e.Name())
+		c.mu.Lock()
+		busy := c.removing[p]
+		c.mu.Unlock()
+		if !busy {
+			errs = append(errs, os.RemoveAll(p))
+		}
 	}
 	return errors.Join(errs...)
 }

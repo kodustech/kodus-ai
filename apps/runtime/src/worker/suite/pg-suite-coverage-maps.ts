@@ -46,6 +46,17 @@ export class PgSuiteCoverageMaps {
         return x ? { mainSha: x.main_sha, suiteDigest: x.suite_digest, finishedAt: x.finished_at, specs: x.specs } : undefined;
     }
 
+    /** The newest map of the environment whatever its status: whether the last baseline managed to record one. */
+    async newestAttempt(organizationId: string, environmentId: string): Promise<{ mainSha: string; suiteDigest: string; status: 'complete' | 'incomplete' } | undefined> {
+        const r = await this.pool.query(
+            `SELECT main_sha, suite_digest, status FROM runtime.runtime_suite_coverage_maps
+              WHERE organization_id = $1 AND environment_id = $2 ORDER BY finished_at DESC, main_sha LIMIT 1`,
+            [organizationId, environmentId],
+        );
+        const x = r.rows[0];
+        return x ? { mainSha: x.main_sha, suiteDigest: x.suite_digest, status: x.status } : undefined;
+    }
+
     private async prune(organizationId: string, environmentId: string): Promise<void> {
         await this.pool.query(
             `WITH kept AS (

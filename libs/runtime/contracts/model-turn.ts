@@ -16,13 +16,27 @@ export const MODEL_TURN_LIMITS = {
     arguments: 131_072,
 } as const;
 
+/** The tools of each fixed toolset: a request declares, calls and answers only its own toolset's names. */
+export const MODEL_TURN_TOOLSETS = {
+    'runtime-planner-v1': [
+        'list_files',
+        'read_file',
+        'search_code',
+        'exec_on_base',
+        'browser_explore',
+        'submit_plan',
+    ],
+    // The login learner (docs/runtime/environment-login.md "Learned login"): signed-out exploration and the sign-in it saves.
+    'runtime-login-v1': ['explore', 'save_login'],
+} as const;
+export type ModelTurnToolset = keyof typeof MODEL_TURN_TOOLSETS;
+const TOOLSETS = Object.keys(MODEL_TURN_TOOLSETS) as [
+    ModelTurnToolset,
+    ...ModelTurnToolset[],
+];
 export const MODEL_TURN_TOOL_NAMES = [
-    'list_files',
-    'read_file',
-    'search_code',
-    'exec_on_base',
-    'browser_explore',
-    'submit_plan',
+    ...MODEL_TURN_TOOLSETS['runtime-planner-v1'],
+    ...MODEL_TURN_TOOLSETS['runtime-login-v1'],
 ] as const;
 const toolName = z.enum(MODEL_TURN_TOOL_NAMES);
 const id = z
@@ -150,7 +164,7 @@ export const ModelTurnRequestSchema = z.strictObject({
     v: z.literal(1),
     scope: scopeSchema,
     task: z.literal('runtime.plan'),
-    toolset: z.literal('runtime-planner-v1'),
+    toolset: z.enum(TOOLSETS),
     call: z.strictObject({
         prompt: z.array(frameSchema).min(1).max(MODEL_TURN_LIMITS.frames),
         tools: z.array(declaration).max(MODEL_TURN_LIMITS.tools),
@@ -402,6 +416,7 @@ export function modelTurnSdkJson(input: unknown): unknown {
 }
 
 function historyCalls(req: ModelTurnRequest): Set<string> {
+    const own = new Set<string>(MODEL_TURN_TOOLSETS[req.toolset]);
     const seen = new Set<string>(),
         pending = new Map<string, string>();
     for (const [i, frame] of req.call.prompt.entries()) {
@@ -413,7 +428,8 @@ function historyCalls(req: ModelTurnRequest): Set<string> {
             );
             if (calls.length > MODEL_TURN_LIMITS.toolCalls) return refuse();
             for (const part of calls) {
-                if (seen.has(part.toolCallId)) return refuse();
+                if (seen.has(part.toolCallId) || !own.has(part.toolName))
+                    return refuse();
                 seen.add(part.toolCallId);
                 pending.set(part.toolCallId, part.toolName);
             }
@@ -438,6 +454,9 @@ export function parseModelTurnRequest(input: unknown): ModelTurnRequest {
     const request = parsed.data;
     const names = new Set(request.call.tools.map((tool) => tool.name));
     if (names.size !== request.call.tools.length) return refuse();
+    // Another toolset's tool is refused: the login learner never declares a planner tool, nor the planner a login one.
+    const own = new Set<string>(MODEL_TURN_TOOLSETS[request.toolset]);
+    if ([...names].some((name) => !own.has(name))) return refuse();
     const toolChoice = request.call.toolChoice;
     if (
         (toolChoice?.type === 'tool' && !names.has(toolChoice.toolName)) ||

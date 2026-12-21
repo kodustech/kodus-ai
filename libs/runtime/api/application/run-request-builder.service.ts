@@ -226,6 +226,7 @@ export class RuntimeRunRequestBuilder {
         const grants = await this.bindings?.pin(env, runId, !head.fork && !botAuthored(head) && input.trigger !== 'external_finding', environment.configurationRevision);
         return RuntimeRunRequestedSchema.parse({
             ...(grants?.roles ? { configuredRoles: grants.roles } : {}),
+            ...(grants?.logins ? { configuredLogins: grants.logins } : {}),
             ...(grants?.app ? { appCredentials: grants.app } : {}),
             runId,
             attempt,

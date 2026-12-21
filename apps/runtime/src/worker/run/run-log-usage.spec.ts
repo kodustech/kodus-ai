@@ -39,6 +39,7 @@ it('run.finished carries the planner\'s declined cause counts, and nothing when 
     const { declinedCountsOf } = await import('./run-log');
     expect(declinedCountsOf([{ declinedCause: 'needs_login' }, { declinedCause: 'needs_login' }, { declinedCause: 'other' }, {}])).toEqual({ needs_login: 2, other: 1 });
     expect(declinedCountsOf([{}])).toBeUndefined();
+    expect(declinedCountsOf([{ declinedCause: 'needs_login' }, { declinedCause: 'token sk-live-123 in the reason' }])).toEqual({ needs_login: 1 });
     const ids = { runId: 'r', attempt: 1, organizationId: 'o', correlationId: 'c' };
     const withCounts = finishedLine(ids, { state: 'partly_tested' }, { ...newTally(), declined: { needs_login: 3 } });
     expect(withCounts.declined).toEqual({ needs_login: 3 });
