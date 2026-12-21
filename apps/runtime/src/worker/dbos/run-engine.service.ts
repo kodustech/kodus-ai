@@ -1021,16 +1021,28 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
         return recovered;
     }
 
-    /** The environments' setups still `setting_up` (SETUP_SWEEP_BATCH, oldest update first) and the workflow of each. */
+    /**
+     * The environments' setups still `setting_up` (SETUP_SWEEP_BATCH, oldest update first) and the workflow of each,
+     * read one at a time. A record whose workflow could not be read is left for the next sweep, never read as gone.
+     */
     private async runningSetupWorkflows(): Promise<RunningSetup[]> {
         if (!this.setup?.runningSetups || !this.setup.endStranded) return [];
+        let records: RunningSetup['record'][];
         try {
-            const records = await this.setup.runningSetups(SETUP_SWEEP_BATCH);
-            return await Promise.all(records.map(async (record) => ({ record, workflow: await DBOS.getWorkflowStatus(setupWorkflowId(record.key)) })));
+            records = await this.setup.runningSetups(SETUP_SWEEP_BATCH);
         } catch (e) {
             this.logger.warn({ msg: 'sweep.setups_read_failed', error: (e as Error)?.message });
             return [];
         }
+        const setups: RunningSetup[] = [];
+        for (const record of records) {
+            try {
+                setups.push({ record, workflow: await DBOS.getWorkflowStatus(setupWorkflowId(record.key)) });
+            } catch (e) {
+                this.logger.warn({ msg: 'sweep.setup_status_read_failed', environmentId: record.environmentId, key: record.key, error: (e as Error)?.message });
+            }
+        }
+        return setups;
     }
 
     /**
