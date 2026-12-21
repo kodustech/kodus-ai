@@ -114,6 +114,34 @@ describe('learned login in a Run', () => {
         expect(called).toBe(false);
         expect(stopped.store.has('admin')).toBe(false);
     });
+    it('the Run\'s stop is read inside a step, where the engine sets it: a Run stopped before learning learns nothing', async () => {
+        let called = false;
+        let stop = new AbortController();
+        const stopped = await run(async () => void (called = true), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const step = h.deps.step;
+            let depth = 0;
+            // As DBOS: the workflow's cancel signal exists only while a step runs (DBOS.stepStatus), never between steps.
+            h.deps.cancellationSignal = () => (depth > 0 ? stop.signal : undefined);
+            // The stop covers the learning only: the first script read after it (the learner's, or the precheck's) lets the
+            // replay go on, so this case looks at the learning alone.
+            const get = h.deps.loginScripts!.get;
+            h.deps.loginScripts!.get = async (...a) => {
+                if (stop.signal.aborted) stop = new AbortController();
+                return get(...a);
+            };
+            h.deps.step = (async (name: string, fn: () => Promise<unknown>) => {
+                if (name === 'testing:at') stop.abort();
+                depth += 1;
+                try {
+                    return await step(name as never, fn as never);
+                } finally {
+                    depth -= 1;
+                }
+            }) as never;
+        });
+        expect(called).toBe(false);
+        expect(stopped.store.has('admin')).toBe(false);
+    });
     it.each([['a fork', { fork: true }], ['a bot author', { authorIsBot: true }]])('%s: no session open on either side, even with a login configured and a script stored', async (_n, pr) => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, pr, true);
         expect(out.exploreClaims).toEqual([]);

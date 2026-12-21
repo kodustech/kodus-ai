@@ -2438,45 +2438,56 @@ async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly 
     const known = new Set(roles.sessionRoleNames());
     for (const role of new Set(used)) {
         if (!known.has(role)) continue;
-        // The Run's stop and its deadline, as the replay reads them: a stopped or late Run learns nothing more, and a learning
-        // under way stops its model turns, explorations and sign-ins.
-        const cancel = deps.cancellationSignal?.();
-        const left = run.deadlineAt === undefined ? undefined : run.deadlineAt - deps.now().getTime();
-        if (cancel?.aborted || (left !== undefined && left <= 0)) {
-            deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, role, reason: cancel?.aborted ? 'stopped' : 'deadline' });
-            break;
-        }
-        const signals = [...(cancel ? [cancel] : []), ...(left !== undefined ? [AbortSignal.timeout(left)] : [])];
-        const signal = signals.length ? AbortSignal.any(signals) : undefined;
-        const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId, role };
-        try {
-            if (await deps.loginScripts.get(scope, recipeDigest)) continue;
-            const canaries = deps.canaries.forRun(req);
-            await learnLogin({
-                env: deps.env,
-                loop: deps.loginLoop
-                    ? deps.loginLoop({ role, runId: req.runId, attempt: req.attempt, runToken: req.runToken, ...(signal ? { signal } : {}) })
-                    : workerLoginLoop({ client: deps.loginModel!, runId: req.runId, attempt: req.attempt, runToken: req.runToken, role, ...(signal ? { signal } : {}) }),
-                ...(signal ? { signal } : {}),
-                store: deps.loginScripts,
-                scope,
-                recipeDigest,
-                baseClaimId: ready.base.claimId,
-                runId: req.runId,
-                attempt: req.attempt,
-                loginPath: req.configuredLogins?.[role]?.loginPath ?? '/login',
-                // Everything the model reads. The worker holds no value of a configured login, so it cannot mask one: the exploration
-                // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
-                // What the worker adds is the canary check: a canary in the text stops the learning.
-                guard: (text) => {
-                    if (containsCanary(text, canaries)) throw new CanaryLeakError('llm_prompt');
-                    return text;
-                },
-                ...(deps.log ? { log: deps.log } : {}),
-            });
-        } catch (e) {
-            // Learning never fails the Run: the role is simply not signed in (precheck withholds it).
-            deps.log?.info({ msg: 'login.learn.error', runId: req.runId, role, error: e instanceof Error ? e.name : 'error' });
-        }
+        // One step per role: the workflow's cancellation is the running step's (DBOS sets it only inside a step, as for the
+        // planner), so the Run's stop is read in here; a finished learning is not run again when the workflow resumes.
+        const stopped = await deps.step(`login:learn:${role}`, () => learnOneLogin(run, ready, role, recipeDigest));
+        if (stopped) break;
     }
+}
+
+/** One role's learning, inside its step. True when the Run is stopped or past its deadline: no role after it is learned. */
+async function learnOneLogin(run: RunScope, ready: ReadySides, role: string, recipeDigest: string): Promise<boolean> {
+    const { deps, req } = run;
+    if (!deps.loginScripts) return false;
+    // The Run's stop and its deadline, as the replay reads them: a stopped or late Run learns nothing more, and a learning
+    // under way stops its model turns, explorations and sign-ins.
+    const cancel = deps.cancellationSignal?.();
+    const left = run.deadlineAt === undefined ? undefined : run.deadlineAt - deps.now().getTime();
+    if (cancel?.aborted || (left !== undefined && left <= 0)) {
+        deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, role, reason: cancel?.aborted ? 'stopped' : 'deadline' });
+        return true;
+    }
+    const signals = [...(cancel ? [cancel] : []), ...(left !== undefined ? [AbortSignal.timeout(left)] : [])];
+    const signal = signals.length ? AbortSignal.any(signals) : undefined;
+    const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId, role };
+    try {
+        if (await deps.loginScripts.get(scope, recipeDigest)) return false;
+        const canaries = deps.canaries.forRun(req);
+        await learnLogin({
+            env: deps.env,
+            loop: deps.loginLoop
+                ? deps.loginLoop({ role, runId: req.runId, attempt: req.attempt, runToken: req.runToken, ...(signal ? { signal } : {}) })
+                : workerLoginLoop({ client: deps.loginModel!, runId: req.runId, attempt: req.attempt, runToken: req.runToken, role, ...(signal ? { signal } : {}) }),
+            ...(signal ? { signal } : {}),
+            store: deps.loginScripts,
+            scope,
+            recipeDigest,
+            baseClaimId: ready.base.claimId,
+            runId: req.runId,
+            attempt: req.attempt,
+            loginPath: req.configuredLogins?.[role]?.loginPath ?? '/login',
+            // Everything the model reads. The worker holds no value of a configured login, so it cannot mask one: the exploration
+            // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
+            // What the worker adds is the canary check: a canary in the text stops the learning.
+            guard: (text) => {
+                if (containsCanary(text, canaries)) throw new CanaryLeakError('llm_prompt');
+                return text;
+            },
+            ...(deps.log ? { log: deps.log } : {}),
+        });
+    } catch (e) {
+        // Learning never fails the Run: the role is simply not signed in (precheck withholds it).
+        deps.log?.info({ msg: 'login.learn.error', runId: req.runId, role, error: e instanceof Error ? e.name : 'error' });
+    }
+    return false;
 }
