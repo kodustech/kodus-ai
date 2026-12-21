@@ -155,6 +155,21 @@ describe('the fix must keep the callers it names', () => {
         expect(prompt).toContain(fenced(finding));
     });
 
+    it("asks the finalize step for the finding's own CWE, not the auditor's class", () => {
+        // The class a finding is filed under follows its CWE (cwe-class.ts).
+        const prompt = buildFinalizeUserPrompt({
+            vulnClass: 'authz',
+            filePath: 'src/users.ts',
+            startLine: 7,
+            endLine: 7,
+            finding: 'SQL built from req.query.name on an unguarded route.',
+            code: 'db.query("select ... \'" + req.query.name + "\'")',
+        });
+        expect(prompt).toContain(
+            'even when it is not of the class above (a SQL injection an access-control auditor reports is CWE-89',
+        );
+    });
+
     it('stays out of the code review prompts', () => {
         const { execSync } = require('child_process');
         const hits = execSync(

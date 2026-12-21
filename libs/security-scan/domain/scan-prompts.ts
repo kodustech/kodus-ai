@@ -419,7 +419,7 @@ ${fenced(params.code)}
 Return:
 - title: one line, under 90 characters, naming what an attacker can do (not "Potential issue in ...").
 - severity: critical (remote, unauthenticated, full compromise or mass data access), high (authenticated user reaches other users' data or code execution), medium (limited data or needs unusual conditions), low (hardening with a concrete but small impact).
-- cwe: as "CWE-<number>", the usual id for the weakness. When it is one of these, use exactly this id: ${CANONICAL_CWES}. Otherwise the most common CWE for it, not a rare child.
+- cwe: as "CWE-<number>", the usual id for the weakness the finding describes, even when it is not of the class above (a SQL injection an access-control auditor reports is CWE-89; a password written in code a data-exposure auditor reports is CWE-798). When it is one of these, use exactly this id: ${CANONICAL_CWES}. Otherwise the most common CWE for it, not a rare child.
 - attackPath: the steps from the entry point to the dangerous operation, each with file, line and a short note. Start with the entry point.
 - fix: two or three sentences on how to fix it in this code. Keep the callers and readers the finding names. Never offer a smaller option that the finding shows would break one of them; if none is safe, say what has to change in the caller too.
 - appWide: true only when the weakness is one setting the whole application shares, fixed in one place for every route (CSRF protection turned off for the app, debug mode on, CORS open to every origin, a session cookie flag missing from the settings). False when it lives at this location, even if the same kind of setting: one route exempted from CSRF, one cookie set here without a flag.`;
