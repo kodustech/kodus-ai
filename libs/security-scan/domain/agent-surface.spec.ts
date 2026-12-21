@@ -1072,6 +1072,51 @@ describe('workflow supply chain', () => {
                 });
                 expect(r.idTokenJobs![0]).toMatchObject({ tracedAll: false });
             });
+            it.each([
+                'pnpm release',
+                'pnpm -r publish',
+                'twine upload dist/*',
+                'cargo publish',
+                'uv publish',
+                'gem push x.gem',
+                'lerna publish',
+                'yarn deploy',
+                'echo hi && pnpm release',
+            ])('a run step "%s" is not seen through', (cmd) => {
+                const r = risks(
+                    file([
+                        job(
+                            'report',
+                            ['permissions:', '  id-token: write'],
+                            ['- uses: actions/checkout@v4', '- run: ' + cmd],
+                        ),
+                        job('other', [], ['- uses: o/a@v1']),
+                    ]),
+                    {},
+                );
+                expect(r.idTokenJobs![0]).toMatchObject({
+                    needed: false,
+                    tracedAll: false,
+                });
+                expect(r.severity).not.toBe('medium');
+            });
+            it('plain local run steps are still read as unused', () => {
+                const r = risks(
+                    file([
+                        job(
+                            'report',
+                            ['permissions:', '  id-token: write'],
+                            [
+                                '- uses: actions/checkout@v4',
+                                '- run: pnpm install && pnpm test',
+                            ],
+                        ),
+                        job('other', [], ['- uses: o/a@v1']),
+                    ]),
+                    {},
+                );
+                expect(r.idTokenJobs![0]).toMatchObject({ tracedAll: true });
+            });
             it('not needed only when every step and local action was read and none uses it', () => {
                 const only = file([
                     job(

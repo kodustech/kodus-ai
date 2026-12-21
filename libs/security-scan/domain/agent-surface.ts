@@ -476,9 +476,15 @@ const NO_TOKEN_ACTIONS = [
     'docker/setup-buildx-action',
     'docker/setup-qemu-action',
 ];
-/** A script Kodus has not read, or a tool that signs in by itself. */
-const RUN_OPAQUE =
-    /(?:^|[\s;&|(])(?:(?:\.{1,2}\/[\w./-]+)|(?:(?:bash|sh|node|python3?|ruby)\s+[\w./-]+)|(?:npm|pnpm|yarn)\s+(?:publish|run|exec|dlx)|npx\s|make\b|cosign\b|gcloud\b|aws\b|az\b|vault\b|terraform\b|kubectl\b|helm\b|docker\s+push)/m;
+/**
+ * Commands that are plainly local: they read, move or print files, install
+ * packages, or run a compiler or test runner by name. Anything else in a run
+ * step is not seen through: a package script, a publish or a deploy command
+ * can sign in with the identity token on its own.
+ */
+const RUN_LOCAL =
+    /^(?:(?:echo|printf|cd|ls|cat|pwd|mkdir|cp|mv|rm|touch|test|true|false|export|set|unset|source|exit|sleep|tar|unzip|zip|grep|sed|awk|jq|tee|wc|sort|head|tail|date|chmod|which|if|then|else|elif|fi|for|while|do|done|case|esac)\b|[[{}()]|[A-Za-z_][A-Za-z0-9_]*=|git\s+(?:status|diff|log|fetch|config|rev-parse|describe|checkout|branch|show|ls-files|submodule|remote)\b|(?:npm|pnpm|yarn|bun)\s+(?:ci|install|i|add|test|lint|build|typecheck|format|audit)\b|(?:pip3?|poetry|uv|bundle|go|cargo|dotnet|mvn|gradle)\s+(?:install|sync|build|test|check|fmt|clippy|vet|lint|restore|compile|verify)\b|(?:tsc|eslint|oxlint|prettier|jest|vitest|pytest|ruff|mypy)\b)/;
+
 const MAX_TRACE_DEPTH = 3;
 const MAX_UNTRACED = 5;
 
@@ -491,14 +497,24 @@ function localCandidates(ref: string): string[] | undefined {
     return /\.ya?ml$/.test(p) ? [p] : [p + '/action.yml', p + '/action.yaml'];
 }
 
-/** The first line of a run script that Kodus cannot see through, in a short label. */
+/** A run step with a command Kodus cannot see through, in a short label. */
 function runUntraced(run: string): string | undefined {
-    const m = RUN_OPAQUE.exec(run);
-    return m
-        ? 'a run step (' +
-              (m[0].trim().split(/\s+/)[0].slice(0, 30) || 'script') +
-              ')'
-        : undefined;
+    const segments = run
+        .split(/\r?\n|&&|\|\||;|\|/)
+        .map((x) => x.trim())
+        .filter((x) => x && !x.startsWith('#'));
+    // A step that asks for the token itself is read as the consumer.
+    const bad = segments.find(
+        (x) =>
+            !OIDC_RUN.test(x) && (!RUN_LOCAL.test(x) || /\$\(|`/.test(x)),
+    );
+    if (bad === undefined) return undefined;
+    return (
+        'a run step (' +
+        (bad.split(/\s+/)[0].replace(/[^\w./@-]/g, '').slice(0, 30) ||
+            'script') +
+        ')'
+    );
 }
 
 /**
