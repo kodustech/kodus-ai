@@ -17,9 +17,10 @@ const BASE_GRAPH_PATH = `${GRAPH_DIR}/base-graph.json`;
 
 /**
  * Bounds on the same-named nodes added to the DB baseline (see
- * writeBaseGraphToSandbox): the first 500 names the added lines use, and 2000
- * nodes across them taken round-robin per name, so every name keeps at least
- * four of its definitions (two are enough to stay ambiguous).
+ * writeBaseGraphToSandbox): 500 names the added lines use (called names of
+ * non-test files first), and 2000 nodes across them taken round-robin per
+ * name, so every name keeps at least four of its definitions (two are enough
+ * to stay ambiguous), those in files the changed code imports first.
  */
 const MAX_BASELINE_NAMES = 500;
 const MAX_BASELINE_NAMED_NODES = 2000;
@@ -460,12 +461,38 @@ export class GraphContextService {
         const { names, total: namesInDiff } = namesInAddedLines(fileChanges);
         let namedNodes = 0;
         if (names.length > 0) {
+            // A renamed file's old path is a file this PR deletes: its base
+            // nodes would come back as a second definition of every name.
+            const excludeFiles = [
+                ...new Set([
+                    ...changedFiles,
+                    ...(fileChanges || [])
+                        .map((f) => f.previous_filename)
+                        .filter((f): f is string => !!f),
+                ]),
+            ];
+            // Files the changed code imports: their definitions are the ones
+            // a DI or imported call resolves to, so they go first in each
+            // name's share.
+            const changed = new Set(changedFiles);
+            const importedFiles = [
+                ...new Set(
+                    ((await this.readGraphJson(sandbox))?.edges ?? [])
+                        .filter((e) => e?.kind === 'IMPORTS')
+                        .map((e) => e.target_qualified)
+                        .filter(
+                            (f): f is string =>
+                                typeof f === 'string' && !!f && !changed.has(f),
+                        ),
+                ),
+            ];
             const nodes: any[] = JSON.parse(
                 await this.astGraphRepo.exportNamedNodesJsonString(
                     repoId,
                     names,
-                    changedFiles,
+                    excludeFiles,
                     MAX_BASELINE_NAMED_NODES,
+                    importedFiles,
                 ),
             );
             namedNodes = nodes.length;
@@ -612,26 +639,69 @@ function unifiedPatchBody(file: FileChange): string {
         .join('\n');
 }
 
+/** Test files of the languages kodus-graph parses, by path. */
+const TEST_FILE =
+    /(^|\/)(__tests__|__mocks__|tests?|spec)\/|\.(spec|test)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|Tests?\.(java|kt|cs)$/i;
+
+/** Languages whose line comments start with `#`. */
+const HASH_COMMENTS = /\.(py|rb|sh|ya?ml|ex|exs|pl|r)$/i;
+
+const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
+const CALLED =
+    /([A-Za-z_$][\w$]*)\s*(?:<[^()<>]*>)?\s*\(|\bnew\s+([A-Za-z_$][\w$]*)/g;
+
 /**
- * The identifiers the PR's added lines use, in the order they first appear,
- * at most MAX_BASELINE_NAMES of them; `total` counts them all. Keywords and
- * one-letter names are left out.
+ * The code of an added line, without its string literals and comments, or ''
+ * when the line is a comment.
+ */
+function codeOfAddedLine(line: string, hashComments: boolean): string {
+    const trimmed = line.trimStart();
+    if (/^(\/\/|\/\*|\*|<!--|--)/.test(trimmed)) return '';
+    if (hashComments && trimmed.startsWith('#')) return '';
+    let code = line.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, ' ');
+    code = code.replace(/\/\/.*$|\/\*.*?(\*\/|$)/g, ' ');
+    if (hashComments) code = code.replace(/#.*$/, ' ');
+    return code;
+}
+
+/**
+ * The identifiers the PR's added lines use, at most MAX_BASELINE_NAMES of
+ * them; `total` counts them all. Comments, string literals, keywords and
+ * one-letter names are left out. The cap keeps what resolves calls first:
+ * names called in non-test files, then the other names of non-test files,
+ * then the same two for test files, each in the order they first appear.
  */
 export function namesInAddedLines(changedFiles: FileChange[]): {
     names: string[];
     total: number;
 } {
-    const seen = new Set<string>();
+    // tiers[0]: called, non-test; [1]: other, non-test; [2], [3]: same for tests
+    const tiers = [
+        new Set<string>(),
+        new Set<string>(),
+        new Set<string>(),
+        new Set<string>(),
+    ];
+    const keep = (tier: Set<string>, name: string | undefined) => {
+        if (name && name.length > 1 && !NOT_A_NAME.has(name)) tier.add(name);
+    };
     for (const file of changedFiles || []) {
+        const path = file.filename || file.previous_filename || '';
+        const base = TEST_FILE.test(path) ? 2 : 0;
+        const hash = HASH_COMMENTS.test(path);
         for (const line of unifiedPatchBody(file).split('\n')) {
             if (!line.startsWith('+') || line.startsWith('+++')) continue;
-            for (const [name] of line.matchAll(/[A-Za-z_$][\w$]*/g)) {
-                if (name.length > 1 && !NOT_A_NAME.has(name)) seen.add(name);
-            }
+            const code = codeOfAddedLine(line.slice(1), hash);
+            if (!code.trim()) continue;
+            for (const m of code.matchAll(CALLED))
+                keep(tiers[base], m[1] ?? m[2]);
+            for (const [name] of code.matchAll(IDENTIFIER))
+                keep(tiers[base + 1], name);
         }
     }
+    const ordered = [...new Set(tiers.flatMap((t) => [...t]))];
     return {
-        names: [...seen].slice(0, MAX_BASELINE_NAMES),
-        total: seen.size,
+        names: ordered.slice(0, MAX_BASELINE_NAMES),
+        total: ordered.length,
     };
 }

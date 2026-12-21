@@ -319,9 +319,15 @@ describe('GraphContextService', () => {
 
         it('should return the legacy context when only the DB-baseline read fails', async () => {
             const legacySpy = jest.spyOn(service, 'generateContextLegacy');
-            mockSandbox.readFile
-                .mockRejectedValueOnce(new Error('read timed out'))
-                .mockResolvedValueOnce('legacy context');
+            // The baseline also reads the head parse (graph.json) for its
+            // imports; only the context read fails.
+            let contextReads = 0;
+            mockSandbox.readFile.mockImplementation(async (path: string) => {
+                if (String(path).endsWith('/graph.json')) return '{}';
+                contextReads += 1;
+                if (contextReads === 1) throw new Error('read timed out');
+                return 'legacy context';
+            });
             const changedFiles = createChangedFiles(['src/handler.ts'], {
                 withPatch: true,
             });
@@ -335,13 +341,13 @@ describe('GraphContextService', () => {
                 ),
             ).resolves.toBe('legacy context');
 
-            // The second read is the fallback's own, not a retry of the first.
+            // The second context read is the fallback's own, not a retry of the first.
             expect(legacySpy).toHaveBeenCalledWith(
                 mockSandbox,
                 changedFiles,
                 'main',
             );
-            expect(mockSandbox.readFile).toHaveBeenCalledTimes(2);
+            expect(contextReads).toBe(2);
         });
     });
 
@@ -577,6 +583,7 @@ describe('GraphContextService', () => {
                 ['helperB', 'clamp', 'helperA'],
                 ['src/a.ts'],
                 2000,
+                [],
             );
             const base = writtenBaseGraph();
             expect(base.nodes.map((n: any) => n.qualified_name).sort()).toEqual(
@@ -659,6 +666,111 @@ describe('GraphContextService', () => {
             expect(names).toHaveLength(500);
             expect(names[0]).toBe('call0');
             expect(names[499]).toBe('call499');
+        });
+
+        const namesAsked = () =>
+            (mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock).mock
+                .calls[0][1];
+
+        it('leaves comments and string literals out of the names', async () => {
+            await service.generateContext(
+                mockSandbox,
+                withPatch(
+                    [
+                        '@@ -1,1 +1,5 @@',
+                        '+    // explain why helperA is skipped here',
+                        '+    /* and this block too */',
+                        '+     * a doc line naming clamp',
+                        "+    log('calling helperB with ' + `${tmpl}`);",
+                        '+    return save(order); // trailing remark',
+                    ].join('\n'),
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual(['log', 'save', 'order']);
+        });
+
+        it('puts called names of non-test files first, spec files last, so a later call still fits under the cap', async () => {
+            // Shaped like a PR whose spec files come first and use up the cap.
+            const spec = {
+                ...createChangedFiles(['src/a.spec.ts'])[0],
+                patch: `@@ -1,1 +1,600 @@\n${Array.from(
+                    { length: 600 },
+                    (_, i) => `+    expect(specName${i}).toBe(1);`,
+                ).join('\n')}`,
+            };
+            const prod = {
+                ...createChangedFiles(['src/z.ts'])[0],
+                patch: '@@ -1,1 +1,1 @@\n+    const out = new PipelineExecutor().execute(input);',
+            };
+
+            await service.generateContext(mockSandbox, [spec, prod], REPO_ID);
+
+            const names = namesAsked();
+            expect(names.slice(0, 4)).toEqual([
+                'PipelineExecutor',
+                'execute',
+                'out',
+                'input',
+            ]);
+            expect(names).toHaveLength(500);
+        });
+
+        it('leaves out the old path of a renamed file, so its deleted definitions do not come back', async () => {
+            const renamed = {
+                ...createChangedFiles(['src/lib/util.js'])[0],
+                previous_filename: 'src/util.js',
+                patch: '@@ -1,1 +1,1 @@\n+    return u.clamp(x, 0, 10);',
+            };
+
+            await service.generateContext(mockSandbox, [renamed], REPO_ID);
+
+            const [, , excludeFiles] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(excludeFiles).toEqual(['src/lib/util.js', 'src/util.js']);
+        });
+
+        it('ranks first the definitions in files the head parse imports, so a DI call keeps its target under the cut', async () => {
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                String(path).endsWith('/graph.json')
+                    ? JSON.stringify({
+                          nodes: [run],
+                          edges: [
+                              {
+                                  kind: 'IMPORTS',
+                                  source_qualified: 'src/a.ts',
+                                  target_qualified:
+                                      'src/use-cases/foo.use-case.ts',
+                              },
+                              {
+                                  kind: 'IMPORTS',
+                                  source_qualified: 'src/a.ts',
+                                  target_qualified: 'src/a.ts',
+                              },
+                              {
+                                  kind: 'CALLS',
+                                  source_qualified: 'src/a.ts::run',
+                                  target_qualified: 'src/x.ts',
+                              },
+                          ],
+                      })
+                    : '<context/>',
+            );
+
+            await service.generateContext(
+                mockSandbox,
+                withPatch(
+                    '@@ -1,1 +1,1 @@\n+    return this.fooUseCase.execute(input);',
+                ),
+                REPO_ID,
+            );
+
+            const [, , , , preferFiles] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(preferFiles).toEqual(['src/use-cases/foo.use-case.ts']);
         });
 
         it('writes the subgraph as exported when the added lines name nothing', async () => {

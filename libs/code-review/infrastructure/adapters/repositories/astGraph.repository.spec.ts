@@ -586,7 +586,7 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
         expect(query).not.toHaveBeenCalled();
     });
 
-    it('passes [repoId, names, excluded files, limit] and returns nodes_json', async () => {
+    it('passes [repoId, names, excluded files, limit, preferred files] and returns nodes_json', async () => {
         const query = jest
             .fn()
             .mockResolvedValue([{ nodes_json: '[{"name":"save"}]' }]);
@@ -597,6 +597,7 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             ['save'],
             ['src/a.ts'],
             2000,
+            ['src/order.ts'],
         );
 
         expect(out).toBe('[{"name":"save"}]');
@@ -605,7 +606,12 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             ['save'],
             ['src/a.ts'],
             2000,
+            ['src/order.ts'],
         ]);
+        // Within a name, preferred files rank before the path order.
+        expect(query.mock.calls[0][0]).toMatch(
+            /PARTITION BY name\s+ORDER BY \(file_path = ANY\(\$5::text\[\]\)\) DESC, file_path, line_start/,
+        );
         expect(query.mock.calls[0][0]).not.toContain('ast_edges');
     });
 

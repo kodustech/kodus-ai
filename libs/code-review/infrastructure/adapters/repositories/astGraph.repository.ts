@@ -711,7 +711,9 @@ export class AstGraphRepository {
      * `excludeFiles`, test nodes left out, as a JSON array in the same shape
      * as the subgraph export. At most `limit` of them, taken round-robin per
      * name (every name's first definition, then every name's second, ...),
-     * so a name defined in many files cannot use up the others' share.
+     * so a name defined in many files cannot use up the others' share. Within
+     * a name, definitions in `preferFiles` (the files the changed code
+     * imports) come first, so a cut never drops the one a call resolves to.
      * Served by idx_ast_nodes_repo_name.
      */
     async exportNamedNodesJsonString(
@@ -719,6 +721,7 @@ export class AstGraphRepository {
         names: string[],
         excludeFiles: string[],
         limit: number,
+        preferFiles: string[] = [],
     ): Promise<string> {
         if (names.length === 0 || limit <= 0) return '[]';
 
@@ -741,7 +744,8 @@ export class AstGraphRepository {
                 SELECT *
                 FROM (
                     SELECT *, row_number() OVER (
-                        PARTITION BY name ORDER BY file_path, line_start
+                        PARTITION BY name
+                        ORDER BY (file_path = ANY($5::text[])) DESC, file_path, line_start
                     ) AS rn
                     FROM ast_nodes
                     WHERE repo_id = $1
@@ -753,7 +757,7 @@ export class AstGraphRepository {
                 ORDER BY rn, name, file_path, line_start
                 LIMIT $4
             ) n`,
-            [repoId, names, excludeFiles, limit],
+            [repoId, names, excludeFiles, limit, preferFiles],
         );
 
         return result[0]?.nodes_json || '[]';
