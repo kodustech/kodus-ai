@@ -8,6 +8,9 @@ import { applyRetention, ensureRuntimeSchema } from '../../shared/persistence/ru
 import { isolatedDatabase } from '../../testing/isolated-database';
 import { PgLoginScripts } from './pg-login-scripts';
 
+// The worker's attempt start comes back in milliseconds (a JS Date): each event of a race lands in its own millisecond.
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
 const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'login_scripts');
 const url = database.url;
 const skip = !url || process.env.SKIP_INTEGRATION === 'true';
@@ -147,6 +150,7 @@ const scriptFor = (role: string, path = '/login') => ({
     it('a session that began before a newer failure was noted leaves that note', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         const began = await store.databaseTime();
+        await tick();
         await store.markUnavailable(scope, 'd1');
         await store.clearUnavailable(scope, began);
         expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
@@ -156,7 +160,9 @@ const scriptFor = (role: string, path = '/login') => ({
     it('an older sign-in that ends after a newer one began does not stop the newer one from clearing the note', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         const older = await store.databaseTime();
+        await tick();
         await store.markUnavailable(scope, 'd1');
+        await tick();
         const newer = await store.databaseTime();
         await store.clearUnavailable(scope, older);
         await store.clearUnavailable(scope, newer);
