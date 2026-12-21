@@ -76,6 +76,7 @@ const REPORT_COUNT_FIELDS = {
     'applicationReport.sources.agentRisks.severity': 1,
     'applicationReport.sources.agentsMore': 1,
     'applicationReport.sources.agentsIncomplete': 1,
+    'applicationReport.sources.agentsScanner': 1,
     'applicationReport.accounts.connectionId': 1,
     'applicationReport.accounts.name': 1,
     'applicationReport.accounts.status': 1,

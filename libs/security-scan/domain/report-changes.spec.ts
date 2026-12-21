@@ -233,6 +233,42 @@ it('counts high agent risks, and not when the agent read was cut', () => {
     ).toContainEqual(expect.objectContaining({ area: 'agents' }));
 });
 
+it('does not compare agent risk rows found by an older version of the agent checks', () => {
+    const baseline = { scanId: 'abcd1234ef', at: '2026-12-19T00:00:00.000Z' };
+    const out = reportChanges(
+        reportCounts(
+            report({ source: { agentRisks: high(12), agentsScanner: 2 } }),
+            repo,
+        ),
+        reportCounts(
+            report({ source: { agentRisks: high(15), agentsScanner: 3 } }),
+            repo,
+        ),
+        baseline,
+    );
+    expect(out.changes.map((c) => c.area)).not.toContain('agents');
+    expect(out.notComparable).toContainEqual({
+        area: 'agents',
+        against: baseline,
+        reason: 'earlier-unread',
+        detail: 'used an older version of the agent checks',
+    });
+    // A scan stored before the version was recorded is the first version.
+    expect(
+        compare(
+            report({ source: { agentRisks: high(1) } }),
+            report({ source: { agentRisks: high(2), agentsScanner: 3 } }),
+        ).changes.map((c) => c.area),
+    ).not.toContain('agents');
+    // Same checks on both sides: compared.
+    expect(
+        compare(
+            report({ source: { agentRisks: high(1), agentsScanner: 3 } }),
+            report({ source: { agentRisks: high(2), agentsScanner: 3 } }),
+        ).changes.map((c) => c.area),
+    ).toContain('agents');
+});
+
 it('says whether both reports read an area in full', () => {
     const ok = report({ source: { secretRisks: high(1) } });
     const cut = report({ source: { secretsMore: true } });

@@ -97,6 +97,8 @@ export type CountedReport = {
         agentRisks?: { severity?: string }[];
         agentsMore?: boolean;
         agentsIncomplete?: boolean;
+        /** The version of the agent checks; absent means the first one. */
+        agentsScanner?: number;
         sensitiveFiles?: unknown[];
         sensitiveFilesMore?: boolean;
     }[];
@@ -119,7 +121,12 @@ type Count = ChangeKey & {
     count?: number;
     /** Why `count` is undefined, from areaGap. */
     gap?: string;
+    /** agents only: the version of the checks that produced the count. */
+    scanner?: number;
 };
+
+/** Why an agents count from older checks is not compared: the checks changed, not the repository. */
+export const OLDER_AGENT_CHECKS = 'used an older version of the agent checks';
 
 const severe = (s?: string) => s === 'critical' || s === 'high';
 
@@ -159,6 +166,7 @@ export function reportCounts(
         counts.push({
             id: 'agents',
             area: 'agents',
+            scanner: source.agentsScanner ?? 1,
             count:
                 source.agentsMore || source.agentsIncomplete
                     ? undefined
@@ -360,6 +368,12 @@ export function reportChanges(
             notComparable.push(skip(current, 'earlier-unread', previous.gap));
         else if (current.count === undefined)
             notComparable.push(skip(current, 'now-unread', current.gap));
+        // Newer checks find rows the older ones did not look for: the
+        // count moved for a reason that is not the repository.
+        else if ((previous.scanner ?? 0) < (current.scanner ?? 0))
+            notComparable.push(
+                skip(current, 'earlier-unread', OLDER_AGENT_CHECKS),
+            );
         else if (previous.count !== current.count)
             changes.push({
                 ...keyOf(current),
