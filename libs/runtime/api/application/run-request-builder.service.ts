@@ -522,7 +522,8 @@ export class RuntimeRunRequestBuilder {
                 const text = await this.git.readFileAtCommit({ ...target, path: file.replace(/^\.\//, ''), maxBytes: RECIPE_COMPOSE_MAX_BYTES });
                 if (text === null) return true;
             }
-        } catch {
+        } catch (error) {
+            this.logger.warn({ message: 'Runtime: the recipe could not be read at the base commit; the Run goes on', context: RuntimeRunRequestBuilder.name, error: error as Error, metadata: { organizationId: target.organizationId, repositoryId: target.repositoryId } });
             return false;
         }
         return false;
