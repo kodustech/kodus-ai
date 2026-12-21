@@ -772,18 +772,22 @@ describe('wrapByokModel — spend cap admission (#2451)', () => {
             } as any),
         );
 
-        // The ceiling counts the prompt and the tool definitions it sends.
-        const counted = estimateMock.mock.calls[0][0] as string;
-        expect(counted).toContain('hello world');
-        expect(counted).toContain('readFile');
+        // The estimate counts the prompt and the tool definitions it sends,
+        // one message and one tool at a time (each a memo hit on the next step).
+        const counted = estimateMock.mock.calls.map((c) => c[0] as string);
+        expect(counted).toHaveLength(PROMPT.length + tools.length);
+        expect(counted.join('\n')).toContain('hello world');
+        expect(counted.join('\n')).toContain('readFile');
         expect(admit).toHaveBeenCalledWith({
-            inputTokens: 1200,
+            inputTokens: 1200 * counted.length,
             // No tokenizer makes more tokens than the bytes sent, plus framing.
             inputTokensUpperBound: expect.any(Number),
             maxOutputTokens: 500,
         });
         const { inputTokensUpperBound } = (admit.mock.calls[0] as any[])[0];
-        expect(inputTokensUpperBound).toBe(Buffer.byteLength(counted, 'utf8') + 2_000);
+        expect(inputTokensUpperBound).toBe(
+            Buffer.byteLength(JSON.stringify({ prompt: PROMPT, tools }), 'utf8') + 2_000,
+        );
         expect(settle).toHaveBeenCalledWith({
             inputTokens: 1000,
             outputTokens: 50,

@@ -22,6 +22,8 @@
  * so re-exporting from agent-harness → libs/llm keeps the dependency arrow
  * one-directional (no import cycle).
  */
+import { createHash } from 'crypto';
+
 import { get_encoding, type Tiktoken } from 'tiktoken';
 
 /**
@@ -91,19 +93,31 @@ function getEncoder(): Tiktoken | null {
  *
  * Tokenizing is not free: ~15ms for a 92k-char file. The review planner walks
  * the same diffs several times — estimate, then chunk, then re-estimate per
- * chunk, then recurse — so without this, moving off a flat ratio would add
- * seconds to every review to answer a question whose input never changed.
+ * chunk, then recurse — and an agent loop re-measures every message of its
+ * conversation on each step (the context compressor, and the BYOK wrapper's
+ * admission). Without this, a step costs the whole conversation again.
  *
- * Bounded on both axes: at most MEMO_MAX_ENTRIES strings, and nothing above
- * MEMO_MAX_CHARS is cached here (a huge string is the most expensive to hold
- * in a long-running worker; the few that repeat go to the large memo below,
- * which is bounded by total characters instead). Insertion
- * order eviction — the planner's access pattern is a sweep, not a hot subset,
- * so LRU bookkeeping would cost more than it saves.
+ * Keyed by a digest of the text above MEMO_DIGEST_MIN_CHARS, so an entry holds
+ * ~44 chars, never the text: that is what lets it hold MEMO_MAX_ENTRIES. At 512
+ * entries keyed by the text itself, 50 concurrent deep scans (4 lenses, ~25
+ * messages each) evicted each other's messages on every step, and tokenizing
+ * took two thirds of the process's CPU (2026-12-21, evals/security-scan/load.js).
+ * SHA-256 runs ~1GB/s natively; tiktoken ~2MB/s. Nothing above
+ * MEMO_MAX_CHARS is cached here: the few huge texts that repeat go to the large
+ * memo below. Insertion order eviction — the access pattern is a sweep, not a
+ * hot subset, so LRU bookkeeping would cost more than it saves.
  */
-const MEMO_MAX_ENTRIES = 512;
+const MEMO_MAX_ENTRIES = 16_384;
 export const MEMO_MAX_CHARS = 200_000;
+/** Shorter texts are their own key: digesting them costs what it saves. */
+const MEMO_DIGEST_MIN_CHARS = 256;
 const memo = new Map<string, number>();
+
+function memoKey(text: string): string {
+    return text.length < MEMO_DIGEST_MIN_CHARS
+        ? text
+        : '#' + createHash('sha256').update(text).digest('base64');
+}
 
 /**
  * Memo for the few HUGE texts that do repeat: the head message of an agent
@@ -161,7 +175,7 @@ export function _resetTokenEstimateMemo(): void {
     largeMemoChars = 0;
 }
 
-function remember(text: string, tokens: number): number {
+function remember(text: string, key: string, tokens: number): number {
     if (text.length > MEMO_MAX_CHARS) {
         return rememberLarge(text, tokens);
     }
@@ -171,7 +185,7 @@ function remember(text: string, tokens: number): number {
             memo.delete(oldest);
         }
     }
-    memo.set(text, tokens);
+    memo.set(key, tokens);
     return tokens;
 }
 
@@ -365,8 +379,10 @@ export function estimateTextTokens(
     const worstCase = options?.worstCase === true;
     const useMemo = options?.cache !== false && !options?.worstCase;
     let hit: number | undefined;
+    // The large memo keys by the text itself; only the main one digests.
+    const key = useMemo && text.length <= MEMO_MAX_CHARS ? memoKey(text) : '';
     if (useMemo) {
-        hit = text.length > MEMO_MAX_CHARS ? recallLarge(text) : memo.get(text);
+        hit = text.length > MEMO_MAX_CHARS ? recallLarge(text) : memo.get(key);
     }
     if (hit !== undefined) {
         return hit;
@@ -375,7 +391,7 @@ export function estimateTextTokens(
     if (enc) {
         try {
             const tokens = countTokens(enc, text, worstCase);
-            return useMemo ? remember(text, tokens) : tokens;
+            return useMemo ? remember(text, key, tokens) : tokens;
         } catch {
             // fall through to the char estimate
         }
