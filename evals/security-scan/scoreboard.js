@@ -43,6 +43,8 @@ function loadBuilders() {
         gate: at('domain/release-gate'),
         signIn: at('domain/cloud-sign-in'),
         outcome: at('domain/outcome-summary'),
+        ownerNotice: at('domain/owner-notice'),
+        notice: require(path.join(__dirname, '../../libs/notifications/domain/catalog/deep-scan')),
         packages: require(path.join(WEB_LIB, 'package-answer')),
     };
 }
@@ -183,6 +185,24 @@ function buildModel(exp, b, sha) {
             for (const item of summary.notChecked) push('outcome.notChecked', 'outcome:' + item.issueId, b.outcome.notCheckedText(item));
             for (const item of summary.deferred)
                 push('outcome.deferred', 'outcome:' + (item.kind === 'finding' ? item.issueId : item.key), b.outcome.deferredText(item));
+        }
+    }
+
+    // What the owner of each finding is told, as the owner notice words it:
+    // one line per finding, and the email's counts.
+    if (b.ownerNotice && b.notice) {
+        const owned = reported.map((f) => ({
+            uuid: f.fingerprint,
+            filePath: f.filePath,
+            startLine: f.startLine,
+            vulnerabilityClass: f.vulnerabilityClass,
+            owner: { username: 'owner', email: 'owner@example.invalid' },
+            evidence: { verified: f.verified, assumption: f.assumption },
+        }));
+        for (const f of owned) push('notice.ownerLine', 'notice:' + f.uuid, b.ownerNotice.ownerLine(f), { path: f.filePath || '' });
+        for (const g of b.ownerNotice.groupByOwner(owned).groups) {
+            const n = b.notice.scanNotice('owned', { scanId: 'export', repoName: 'repository', scheduled: false, owner: g.name, total: g.findings.length, tiers: g.tiers, lines: [] });
+            push('notice.owned.guidance', 'notice:owned', n.guidance);
         }
     }
 

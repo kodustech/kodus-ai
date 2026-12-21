@@ -422,13 +422,26 @@ export function FixQueue({
         (i) => i.severity === "critical" || i.severity === "high",
     );
     const [all, setAll] = useState(false);
-    if (
-        !queue.length &&
-        !fixed.length &&
-        !comparison?.notCompared.length &&
-        !findings.some((f) => f.status !== "open")
-    )
-        return null;
+    const outcome = (
+        <OutcomeSummary
+            scans={scans}
+            findings={findings}
+            alsoFixed={fixed}
+            checkTitles={
+                latest
+                    ? new Map(
+                          repositoryChecks(latest.sources as never).map((c) => [
+                              c.key,
+                              c.title,
+                          ]),
+                      )
+                    : undefined
+            }
+            navigate={navigate}
+        />
+    );
+    // Nothing to fix: only what became of earlier findings, if anything.
+    if (!queue.length && !comparison?.notCompared.length) return outcome;
     const shown = all ? queue : first.length ? first : queue.slice(0, 10);
     return (
         <section aria-label="Fix first" className="space-y-3">
@@ -439,7 +452,7 @@ export function FixQueue({
                     {comparison &&
                     (!comparison.notCompared.length ||
                         comparison.new.length + fixed.length > 0)
-                        ? ` · ${comparison.new.length} new · ${fixed.length} fixed since the scan of ${date}`
+                        ? ` · ${comparison.new.length} new since the scan of ${date}`
                         : ""}
                 </span>
             </header>
@@ -569,12 +582,7 @@ export function FixQueue({
                         : `Show ${queue.length - shown.length} lower priority`}
                 </button>
             )}
-            <OutcomeSummary
-                scans={scans}
-                findings={findings}
-                alsoFixed={fixed}
-                navigate={navigate}
-            />
+            {outcome}
         </section>
     );
 }

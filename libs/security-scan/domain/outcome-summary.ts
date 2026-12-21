@@ -4,8 +4,10 @@
  * team. Pure, no I/O: the web bundles it and the scoreboard rebuilds its copy.
  *
  * "Fixed" needs two stored facts: the finding is resolved, and the code it
- * was found in changed (a merged pull request whose fix check confirmed the
- * fix, or a scan that read another commit than the one it was last seen at).
+ * was found in changed: a merged pull request whose fix check confirmed the
+ * fix. A scan at another commit is not enough (the branch moves whether or
+ * not the file did, and no stored field says the file changed): such a
+ * finding is listed as gone without a known code change.
  * A finding in a file the latest scan did not read again (stopped at its
  * limit, not reached, or skipped as unchanged) is never fixed: it is listed
  * as not checked again. Whether a reported finding was already guarded in
@@ -66,6 +68,8 @@ export type OutcomeFinding = {
 /** A repository check the team accepted, as the accepted-risks list gives it. */
 export type OutcomeCheckDecision = {
     key: string;
+    /** The check's title as the report lists it; the key when unknown. */
+    title?: string;
     reason: string;
     by?: string;
     at: string;
@@ -73,13 +77,13 @@ export type OutcomeCheckDecision = {
     expired?: boolean;
 };
 
+/** Fixed: a merged pull request changed the code and its fix check confirmed it. */
 export type FixedItem = {
     issueId: string;
     title: string;
-} & (
-    | { how: 'fix-pr'; pr: { number: number; url: string } }
-    | { how: 'code-changed'; scanId: string; from: string; to: string }
-);
+    how: 'fix-pr';
+    pr: { number: number; url: string };
+};
 
 export type NotCheckedItem = {
     issueId: string;
@@ -87,7 +91,7 @@ export type NotCheckedItem = {
     /**
      * not-read: the latest scan did not read its file for its class again.
      * same-code: not found again, at the commit it was last seen at.
-     * change-unknown: not found again; a commit to compare is missing.
+     * change-unknown: not found again; nothing stored shows its code changed.
      */
     why: 'not-read' | 'same-code' | 'change-unknown';
 };
@@ -119,7 +123,6 @@ const path = (p: string) =>
         .trim()
         .replace(/\\/g, '/')
         .replace(/^\.?\//, '');
-const short = (sha: string) => sha.slice(0, 7);
 
 /** The title a finding may be shown with: an unproven one by class and place only. */
 function shownTitle(f: OutcomeFinding): string {
@@ -196,25 +199,16 @@ export function outcomeSummary(input: {
                 });
                 continue;
             }
-            if (!latest.commitSha || !f.lastSeenCommitSha) {
-                notChecked.push({
-                    issueId: f.uuid,
-                    title,
-                    why: 'change-unknown',
-                });
-                continue;
-            }
-            if (latest.commitSha === f.lastSeenCommitSha) {
-                notChecked.push({ issueId: f.uuid, title, why: 'same-code' });
-                continue;
-            }
-            fixed.push({
+            // Another commit is not proof: the branch moves whether or not
+            // this file did, and nothing stored says the file changed.
+            notChecked.push({
                 issueId: f.uuid,
                 title,
-                how: 'code-changed',
-                scanId: latest.uuid,
-                from: f.lastSeenCommitSha,
-                to: latest.commitSha,
+                why:
+                    !!latest.commitSha &&
+                    latest.commitSha === f.lastSeenCommitSha
+                        ? 'same-code'
+                        : 'change-unknown',
             });
             continue;
         }
@@ -249,7 +243,7 @@ export function outcomeSummary(input: {
         deferred.push({
             kind: 'check',
             key: c.key,
-            title: clean(c.key, 200),
+            title: clean(c.title || c.key, 200),
             category: 'accepted-risk',
             reason: clean(c.reason ?? '', 300),
             ...(c.by && { by: clean(c.by, 200) }),
@@ -284,10 +278,14 @@ export const hasOutcome = (s?: OutcomeSummary): s is OutcomeSummary =>
 const plural = (n: number, one: string, many: string) =>
     `${n} ${n === 1 ? one : many}`;
 
-/** One line over the groups; only groups that hold something are named. */
-export function outcomeHeadline(s: OutcomeSummary): string {
+/**
+ * One line over the groups; only groups that hold something are named.
+ * `alsoFixed`: repository, package and cloud items the screen adds to Fixed.
+ */
+export function outcomeHeadline(s: OutcomeSummary, alsoFixed = 0): string {
+    const fixed = s.fixed.length + alsoFixed;
     const parts = [
-        s.fixed.length && `${s.fixed.length} fixed`,
+        fixed && `${fixed} fixed`,
         s.notChecked.length &&
             `${plural(s.notChecked.length, 'finding', 'findings')} not counted as fixed`,
         s.deferred.length &&
@@ -303,9 +301,7 @@ export const DEFERRED_HEADING = 'Deferred or set aside by the team';
 
 /** Why a fixed finding counts as fixed. */
 export function fixedText(item: FixedItem): string {
-    return item.how === 'fix-pr'
-        ? `${item.title}. Pull request #${item.pr.number} changed the code, and its fix check confirmed the fix.`
-        : `${item.title}. The latest scan read commit ${short(item.to)} and did not find it; it was last seen at ${short(item.from)}.`;
+    return `${item.title}. Pull request #${item.pr.number} changed the code, and its fix check confirmed the fix.`;
 }
 
 /** Why a finding is not counted as fixed. */
@@ -316,7 +312,7 @@ export function notCheckedText(item: NotCheckedItem): string {
         case 'same-code':
             return `${item.title}. Not found again, but at the same commit it was last seen at: the code did not change, so Kodus does not call it fixed.`;
         case 'change-unknown':
-            return `${item.title}. Not found again, but Kodus cannot tell whether the code changed, so it does not call it fixed.`;
+            return `${item.title}. Not found again, but Kodus cannot tell whether this code changed (no merged fix was checked against it), so it does not call it fixed.`;
     }
 }
 

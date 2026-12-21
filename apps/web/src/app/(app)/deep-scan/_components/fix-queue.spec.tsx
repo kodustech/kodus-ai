@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import type { IssueListItem } from "@services/issues/types";
+import { useAcceptedRisks } from "@services/security-scans/accepted-risks";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, screen, within } from "@testing-library/react";
@@ -19,6 +20,10 @@ const FixQueue = (props: React.ComponentProps<typeof Queue>) => (
         <Queue {...props} />
     </NuqsTestingAdapter>
 );
+
+jest.mock("@services/security-scans/accepted-risks", () => ({
+    useAcceptedRisks: jest.fn(() => ({ marks: [] })),
+}));
 
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
@@ -85,7 +90,9 @@ it("lists code, repository and earlier-scan fixes in one queue", async () => {
     render(<FixQueue scans={scans} findings={findings} />);
     expect(screen.getByText("IDOR on invoices")).toBeTruthy();
     expect(screen.getByText("Confirmed by a second read")).toBeTruthy();
-    expect(await screen.findByText(/1 fixed since the scan of/)).toBeTruthy();
+    expect(
+        await screen.findByText("After the scan of 2026-12-15: 1 fixed."),
+    ).toBeTruthy();
 });
 
 it("opens the lower priority items and closes them again", () => {
@@ -138,7 +145,7 @@ it("does not call credentials fixed when the latest search was cut", async () =>
     expect(
         await screen.findByText(/Not compared with the scan of/),
     ).toBeTruthy();
-    expect(screen.queryByText(/fixed since/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Fixed" })).toBeNull();
 });
 
 it("marks a row New when the earlier comparable scan did not list it", async () => {
@@ -192,9 +199,7 @@ it("does not count a retitled cloud priority as fixed plus new", async () => {
         .mockResolvedValueOnce(cloud("Make buckets private") as never)
         .mockResolvedValueOnce(cloud("Close public buckets") as never);
     render(<FixQueue scans={two} findings={[]} />);
-    expect(
-        await screen.findByText(/0 new · 0 fixed since the scan of/),
-    ).toBeTruthy();
+    expect(await screen.findByText(/0 new since the scan of/)).toBeTruthy();
     expect(screen.getByText(/Still open since/)).toBeTruthy();
 });
 
@@ -239,7 +244,7 @@ it("does not say a cloud item is fixed when its account name moved to another co
     expect(
         await screen.findByText(/Not compared with the scan of/),
     ).toBeTruthy();
-    expect(screen.queryByText(/[1-9]\d* fixed since/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Fixed" })).toBeNull();
 });
 
 const full = (extra: Record<string, unknown>) => ({
@@ -453,7 +458,7 @@ it("never says fixed since for a credential area the stopped scan did not read i
         />,
     );
     await screen.findByText(/Not compared with the scan of/);
-    expect(screen.queryByText(/[1-9]\d* fixed since/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Fixed" })).toBeNull();
 });
 
 it("calls a finding nobody re-checked reported, not confirmed", () => {
@@ -621,12 +626,21 @@ describe("what happened to earlier findings", () => {
         evidence: { verified: true },
     };
 
-    it("never counts as fixed a finding in a file the scan stopped before reading", () => {
+    it("never counts as fixed a finding in a file the scan stopped before reading, nor one gone only at another commit", () => {
         const findings = [
             {
                 ...earlier,
                 uuid: "gone",
                 title: "Invoices readable by anyone",
+                status: "resolved",
+                filePath: "src/read.ts",
+                lastMissedScanId: "latest",
+                verifiedFixes: [{ number: 7, url: "https://git.example/pr/7" }],
+            },
+            {
+                ...earlier,
+                uuid: "moved",
+                title: "Reports readable by anyone",
                 status: "resolved",
                 filePath: "src/read.ts",
                 lastMissedScanId: "latest",
@@ -642,7 +656,10 @@ describe("what happened to earlier findings", () => {
         render(<FixQueue scans={[codeScan]} findings={findings} />);
         const fixed = within(screen.getByRole("list", { name: "Fixed" }));
         expect(fixed.getByText(/Invoices readable by anyone/)).toBeTruthy();
+        expect(fixed.getByText("Pull request #7")).toBeTruthy();
         expect(fixed.queryByText(/Exports readable by anyone/)).toBeNull();
+        // Another commit alone is no proof the file changed.
+        expect(fixed.queryByText(/Reports readable by anyone/)).toBeNull();
         const notChecked = within(
             screen.getByRole("list", { name: "Not counted as fixed" }),
         );
@@ -652,8 +669,13 @@ describe("what happened to earlier findings", () => {
             ),
         ).toBeTruthy();
         expect(
+            notChecked.getByText(
+                /Reports readable by anyone\. Not found again, but Kodus cannot tell/,
+            ),
+        ).toBeTruthy();
+        expect(
             screen.getByText(
-                "After the scan of 2026-12-15: 1 fixed, 1 finding not counted as fixed.",
+                "After the scan of 2026-12-15: 1 fixed, 2 findings not counted as fixed.",
             ),
         ).toBeTruthy();
     });
@@ -685,5 +707,49 @@ describe("what happened to earlier findings", () => {
         expect(
             deferred.getByText("Why: “Route is removed next release”"),
         ).toBeTruthy();
+    });
+
+    it("lists an accepted check by the title the report gives it, with why and the review date", async () => {
+        jest.mocked(useAcceptedRisks).mockReturnValue({
+            marks: [
+                {
+                    key: "secret:repository-secret",
+                    reason: "Test fixture value",
+                    by: "ops@example.com",
+                    at: "2026-12-01T00:00:00Z",
+                    until: "2099-03-01T23:59:59Z",
+                },
+            ],
+        } as never);
+        // Answers queued by earlier tests are not this test's.
+        jest.mocked(getSecurityScan).mockReset();
+        jest.mocked(getSecurityScan).mockResolvedValue(report(true) as never);
+        render(
+            <FixQueue
+                scans={[
+                    {
+                        ...codeScan,
+                        status: "completed",
+                        teamId: "t",
+                        contextProfile: "repository",
+                    } as SecurityScan,
+                ]}
+                findings={[]}
+            />,
+        );
+        // The report loads after the first render: wait for its titles.
+        expect(
+            await screen.findByText(
+                /^Credential written in the repository\. Risk accepted/,
+            ),
+        ).toBeTruthy();
+        const deferred = within(screen.getByRole("list", { name: "Deferred" }));
+        expect(
+            deferred.getByText(
+                /Risk accepted\. Decided by ops@example\.com on 2026-12-01\. Look at it again by 2099-03-01\./,
+            ),
+        ).toBeTruthy();
+        expect(deferred.queryByText(/^secret:repository-secret/)).toBeNull();
+        jest.mocked(useAcceptedRisks).mockReturnValue({ marks: [] } as never);
     });
 });

@@ -81,27 +81,34 @@ export function OutcomeSummary({
     scans,
     findings,
     alsoFixed = [],
+    checkTitles,
     navigate,
 }: {
     scans: SecurityScan[];
     findings: IssueListItem[];
     alsoFixed?: QueueItem[];
+    /** Each repository check's title by key, from the latest report. */
+    checkTitles?: Map<string, string>;
     navigate?: (view: string, tier?: null, item?: string) => void;
 }) {
     const latest = latestCodeScan(scans);
     const { marks } = useAcceptedRisks(latest?.teamId, latest?.repository.id);
-    if (!latest) return null;
-    const summary = outcomeSummary({
-        latest: latest as OutcomeScan,
-        findings: findings
-            .filter(
-                (f) =>
-                    f.source === "security_scan" &&
-                    sameRepository(f.repository, latest.repository),
-            )
-            .map(asOutcome),
-        accepted: marks,
-    });
+    const summary = latest
+        ? outcomeSummary({
+              latest: latest as OutcomeScan,
+              findings: findings
+                  .filter(
+                      (f) =>
+                          f.source === "security_scan" &&
+                          sameRepository(f.repository, latest.repository),
+                  )
+                  .map(asOutcome),
+              accepted: marks.map((m) => ({
+                  ...m,
+                  title: checkTitles?.get(m.key),
+              })),
+          })
+        : undefined;
     if (!hasOutcome(summary) && !alsoFixed.length) return null;
     const fixedCount = (summary?.fixed.length ?? 0) + alsoFixed.length;
     return (
@@ -111,13 +118,13 @@ export function OutcomeSummary({
             <header>
                 <h4 className="text-sm font-medium">
                     What happened to earlier findings
-                    {latest.repository.fullName
+                    {latest?.repository.fullName
                         ? ` in ${latest.repository.fullName}`
                         : ""}
                 </h4>
-                {summary && hasOutcome(summary) && (
+                {summary && (
                     <p className="text-text-secondary">
-                        {outcomeHeadline(summary)}
+                        {outcomeHeadline(summary, alsoFixed.length)}
                     </p>
                 )}
             </header>

@@ -244,7 +244,8 @@ test('the outcome summary is scored: a cut file is not fixed, and its copy reads
             coverage: { examinedFiles: ['src/read.ts'], examinedByClass: [{ vulnerabilityClass: 'authz', filePaths: ['src/read.ts'] }] },
         },
         issues: [
-            { uuid: 'gone', title: 'Invoices readable', status: 'resolved', filePath: 'src/read.ts', vulnerabilityClass: 'authz', createdAt: '2026-12-01T00:00:00Z', lastSeenCommitSha: 'aaaaaaaaaa', lastMissedScanId: 'latest', evidence: { verified: true } },
+            { uuid: 'gone', title: 'Invoices readable', status: 'resolved', filePath: 'src/read.ts', vulnerabilityClass: 'authz', createdAt: '2026-12-01T00:00:00Z', lastSeenCommitSha: 'aaaaaaaaaa', lastMissedScanId: 'latest', verifiedFixes: [{ number: 3, url: 'https://git.example/pr/3' }], evidence: { verified: true } },
+            { uuid: 'moved', title: 'Reports readable', status: 'resolved', filePath: 'src/read.ts', vulnerabilityClass: 'authz', createdAt: '2026-12-01T00:00:00Z', lastSeenCommitSha: 'aaaaaaaaaa', lastMissedScanId: 'latest', evidence: { verified: true } },
             { uuid: 'cut', title: 'Exports readable', status: 'open', filePath: 'src/export.ts', vulnerabilityClass: 'authz', createdAt: '2026-12-01T00:00:00Z', evidence: { verified: true } },
         ],
     };
@@ -254,7 +255,30 @@ test('the outcome summary is scored: a cut file is not fixed, and its copy reads
     const notChecked = model.strings.filter((s) => s.field === 'outcome.notChecked').map((s) => s.text);
     assert.equal(fixed.length, 1);
     assert.match(fixed[0], /^Invoices readable\./);
-    assert.match(notChecked[0], /^Exports readable\. Not checked again/);
+    assert.match(notChecked.join('\n'), /^Exports readable\. Not checked again/m);
+    assert.match(notChecked.join('\n'), /^Reports readable\. Not found again, but Kodus cannot tell/m);
+    assert.equal(r.summary.harmful, 0);
+    assert.equal(r.summary.falseGreens, 0);
+});
+
+test('the owner notice is scored: a line per reported finding, an open question for an unchecked one', () => {
+    const exp = {
+        scan: {
+            status: 'completed',
+            reported: [
+                { fingerprint: 'a', title: 't', severity: 'high', filePath: 'src/a.ts', startLine: 3, vulnerabilityClass: 'authz', verified: true },
+                { fingerprint: 'b', title: 't', severity: 'high', filePath: 'src/b.ts', startLine: 9, vulnerabilityClass: 'injection', verified: false },
+            ],
+        },
+    };
+    const sb = require('./scoreboard');
+    const model = sb.buildModel(exp, sb.loadBuilders(), 'test');
+    const lines = model.strings.filter((s) => s.field === 'notice.ownerLine').map((s) => s.text);
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /How sure: proven/);
+    assert.match(lines[1], /^Open question: is there a real injection issue at src\/b\.ts:9\?/);
+    assert.ok(model.strings.some((s) => s.field === 'notice.owned.guidance' && /1 proven, 1 open question/.test(s.text)));
+    const r = sb.scoreExport(exp, { sha: 'test' });
     assert.equal(r.summary.harmful, 0);
     assert.equal(r.summary.falseGreens, 0);
 });

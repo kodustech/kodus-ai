@@ -36,22 +36,21 @@ const finding = (over: Partial<OutcomeFinding>): OutcomeFinding => ({
 });
 
 describe('outcomeSummary', () => {
-    it('counts as fixed a finding the latest scan resolved at another commit', () => {
+    it('does not count as fixed a finding gone at another commit with no proof its file changed', () => {
+        // The branch moved; nothing stored says this file did.
         const s = outcomeSummary({
             latest,
             findings: [
                 finding({ status: 'resolved', lastMissedScanId: 'scan-2' }),
             ],
         })!;
-        expect(s.fixed).toEqual([
-            expect.objectContaining({
-                issueId: 'i1',
-                how: 'code-changed',
-                from: 'aaaaaaaaaa',
-                to: 'bbbbbbbbbb',
-            }),
+        expect(s.fixed).toEqual([]);
+        expect(s.notChecked).toEqual([
+            expect.objectContaining({ issueId: 'i1', why: 'change-unknown' }),
         ]);
-        expect(fixedText(s.fixed[0])).toContain('commit bbbbbbb');
+        expect(notCheckedText(s.notChecked[0])).toContain(
+            'cannot tell whether this code changed',
+        );
     });
 
     it('never counts as fixed a finding in a file the latest scan did not read', () => {
@@ -116,6 +115,7 @@ describe('outcomeSummary', () => {
             how: 'fix-pr',
             pr: { number: 42, url: 'https://git.example/pr/42' },
         });
+        expect(fixedText(s.fixed[0])).toContain('Pull request #42');
     });
 
     it('leaves out what an earlier scan resolved, and a finding missed once in a file read', () => {
@@ -186,7 +186,7 @@ describe('outcomeSummary', () => {
                 }),
             ],
         })!;
-        expect(s.fixed[0].title).toBe(
+        expect(s.notChecked[0].title).toBe(
             'Unconfirmed authorization finding at src/read.ts:7',
         );
     });
@@ -195,7 +195,13 @@ describe('outcomeSummary', () => {
         const s = outcomeSummary({
             latest,
             findings: [
-                finding({ status: 'resolved', lastMissedScanId: 'scan-2' }),
+                finding({
+                    status: 'resolved',
+                    lastMissedScanId: 'scan-2',
+                    verifiedFixes: [
+                        { number: 1, url: 'https://git.example/pr/1' },
+                    ],
+                }),
             ],
         })!;
         expect(outcomeHeadline(s)).toBe(
