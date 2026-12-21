@@ -206,6 +206,59 @@ describe('zeroContextPatch', () => {
         },
     );
 
+    /** kodus-graph's overlap test, on a 0-based `[line_start, line_end]`. */
+    const overlaps = (patch: string, [lineStart, lineEnd]: number[]) =>
+        newSpans(patch).some(
+            ([start, end]) => lineStart + 1 <= end && lineEnd + 1 >= start,
+        );
+
+    it.each([
+        [
+            'adding',
+            [
+                '@@ -10,6 +10,11 @@ export class TeamsController {',
+                '         return this.service.findOne(id);',
+                '     }',
+                ' ',
+                "+    @Get('by-name/:name')",
+                '+    findByName(name: string) {',
+                '+        return this.service.findByName(name);',
+                '+    }',
+                '+',
+                '     @Post()',
+                '     create(@Body() dto: CreateTeamDto) {',
+                '         return this.service.create(dto);',
+            ],
+            [18, 20],
+        ],
+        [
+            'removing',
+            [
+                "@@ -5,11 +5,6 @@ import { ApiResponse } from '@nestjs/swagger';",
+                ' export class TeamsController {',
+                '     constructor(private readonly service: TeamsService) {}',
+                ' ',
+                "-    @Get(':id')",
+                '-    findOne(id: string) {',
+                '-        return this.service.findOne(id);',
+                '-    }',
+                '-',
+                '     @Post()',
+                '     create(@Body() dto: CreateTeamDto) {',
+                '         return this.service.create(dto);',
+            ],
+            [8, 10],
+        ],
+    ])(
+        'leaves the decorated method below alone when %s a decorated method above it',
+        (_case, lines, create) => {
+            const patch = zeroContextPatch(lines.join('\n'));
+
+            expect(overlaps(patch, create)).toBe(false);
+            expect(patch).not.toContain('@Post()');
+        },
+    );
+
     it('stops a decorator run at the declaration, not the function after it', () => {
         const patch = zeroContextPatch(
             [

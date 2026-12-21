@@ -13,16 +13,25 @@ interface Run {
     removed: number;
     /** Context lines kept after the changes to reach a declaration. */
     context: number;
-    /** A changed line is a decorator or annotation. */
+    /**
+     * The run's last changed lines are decorators, or lines inside one: its
+     * declaration is below it.
+     */
     decorator: boolean;
-    /** Open brackets on the new side, so a multi-line decorator is skipped. */
+    /** Brackets a decorator left open on the new side, then the old side. */
     depth: number;
+    oldDepth: number;
 }
 
 interface ContextLine {
     text: string;
     newLine: number;
     oldLine: number;
+}
+
+/** A line that neither ends a decorator block nor starts a declaration. */
+function isFiller(text: string): boolean {
+    return text === '' || COMMENT.test(text);
 }
 
 function bracketDelta(text: string): number {
@@ -43,11 +52,14 @@ function bracketDelta(text: string): number {
  * edit, so an untouched function that starts or ends next to an edit would
  * reach the review as modified and take a slot of the context budget.
  *
- * A run that changes a decorator or annotation keeps the context lines after
- * it down to the declaration it decorates: in TS and Python kodus-graph's
- * range starts at the signature, below the decorators, so the changed lines
- * alone overlap no function. The provider's 3 context lines are all there
- * is to read, so a declaration further down is not reached.
+ * A run that ends on a decorator or annotation, or on a line inside a
+ * multi-line one, keeps the context lines after it down to the declaration
+ * it decorates: in TS and Python kodus-graph's range starts at the
+ * signature, below the decorators, so the changed lines alone overlap no
+ * function. A run that goes on past a declaration (a whole decorated method
+ * added or removed) already overlaps its own function and keeps none, so the
+ * next method's decorators are not pulled in. The provider's 3 context lines
+ * are all there is to read, so a declaration further down is not reached.
  *
  * Any other pure deletion becomes a one-line hunk on the line before it (the
  * line after it at the top of the file), so the function it was deleted from
@@ -62,8 +74,6 @@ export function zeroContextPatch(patch: string): string {
     let newLine = 0;
     let inHunk = false;
     let run: Run | undefined;
-    // A decorator run still taking context lines down to its declaration.
-    let extending = false;
     // The line in the new file just before the current run, and the line
     // right after it, to anchor a pure deletion.
     let previousContext: ContextLine | undefined;
@@ -96,7 +106,6 @@ export function zeroContextPatch(patch: string): string {
     };
 
     const flush = () => {
-        extending = false;
         if (!run) return;
         if (run.added + run.context === 0 && !previousContext) {
             // Deletion at the top of the hunk: anchor it on the next line.
@@ -141,20 +150,29 @@ export function zeroContextPatch(patch: string): string {
                     context: 0,
                     decorator: false,
                     depth: 0,
+                    oldDepth: 0,
                 };
             }
-            extending = false;
             run.lines.push(line);
             const text = line.slice(1).trim();
-            if (DECORATOR.test(text)) {
+            const added = line.startsWith('+');
+            const depth = added ? run.depth : run.oldDepth;
+            let next = depth;
+            if (DECORATOR.test(text) || depth > 0) {
+                // A decorator, or a line inside one's brackets.
                 run.decorator = true;
+                next = Math.max(0, depth + bracketDelta(text));
+            } else if (!isFiller(text)) {
+                // Code: the run reached past its decorators.
+                run.decorator = false;
             }
-            if (line.startsWith('+')) {
+            if (added) {
                 run.added += 1;
-                run.depth += bracketDelta(text);
+                run.depth = next;
                 newLine += 1;
             } else {
                 run.removed += 1;
+                run.oldDepth = next;
                 oldLine += 1;
             }
             continue;
@@ -165,16 +183,13 @@ export function zeroContextPatch(patch: string): string {
             // Keep it, down to and including the line the decorators sit on.
             const trimmed = text.trim();
             const continues =
-                run.depth > 0 ||
-                trimmed === '' ||
-                DECORATOR.test(trimmed) ||
-                COMMENT.test(trimmed);
+                run.depth > 0 || isFiller(trimmed) || DECORATOR.test(trimmed);
             run.lines.push(` ${text}`);
             run.context += 1;
-            run.depth += bracketDelta(trimmed);
+            if (run.depth > 0 || DECORATOR.test(trimmed))
+                run.depth = Math.max(0, run.depth + bracketDelta(trimmed));
             oldLine += 1;
             newLine += 1;
-            extending = continues;
             if (!continues) {
                 const context = {
                     text,
