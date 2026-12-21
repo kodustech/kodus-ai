@@ -2,6 +2,7 @@ const {
     extractCallGraph,
     applyCallGraphVariant,
     callGraphOverride,
+    effectiveCallGraphVariant,
     mergeCapturedCallGraphs,
 } = require('./callgraph-context');
 const { graphContextFor } = require('../shared/review-stage');
@@ -102,5 +103,31 @@ describe('call graph evaluation context', () => {
         expect(applyCallGraphVariant(tests[0].vars, 'required').callGraph).toBe(
             graph,
         );
+    });
+    it('labels a run without a sandbox as off and refuses one that asks for a graph', () => {
+        expect(
+            effectiveCallGraphVariant('captured', {
+                sandbox: 'none',
+                capturedCases: 0,
+            }),
+        ).toBe('off');
+        expect(() =>
+            effectiveCallGraphVariant('required', {
+                sandbox: 'none',
+                capturedCases: 3,
+            }),
+        ).toThrow('needs a sandbox');
+        expect(() =>
+            effectiveCallGraphVariant('captured', {
+                sandbox: 'none',
+                capturedCases: 2,
+            }),
+        ).toThrow('needs a sandbox');
+        expect(
+            effectiveCallGraphVariant('required', {
+                sandbox: 'alive',
+                capturedCases: 3,
+            }),
+        ).toBe('required');
     });
 });
