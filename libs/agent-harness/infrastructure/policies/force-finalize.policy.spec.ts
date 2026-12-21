@@ -62,7 +62,9 @@ describe('ForceFinalizePolicy', () => {
             expect(k.prepareStep(view(17, 20))).toEqual({});
             const d = k.prepareStep(view(19, 20));
             expect(d.activeTools).toBeUndefined();
-            expect(d.injectNote?.content).toContain('step 20 of 20');
+            expect(d.injectNote?.content).toBe(
+                'You are on step 20 of 20. Call submitResult now with the findings you have. Only findings sent through submitResult count; a text reply ends the run with none.',
+            );
         });
     });
 });

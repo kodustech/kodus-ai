@@ -686,6 +686,19 @@ describe('append-only history (preserved thinking)', () => {
         expect(out.activeTools).toBeUndefined();
     });
 
+    it('derives it from the slot fallback model too', async () => {
+        const { req } = await runOnce({
+            spec: { policies: [narrow] },
+            slot: {
+                provider: 'openai',
+                model: 'gpt-6-sol',
+                fallback: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+            },
+        });
+        const out = await req.loop.prepareStep({ stepNumber: 1, messages: [] });
+        expect(out.activeTools).toBeUndefined();
+    });
+
     it('keeps narrowing for a slot model without the check', async () => {
         const { req } = await runOnce({
             spec: { policies: [narrow] },

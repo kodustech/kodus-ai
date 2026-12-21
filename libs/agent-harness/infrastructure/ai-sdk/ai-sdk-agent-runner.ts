@@ -134,10 +134,11 @@ export class AiSdkAgentRunner implements AgentRunner {
 
         const allToolNames = spec.tools.list().map((t) => t.name);
         // A spec that does not know its model still gets the guard from the
-        // slot's own model.
+        // slot's own models: LLM.run may serve the run on the fallback.
         const appendOnly =
             spec.appendOnlyHistory === true ||
-            requiresAppendOnlyHistory(this.slot?.model);
+            requiresAppendOnlyHistory(this.slot?.model) ||
+            requiresAppendOnlyHistory(this.slot?.fallback?.model);
 
         await this.runPolicyHook(spec.policies, 'onRunStart', () =>
             buildView(0, messages, allToolNames),
