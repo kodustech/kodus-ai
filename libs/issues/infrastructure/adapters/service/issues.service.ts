@@ -9,6 +9,8 @@ import {
     AddScanOccurrenceParams,
     FoldScanIssueParams,
     MarkScanFindingsSeenParams,
+    RecordScanFindingsSeenAtParams,
+    ScanFindingProof,
     OpenScanFinding,
     NewScanFindingOwner,
     OpenScanFindingVerdict,
@@ -211,6 +213,18 @@ export class IssuesService implements IIssuesService {
         params: MarkScanFindingsSeenParams,
     ): Promise<{ sighted: number; reopened: number }> {
         return this.issuesRepository.markScanFindingsSeen(params);
+    }
+
+    async findScanFindingProofsBefore(
+        params: ScanRepositoryScope & { commitSha: string },
+    ): Promise<ScanFindingProof[]> {
+        return this.issuesRepository.findScanFindingProofsBefore(params);
+    }
+
+    async recordScanFindingsSeenAt(
+        params: RecordScanFindingsSeenAtParams,
+    ): Promise<void> {
+        return this.issuesRepository.recordScanFindingsSeenAt(params);
     }
 
     async addScanFindingOccurrence(

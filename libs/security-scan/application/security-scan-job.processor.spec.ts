@@ -135,6 +135,10 @@ function setup(engineResult: any, scan = scanRecord()) {
     const issuesService = {
         upsertScanFinding: jest.fn(async () => ({ outcome: 'created' })),
         resolveUnseenScanFindings: jest.fn(async () => 2),
+        findScanFindingProofsBefore: jest.fn(
+            async (..._args: unknown[]) => [] as any[],
+        ),
+        recordScanFindingsSeenAt: jest.fn(async (..._args: unknown[]) => {}),
         markScanFindingsSeen: jest.fn(async (..._args: unknown[]) => ({
             sighted: 0,
             reopened: 0,
@@ -637,21 +641,47 @@ describe('SecurityScanJobProcessor', () => {
         );
     });
 
-    it('stores the code a finding was checked against, and what a later sighting saw its files at', async () => {
+    it('stores the code a finding was checked against', async () => {
         const provenAt = {
             commitSha: 'abc123',
             files: [{ path: 'src/orders.controller.ts', blob: 'b1' }],
         };
-        const { processor, issuesService, sandbox } = setup({
+        const { processor, issuesService } = setup({
             unitEvents: [
                 [
                     { unitId: 'u1', state: 'done', findings: 1 },
                     [{ ...finding, provenAt }],
-                    [{ ...finding, fingerprint: 'fp-y' }],
                 ],
             ],
             result: finishedResult(),
         });
+
+        await processor.process('job-1');
+
+        expect(issuesService.upsertScanFinding).toHaveBeenCalledWith(
+            expect.objectContaining({
+                evidence: expect.objectContaining({ provenAt }),
+            }),
+        );
+    });
+
+    it('records what this checkout holds of the files an earlier proof was made on, though no unit read them', async () => {
+        const { processor, issuesService, sandbox } = setup({
+            unitEvents: [],
+            result: finishedResult(),
+        });
+        issuesService.findScanFindingProofsBefore.mockResolvedValueOnce([
+            {
+                fingerprint: 'fp-old',
+                provenAt: {
+                    commitSha: 'c0',
+                    files: [
+                        { path: 'src/orders.controller.ts', blob: 'b1' },
+                        { path: 'src/gone.ts', blob: 'g1' },
+                    ],
+                },
+            },
+        ]);
         const listing =
             [
                 '100644 b2 0\tsrc/orders.controller.ts',
@@ -661,19 +691,17 @@ describe('SecurityScanJobProcessor', () => {
             String(params?.command ?? params).includes('ls-files')
                 ? { stdout: listing, exitCode: 0 }
                 : { stdout: 'abc123\n', exitCode: 0 }) as any);
+
         await processor.process('job-1');
 
-        expect(issuesService.upsertScanFinding).toHaveBeenCalledWith(
-            expect.objectContaining({
-                evidence: expect.objectContaining({ provenAt }),
-            }),
+        expect(issuesService.findScanFindingProofsBefore).toHaveBeenCalledWith(
+            expect.objectContaining({ commitSha: 'abc123' }),
         );
-        expect(issuesService.markScanFindingsSeen).toHaveBeenCalledWith(
+        expect(issuesService.recordScanFindingsSeenAt).toHaveBeenCalledWith(
             expect.objectContaining({
-                fingerprints: ['fp-y'],
-                foundAgain: true,
+                commitSha: 'abc123',
                 seenAt: {
-                    'fp-y': {
+                    'fp-old': {
                         commitSha: 'abc123',
                         files: [
                             { path: 'src/orders.controller.ts', blob: 'b2' },

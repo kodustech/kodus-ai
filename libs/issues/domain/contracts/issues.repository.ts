@@ -75,11 +75,19 @@ export interface MarkScanFindingsSeenParams extends ScanRepositoryScope {
      * Without it, only open findings are marked.
      */
     foundAgain?: boolean;
-    /**
-     * Per fingerprint, the commit and blobs this scan saw the finding's files
-     * at. Stored only on an issue whose proof recorded what it was made on.
-     */
-    seenAt?: Record<
+}
+
+/** An open scan finding whose proof was made at another commit than this scan's. */
+export interface ScanFindingProof {
+    fingerprint: string;
+    provenAt: import('@libs/security-scan/domain/proof-age').CodeStamp;
+}
+
+export interface RecordScanFindingsSeenAtParams extends ScanRepositoryScope {
+    /** The commit this scan read. */
+    commitSha: string;
+    /** Per fingerprint, the same files as this scan saw them. */
+    seenAt: Record<
         string,
         import('@libs/security-scan/domain/proof-age').CodeStamp
     >;
@@ -280,6 +288,23 @@ export interface IIssuesRepository {
     resolveUnseenScanFindings(
         params: ResolveUnseenScanFindingsParams,
     ): Promise<number>;
+
+    /**
+     * The repository's open scan findings whose proof recorded the code it
+     * was made on, at a commit other than `commitSha`.
+     */
+    findScanFindingProofsBefore(
+        params: ScanRepositoryScope & { commitSha: string },
+    ): Promise<ScanFindingProof[]>;
+
+    /**
+     * Records the files of these findings as this scan saw them, on issues
+     * whose proof is from another commit: a changed blob shows the proof as
+     * from an older version of the code.
+     */
+    recordScanFindingsSeenAt(
+        params: RecordScanFindingsSeenAtParams,
+    ): Promise<void>;
 
     /**
      * Records a place of the same root cause on the issue that holds it, and

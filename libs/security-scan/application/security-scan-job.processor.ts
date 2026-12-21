@@ -16,7 +16,7 @@ import {
 } from '../domain/coverage-gaps';
 import { mergeRefuted } from '../domain/refuted-findings';
 import { parseStagedListing } from '../domain/coverage-ledger';
-import { seenStamps } from '../domain/proof-age';
+import { stampOf, type CodeStamp } from '../domain/proof-age';
 import type { AccountSummary, AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
 import { sweepSecrets, withSecrets, type Sweep } from './secret-sweep';
@@ -847,26 +847,6 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             .catch(() => undefined);
         const headSha = head?.stdout?.trim();
         const commitSha = headSha || scan.commitSha;
-        // What this checkout holds per file, read once and only when a
-        // finding is seen without being stored again: an earlier proof made
-        // on another blob of its files is shown as from an older version.
-        let checkoutBlobs: Promise<Map<string, string>> | undefined;
-        const seenAtOf = async (found: ScanReportedFinding[]) => {
-            checkoutBlobs ??= Promise.resolve()
-                .then(() =>
-                    sandbox.run(`git -C ${sandbox.repoDir} ls-files -s -z`, {
-                        timeoutMs: 60_000,
-                    }),
-                )
-                .then((r) =>
-                    r?.exitCode === 0 && r.stdout
-                        ? parseStagedListing(r.stdout)
-                        : new Map<string, string>(),
-                )
-                .catch(() => new Map<string, string>());
-            const seenAt = seenStamps(commitSha, await checkoutBlobs, found);
-            return Object.keys(seenAt).length ? { seenAt } : {};
-        };
         // The scan's first job: the one that sets its commit.
         const firstJob = !scan.commitSha;
         // Without the commit, nothing ties the scan to one: its continuations
@@ -1241,7 +1221,6 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                             fingerprints: sighted.map((s) => s.fingerprint!),
                             scanId: scan.uuid,
                             foundAgain: true,
-                            ...(await seenAtOf(sighted)),
                         });
                     counts.reopened += reopened;
                     counts.stillOpen += stillOpen;
@@ -1567,24 +1546,29 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 ),
             ),
         );
-        const heldOver = (scan.reported ?? []).filter(
-            (r) =>
-                !readAgain.has(
-                    `${r.vulnerabilityClass}\u0000${normalizeScanPath(r.filePath)}`,
-                ),
-        );
         const held = await this.issuesService.markScanFindingsSeen({
             organizationId: scan.organizationId,
             repositoryPlatform: scan.repository.platform as PlatformType,
             repositoryHost: scan.repository.host ?? '',
             repositoryId: scan.repository.id,
-            fingerprints: heldOver
+            fingerprints: (scan.reported ?? [])
+                .filter(
+                    (r) =>
+                        !readAgain.has(
+                            `${r.vulnerabilityClass}\u0000${normalizeScanPath(r.filePath)}`,
+                        ),
+                )
                 .map((r) => r.fingerprint)
                 .filter((fp): fp is string => !!fp),
             scanId: scan.uuid,
-            ...(heldOver.length ? await seenAtOf(heldOver) : {}),
         });
         counts.stillOpen += held.sighted;
+
+        // An open finding proven at an earlier commit and not stored again
+        // by this scan (its file not read again, or read without it being
+        // checked again): what this checkout holds of its files is recorded,
+        // so a changed one shows the proof as from an older version.
+        if (commitSha) await this.recordSeenAt(scan, sandbox, commitSha);
 
         // Only now is it known which files this scan examined end to end; an
         // open finding there that no unit reported again is gone.
@@ -1781,6 +1765,61 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 },
             });
             return 0;
+        }
+    }
+
+    /**
+     * Records, on each open finding proven at another commit, the blobs this
+     * checkout holds for the files it was proven on. Fail-open: without it a
+     * finding reads as it did, never as more sure.
+     */
+    private async recordSeenAt(
+        scan: SecurityScanRecord,
+        sandbox: SandboxInstance,
+        commitSha: string,
+    ): Promise<void> {
+        const scope = {
+            organizationId: scan.organizationId,
+            repositoryPlatform: scan.repository.platform as PlatformType,
+            repositoryHost: scan.repository.host ?? '',
+            repositoryId: scan.repository.id,
+        };
+        try {
+            const proofs = await this.issuesService.findScanFindingProofsBefore(
+                { ...scope, commitSha },
+            );
+            if (!proofs.length) return;
+            const listing = await sandbox.run(
+                `git -C ${sandbox.repoDir} ls-files -s -z`,
+                { timeoutMs: 60_000 },
+            );
+            if (listing?.exitCode !== 0 || !listing.stdout) return;
+            const blobs = parseStagedListing(listing.stdout);
+            const seenAt: Record<string, CodeStamp> = {};
+            for (const proof of proofs) {
+                const stamp = stampOf(
+                    commitSha,
+                    blobs,
+                    proof.provenAt.files.map((f) => f.path),
+                );
+                if (stamp) seenAt[proof.fingerprint] = stamp;
+            }
+            await this.issuesService.recordScanFindingsSeenAt({
+                ...scope,
+                commitSha,
+                seenAt,
+            });
+        } catch (error) {
+            logger.warn({
+                message:
+                    'Could not record which version of the code earlier proofs were made on',
+                context: SecurityScanJobProcessor.name,
+                error,
+                metadata: {
+                    organizationId: scan.organizationId,
+                    scanId: scan.uuid,
+                },
+            });
         }
     }
 

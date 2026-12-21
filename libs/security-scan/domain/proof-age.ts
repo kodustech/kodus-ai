@@ -57,29 +57,3 @@ export function proofOutdated(
         return blob !== undefined && blob !== f.blob;
     });
 }
-
-/**
- * Per fingerprint, the stamp of the files a finding sits on (its own file
- * and its attack path) as a later scan saw them. One with no fingerprint,
- * or none of whose files git lists, gets none.
- */
-export function seenStamps(
-    commitSha: string | undefined,
-    blobs: ReadonlyMap<string, string>,
-    found: readonly {
-        fingerprint?: string;
-        filePath: string;
-        attackPath?: { file: string }[];
-    }[],
-): Record<string, CodeStamp> {
-    const out: Record<string, CodeStamp> = {};
-    for (const f of found) {
-        if (!f.fingerprint) continue;
-        const stamp = stampOf(commitSha, blobs, [
-            f.filePath,
-            ...(f.attackPath ?? []).map((step) => step.file),
-        ]);
-        if (stamp) out[f.fingerprint] = stamp;
-    }
-    return out;
-}

@@ -12,6 +12,8 @@ import {
     FoldScanIssueParams,
     IIssuesRepository,
     MarkScanFindingsSeenParams,
+    RecordScanFindingsSeenAtParams,
+    ScanFindingProof,
     OpenScanFinding,
     NewScanFindingOwner,
     OpenScanFindingVerdict,
@@ -1028,26 +1030,6 @@ export class IssuesRepository implements IIssuesRepository {
                 },
             },
         );
-        // What this scan saw the files at, on issues whose proof recorded
-        // the code it was made on: a later read tells an outdated proof.
-        const stamped = Object.entries(params.seenAt ?? {}).filter(
-            ([fingerprint]) => params.fingerprints.includes(fingerprint),
-        );
-        if (stamped.length) {
-            await this.issuesModel.bulkWrite(
-                stamped.map(([fingerprint, stamp]) => ({
-                    updateOne: {
-                        filter: {
-                            ...theseFindings,
-                            fingerprint,
-                            'evidence.provenAt': { $exists: true },
-                        },
-                        update: { $set: { 'evidence.seenAt': stamp } },
-                    },
-                })),
-                { ordered: false },
-            );
-        }
         // A place an issue lists under one of these identities (found again,
         // but dropped as a repeat of the issue that holds it): that place is
         // seen, so this scan does not prune it. The issue itself is marked
@@ -1091,6 +1073,60 @@ export class IssuesRepository implements IIssuesRepository {
             sighted: sighted?.modifiedCount ?? 0,
             reopened: reopened?.modifiedCount ?? 0,
         };
+    }
+
+    async findScanFindingProofsBefore(
+        params: ScanRepositoryScope & { commitSha: string },
+    ): Promise<ScanFindingProof[]> {
+        const docs = await this.issuesModel
+            .find(
+                {
+                    ...scanScope(params),
+                    'status': IssueStatus.OPEN,
+                    'evidence.provenAt.commitSha': {
+                        $exists: true,
+                        $ne: params.commitSha,
+                    },
+                },
+                { 'fingerprint': 1, 'evidence.provenAt': 1 },
+            )
+            .maxTimeMS(MONGO_QUERY_MAX_TIME_MS)
+            .lean()
+            .exec();
+        return (docs as any[]).flatMap((d) =>
+            d.fingerprint && d.evidence?.provenAt?.files?.length
+                ? [
+                      {
+                          fingerprint: d.fingerprint,
+                          provenAt: d.evidence.provenAt,
+                      },
+                  ]
+                : [],
+        );
+    }
+
+    async recordScanFindingsSeenAt(
+        params: RecordScanFindingsSeenAtParams,
+    ): Promise<void> {
+        const entries = Object.entries(params.seenAt);
+        if (!entries.length) return;
+        await this.issuesModel.bulkWrite(
+            entries.map(([fingerprint, stamp]) => ({
+                updateOne: {
+                    filter: {
+                        ...scanScope(params),
+                        fingerprint,
+                        // One this scan stored again holds a fresh proof.
+                        'evidence.provenAt.commitSha': {
+                            $exists: true,
+                            $ne: params.commitSha,
+                        },
+                    },
+                    update: { $set: { 'evidence.seenAt': stamp } },
+                },
+            })),
+            { ordered: false },
+        );
     }
 
     async resolveUnseenScanFindings(

@@ -1,4 +1,4 @@
-import { proofOutdated, seenStamps, stampOf } from './proof-age';
+import { proofOutdated, stampOf } from './proof-age';
 
 describe('which version of the code a proof was made on', () => {
     const blobs = new Map([
@@ -50,27 +50,5 @@ describe('which version of the code a proof was made on', () => {
         // Older records hold neither side.
         expect(proofOutdated(undefined, changed)).toBe(false);
         expect(proofOutdated(proven, undefined)).toBe(false);
-    });
-
-    it('stamps each sighted finding by its fingerprint, from its file and attack path', () => {
-        expect(
-            seenStamps('c2', blobs, [
-                {
-                    fingerprint: 'fp-1',
-                    filePath: 'src/a.ts',
-                    attackPath: [{ file: 'src/b.ts' }],
-                },
-                { filePath: 'src/a.ts' },
-                { fingerprint: 'fp-2', filePath: 'gone.ts' },
-            ]),
-        ).toEqual({
-            'fp-1': {
-                commitSha: 'c2',
-                files: [
-                    { path: 'src/a.ts', blob: 'a1' },
-                    { path: 'src/b.ts', blob: 'b1' },
-                ],
-            },
-        });
     });
 });
