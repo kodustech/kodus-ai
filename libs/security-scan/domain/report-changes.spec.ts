@@ -77,6 +77,7 @@ it('lists only the counts that moved, before and now', () => {
             },
         ],
         notComparable: [],
+        unchanged: 3,
     });
 });
 
@@ -98,6 +99,7 @@ it('never compares a count with one from a scan that did not read the area in fu
                 detail: 'did not read the account in full',
             },
         ],
+        unchanged: 5,
     });
     expect(
         compare(
@@ -145,6 +147,7 @@ it('treats a capped account list that is all severe as a floor, not a count', ()
                 detail: 'found more cloud findings than it lists',
             },
         ],
+        unchanged: 5,
     });
 });
 
@@ -162,7 +165,7 @@ it('compares only what both scans chose to read', () => {
             }),
             ['supply'],
         ),
-    ).toEqual({ changes: [], notComparable: [] });
+    ).toEqual({ changes: [], notComparable: [], unchanged: 3 });
     // An area the earlier scan did not cover has nothing to compare with.
     expect(
         reportChanges(

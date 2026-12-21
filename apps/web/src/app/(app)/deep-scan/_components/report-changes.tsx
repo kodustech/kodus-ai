@@ -2,9 +2,9 @@
 
 import {
     CHANGE_AREA_TEXT,
+    changesHeadline,
     comparedWithText,
     notComparedText,
-    scanLabel,
     type ReportSince,
 } from "@services/security-scans/report-changes";
 
@@ -20,20 +20,16 @@ export function ReportChanges({ since }: { since?: ReportSince }) {
     if (!since) return null;
     const { changes, notComparable } = since;
     if (!changes.length && !notComparable.length) return null;
-    const when = scanLabel(since);
     // An entry stored before the cause was recorded keeps the generic line.
     const legacy = notComparable.filter((n) => !n.reason);
     const named = notComparable.filter((n) => n.reason);
-    const worse = changes.filter((c) => c.now > c.before);
     return (
         <section
             aria-label="Changes since the last scan"
             className="space-y-2 rounded-xl border px-3 py-2.5">
             <header>
                 <h5 className="text-xs font-medium">
-                    {worse.length > 0 &&
-                        `${worse.length} ${worse.length === 1 ? "count went up" : "counts went up"}. `}
-                    {`Compared with the scan of ${when}.`}
+                    {changesHeadline(since)}
                 </h5>
                 <p className="text-text-secondary text-xs">
                     Compared only where both scans read the area in full.

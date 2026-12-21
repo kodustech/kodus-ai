@@ -17,7 +17,9 @@ it("shows what went up and what went down, and names what was not compared", () 
             }}
         />,
     );
-    expect(screen.getByText(/1 count went up\. Compared with the scan of/)).toBeTruthy();
+    expect(
+        screen.getByText(/1 count went up\. Compared with the scan of/),
+    ).toBeTruthy();
     expect(
         screen.getByText("Credentials written in the code (all places)"),
     ).toBeTruthy();
@@ -119,4 +121,41 @@ it("names the unit of a count and keeps old counts without one plain", () => {
     expect(screen.getByText("5 agent risk rows (was 3)")).toBeTruthy();
     expect(screen.getByText("1 → 2")).toBeTruthy();
     expect(screen.queryByText(/files/)).toBeNull();
+});
+
+it("never reads as compared when no count moved and no area was compared", () => {
+    const since = {
+        scanId: "6b26f0cdffff",
+        at: "2026-12-19T00:00:00.000Z",
+        changes: [],
+        notComparable: [
+            {
+                area: "secrets" as const,
+                reason: "earlier-unread" as const,
+                detail: "found more credential places than it lists",
+            },
+        ],
+    };
+    const { rerender } = render(
+        <ReportChanges since={{ ...since, unchanged: 0 }} />,
+    );
+    expect(
+        screen.getByText(
+            "Not compared with the scan of 19 Dec 2026 (6b26f0cd): no area was read in full by both scans.",
+        ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/^Compared with the scan of/)).toBeNull();
+    rerender(<ReportChanges since={{ ...since, unchanged: 2 }} />);
+    expect(
+        screen.getByText(
+            "No count changed since the scan of 19 Dec 2026 (6b26f0cd) in the 2 areas both scans read in full.",
+        ),
+    ).toBeTruthy();
+    // Stored before the count of compared areas: says some could not be compared.
+    rerender(<ReportChanges since={since} />);
+    expect(
+        screen.getByText(
+            "No change found against the scan of 19 Dec 2026 (6b26f0cd), but some areas could not be compared.",
+        ),
+    ).toBeTruthy();
 });

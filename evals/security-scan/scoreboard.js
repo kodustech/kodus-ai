@@ -46,6 +46,7 @@ function loadBuilders() {
         ownerNotice: at('domain/owner-notice'),
         notice: require(path.join(__dirname, '../../libs/notifications/domain/catalog/deep-scan')),
         packages: require(path.join(WEB_LIB, 'package-answer')),
+        changes: require(path.join(WEB_LIB, 'report-changes')),
     };
 }
 
@@ -240,7 +241,7 @@ function buildModel(exp, b, sha) {
             advisoriesChecked: s.advisoriesChecked,
             partial: s.partial,
         })),
-        since: app.since,
+        since: app.since && { ...app.since, headline: b.changes.changesHeadline(app.since) },
         agentsSince: sources[0] && sources[0].agentsSince,
         accounts: accounts.map((a) => ({
             name: a.name,

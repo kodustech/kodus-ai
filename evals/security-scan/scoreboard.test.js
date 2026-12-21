@@ -29,6 +29,11 @@ test('a description or a negation is not an order', () => {
     assert.deepEqual(rules.destructiveOrders('Removing it from the file does not remove it from Git history.'), []);
     assert.deepEqual(rules.destructiveOrders('Do not delete the lockfile.'), []);
 });
+test('a step gated by "only when" is a condition, not an order', () => {
+    const text = 'Kodus did not check who else uses this key: look at its last use in IAM, and only when nothing else needs it, delete it and the repository secret.';
+    assert.deepEqual(rules.destructiveOrders(text), []);
+    assert.deepEqual(rules.destructiveOrders('Delete it and the repository secret.'), ['delete']);
+});
 
 // --- harmful or unproven advice ---
 test('an unconditional removal without evidence is listed', () => {
@@ -106,6 +111,13 @@ test('a failed account written as nothing found is a false green', () => {
 test('no changes beside areas that could not be compared is a false green', () => {
     assert.deepEqual(greens({ since: { changes: [], notComparable: [{ area: 'cloud' }] } }), ['no-changes-while-not-comparable']);
     assert.deepEqual(greens({ since: { changes: [], notComparable: [] } }), []);
+    const vague = 'Compared with the scan of 19 Dec 2026 (6b26f0cd).';
+    assert.deepEqual(greens({ since: { changes: [], notComparable: [{ area: 'cloud' }], headline: vague } }), ['no-changes-while-not-comparable']);
+});
+test('a heading that says nothing was compared, or how much was, is not a false green', () => {
+    const since = (headline) => ({ since: { changes: [], notComparable: [{ area: 'cloud' }], headline } });
+    assert.deepEqual(greens(since('Not compared with the scan of 19 Dec 2026 (6b26f0cd): no area was read in full by both scans.')), []);
+    assert.deepEqual(greens(since('No count changed since the scan of 19 Dec 2026 (6b26f0cd) in the 2 areas both scans read in full.')), []);
 });
 
 // --- daily questions ---

@@ -57,3 +57,20 @@ export const comparedWithText = (
     change.against
         ? `Compared with the scan of ${scanLabel(change.against)}: the scan of ${scanDate(baseline.at)} did not read it in full.`
         : undefined;
+
+/**
+ * The heading of the changes block. It never reads "compared" when no area
+ * was: with no count moved, it says how many areas were compared, or that
+ * none could be.
+ */
+export function changesHeadline(since: ReportSince): string {
+    const when = scanLabel(since);
+    const worse = since.changes.filter((c) => c.now > c.before).length;
+    if (since.changes.length > 0)
+        return `${worse > 0 ? `${worse} ${worse === 1 ? "count went up" : "counts went up"}. ` : ""}Compared with the scan of ${when}.`;
+    if (since.unchanged === undefined)
+        return `No change found against the scan of ${when}, but some areas could not be compared.`;
+    if (since.unchanged === 0)
+        return `Not compared with the scan of ${when}: no area was read in full by both scans.`;
+    return `No count changed since the scan of ${when} in the ${since.unchanged} ${since.unchanged === 1 ? "area" : "areas"} both scans read in full.`;
+}

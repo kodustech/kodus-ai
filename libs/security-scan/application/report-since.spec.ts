@@ -69,6 +69,7 @@ it('marks what moved since the last completed scan of the repository', async () 
                 detail: 'did not look up known vulnerabilities',
             },
         ],
+        unchanged: 3,
     });
 });
 

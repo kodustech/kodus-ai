@@ -33,6 +33,7 @@ const CONDITION_FRAMES = [
     /\bdid not open\b/i,
     /\bnot traced\b/i,
     /\bcheck first\b/i,
+    /\bonly when\b/i, // "only when nothing else needs it, delete it"
 ];
 
 /** The words just before a verb that turn it into "do not ...". */
@@ -203,9 +204,12 @@ function falseGreens(model) {
         if ((a.status === 'failed' || a.status === 'partial') && a.total === 0 && a.rendersNone === true)
             out.push(green('cloud.account', 'cloud-unread-reads-as-none', { rowKey: 'cloud:' + a.name }));
     }
-    // "No changes" beside areas that could not be compared.
+    // A heading that reads "compared" with no change, beside areas that could
+    // not be compared: it says nothing moved where nothing may have been read.
+    // A heading that names how many areas were compared, or that none were, is honest.
     const since = model.since;
-    if (since && Array.isArray(since.changes) && since.changes.length === 0 && nonEmpty(since.notComparable))
+    const vague = !since || since.headline === undefined || /^Compared with\b/.test(since.headline);
+    if (since && vague && Array.isArray(since.changes) && since.changes.length === 0 && nonEmpty(since.notComparable))
         out.push(green('since', 'no-changes-while-not-comparable', { rowKey: 'since', count: since.notComparable.length }));
     return out;
 }

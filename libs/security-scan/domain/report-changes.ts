@@ -74,6 +74,12 @@ export type ReportSince = {
     changes: ReportChange[];
     /** Areas both scans covered, where one of them did not read it in full. */
     notComparable: NotComparable[];
+    /**
+     * Areas both scans read in full whose count did not move. Absent on a
+     * report stored before it was recorded: then nothing says whether any
+     * area was compared at all.
+     */
+    unchanged?: number;
 };
 
 /** The parts of a report the counts read; older reports may lack any. */
@@ -333,11 +339,12 @@ export function reportChanges(
     before: Count[],
     now: Count[],
     baseline?: ChangeBaseline,
-): Pick<ReportSince, 'changes' | 'notComparable'> {
+): Pick<ReportSince, 'changes' | 'notComparable' | 'unchanged'> {
     const earlier = new Map(before.map((c) => [c.id, c]));
     const latest = new Map(now.map((c) => [c.id, c]));
     const changes: ReportChange[] = [];
     const notComparable: NotComparable[] = [];
+    let unchanged = 0;
     const keyOf = (c: Count): ChangeKey => ({
         area: c.area,
         ...(c.account !== undefined && { account: c.account }),
@@ -381,13 +388,14 @@ export function reportChanges(
                 now: current.count,
                 unit: CHANGE_AREA_UNIT[current.area],
             });
+        else unchanged++;
     }
     // An area this scan did not analyse, though the earlier one did.
     if (repoCounts(now).length)
         for (const previous of repoCounts(before))
             if (!latest.has(previous.id))
                 notComparable.push(skip(previous, 'not-selected'));
-    return { changes, notComparable };
+    return { changes, notComparable, unchanged };
 }
 
 /** Each area in a developer's words. */
