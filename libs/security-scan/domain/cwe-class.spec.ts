@@ -11,6 +11,11 @@ describe('findingClass', () => {
         );
     });
 
+    it('files a finding named only as an injection in general as an injection', () => {
+        // CWE-74 is the injection class's default: it names no other class.
+        expect(findingClass('authz', 'CWE-74')).toBe('injection');
+    });
+
     it("keeps a lens's own weakness in its class", () => {
         expect(findingClass('authz', 'CWE-862')).toBe('authz');
         expect(findingClass('authz', 'CWE-306')).toBe('authz');

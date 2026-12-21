@@ -22,6 +22,8 @@ import type { VulnClass } from './surface/surface.types';
 
 export const CLASS_CWES: Partial<Record<VulnClass, number[]>> = {
     injection: [
+        // injection in general (the class's default CWE)
+        74,
         // SQL / NoSQL
         89, 564, 943,
         // OS command, argument
