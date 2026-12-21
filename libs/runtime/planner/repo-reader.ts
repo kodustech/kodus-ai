@@ -25,6 +25,8 @@ export interface RepoReader {
      * most READ_MANY_MAX paths at once.
      */
     readMany?(paths: string[], maxBytes: number): Promise<Map<string, string | null>>;
+    /** How many files readMany read one platform call each (no batch read for them): a caller keeps its reads lower then. */
+    singleReads?(): number;
 }
 
 /** The most paths one readMany call asks for. */

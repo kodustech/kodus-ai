@@ -151,12 +151,17 @@ func (s *Store) dropSpareLocked(env string) {
 	}
 }
 
-// trashSpareLocked moves a spare's directory into the trash, for Evict to
-// delete; one that cannot move is deleted here. The caller holds s.mu.
+// trashSpareLocked moves a spare's directory into the trash and deletes it in
+// the background: a spare is a reflink clone, and what it shares with a state
+// that moved on is disk held for nothing. One that cannot move is deleted
+// here. The caller holds s.mu.
 func (s *Store) trashSpareLocked(dir string) {
-	if _, err := s.trashLocked(dir, "spare"); err != nil {
+	trash, err := s.trashLocked(dir, "spare")
+	if err != nil {
 		_ = os.RemoveAll(dir)
+		return
 	}
+	s.removeLaterLocked(trash, "build.state.spare", "")
 }
 
 // sealedSpareMark is the file SealSpares writes in a spare's directory: the

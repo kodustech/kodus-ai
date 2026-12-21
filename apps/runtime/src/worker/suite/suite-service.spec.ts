@@ -286,6 +286,17 @@ describe('running a suite as a workflow', () => {
             await maps.rows.clear();
             expect(await w.service.run(baseline(second), passthrough)).toMatchObject({ status: 'ran' });
         });
+
+        // prod 2026-12-19: a suite whose runs give no dumps only ever records incomplete maps, and every new template ran the whole
+        // suite again. The newest baseline already tried for this digest: the next commit waits for the cadence.
+        it('runs nothing when the newest baseline of this digest could only record an incomplete map', async () => {
+            const maps = new InMemorySuiteCoverageMaps();
+            const w = world({ maps });
+            await w.service.run(baseline(), passthrough);
+            expect(maps.rows.size).toBe(1);
+            for (const [k, m] of maps.rows) maps.rows.set(k, { ...m, status: 'incomplete' });
+            expect(await w.service.run(baseline(second), passthrough)).toEqual({ status: 'off', reason: 'baseline_lazy' });
+        });
     });
 
     it('does nothing for an environment whose recipe declares no suite, or has no recipe, or is unknown', async () => {

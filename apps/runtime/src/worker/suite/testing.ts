@@ -291,6 +291,10 @@ export class InMemorySuiteCoverageMaps {
         const m = [...this.rows.values()].filter((r) => r.organizationId === organizationId && r.environmentId === environmentId && r.status === 'complete').sort((a, b) => b.finishedAt.getTime() - a.finishedAt.getTime())[0];
         return m ? { mainSha: m.mainSha, suiteDigest: m.suiteDigest, finishedAt: m.finishedAt, specs: m.specs } : undefined;
     }
+    async newestAttempt(organizationId: string, environmentId: string) {
+        const m = [...this.rows.values()].filter((r) => r.organizationId === organizationId && r.environmentId === environmentId).sort((a, b) => b.finishedAt.getTime() - a.finishedAt.getTime())[0];
+        return m ? { mainSha: m.mainSha, suiteDigest: m.suiteDigest, status: m.status } : undefined;
+    }
 }
 
 /** The shadows of selected runs, as the Postgres store keeps them. */

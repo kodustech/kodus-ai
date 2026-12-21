@@ -63,6 +63,7 @@ const (
 	FeatureLinkSource            = "linkSource"
 	FeatureBakeFailureDetail     = "bakeFailureDetail"
 	FeatureSubmodules            = "submodules"
+	FeatureLoginSessions         = "loginSessions"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -125,6 +126,7 @@ var CellFeatures = []string{
 	FeatureLinkSource,
 	FeatureBakeFailureDetail,
 	FeatureSubmodules,
+	FeatureLoginSessions,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -156,6 +158,7 @@ var HubAcceptedFeatures = []string{
 	FeatureBrowserRefusal,
 	FeatureClaimMemoryPeak,
 	FeatureBakeFailureDetail,
+	FeatureLoginSessions,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).
@@ -180,6 +183,7 @@ var ClaimScopedTypeNames = []string{
 	"probe.run",
 	"sandbox.acquire",
 	"sandbox.op",
+	"session.open",
 	"step.result",
 	"step.stream",
 	"toollayer.built",

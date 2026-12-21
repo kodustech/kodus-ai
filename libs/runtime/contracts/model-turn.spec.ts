@@ -116,6 +116,31 @@ describe('closed model-turn data contract', () => {
         ).toEqual(response());
     });
 
+    it('a request carries only its own toolset\'s tools: the login learner\'s, or the planner\'s', () => {
+        const c = load();
+        const login = (): any => ({
+            v: 1,
+            scope: { ...scope },
+            task: 'runtime.plan',
+            toolset: 'runtime-login-v1',
+            call: {
+                prompt: [{ role: 'user', content: [{ type: 'text', text: 'learn the sign-in' }] }],
+                tools: ['explore', 'save_login'].map((name) => ({ type: 'function', name, inputSchema: { type: 'object' } })),
+            },
+        });
+        expect(c.parseModelTurnRequest(login()).toolset).toBe('runtime-login-v1');
+        const plannerToolInLogin = login();
+        plannerToolInLogin.call.tools.push({ type: 'function', name: 'read_file', inputSchema: { type: 'object' } });
+        expect(() => c.parseModelTurnRequest(plannerToolInLogin)).toThrow();
+        const loginToolInPlanner = request();
+        loginToolInPlanner.call.tools.push({ type: 'function', name: 'save_login', inputSchema: { type: 'object' } });
+        expect(() => c.parseModelTurnRequest(loginToolInPlanner)).toThrow();
+        // A planner call in the history of a login turn is refused too.
+        const history = login();
+        history.call.prompt.push({ role: 'assistant', content: [call('c1')] }, { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'read_file', output: { type: 'text', value: 'x' } }] });
+        expect(() => c.parseModelTurnRequest(history)).toThrow();
+    });
+
     it('preserves unknown provider usage without inventing zero measured tokens', () => {
         const c = load(),
             r = response();

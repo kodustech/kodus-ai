@@ -84,7 +84,7 @@ func TestASeedWipeKeepsWhatABuildThatStartedMeanwhileWrote(t *testing.T) {
 			release := func() {}
 			meanwhile := func() {
 				s.hooks.seedWiping = nil
-				release = s.hold(key, seed)
+				release = s.hold(key, seed, "")
 				if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
 					t.Fatal(err)
 				}
@@ -93,9 +93,9 @@ func TestASeedWipeKeepsWhatABuildThatStartedMeanwhileWrote(t *testing.T) {
 			if atStart {
 				s.cfg.KeepBytes = 1
 				s.hooks.seedWiping = meanwhile
-				defer s.hold(key, seed)()
+				defer s.hold(key, seed, "")()
 			} else {
-				defer s.hold(key, seed)()
+				defer s.hold(key, seed, "")()
 				s.hooks.seedWiping = meanwhile
 				s.wipeSeed(key, seed)
 			}
@@ -150,5 +150,93 @@ func TestASeedBlobSwappedForALinkIsNotGivenToAPullRequest(t *testing.T) {
 	data := filepath.Join(storage, V2, "blobs", "sha256", sum[:2], sum, "data")
 	if got, rerr := os.ReadFile(data); n != 0 || rerr == nil {
 		t.Fatalf("linked %d blobs; the pull request's storage holds %q", n, got)
+	}
+}
+
+// An incremental setup on a host made from a template added its image's new
+// layers to the seed, which was wiped only past its bound: the template grew
+// by a couple of GB a generation until a setup no longer fitted the disk. The
+// first seeding build of a new claim starts from an empty seed; the claim's
+// other seeding builds (one per service) keep what it wrote, and a seed
+// another build holds stays.
+func TestASetupStartsTheSeedOverAndItsServicesShareIt(t *testing.T) {
+	s := testRegistries(t)
+	key := envKey("org-a", "env-1")
+	seed := seedDir(s)
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	old := writeBlob(t, seed, strings.Repeat("a", 64), 0o444)
+
+	release := s.hold(key, seed, "claim-setup")
+	s.renewSeed(key, seed, "claim-setup")
+	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the previous setup's blob stayed: %v", err)
+	}
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	api := writeBlob(t, seed, strings.Repeat("b", 64), 0o444)
+	release()
+
+	release = s.hold(key, seed, "claim-setup")
+	s.renewSeed(key, seed, "claim-setup")
+	release()
+	if _, err := os.Stat(api); err != nil {
+		t.Fatalf("the same setup's next service wiped its first one: %v", err)
+	}
+
+	// A build of another claim (a pull request linking the seed) holds it.
+	held := s.hold(key, seed, "claim-pr")
+	release = s.hold(key, seed, "claim-next")
+	s.renewSeed(key, seed, "claim-next")
+	release()
+	held()
+	release = s.hold(key, seed, "claim-next")
+	s.renewSeed(key, seed, "claim-next")
+	release()
+	if _, err := os.Stat(api); err != nil {
+		t.Fatalf("a seed another build held was wiped, at once or by the claim's next service: %v", err)
+	}
+
+	// The next setup's services hold the seed side by side before either
+	// renews it: the seed still starts over, once.
+	first := s.hold(key, seed, "claim-parallel")
+	second := s.hold(key, seed, "claim-parallel")
+	s.renewSeed(key, seed, "claim-parallel")
+	if _, err := os.Stat(api); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a setup whose services hold the seed side by side kept the previous one: %v", err)
+	}
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	web := writeBlob(t, seed, strings.Repeat("c", 64), 0o444)
+	s.renewSeed(key, seed, "claim-parallel")
+	first()
+	second()
+	if _, err := os.Stat(web); err != nil {
+		t.Fatalf("the setup's second service wiped what its first wrote: %v", err)
+	}
+
+	// Two setups overlap: B's first service writes while A's later service
+	// seeds and A ends; B's next service must not wipe what B's first wrote.
+	a := s.hold(key, seed, "claim-a")
+	s.renewSeed(key, seed, "claim-a")
+	b := s.hold(key, seed, "claim-b")
+	s.renewSeed(key, seed, "claim-b")
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	bFirst := writeBlob(t, seed, strings.Repeat("d", 64), 0o444)
+	aLater := s.hold(key, seed, "claim-a")
+	s.renewSeed(key, seed, "claim-a")
+	aLater()
+	a()
+	bNext := s.hold(key, seed, "claim-b")
+	s.renewSeed(key, seed, "claim-b")
+	bNext()
+	b()
+	if _, err := os.Stat(bFirst); err != nil {
+		t.Fatalf("a setup's next service wiped its first one's seed after another setup overlapped: %v", err)
 	}
 }

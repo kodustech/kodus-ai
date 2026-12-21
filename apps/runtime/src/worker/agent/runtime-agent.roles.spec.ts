@@ -86,6 +86,18 @@ describe('RuntimeAgent and probe roles', () => {
         expect(JSON.stringify(p.calls)).not.toContain(SECRET);
     });
 
+    it('a full recipe and a full set of test accounts still make a plan request the product accepts', async () => {
+        const { RunRoles } = await import('../run/probe-roles');
+        const { ROLE_LIMITS } = await import('@libs/runtime/protocol/recipe');
+        const { MAX_ENVIRONMENT_ACCOUNTS } = await import('@libs/runtime/contracts/environment-bindings');
+        const recipe = Object.fromEntries(Array.from({ length: ROLE_LIMITS.roles }, (_, i) => [`r${i}`, { header: 'X-Token', service: 'app', env: `TOKEN_${i}` }]));
+        const logins = Object.fromEntries(Array.from({ length: MAX_ENVIRONMENT_ACCOUNTS }, (_, i) => [`a${i}`, { reference: 'sealed', emailReference: 'sealed-email' }])) as never;
+        const p = planner([planned()]);
+        await new RuntimeAgent(noLlm, machine(), p.client).plan({ ...input, roles: new RunRoles(recipe as never, {}, undefined, logins) });
+        const body = RunPlanRequestSchema.parse(p.calls[0].body);
+        expect(body.roles).toHaveLength(ROLE_LIMITS.roles + MAX_ENVIRONMENT_ACCOUNTS);
+    });
+
     // docs/runtime/environment-login.md: the planner plans a screen behind the login as signed in, told only where the
     // login is and what shows once signed in; the selectors it fills and the credential never reach it.
     it('tells the planner the recipe declares a login by its path and signed-in selector, and nothing else of it', async () => {

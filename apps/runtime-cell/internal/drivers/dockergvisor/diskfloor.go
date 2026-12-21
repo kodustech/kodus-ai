@@ -40,27 +40,11 @@ func (d *Driver) diskShort(ctx context.Context) error {
 // Build monitoring must never wait for Docker image removal. Admission
 // and the periodic sweep can reclaim space before deciding.
 func (d *Driver) checkDiskMargin(ctx context.Context, reclaim bool) error {
-	floor := d.cfg.DiskMinFreeBytes
-	if floor <= 0 {
+	if d.cfg.DiskMinFreeBytes <= 0 {
 		return nil
 	}
-	free := buildstate.FreeBytes
-	if d.hooks != nil && d.hooks.freeBytes != nil {
-		free = d.hooks.freeBytes
-	}
 	margin := d.diskMargin()
-	disks := []struct{ what, path string }{{"the cell's work disk", d.workDir()}}
-	if root := d.dataRootOf(ctx); root != "" {
-		disks = append(disks, struct{ what, path string }{"Docker's disk", root})
-	}
-	short := func() (string, int64) {
-		for _, disk := range disks {
-			if n, err := free(disk.path); err == nil && n < margin {
-				return disk.what, n
-			}
-		}
-		return "", 0
-	}
+	short := func() (string, int64) { return d.diskUnder(ctx, margin) }
 	what, n := short()
 	if what != "" && reclaim {
 		if err := d.waitForBakeReclaim(ctx, func() bool { disk, _ := short(); return disk != "" }); err != nil {
@@ -72,6 +56,128 @@ func (d *Driver) checkDiskMargin(ctx context.Context, reclaim bool) error {
 		return fmt.Errorf("%w: %s has %d MiB free, under the %d MiB margin above the cell's floor", driver.ErrDiskCapacity, what, n>>20, margin>>20)
 	}
 	return nil
+}
+
+// diskUnder names the first of the cell's disks (the work disk, then
+// Docker's) with less than limit free, and its free bytes; "" when none is.
+// A disk that cannot be read is not under: the watchdog reads it too.
+func (d *Driver) diskUnder(ctx context.Context, limit int64) (string, int64) {
+	free := buildstate.FreeBytes
+	if d.hooks != nil && d.hooks.freeBytes != nil {
+		free = d.hooks.freeBytes
+	}
+	disks := []struct{ what, path string }{{"the cell's work disk", d.workDir()}}
+	if root := d.dataRootOf(ctx); root != "" {
+		disks = append(disks, struct{ what, path string }{"Docker's disk", root})
+	}
+	for _, disk := range disks {
+		if n, err := free(disk.path); err == nil && n < limit {
+			return disk.what, n
+		}
+	}
+	return "", 0
+}
+
+// buildDiskReclaimGrace bounds how long a build under the margin runs on
+// while the reclaim it started frees space (reclaimFirst).
+const buildDiskReclaimGrace = 3 * time.Minute
+
+// diskRescue is one running build's wait for a reclaim, from the first
+// tick its watch found the disk under the margin.
+type diskRescue struct {
+	since   time.Time
+	started bool
+	gaveUp  bool
+}
+
+// reclaimFirst says whether a build its watch found under the margin runs on
+// for now instead of being stopped. Before, the build that wrote the most was
+// stopped within one tick, before anything was freed: the agent's relief
+// ladder, whose fstrim gives back what builds deleted inside the work file,
+// runs every 15 s, and the sweep's reclaim once a minute. On a host made from
+// a template every incremental setup of a busy main died that way, at 8.5 to
+// 10 GB free, while the fstrim the watchdog ran seconds later brought Docker's
+// disk back to 25-30 GB. Now the first tick under the margin starts
+// relieveBuildDisk (fstrim, then ReclaimDisk and fstrim again while still
+// short), and the build runs on while it runs, for at most
+// buildDiskReclaimGrace, and while every disk is above halfway between the
+// floor and the margin: under that, or once the relief ended with the disk
+// still under the margin, it is stopped as before, so the claim that wrote
+// takes the disk_capacity and not the agent's floor watchdog, which stops
+// every claim of the cell.
+func (d *Driver) reclaimFirst(ctx context.Context, r *diskRescue) bool {
+	floor := d.cfg.DiskMinFreeBytes
+	if what, _ := d.diskUnder(ctx, floor+(d.diskMargin()-floor)/2); what != "" {
+		return false
+	}
+	now := d.clock.Now()
+	if r.since.IsZero() {
+		r.since = now
+		d.log().Info("build.disk.reclaim_first", "grace", buildDiskReclaimGrace)
+	}
+	if now.Sub(r.since) >= buildDiskReclaimGrace {
+		r.giveUp(d, "build.disk.reclaim_too_slow", now)
+		return false
+	}
+	if !r.started {
+		// One reclaim at a time: while the sweep's runs, this build waits for
+		// it and starts its own once it ended.
+		r.started = d.reclaim.start(d.bg, d.relieveBuildDisk, d.log())
+		return true
+	}
+	if d.reclaim.busy.Load() {
+		return true
+	}
+	r.giveUp(d, "build.disk.reclaim_short", now)
+	return false
+}
+
+// giveUp says once why the build is no longer kept running for a reclaim.
+func (r *diskRescue) giveUp(d *Driver, why string, now time.Time) {
+	if !r.gaveUp {
+		r.gaveUp = true
+		d.log().Warn(why, "waited", now.Sub(r.since))
+	}
+}
+
+// relieveBuildDisk gives disk back to a build under the margin, cheapest
+// first: fstrim, then, while a disk is still under the margin, ReclaimDisk
+// and fstrim again, so what it deleted inside the work file reaches Docker's
+// disk. The agent's relief ladder runs the same rungs on its own tick.
+func (d *Driver) relieveBuildDisk() error {
+	ctx, cancel := context.WithTimeout(context.Background(), buildDiskReclaimGrace)
+	defer cancel()
+	d.trimDisk(ctx, "build_margin")
+	if what, _ := d.diskUnder(ctx, d.diskMargin()); what == "" {
+		return nil
+	}
+	err := d.reclaimDisk()
+	if what, _ := d.diskUnder(ctx, d.diskMargin()); what != "" {
+		d.trimDisk(ctx, "after_reclaim")
+	}
+	return err
+}
+
+// trimDisk runs Config.DiskTrim, when set, and logs what it gave back.
+func (d *Driver) trimDisk(ctx context.Context, why string) {
+	if d.cfg.DiskTrim == nil {
+		return
+	}
+	n, err := d.cfg.DiskTrim(ctx)
+	if err != nil {
+		d.log().Warn("disk.trim_failed", "why", why, "err", err)
+		return
+	}
+	what, _ := d.diskUnder(ctx, d.diskMargin())
+	d.log().Info("disk.trimmed", "why", why, "trimmedBytes", n, "stillUnder", what)
+}
+
+// reclaimDisk is ReclaimDisk, through the test hook when set.
+func (d *Driver) reclaimDisk() error {
+	if d.hooks != nil && d.hooks.reclaimDisk != nil {
+		return d.hooks.reclaimDisk()
+	}
+	return d.ReclaimDisk()
 }
 
 // reclaimKeptImages removes the template's tarballs (bake_keep.go) of the
@@ -264,7 +370,11 @@ func (d *Driver) waitForBakeReclaim(ctx context.Context, short func() bool) erro
 			deadline, cancel := context.WithTimeout(parent, bakeReclaimTimeout)
 			defer cancel()
 			if short() {
-				d.reclaimKeptImages()
+				// The tarballs live in the work file: Docker's disk gets
+				// their room back once it is trimmed.
+				if d.reclaimKeptImages() > 0 {
+					d.trimDisk(deadline, "kept_images")
+				}
 				if short() {
 					d.dropBakeImages(deadline)
 				}

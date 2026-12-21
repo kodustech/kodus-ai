@@ -230,6 +230,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     if (claimFailure) return { claimFailure };
     // A side without a round resets as before: the call names no round at all.
     const snapshotId = args.rounds?.[side];
+    args.roles?.invalidateSessions(claims[side]);
     const reset = await (snapshotId ? env.reset(claims[side], args.pinnedImageId, snapshotId) : env.reset(claims[side], args.pinnedImageId));
     if (isSecurityViolation(reset)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: reset.signature };
     if (reset && 'code' in reset) {
@@ -294,7 +295,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         }
         if ('failure' in g) {
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'given', error: { code: 'given_failed', reason: g.failure } });
-            return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId } }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId, ...(g.withheld ? { withheld: true } : {}) } }), leaked: false };
         }
         sent = g.probe;
     }
@@ -307,7 +308,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     if ('failure' in roleRead) {
         if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'role', error: { code: 'given_failed', reason: roleRead.failure } });
-        return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: roleRead.failure, imageId: args.pinnedImageId } }), leaked: false };
+        return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: roleRead.failure, imageId: args.pinnedImageId, ...(roleRead.withheld ? { withheld: true } : {}) } }), leaked: false };
     }
     sent = roleRead.probe;
     // Cold after the reset for this route: send it unrecorded until it answers, then measure. A round that

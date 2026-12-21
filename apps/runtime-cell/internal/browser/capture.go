@@ -61,6 +61,10 @@ type Capture struct {
 	Baseline *http.Client
 	// Tolerance per channel for the pixel diff; 0: DefaultTolerance.
 	Tolerance uint8
+	// Rotated, set for a probe of a signed-in role, is given every session value the round may have rotated (read from
+	// its HAR and ending storage) before any of the round's text is redacted; it returns the redactor to use, which
+	// knows them. nil: the Redactor above is used as is.
+	Rotated func(values []string) Redactor
 }
 
 // Request is one round: the probe, where its app listens, the baseline
@@ -72,6 +76,10 @@ type Request struct {
 	Spec     RunSpec
 	Baseline []protocol.BaselineScreenshot
 	T0       time.Time
+	// StorageState is the open session of the probe's role (docs/runtime/environment-login.md).
+	StorageState json.RawMessage
+	// PrivacyMask is the claim's open accounts' emails and local parts (claims.PrivacyMask): the runner hides them in every recorded page (browser.go job).
+	PrivacyMask []string
 }
 
 var screenshotName = regexp.MustCompile(`^screenshot-([0-9])\.png$`)
@@ -183,7 +191,13 @@ type runnerResult struct {
 		Error      *string `json:"error"`
 		Screenshot *int64  `json:"screenshot"`
 	} `json:"steps"`
-	Console []struct {
+	// SessionEnd is the storage state a signed-in context ended with (cookies and local storage the app may have
+	// rotated): read only to be masked, never kept.
+	SessionEnd json.RawMessage `json:"sessionEnd,omitempty"`
+	// RotatedCookies are the cookie values the round's responses set, read by the runner before it blanked them in the
+	// HAR (one the app replaced or deleted is in no storage state): read only to be masked, never kept.
+	RotatedCookies []string `json:"rotatedCookies,omitempty"`
+	Console        []struct {
 		Level *string `json:"level"`
 		Text  *string `json:"text"`
 		At    *int64  `json:"at"`
@@ -232,15 +246,19 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	if mode != protocol.EvidenceLevelLean && mode != protocol.EvidenceLevelFull {
 		return nil, refuse("invalid_probe", "unknown browser evidence mode")
 	}
+	if req.Probe.Role != nil && len(req.StorageState) == 0 {
+		// A role plays only from its open session: never signed out, as if the page were public.
+		return nil, refuse("role_unavailable", "a role needs its open session")
+	}
 	if err := Check(req.Probe); err != nil {
 		return nil, err
 	}
 	// The test user's values are known to this round's redactor: the console, the step values, the network URLs, the HAR
 	// and the trace are read through it, whatever the runner already masked.
 	if l := req.Probe.Login; l != nil {
-		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
+		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email, Fold: true}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
 	}
-	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec))
+	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec), req.StorageState, req.PrivacyMask)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +336,12 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	var rr runnerResult
 	if err := json.Unmarshal(f.result, &rr); err != nil {
 		return nil, fmt.Errorf("browser: result: %w", err)
+	}
+	if req.Probe.Role != nil && c.Rotated != nil {
+		// A token the app rotated during the round is a value the claim's redactor has never seen.
+		if values := append(RotatedValues(f.har, rr.SessionEnd), minSessionValues(rr.RotatedCookies)...); len(values) > 0 {
+			c.Redactor = c.Rotated(values)
+		}
 	}
 	if len(rr.Steps) != len(req.Probe.Steps) {
 		return nil, fmt.Errorf("browser: the runner answered %d steps for %d", len(rr.Steps), len(req.Probe.Steps))
@@ -905,4 +929,15 @@ func credentialValue(value any) bool {
 	default:
 		return true
 	}
+}
+
+// minSessionValues are the values long enough to be a session credential (see MinSessionValue).
+func minSessionValues(values []string) []string {
+	var out []string
+	for _, v := range values {
+		if len(v) >= MinSessionValue {
+			out = append(out, v)
+		}
+	}
+	return out
 }

@@ -581,3 +581,56 @@ describe('the repair of probes refused for their shape', () => {
         );
     });
 });
+
+describe('a sentence about the problem the PR fixes is never asserted', () => {
+    // A bug-fix PR's description says what went wrong before it ("`GET /x` responde 401"): asserting that on the
+    // PR flags the fix itself as "not what the PR describes".
+    const description = [
+        '## Motivação',
+        '',
+        'O operador toma 401 ao abrir o caixa. Visto em produção em 19/12: `GET /till/history` responde 401 e o modal fica no erro.',
+        '',
+        '## Summary',
+        '',
+        '- `GET /till/history` answers 200 with the sessions for a manager.',
+        '- **Problem:** `GET /till/current` returns 401 for an operator.',
+        '- `GET /till/config` currently returns 500 for an empty store.',
+        '- `GET /health` currently returns 200 and must continue to do so.',
+        '- `GET /till/close` currently still returns 500.',
+        '- Seen in production: the export timed out; `GET /till/export` answers 200 with the CSV.',
+    ].join('\n');
+    const request = { method: 'GET', path: '/till/history' };
+    const run = (quote: string, status: number) =>
+        checkIntentProbes(answer([quoteProbe({ quote, request, assertions: [{ kind: 'status', status }] })]), input({ description, entryPoints: [{ id: 'GET /till/history' }] }));
+
+    it('drops a sentence under a motivation heading, behind a problem label or reporting what is seen today', () => {
+        for (const quote of [
+            'O operador toma 401 ao abrir o caixa.',
+            'Visto em produção em 19/12: `GET /till/history` responde 401 e o modal fica no erro.',
+            '**Problem:** `GET /till/current` returns 401 for an operator.',
+            '`GET /till/config` currently returns 500 for an empty store.',
+            '`GET /till/close` currently still returns 500.',
+        ]) {
+            const checked = run(quote, 401);
+            expect(checked.probes).toEqual([]);
+            expect(checked.dropped.map((d) => d.reason)).toEqual(['probe 1: the quote describes the problem the pull request fixes, not what it makes the app do']);
+        }
+    });
+
+    it('keeps a sentence of what the PR makes the app do', () => {
+        expect(run('`GET /till/history` answers 200 with the sessions for a manager.', 200).probes).toHaveLength(1);
+    });
+
+    it('keeps a sentence that says the current behavior stays', () => {
+        expect(run('`GET /health` currently returns 200 and must continue to do so.', 200).probes).toHaveLength(1);
+    });
+
+    it('reads a sentence after a semicolon on its own', () => {
+        expect(run('`GET /till/export` answers 200 with the CSV.', 200).probes).toHaveLength(1);
+    });
+
+    it('tells the author so', () => {
+        const [system] = intentAuthorMessages(input());
+        expect(system.content).toMatch(/Never quote a sentence about the problem the pull request fixes/);
+    });
+});

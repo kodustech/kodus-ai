@@ -1230,7 +1230,8 @@ const defaultBuildDiskEvery = 2 * time.Second
 // once the build ends; measured only then, a build could fill the host's disk
 // first. Past the bound the build is stopped (its context canceled: RunBuild
 // removes the builder) with driver.ErrImageTooLarge. Once the cell's disks
-// are under the margin above their floor (diskShort), the running build that
+// are under the margin above their floor (diskShort) and a reclaim did not
+// bring them back over it (reclaimFirst), the running build that
 // wrote the most is stopped with driver.ErrDiskCapacity, one at a time
 // (buildWriters, F1-01): what a build writes into its BuildKit state view is
 // measured by no image bound, and the other claims' builds run on. view is
@@ -1253,6 +1254,7 @@ func (d *Driver) watchBuildDisk(ctx context.Context, out string, reg *registry.R
 		defer close(finished)
 		tick := time.NewTicker(every)
 		defer tick.Stop()
+		var rescue diskRescue
 		for {
 			select {
 			case <-done:
@@ -1265,9 +1267,15 @@ func (d *Driver) watchBuildDisk(ctx context.Context, out string, reg *registry.R
 				cancel(over)
 				return
 			}
-			if short := d.checkDiskMargin(ctx, false); short != nil {
-				d.writers.stopLargest(short, d.clock.Now(), 5*every)
+			short := d.checkDiskMargin(ctx, false)
+			if short == nil {
+				rescue = diskRescue{}
+				continue
 			}
+			if d.reclaimFirst(ctx, &rescue) {
+				continue
+			}
+			d.writers.stopLargest(short, d.clock.Now(), 5*every)
 		}
 	}()
 	return ctx, func() error {

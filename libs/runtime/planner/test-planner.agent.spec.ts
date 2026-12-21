@@ -6,7 +6,7 @@ import { MockLanguageModelV3 } from 'ai/test';
 
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
-import { checkPlanSubmission, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
+import { checkPlanSubmission, RUN_PLAN_LIMITS, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
 
 import type { RepoReader } from './repo-reader';
 import { searchCode } from './code-search';
@@ -15,7 +15,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown } from './test-planner.agent';
+import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -783,6 +783,29 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
         expect(r).toMatchObject({ status: 'explore', commands: [expect.stringContaining('wget')], notes: expect.stringContaining('POST /orders') });
     });
 
+    // Behavior: the import graph ran out of budget before it found a route (a large monorepo), so "no route" is not known:
+    // the no-probe plan is sent back to explore too, as when a route was found.
+    it('sends a no-probe plan back to explore when the import graph stopped at its budget without a route', async () => {
+        const big: Record<string, string> = { ...MONO };
+        delete big['functions/orders/src/index.ts'];
+        delete big['functions/health/src/index.ts'];
+        for (let i = 0; i < 40; i++) big[`packages/shared/src/use${String(i).padStart(2, '0')}.ts`] = "import { total } from './total';\nexport const x = total([]);";
+        const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: could not trace a route'] } };
+        const prompts = scripted([decline, { tool: EXEC_ON_BASE_TOOL, input: { commands: ['ls /app'], notes: 'look for the server' } }]);
+        const req = monoRequest();
+        const r = await planTests(
+            { runner: new AiSdkAgentRunner(undefined), base: readerOf(big), head: readerOf(big) },
+            { runId: req.runId, organizationId: 'org-a', repositoryName: 'acme/mono-cut', baseSha: 'e'.repeat(40), request: req, importGraph: { reads: 5 } },
+        );
+        expect(r.finder.graph?.stopped).toBe('reads');
+        expect(r.finder.filesWithRoutes).toBe(0);
+        expect(r.finder.candidates).toBe(0);
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain('stopped at its budget before it found a route');
+        expect(prompts[1]).not.toContain('a route reaches the changed code');
+        expect(r).toMatchObject({ status: 'explore', commands: ['ls /app'] });
+    });
+
     // Behavior: the nudge happens once; a second empty plan from the same round stands with its reasons.
     it('lets a no-probe plan stand once it was sent back and still holds', async () => {
         const empty = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: only a job reaches it'] } };
@@ -1045,5 +1068,52 @@ describe('browser target wording', () => {
     it('tells the model a browser probe runs on the first http target unless it sets target', () => {
         expect(BROWSER_PROBE_RULES).toContain('first http target');
         expect(BROWSER_PROBE_RULES).toContain('"target":{"service","port"}');
+    });
+});
+
+describe('observedOutputs', () => {
+    // The worker keeps the end of stderr (the error is in its last lines), so its last line is the error.
+    const long = (i: number) => ({ command: `curl -si http://app:3000/try/${i}`, exitCode: 0, stdout: `${i}`.repeat(RUN_PLAN_LIMITS.stdoutChars), stderr: `${'e'.repeat(RUN_PLAN_LIMITS.stderrChars - 20)}\ncurl: (7) refused ${i}` });
+    const cut = (text: string, chars: number) => `${text.slice(0, chars - '\n[cut to fit the round]'.length)}\n[cut to fit the round]`;
+    const cutStart = (text: string, chars: number) => `[cut to fit the round]\n${text.slice(-(chars - '[cut to fit the round]\n'.length))}`;
+
+    it('re-sends 5 full outputs unchanged', () => {
+        const five = [0, 1, 2, 3, 4].map(long);
+        expect(observedOutputs(five)).toBe(five.map((o) => `$ ${o.command}\nexit 0\n${o.stdout}\n[stderr]\n${o.stderr}`).join('\n\n'));
+    });
+
+    it('shares among 8 long outputs what 5 full ones took', () => {
+        const eight = [0, 1, 2, 3, 4, 5, 6, 7].map(long);
+        // 5 × 4,000 stdout chars and 5 × 1,000 stderr chars, split evenly between the 8.
+        const [out, err] = [(RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars) / 8, (RESENT_OUTPUTS * RUN_PLAN_LIMITS.stderrChars) / 8];
+        expect([out, err]).toEqual([2_500, 625]);
+        const text = observedOutputs(eight);
+        expect(text).toBe(eight.map((o) => `$ ${o.command}\nexit 0\n${cut(o.stdout, out)}\n[stderr]\n${cutStart(o.stderr, err)}`).join('\n\n'));
+        // Every command keeps the error its stderr ends with.
+        for (let i = 0; i < 8; i++) expect(text).toContain(`curl: (7) refused ${i}`);
+    });
+
+    it('never cuts a character in half', () => {
+        const emoji = (i: number) => ({ command: `c${i}`, exitCode: 1, stdout: '😀'.repeat(RUN_PLAN_LIMITS.stdoutChars / 2), stderr: '😀'.repeat(RUN_PLAN_LIMITS.stderrChars / 2) });
+        const text = observedOutputs([0, 1, 2, 3, 4, 5, 6].map(emoji));
+        expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    });
+
+    it('keeps short outputs whole and cuts only the long ones', () => {
+        const short = { command: 'ls', exitCode: 0, stdout: 'bin\nconf' };
+        const text = observedOutputs([short, ...[0, 1, 2, 3, 4, 5, 6].map(long)]);
+        expect(text.startsWith('$ ls\nexit 0\nbin\nconf\n\n')).toBe(true);
+        expect(text.match(/\[cut to fit the round\]/g)).toHaveLength(14);
+        expect(RESENT_OUTPUTS).toBe(5);
+    });
+
+    it('never cuts an emoji in half', () => {
+        const share = (RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars) / 8;
+        const end = share - '\n[cut to fit the round]'.length;
+        // An emoji whose first half sits at the last kept position.
+        const emoji = { command: 'cat log', exitCode: 0, stdout: `${'a'.repeat(end - 1)}😀${'b'.repeat(RUN_PLAN_LIMITS.stdoutChars)}` };
+        const text = observedOutputs([emoji, ...[1, 2, 3, 4, 5, 6, 7].map(long)]);
+        const stdout = text.split('\n')[2];
+        expect(stdout).toBe('a'.repeat(end - 1));
     });
 });

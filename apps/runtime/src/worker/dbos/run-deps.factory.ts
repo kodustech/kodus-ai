@@ -62,6 +62,9 @@ export interface RunDependenciesOptions {
     stability?: StabilityHistory;
     /** Each Run's kept-check outcomes (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
+    loginScripts?: RunDeps['loginScripts'];
+    loginModel?: RunDeps['loginModel'];
+    loginLoop?: RunDeps['loginLoop'];
     /** Whether an environment has a ready template (the build cache alarm of a Run's boot); absent: no alarm. */
     templates?: RunDeps['templates'];
     /** The EnvironmentRuntime of a Run or a setup: the hub client in production, a fake in tests. */
@@ -237,6 +240,9 @@ export class RunDependenciesFactory implements RunDepsFactory {
             ...(this.deps.pastPlans ? { pastPlans: this.deps.pastPlans } : {}),
             ...(this.deps.stability ? { stability: this.deps.stability } : {}),
             ...(this.deps.keptCheckResults ? { keptCheckResults: this.deps.keptCheckResults } : {}),
+            ...(this.deps.loginScripts ? { loginScripts: this.deps.loginScripts } : {}),
+            ...(this.deps.loginModel ? { loginModel: this.deps.loginModel } : {}),
+            ...(this.deps.loginLoop ? { loginLoop: this.deps.loginLoop } : {}),
             ...(this.deps.templates ? { templates: this.deps.templates } : {}),
             ...(this.deps.suite ? { suite: this.deps.suite(this) } : {}),
         };
@@ -256,7 +262,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
             sealedRepoToken: req.repoToken,
             ...(req.prRepoToken ? { sealedPrRepoToken: req.prRepoToken } : {}),
             tokenBinding: req.runId,
-            ...(!req.pullRequest.fork && !req.pullRequest.authorIsBot ? { bindings: { roles: req.configuredRoles, app: req.appCredentials } } : {}),
+            ...(!req.pullRequest.fork && !req.pullRequest.authorIsBot ? { bindings: { roles: req.configuredRoles, logins: req.configuredLogins, app: req.appCredentials } } : {}),
             imageId: req.environment.imageId,
             expose: req.environment.expose,
             ...(workspace ? { workspace } : {}),

@@ -128,9 +128,10 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
         await rel;
         return req.claimId as string;
     };
+    let lastSocket: FakeSocket | undefined;
     /** A Run claim that carries one environment credential (a probe binding): the hub mints its token before sending. */
-    const runWithBinding = async () => {
-        await connect();
+    const runWithBinding = async (binding: Record<string, unknown> | Array<Record<string, unknown>> = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }) => {
+        lastSocket = (await connect()).sock;
         return hub.acquire('cell-a', {
             organizationId: 'org-a',
             environmentId: 'shop',
@@ -141,10 +142,10 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
             expose: [],
             repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
             repoToken: 'tok',
-            environmentBindings: [{ consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }],
+            environmentBindings: (Array.isArray(binding) ? binding : [binding]) as never,
         });
     };
-    return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store };
+    return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store, dispatched: (type: string) => lastSocket?.last(type) };
 }
 
 const refs = (secrets: ClaimSecret[] = SECRETS): OrgSecretRefs & { asked: string[] } => {
@@ -196,8 +197,8 @@ describe("the org's secrets on a claim", () => {
 // the claim ends. Never logged.
 describe("the token a claim's secrets are read with", () => {
     const TOKEN = 's.syntheticClaimToken0123456789';
-    const tokens = (over: Partial<ClaimSecretTokens> = {}): ClaimSecretTokens & { minted: { organizationId: string; claimId: string; ttlSeconds: number }[]; revoked: string[] } => {
-        const minted: { organizationId: string; claimId: string; ttlSeconds: number }[] = [];
+    const tokens = (over: Partial<ClaimSecretTokens> = {}): ClaimSecretTokens & { minted: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }[]; revoked: string[] } => {
+        const minted: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }[] = [];
         const revoked: string[] = [];
         return { minted, revoked, mint: async (i) => (minted.push(i), TOKEN), revoke: async (id) => void revoked.push(id), ...over };
     };
@@ -276,6 +277,43 @@ describe("the token a claim's secrets are read with", () => {
         expect(body).not.toHaveProperty('secrets');
         expect(body).not.toHaveProperty('secretsToken');
         expect(ctx.logs).toContainEqual(expect.objectContaining({ level: 'error', msg: 'claim.secrets.token_unminted' }));
+    });
+
+    it('a login binding reaches a runtime claim only on a cell that names loginSessions; another cell gets the claim without it', async () => {
+        jest.setTimeout(10_000);
+        const login = () => ({ consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, emailRef: randomUUID() });
+        // A cell without the feature still gets the claim: the login is left out (its role is withheld by the worker), never the Run blocked.
+        const t = tokens();
+        const without = setup(refs([]), ['environmentBindings'], t);
+        const probe = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 };
+        const sent = await Promise.race([without.runWithBinding([login(), probe]).then((r) => r), new Promise((r) => setTimeout(() => r('sent'), 300))]);
+        expect(sent).toBe('sent');
+        expect(without.dispatched('claim.acquire').body.environmentBindings).toEqual([probe]);
+        expect(t.minted[0].environment?.refs).toEqual([`${probe.ref}-v1`]);
+        expect(without.logs).toContainEqual(expect.objectContaining({ msg: 'claim.login_bindings_dropped', dropped: 1 }));
+        // Only a login binding: the claim goes with no binding and no token at all.
+        const t2 = tokens();
+        const onlyLogin = setup(refs([]), ['environmentBindings'], t2);
+        await Promise.race([onlyLogin.runWithBinding(login()), new Promise((r) => setTimeout(r, 300))]);
+        expect(onlyLogin.dispatched('claim.acquire').body).not.toHaveProperty('environmentBindings');
+        expect(t2.minted).toHaveLength(0);
+        // The same cell with the feature passes the check and waits for the cell's answer, which this harness never gives.
+        const withIt = setup(refs([]), ['environmentBindings', 'loginSessions'], tokens());
+        const outcome = await Promise.race([withIt.runWithBinding(login()).then(() => 'answered'), new Promise((r) => setTimeout(() => r('sent'), 300))]);
+        expect(outcome).toBe('sent');
+    });
+
+    it('the token of a login binding reads the password and the email entry, and the binding carries no email', async () => {
+        const t = tokens();
+        const ctx = setup(refs([]), ['environmentBindings', 'loginSessions'], t);
+        const binding = { consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, emailRef: randomUUID() };
+        await Promise.race([ctx.runWithBinding(binding), new Promise((r) => setTimeout(r, 300))]);
+        expect(t.minted[0].environment?.refs).toEqual([`${binding.ref}-v1`, `${binding.emailRef}-v1`]);
+        expect(JSON.stringify(t.minted)).not.toContain('@');
+        // What the cell is sent: the pointers and nothing else of the account (the email is read by the cell, from the vault).
+        const frame = ctx.dispatched('claim.acquire');
+        expect(frame.body.environmentBindings).toEqual([binding]);
+        expect(JSON.stringify(frame)).not.toContain('@');
     });
 
     it('an environment credential whose token cannot be minted fails the claim as the store, not as an unanswered cell, and logs the code', async () => {

@@ -1,0 +1,201 @@
+import { Pool } from 'pg';
+
+import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
+
+import { PgLoginScriptsReader } from '@libs/runtime/api/infrastructure/pg-login-scripts.reader';
+
+import { applyRetention, ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
+import { isolatedDatabase } from '../../testing/isolated-database';
+import { PgLoginScripts } from './pg-login-scripts';
+
+// The worker's attempt start comes back in milliseconds (a JS Date): each event of a race lands in its own millisecond.
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'login_scripts');
+const url = database.url;
+const skip = !url || process.env.SKIP_INTEGRATION === 'true';
+
+const scriptFor = (role: string, path = '/login') => ({
+    steps: [{ goto: path }, { fill: ['#e', loginPlaceholder(role, 'email')] }, { fill: ['#p', loginPlaceholder(role, 'password')] }, { click: 'button' }],
+    signedIn: '#avatar',
+});
+
+(skip ? describe.skip : describe)('runtime_login_scripts (real Postgres)', () => {
+    let pool: Pool;
+    let store: PgLoginScripts;
+    const scope = { organizationId: 'org-a', environmentId: 'env-1', role: 'admin' };
+
+    beforeAll(async () => {
+        await database.create();
+        pool = new Pool({ connectionString: url, max: 2 });
+        await ensureRuntimeSchema(pool);
+        store = new PgLoginScripts(pool);
+    });
+    afterAll(async () => {
+        await pool?.end();
+        await database.drop();
+    });
+    beforeEach(async () => {
+        await pool.query('DELETE FROM runtime.runtime_login_scripts');
+    });
+
+    it('scopes a script by organization, environment and role', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect(await store.get({ ...scope, organizationId: 'org-b' }, 'd1')).toBeUndefined();
+        expect(await store.get({ ...scope, environmentId: 'env-2' }, 'd1')).toBeUndefined();
+        expect(await store.get({ ...scope, role: 'viewer' }, 'd1')).toBeUndefined();
+    });
+    it('every write changes only its own row: sibling roles, another environment and another organization are read back unchanged', async () => {
+        const siblings = [
+            { ...scope, role: 'viewer' },
+            { ...scope, environmentId: 'env-2' },
+            { ...scope, organizationId: 'org-b' },
+        ];
+        for (const [i, other] of siblings.entries()) await store.saveLearned(other, 'd1', scriptFor(other.role, `/sibling-${i}`) as never);
+        // A failed and an unreadable-credential sibling too: the writes below must not clear or set their notes.
+        const failed = { ...scope, role: 'failed-role' };
+        await store.markFailed(failed, 'd1', { code: 'step_failed', step: 1 });
+        const rowsOf = async () => (await pool.query('SELECT organization_id, environment_id, role, recipe_digest, script, state, failure_code, failure_step, verified_at, updated_at FROM runtime.runtime_login_scripts ORDER BY organization_id, environment_id, role')).rows;
+        const others = async () => (await rowsOf()).filter((r) => !(r.organization_id === scope.organizationId && r.environment_id === scope.environmentId && r.role === scope.role));
+        const before = await others();
+        expect(before).toHaveLength(4);
+        const writes: Array<() => Promise<void>> = [
+            () => store.saveLearned(scope, 'd1', scriptFor('admin') as never),
+            () => store.markUnavailable(scope, 'd1'),
+            () => store.clearUnavailable(scope),
+            () => store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 3 }),
+            () => store.saveLearned(scope, 'd2', scriptFor('admin', '/signin') as never),
+        ];
+        for (const write of writes) {
+            await write();
+            expect(await others()).toEqual(before);
+        }
+        const mine = (await rowsOf()).filter((r) => r.organization_id === scope.organizationId && r.environment_id === scope.environmentId && r.role === scope.role);
+        expect(mine).toHaveLength(1);
+        expect(mine[0]).toMatchObject({ recipe_digest: 'd2', state: 'learned', script: scriptFor('admin', '/signin') });
+    });
+    it('answers only for the recipe digest it was learned under', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        expect(await store.get(scope, 'd2')).toBeUndefined();
+    });
+    it('a newer verified script for another digest replaces the row: one row per scope, the latest verified wins', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.saveLearned(scope, 'd2', scriptFor('admin', '/signin') as never);
+        expect(await store.get(scope, 'd2')).toEqual(scriptFor('admin', '/signin'));
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+        expect((await pool.query('SELECT 1 FROM runtime.runtime_login_scripts')).rowCount).toBe(1);
+    });
+    it('a failure under another digest leaves the learned script alone', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd2', { code: 'not_signed_in', step: 3 });
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+    });
+    it('a failure under another digest is noted for the screen while that script stays in use, and a session that opens clears it', async () => {
+        const reader = new PgLoginScriptsReader(pool);
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd2', { code: 'not_signed_in', step: 3 });
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect(await store.get(scope, 'd2')).toBeUndefined();
+        expect((await pool.query('SELECT recipe_digest, state, failure_code, failure_step FROM runtime.runtime_login_scripts')).rows).toEqual([
+            { recipe_digest: 'd1', state: 'learned', failure_code: 'not_signed_in', failure_step: 3 },
+        ]);
+        // The screen no longer says "Signed in" while no Run of the current recipe can sign in.
+        expect((await reader.states(scope.organizationId, scope.environmentId)).admin).toMatchObject({ state: 'failed', code: 'not_signed_in', step: 3 });
+        await store.clearUnavailable(scope);
+        const after = (await reader.states(scope.organizationId, scope.environmentId)).admin;
+        expect(after).toMatchObject({ state: 'learned' });
+        expect(after).not.toHaveProperty('code');
+    });
+    it('a script a session keeps opening with is kept by retention past a year without a relearn', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.saveLearned({ ...scope, role: 'unused' }, 'd1', scriptFor('unused') as never);
+        await pool.query(`UPDATE runtime.runtime_login_scripts SET updated_at = now() - interval '366 days'`);
+        await store.clearUnavailable(scope);
+        await applyRetention(pool);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect(await store.get({ ...scope, role: 'unused' }, 'd1')).toBeUndefined();
+    });
+    it('a failure under the same digest takes the script out of use and keeps the code', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 3 });
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+        const { rows } = await pool.query('SELECT state, failure_code, failure_step FROM runtime.runtime_login_scripts');
+        expect(rows).toEqual([{ state: 'failed', failure_code: 'not_signed_in', failure_step: 3 }]);
+    });
+    it('a failure with no learned row is recorded, and a later verified script clears it', async () => {
+        await store.markFailed(scope, 'd1', { code: 'step_failed', step: 1 });
+        expect((await pool.query('SELECT state FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'failed' }]);
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect((await pool.query('SELECT failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ failure_code: null }]);
+    });
+    it('a script verified after this learning began is not overwritten by it', async () => {
+        const began = new Date(Date.now() - 60_000);
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/newer') as never);
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/older') as never, began);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin', '/newer'));
+        // A learning that began after the stored one was verified replaces it.
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/fresh') as never, new Date(Date.now() + 1_000));
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin', '/fresh'));
+    });
+    it('an unreadable credential is noted on a learned row without taking the script out of use, and clears', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markUnavailable(scope, 'd1');
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
+        await store.clearUnavailable(scope);
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+    });
+    it('a session that began before a newer failure was noted leaves that note', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        const began = await store.databaseTime();
+        await tick();
+        await store.markUnavailable(scope, 'd1');
+        await store.clearUnavailable(scope, began);
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
+        await store.clearUnavailable(scope, await store.databaseTime());
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+    });
+    it('an older sign-in that ends after a newer one began does not stop the newer one from clearing the note', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        const older = await store.databaseTime();
+        await tick();
+        await store.markUnavailable(scope, 'd1');
+        await tick();
+        const newer = await store.databaseTime();
+        await store.clearUnavailable(scope, older);
+        await store.clearUnavailable(scope, newer);
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+    });
+    it('reads its learning start from the database clock, which is the clock verified_at is written with', async () => {
+        const began = await store.databaseTime();
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        const { rows } = await pool.query('SELECT verified_at FROM runtime.runtime_login_scripts');
+        expect((rows[0].verified_at as Date).getTime()).toBeGreaterThanOrEqual(began.getTime());
+        // Whatever the worker's own clock says (here a year ahead), a learning that began before the stored script was verified does not replace it.
+        const real = Date.now;
+        Date.now = () => real() + 365 * 24 * 3600 * 1000;
+        try {
+            const later = await store.databaseTime();
+            expect(Math.abs(later.getTime() - real())).toBeLessThan(60_000);
+        } finally {
+            Date.now = real;
+        }
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/stale') as never, began);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+    });
+    it('a failure of an attempt that began before a newer script was verified leaves that script in use; a later attempt takes it out', async () => {
+        const began = await store.databaseTime();
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/newer') as never);
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, began);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin', '/newer'));
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, await store.databaseTime());
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+        // With no `since` the failure is recorded as it always was.
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd1', { code: 'step_failed', step: 1 });
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+    });
+});

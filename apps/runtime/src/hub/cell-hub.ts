@@ -1,3 +1,4 @@
+import type { SessionOpenRequest, SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import type { BrowserExploreRequest, BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import type { BakeOutcome, BakeRequest, Blocked, Claim, Consumer, EnvError, ExecRequest, LeaseRenewal, ProbeOutcome, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
@@ -690,6 +691,9 @@ export class CellHub {
     }
     exploreBrowser(ref: ClaimRef, request: BrowserExploreRequest, stepId: string): Promise<BrowserExploreResult | EnvError> {
         return this.steps.exploreBrowser(ref, request, stepId);
+    }
+    openSession(ref: ClaimRef, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError> {
+        return this.steps.openSession(ref, request, stepId);
     }
     exec(ref: ClaimRef, req: ExecRequest): Promise<StepResult | EnvError> {
         return this.steps.exec(ref, req);

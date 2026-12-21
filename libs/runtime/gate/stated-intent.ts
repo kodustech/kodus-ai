@@ -14,6 +14,7 @@ import { requestMatchesEntryPoint, routeShapeOf } from '@libs/runtime/entry-poin
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import type { FindingKind, GateStep, Verdict } from './gate';
+import { HTML_MARKUP_FIELD } from './html-fields';
 import { LATEST_IMAGE } from './gate';
 import { isPathUnder, type LeafChange, type LeafDescribedBy, type LeafChangeSet, leafChanges, LEAF_MENTIONS_MAX, leafPathOf } from '@libs/runtime/run/leaf-changes';
 
@@ -137,6 +138,11 @@ type AuthContext = {
     mainReached: boolean;
     /** The probe carried a declared role or credential: a 401/403 is the app refusing it, never a missing credential. */
     credentialed: boolean;
+    /**
+     * The PR answered an HTML page on every round to a request no entry point of the diff backs: the app's page server
+     * answered (a single-page app serves its index for any path), not the route the text names. Nothing is decided.
+     */
+    pageServed?: boolean;
 };
 const SERVED: AuthContext = { mainReached: true, credentialed: false };
 
@@ -152,6 +158,7 @@ type Outcome = { outcome: 'held' | 'failed' | 'inconclusive'; expected: string; 
  */
 function outcomeOf(check: StatedIntentCheck, a: IntentAssertion, answer: IntentAnswer, auth: AuthContext = SERVED): Outcome {
     const r = evaluateIntentAssertion(a, answer);
+    if (auth.pageServed) return { outcome: 'inconclusive', expected: r.expected, received: r.received };
     // A 401/403 to a check that states nothing about authentication is the app's guard answering before the
     // behavior the text describes: the request tested nothing (never a mismatch). A claim of its own 401/403 is
     // decided by it. A claim that the request succeeds (2xx) is decided by it where main reached the handler,
@@ -458,7 +465,14 @@ export function decideStatedIntent<D extends VerdictLike>(
     // handler's own only on a route main has (one the diff adds has none). A PR 401/403 is then an auth change, never "not tested".
     const added = opts.addedByDiff ?? decision.verdict === 'new_endpoint';
     const mainReached = steps.some((s) => s.executor === 'observer' && s.side === 'base' && mainReachedHandler(s.fields.status, added));
-    const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true };
+    // An HTML page on every round of both sides to a request no entry point of the diff backs is the page server's
+    // answer (the index a single-page app serves for any path, main's the same page but for its bundle's hash): the
+    // request never reached the route the text names, so its status and body decide no assertion. Main must have
+    // answered the page too: an HTML answer the PR alone gives (an error page where main answered JSON) still decides.
+    const base = steps.filter((s) => s.executor === 'observer' && s.side === 'base');
+    const html = (s: GateStep) => HTML_MARKUP_FIELD in s.fields;
+    const pageServed = opts.entryPoint === 'unmapped' && rounds.every(html) && base.length > 0 && base.every(html);
+    const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };
     // A lent rule that does not hold here is about its own example's value ("9 keyboards: total = subtotal",
     // kr-shop #16): it says nothing of this request, so it neither flags nor explains.
     const evaluated = checks.map((c) => ({ c, r: evaluate(c, answers, auth) })).filter(({ c, r }) => !c.lent || (r.failures.length === 0 && r.inconclusive === 0));
