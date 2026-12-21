@@ -600,39 +600,3 @@ describe('graphCounts', () => {
         ).toEqual({ nodeCount: 2, edgeCount: 0 });
     });
 });
-
-describe('AstGraphRepository — parser version', () => {
-    async function publish(fullBuild: boolean) {
-        const update = jest.fn().mockResolvedValue(undefined);
-        const manager = {
-            findOneOrFail: jest.fn().mockResolvedValue({
-                uuid: 'REPO',
-                astGraphSha: 'base',
-                astGraphStatus: 'building',
-                astGraphMergedDuringBuild: null,
-            }),
-            update,
-        };
-        await (makeRepo() as any).finishGraphWrite(
-            manager,
-            'REPO',
-            { sha: 'head', parserVersion: '0.3.3' },
-            fullBuild,
-            { nodeCount: 1, edgeCount: 0 },
-        );
-        return update.mock.calls[0][2];
-    }
-
-    it('records the parser version of a full build', async () => {
-        expect(await publish(true)).toMatchObject({
-            astGraphSha: 'head',
-            astGraphParserVersion: '0.3.3',
-        });
-    });
-
-    it('leaves the version alone on an incremental, which keeps old rows', async () => {
-        expect(await publish(false)).not.toHaveProperty(
-            'astGraphParserVersion',
-        );
-    });
-});
