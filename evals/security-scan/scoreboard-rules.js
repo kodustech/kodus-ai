@@ -186,6 +186,9 @@ function falseGreens(model) {
             if (distinct && n !== distinct)
                 out.push(green(s.field, 'count-names-files-as-actions', { rowKey: s.rowKey, copy: s.copy, count: n }));
         }
+        // A count of resources from a cut read, with no word that it is a floor.
+        if (s.field === 'cloud.count' && s.cut === true && !/\bat least\b/i.test(t))
+            out.push(green(s.field, 'cloud-count-omits-cut', { rowKey: s.rowKey, copy: s.copy, count: s.count || 1 }));
         // A cloud account that was not read, written as nothing found.
         const unreadAccount = (model.accounts || []).some((a) => (a.status === 'failed' || a.status === 'partial') && !a.total);
         if (unreadAccount && /^review\.cloud|^cloud\./.test(s.field) && NO_FINDINGS.test(t))

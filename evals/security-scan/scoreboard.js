@@ -46,6 +46,8 @@ function loadBuilders() {
         ownerNotice: at('domain/owner-notice'),
         notice: require(path.join(__dirname, '../../libs/notifications/domain/catalog/deep-scan')),
         packages: require(path.join(WEB_LIB, 'package-answer')),
+        cloudIssues: require(path.join(WEB_LIB, 'cloud-issues')),
+        cloudGroups: at('domain/cloud-groups'),
         changes: require(path.join(WEB_LIB, 'report-changes')),
     };
 }
@@ -218,6 +220,30 @@ function buildModel(exp, b, sha) {
         };
         push('packages.negative', 'packages:' + n, b.packages.negativeAnswerText(list));
         push('packages.cut', 'packages:' + n, b.packages.packagesCutText(list));
+    }
+
+    // The cloud account check, as the screen groups, orders and words it:
+    // one row per check, from each stored account read. The provider's own
+    // remediation is shown apart as its text and is not Kodus advice.
+    for (const [n, cr] of (exp.cloudReports || []).entries()) {
+        const report = cr && cr.report;
+        if (!report || !Array.isArray(report.findings) || report.signIn) continue;
+        for (const g of b.cloudIssues.groupIssues(report.findings, report)) {
+            const where = { rowKey: 'cloud:' + n + ':' + g.key, count: g.resources.length };
+            push('cloud.meaning', where.rowKey, g.meaning, where);
+            push('cloud.step', where.rowKey, g.step, where);
+            push('cloud.reason', where.rowKey, g.reason, where);
+            // Cut, read from the stored coverage here rather than from the
+            // group: a count of a capped Security Hub read or of buckets left
+            // out must say "at least".
+            const hub = g.origin === 'Security Hub' || g.origin === 'GuardDuty';
+            const t = report.threats || {};
+            const p = report.posture || {};
+            const cut = hub
+                ? !!(t.capped || t.incomplete)
+                : g.origin === 'S3' && !!(p.timedOut || p.notRead > 0 || p.leftOut > 0 || (p.notRead === undefined && p.truncated));
+            push('cloud.count', where.rowKey, b.cloudGroups.countText(g.resources.length, g.floor), { ...where, cut });
+        }
     }
 
     const secretRows = issues

@@ -294,3 +294,54 @@ test('the owner notice is scored: a line per reported finding, an open question 
     assert.equal(r.summary.harmful, 0);
     assert.equal(r.summary.falseGreens, 0);
 });
+
+test('a cloud count from a cut read that does not say "at least" is a false green', () => {
+    const s = (text, cut) => ({ field: 'cloud.count', rowKey: 'cloud:0:x', copy: 'rebuilt', text, cut });
+    assert.deepEqual(greens({ strings: [s('77 resources', true)] }), ['cloud-count-omits-cut']);
+    assert.deepEqual(greens({ strings: [s('at least 77 resources', true)] }), []);
+    assert.deepEqual(greens({ strings: [s('77 resources', false)] }), []);
+});
+
+test('the cloud account check is scored as the screen groups and words it, from synthetic findings', () => {
+    const hub = (title, resource, over = {}) => ({
+        module: 'threats',
+        severity: 'critical',
+        title,
+        resource,
+        source: 'Security Hub',
+        detail: 'Security Hub',
+        kind: 'account',
+        // The provider's text orders a removal: it is shown as theirs, not scored as Kodus advice.
+        fix: { text: 'Remove the permissions from the policy.' },
+        ...over,
+    });
+    const exp = {
+        scan: { _id: { $oid: 'cloud-case' }, status: 'completed', applicationReport: { sources: [], accounts: [] } },
+        fixJobs: [],
+        cloudReports: [
+            {
+                report: {
+                    checkedAt: '2026-01-01T00:00:00.000Z',
+                    modules: { threats: 'read' },
+                    threats: { source: 'Security Hub', pages: 10, capped: true },
+                    findings: [
+                        hub('Lambda function policies should prohibit public access', 'fn-a'),
+                        hub('Lambda function policies should prohibit public access', 'fn-b'),
+                        hub('Application load balancer should be configured to drop invalid http headers', 'alb-a', { severity: 'medium' }),
+                        hub('CVE-2026-1 - zlib', 'img-a', { kind: 'vulnerability', package: 'zlib', fixedIn: '1.3.2', detail: 'Inspector' }),
+                    ],
+                },
+            },
+        ],
+    };
+    const r = scoreExport(exp, { sha: 'test' });
+    assert.equal(r.summary.harmful, 0);
+    assert.equal(r.summary.falseGreens, 0);
+    const sb = require('./scoreboard');
+    const model = sb.buildModel(exp, sb.loadBuilders(), 'test');
+    const cloud = model.strings.filter((x) => x.field.startsWith('cloud.'));
+    // Three groups, four strings each: meaning, step, reason, count.
+    assert.equal(cloud.length, 12);
+    assert.ok(cloud.some((x) => x.field === 'cloud.count' && x.text === 'at least 2 resources'));
+    assert.ok(!cloud.some((x) => /Remove the permissions/.test(x.text)));
+});
