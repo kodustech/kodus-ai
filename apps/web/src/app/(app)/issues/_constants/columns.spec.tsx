@@ -12,7 +12,10 @@ jest.mock("@components/ui/markdown", () => ({
 
 const titleCell = (original: object) => {
     const column = columns.find((c) => c.id === "title")!;
-    const Cell = column.cell as (props: unknown) => React.ReactElement;
+    const Cell = column.cell as unknown as (props: {
+        row: { original: object };
+        getValue: () => string;
+    }) => React.ReactElement;
     return render(
         <Cell
             row={{ original }}
