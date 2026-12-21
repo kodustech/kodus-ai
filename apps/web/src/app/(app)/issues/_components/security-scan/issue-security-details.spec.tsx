@@ -501,3 +501,38 @@ describe("a finding whose evidence is missing", () => {
         expect(screen.queryByTestId("finding-needs")).toBeNull();
     });
 });
+
+describe("what kind of finding it is", () => {
+    it("says what can happen first, with the technical names after it", () => {
+        const { container } = render(
+            <IssueSecurityFacts
+                issue={{
+                    security: {
+                        vulnerabilityClass: "ssrf",
+                        cwe: "CWE-918",
+                        evidence: { verified: true, attackPath: [] },
+                    },
+                }}
+            />,
+        );
+        expect(container.textContent).toContain(
+            "The server may be made to call addresses it should not reach · SSRF · CWE-918",
+        );
+    });
+
+    it("says no 'may happen' sentence for a finding no check confirmed", () => {
+        const { container } = render(
+            <IssueSecurityFacts
+                issue={{
+                    security: {
+                        vulnerabilityClass: "ssrf",
+                        cwe: "CWE-918",
+                        evidence: { verified: false, attackPath: [] },
+                    },
+                }}
+            />,
+        );
+        expect(container.textContent).not.toMatch(/\bmay\b/);
+        expect(container.textContent).toContain("SSRF · CWE-918");
+    });
+});

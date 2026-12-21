@@ -187,8 +187,10 @@ describe('outcomeSummary', () => {
             ],
         })!;
         expect(s.notChecked[0].title).toBe(
-            'Unconfirmed finding at src/read.ts:7: someone may read or change data, or run actions, they should not (authorization)',
+            'Unconfirmed finding at src/read.ts:7: can someone read or change data, or run actions, they should not (authorization)?',
         );
+        // An unproven finding is told only as its question, never as what may happen.
+        expect(s.notChecked[0].title).not.toMatch(/may/);
     });
 
     it('names only the groups that hold something, never a zero', () => {

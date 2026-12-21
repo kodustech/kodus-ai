@@ -86,7 +86,7 @@ it("names the region and the threat filter the account was read with", () => {
     );
     expect(
         screen.getByText(
-            "Read: Security alerts. Threats from Security Hub: medium severity and above, page limit reached. Region: us-east-1.",
+            "Read: Security alerts. Security alerts from Security Hub: medium severity and above, page limit reached. Region: us-east-1.",
         ),
     ).toBeTruthy();
 });

@@ -14,7 +14,7 @@
  * the code is not told: no stored field says it (a refutation keeps only the
  * model's own words).
  */
-import { classImpact } from './class-words';
+import { classQuestion } from './class-words';
 import { findingPlaceText, findingReadiness } from './fix-queue';
 import { clean } from './repository-checks';
 
@@ -125,14 +125,16 @@ const path = (p: string) =>
         .replace(/\\/g, '/')
         .replace(/^\.?\//, '');
 
+/** A title as a sentence: a question keeps its mark, anything else ends with a period. */
+const sentence = (title: string) =>
+    /[.?!]$/.test(title) ? title : title + '.';
+
 /** The title a finding may be shown with: an unproven one by class and place only. */
 function shownTitle(f: OutcomeFinding): string {
     const readiness = findingReadiness(f.evidence, f);
     if (readiness.tier !== 'blocked') return clean(f.title, 160);
-    const impact = classImpact(f.vulnerabilityClass);
-    return impact
-        ? `Unconfirmed finding at ${findingPlaceText(f)}: ${impact}`
-        : `Unconfirmed security finding at ${findingPlaceText(f)}`;
+    // Only the open question: no sentence says what may happen until it is checked.
+    return `Unconfirmed finding at ${findingPlaceText(f)}: ${classQuestion(f.vulnerabilityClass)}?`;
 }
 
 const actor = (
@@ -304,18 +306,18 @@ export const DEFERRED_HEADING = 'Deferred or set aside by the team';
 
 /** Why a fixed finding counts as fixed. */
 export function fixedText(item: FixedItem): string {
-    return `${item.title}. Pull request #${item.pr.number} changed the code, and its fix check confirmed the fix.`;
+    return `${sentence(item.title)} Pull request #${item.pr.number} changed the code, and its fix check confirmed the fix.`;
 }
 
 /** Why a finding is not counted as fixed. */
 export function notCheckedText(item: NotCheckedItem): string {
     switch (item.why) {
         case 'not-read':
-            return `${item.title}. Not checked again: the latest scan did not read this file for this kind of issue (it stopped at its limit, did not reach it, or skipped it as unchanged). It stays open.`;
+            return `${sentence(item.title)} Not checked again: the latest scan did not read this file for this kind of issue (it stopped at its limit, did not reach it, or skipped it as unchanged). It stays open.`;
         case 'same-code':
-            return `${item.title}. Not found again, but at the same commit it was last seen at: the code did not change, so Kodus does not call it fixed.`;
+            return `${sentence(item.title)} Not found again, but at the same commit it was last seen at: the code did not change, so Kodus does not call it fixed.`;
         case 'change-unknown':
-            return `${item.title}. Not found again, but Kodus cannot tell whether this code changed (no merged fix was checked against it), so it does not call it fixed.`;
+            return `${sentence(item.title)} Not found again, but Kodus cannot tell whether this code changed (no merged fix was checked against it), so it does not call it fixed.`;
     }
 }
 
@@ -327,5 +329,5 @@ export function deferredText(item: DeferredItem): string {
             ? ` Its review date, ${day(item.until)}, has passed: decide again.`
             : ` Look at it again by ${day(item.until)}.`
         : '';
-    return `${item.title}. ${DEFERRED_CATEGORY_TEXT[item.category]}. Decided${who} on ${day(item.at)}.${when}`;
+    return `${sentence(item.title)} ${DEFERRED_CATEGORY_TEXT[item.category]}. Decided${who} on ${day(item.at)}.${when}`;
 }

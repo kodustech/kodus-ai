@@ -67,7 +67,7 @@ export function readText(account: Account) {
             `No findings in the modules that were read (${read.length} of ${asked}).`,
         threats &&
             threats.source !== "none" &&
-            `Threats from ${threats.source}${threats.filter ? `: ${threats.filter}` : ""}${threats.capped ? ", page limit reached" : ""}${threats.incomplete ? ", not read to the end (the service did not answer)" : ""}.`,
+            `Security alerts from ${threats.source}${threats.filter ? `: ${threats.filter}` : ""}${threats.capped ? ", page limit reached" : ""}${threats.incomplete ? ", not read to the end (the service did not answer)" : ""}.`,
         region && `Region: ${region}.`,
     ]
         .filter(Boolean)

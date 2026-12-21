@@ -1,15 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { classQuestion } from "@libs/security-scan/domain/class-words";
 import { refutedReopenWhen } from "@libs/security-scan/domain/fix-queue";
 import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
-
-import {
-    VULNERABILITY_CLASS_LABEL,
-    VULNERABILITY_CLASS_TECHNICAL,
-} from "../../issues/_components/security-scan/format";
 
 /**
  * What the independent check looked at and set aside, and why: read from the
@@ -51,18 +47,10 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
                                         {r.filePath}:{r.startLine}
                                     </code>
                                     {" · "}
-                                    {VULNERABILITY_CLASS_LABEL[
-                                        r.vulnerabilityClass
-                                    ] ?? r.vulnerabilityClass}
-                                    {[
-                                        VULNERABILITY_CLASS_TECHNICAL[
-                                            r.vulnerabilityClass
-                                        ],
-                                        r.cwe,
-                                    ]
-                                        .filter(Boolean)
-                                        .map((d) => ` · ${d}`)
-                                        .join("")}
+                                    {/* A question: the second check ruled it out. */}
+                                    Checked:{" "}
+                                    {classQuestion(r.vulnerabilityClass)}?
+                                    {r.cwe ? ` · ${r.cwe}` : ""}
                                 </p>
                                 {r.rationale && <p>{r.rationale}</p>}
                                 {/* Display only: it never hides or filters a finding. */}

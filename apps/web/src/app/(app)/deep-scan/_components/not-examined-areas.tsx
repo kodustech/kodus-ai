@@ -31,9 +31,14 @@ export function NotExaminedAreas({ scan }: { scan: SecurityScan }) {
                             </code>
                             {" · "}
                             {/* A question, never a claim: nothing was found here. */}
-                            Not checked:{" "}
+                            Not finished:{" "}
                             {area.classes
-                                .map((c) => classQuestion(c) + "?")
+                                .map((c) => {
+                                    const q = classQuestion(c);
+                                    return (
+                                        q[0].toUpperCase() + q.slice(1) + "?"
+                                    );
+                                })
                                 .join(" ")}
                             <span className="text-text-tertiary">
                                 {" · "}

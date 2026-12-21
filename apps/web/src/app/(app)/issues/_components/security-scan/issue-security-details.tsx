@@ -69,9 +69,12 @@ export const IssueSecurityFacts = ({
     const { security, owner } = issue;
     const cwe = security?.cwe;
     const cweLink = cwe ? cweUrl(cwe) : undefined;
-    const vulnerabilityClass = security?.vulnerabilityClass
-        ? VULNERABILITY_CLASS_LABEL[security.vulnerabilityClass]
-        : undefined;
+    // An unproven finding is told only as its open question: no sentence
+    // says what may happen, so the class shows by its technical name alone.
+    const vulnerabilityClass =
+        security?.vulnerabilityClass && issueReadiness(issue).tier !== "blocked"
+            ? VULNERABILITY_CLASS_LABEL[security.vulnerabilityClass]
+            : undefined;
     const technical = security?.vulnerabilityClass
         ? VULNERABILITY_CLASS_TECHNICAL[security.vulnerabilityClass]
         : undefined;

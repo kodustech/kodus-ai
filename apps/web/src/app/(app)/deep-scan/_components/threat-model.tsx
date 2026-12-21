@@ -175,7 +175,10 @@ function AreaRow({
                     {seen.classes.length
                         ? " · to check: " +
                           seen.classes
-                              .map((c) => classQuestion(c) + "?")
+                              .map((c) => {
+                                  const q = classQuestion(c);
+                                  return q[0].toUpperCase() + q.slice(1) + "?";
+                              })
                               .join(" ")
                         : ""}
                     {seen.frameworks.length
