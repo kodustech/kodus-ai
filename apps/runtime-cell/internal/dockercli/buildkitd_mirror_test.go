@@ -338,3 +338,20 @@ func TestRunBuildRaisesTheBuildersOpenFileLimit(t *testing.T) {
 		}
 	}
 }
+
+// buildctl-daemonless.sh gives buildkitd about 2 s to open its socket by
+// default; one that took longer was killed before the build's first step.
+func TestRunBuildWaitsForASlowBuildkitd(t *testing.T) {
+	var got []string
+	c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+		got = args
+		return nil, nil
+	}}
+	b := BuildRun{Image: "buildkit", Runtime: "runsc", Network: "n", Address: "10.0.0.9", Resolv: "/r", Context: "/c", Dockerfile: "Dockerfile", Tag: "t", Out: t.TempDir()}
+	if err := c.RunBuild(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if j := strings.Join(got, " "); !strings.Contains(j, "-e BUILDCTL_CONNECT_RETRIES_MAX=60 ") {
+		t.Fatalf("args: %s", j)
+	}
+}

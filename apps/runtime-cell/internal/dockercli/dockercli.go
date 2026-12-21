@@ -1080,6 +1080,14 @@ func registryCacheSpec(ref string, insecure bool, rest string) string {
 // default fs.nr_open, and kodus-cell.service's LimitNOFILE.
 const BuilderNofile = "1048576"
 
+// BuilderConnectRetries is how many times buildctl-daemonless.sh polls for
+// buildkitd's socket before it gives up and kills it. Its default, 10, waits
+// about 2 s (100 ms plus 20 ms per try): a buildkitd slower than that was
+// killed while it started, and the build failed before its first step with
+// "could not connect to ... after 10 trials" (12 template builds in 24 h,
+// 2026-12-21). 60 tries wait about 43 s.
+const BuilderConnectRetries = "60"
+
 func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	if err := ValidateCgroupParent(b.CgroupParent); err != nil {
 		return err
@@ -1163,6 +1171,7 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		// measured 2026-12-09), which a large build context's load exceeds
 		// ("lstat ...: too many open files").
 		"--ulimit", "nofile=" + BuilderNofile + ":" + BuilderNofile,
+		"-e", "BUILDCTL_CONNECT_RETRIES_MAX=" + BuilderConnectRetries,
 	}
 	if b.Runtime == "runc" {
 		// A runc builder on a setup or an org-bound fleet host:
