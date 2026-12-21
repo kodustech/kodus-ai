@@ -581,40 +581,51 @@ export function SetupSheet({
                                 </Button>
                             )}
                             {test && (
-                                <p
+                                <div
                                     role="status"
-                                    className="flex items-center gap-2 rounded-lg border p-3">
-                                    {test.verified ? (
-                                        <CircleCheck className="text-success size-4 shrink-0" />
+                                    className="flex items-start gap-2 rounded-lg border p-3">
+                                    {test.verified && !test.cause ? (
+                                        <CircleCheck className="text-success mt-0.5 size-4 shrink-0" />
                                     ) : (
-                                        <CircleAlert className="text-warning size-4 shrink-0" />
+                                        <CircleAlert className="text-warning mt-0.5 size-4 shrink-0" />
                                     )}
-                                    <span>
-                                        {test.verified
-                                            ? "Access verified."
-                                            : test.observed
-                                              ? "Partial access."
-                                              : "Could not verify access."}{" "}
-                                        {test.total
-                                            ? `Read ${test.observed} of ${test.total} resources.`
-                                            : test.verified
-                                              ? "Scans read every bucket in the account."
-                                              : "The provider did not accept Kodus's identity yet. Check the deployment finished, then test again."}
-                                        {test.cause
-                                            ? " " +
-                                              signInText(
-                                                  test.cause,
-                                                  undefined,
-                                                  undefined,
-                                                  test.detail,
-                                                  test.issuer,
-                                                  test.stackIssuer,
-                                                  !!test.stackIssuer,
-                                              )
-                                            : ""}
-                                        {testLine(test) && ` ${testLine(test)}`}
-                                    </span>
-                                </p>
+                                    <div className="flex flex-col gap-2">
+                                        <p className="font-medium">
+                                            {test.cause
+                                                ? "Sign-in refused."
+                                                : test.verified
+                                                  ? "Access verified."
+                                                  : test.observed
+                                                    ? "Partial access."
+                                                    : "Could not verify access."}{" "}
+                                            {test.total
+                                                ? `Read ${test.observed} of ${test.total} resources.`
+                                                : test.cause
+                                                  ? ""
+                                                  : test.verified
+                                                    ? "Scans read every bucket in the account."
+                                                    : "The provider did not accept Kodus's identity yet. Check the deployment finished, then test again."}
+                                        </p>
+                                        {test.cause && (
+                                            <p>
+                                                {signInText(
+                                                    test.cause,
+                                                    undefined,
+                                                    undefined,
+                                                    test.detail,
+                                                    test.issuer,
+                                                    test.stackIssuer,
+                                                    !!test.stackIssuer,
+                                                )}
+                                            </p>
+                                        )}
+                                        {testLine(test) && (
+                                            <p className="text-text-secondary text-xs">
+                                                {testLine(test)}
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
                             )}
                             {test?.modules && (
                                 <ul

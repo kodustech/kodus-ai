@@ -199,7 +199,7 @@ it("says the address changed, with both values, when the stack issuer differs", 
         />,
     );
     expect(container.textContent).toContain(
-        `The stack was set up for ${stackA}. Kodus now signs as ${stackB}. Edit the connection, deploy the stack as an update`,
+        `The last template Kodus gave was for ${stackA}. Kodus now signs as ${stackB}. Edit the connection, deploy the stack as an update`,
     );
     expect(container.textContent).toContain("IssuerUrl");
 });
@@ -210,14 +210,14 @@ it("shows both values but no change when they are equal, and only the issuer wit
             accounts={[withStack({ issuer: stackB, stackIssuer: stackB })]}
         />,
     );
-    expect(same.container.textContent).toContain("Stack trusts:");
-    expect(same.container.textContent).not.toContain("was set up for");
+    expect(same.container.textContent).toContain("Last template Kodus gave:");
+    expect(same.container.textContent).not.toContain("The last template Kodus gave was for");
     same.unmount();
     const old = render(
         <CloudAccountRows accounts={[withStack({ issuer: stackB })]} />,
     );
     expect(old.container.textContent).toContain(`as ${stackB}`);
-    expect(old.container.textContent).not.toContain("Stack trusts");
+    expect(old.container.textContent).not.toContain("Last template Kodus gave");
 });
 
 it("warns that an IP-derived address moves with its host", () => {

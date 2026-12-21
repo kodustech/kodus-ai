@@ -339,12 +339,12 @@ it('shows both issuers, the change, and the dev host sentence, and invents nothi
     const b =
         'https://new.example/api/proxy/api/cloud-identity/c_' + 'a'.repeat(32);
     const changed = addressNotes(b, a);
-    expect(changed).toContain(`Stack trusts: ${a}. Kodus signs as: ${b}.`);
+    expect(changed).toContain(`Last template Kodus gave: ${a}. Kodus signs as: ${b}.`);
     expect(changed).toContain(
-        `The stack was set up for ${a}. Kodus now signs as ${b}. The address changed`,
+        `The last template Kodus gave was for ${a}. Kodus now signs as ${b}. The address changed`,
     );
     const same = addressNotes(a, a);
-    expect(same).toContain('Stack trusts:');
+    expect(same).toContain('Last template Kodus gave:');
     expect(same).not.toMatch(/changed/);
     expect(addressNotes(a, undefined)).toBe('');
     const dev =
@@ -405,7 +405,7 @@ describe('the sign-in text puts the cause and one action first', () => {
         expect(text).toContain('Most likely cause');
         expect(text).toContain('trusts the address Kodus had when the stack was created');
         expect(text).toContain('Kodus does not have the address the stack was set up for');
-        expect(text).not.toContain('The stack was set up for http');
+        expect(text).not.toContain('The last template Kodus gave was for http');
         const hosts = text.match(/https:\/\/[^\s/]+/g) ?? [];
         expect(new Set(hosts)).toEqual(new Set(['https://app.example.test']));
         expect(text.indexOf('deploy the stack as an update')).toBeLessThan(
@@ -423,16 +423,21 @@ describe('the sign-in text puts the cause and one action first', () => {
             },
         });
         expect(text).toContain(
-            'The stack was set up for https://old.example. Kodus now signs as https://new.example.',
+            'The last template Kodus gave was for https://old.example. Kodus now signs as https://new.example.',
         );
         expect(text).toContain('IssuerUrl');
         expect(text).not.toContain('Most likely cause');
     });
 
-    it('keeps the plain check when the stack issuer equals the signing issuer', () => {
+    it('leads with deploying the latest template when the template names the current address', () => {
+        // Kodus records the address when it hands out a template, not when
+        // the stack is deployed: it must not read as what AWS trusts.
         const text = signInText('token-rejected', undefined, 'aws', 'other', issuer, issuer, true);
-        expect(text).toContain(`Check that ${issuer} opens from the internet over HTTPS, then use Test connection.`);
-        expect(text).not.toContain('Most likely cause');
+        expect(text).toContain('cannot see whether it was deployed');
+        expect(text).toContain('Deploy the latest template as a stack update');
+        expect(text.indexOf('Deploy the latest template')).toBeLessThan(text.indexOf('In IAM'));
+        expect(text).toContain(`Also check that ${issuer} opens from the internet over HTTPS.`);
+        expect(text).not.toContain('Stack trusts');
     });
 
     it('orders cause, provider check, internet check, IP note, error line', () => {

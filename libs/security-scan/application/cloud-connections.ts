@@ -890,8 +890,11 @@ export class CloudConnections {
             profile,
             'test',
         );
-        // A verified connection keeps working on its current grants while a change waits.
-        const verified = pending ? true : modules.posture === true;
+        // A verified connection keeps working on its current grants while a
+        // change waits, but only while the sign-in itself still works.
+        const verified = pending
+            ? signInError === undefined
+            : modules.posture === true;
         const granted =
             !!pending &&
             modulesOf({ modules: pending }).every((m) => modules[m] === true);

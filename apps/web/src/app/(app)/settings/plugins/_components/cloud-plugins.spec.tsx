@@ -201,6 +201,42 @@ it("verifies Azure on pasting the deployment output", async () => {
     });
 });
 
+it("never shows access verified when the sign-in was refused", async () => {
+    const clientId = "a0000000-0000-4000-8000-000000000001";
+    mockSave
+        .mockResolvedValueOnce({
+            id: "az",
+            provider: "azure",
+            consoleUrl: "https://portal.azure.com",
+            template: {},
+        })
+        .mockResolvedValueOnce({
+            verified: true,
+            observed: 0,
+            total: 0,
+            cause: "token-rejected",
+        });
+    render(<CloudPlugins />);
+    fireEvent.click(
+        screen.getByRole("button", { name: "Connect Microsoft Azure" }),
+    );
+    for (const [label, value] of [
+        [/Environment name/, "Prod"],
+        [/Tenant ID/, clientId],
+        [/Subscription ID/, clientId],
+        [/Resource group/, "myrg"],
+        [/Blob storage accounts/, "myaccount"],
+    ] as const)
+        fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByText("Continue"));
+    fireEvent.change(await screen.findByLabelText(/Deployment client ID/), {
+        target: { value: clientId },
+    });
+    await screen.findByText(/Sign-in refused/);
+    expect(screen.queryByText(/Access verified/)).toBeNull();
+    expect(screen.queryByText(/Scans read every bucket/)).toBeNull();
+});
+
 it("refuses bucket ARNs before calling the API and says why", async () => {
     mockSave.mockClear();
     render(<CloudPlugins />);

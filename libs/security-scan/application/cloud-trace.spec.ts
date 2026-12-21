@@ -9,7 +9,11 @@ import { accountSummary } from './application-context';
 import { awsCredentials, roleSessionName } from './cloud-read';
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
-import { SIGN_IN_TEXT, signInReport, signInText } from '../domain/cloud-sign-in';
+import {
+    SIGN_IN_TEXT,
+    signInReport,
+    signInText,
+} from '../domain/cloud-sign-in';
 import { fakeCloudSigner } from '../test-support/fake-cloud-signer';
 
 const ID = 'c_' + 'a'.repeat(32);
@@ -249,6 +253,50 @@ describe('Test connection says what AWS answered', () => {
             issuer:
                 'https://app.example.test/api/proxy/api/cloud-identity/' + ID,
         });
+    });
+});
+
+describe('a refused sign-in never reads as verified', () => {
+    it('reports not verified when modules wait and AWS refuses the token', async () => {
+        jest.spyOn(STSClient.prototype, 'send').mockRejectedValue(
+            failing(
+                'InvalidIdentityToken',
+                'No OpenIDConnect provider found',
+            ) as never,
+        );
+        const signer = fakeCloudSigner();
+        await signer.create(ID);
+        const store = new CloudConnections(
+            {
+                collection: () => ({
+                    findOne: async () => ({
+                        id: ID,
+                        organizationId: 't',
+                        teamId: 'team',
+                        identity: { signer: 'openbao-transit' },
+                        verified: true,
+                        createdAt: new Date(),
+                        pending: { posture: true, threats: true },
+                        config: {
+                            name: 'Prod',
+                            provider: 'aws',
+                            region: 'us-east-1',
+                            roleArn: ROLE,
+                            buckets: [],
+                            modules: { posture: true },
+                        },
+                    }),
+                    updateOne: async () => ({ matchedCount: 1 }),
+                }),
+            } as never,
+            signer,
+        );
+        const result = await store.test(
+            { organizationId: 't', teamId: 'team' },
+            ID,
+        );
+        expect(result.verified).toBe(false);
+        expect(result.cause).toBeDefined();
     });
 });
 

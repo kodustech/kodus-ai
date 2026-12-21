@@ -290,10 +290,12 @@ export function ipHostNote(issuer?: string): string {
 export function addressNotes(issuer?: string, stackIssuer?: string): string {
     const notes: string[] = [];
     if (issuer && stackIssuer) {
-        notes.push(`Stack trusts: ${stackIssuer}. Kodus signs as: ${issuer}.`);
+        notes.push(
+            `Last template Kodus gave: ${stackIssuer}. Kodus signs as: ${issuer}. Kodus cannot see which address the stack in AWS trusts.`,
+        );
         if (issuer !== stackIssuer)
             notes.push(
-                `The stack was set up for ${stackIssuer}. Kodus now signs as ${issuer}. The address changed: edit the connection and deploy the stack as an update.`,
+                `The last template Kodus gave was for ${stackIssuer}. Kodus now signs as ${issuer}. The address changed: edit the connection and deploy the stack as an update.`,
             );
     }
     const ip = ipHostNote(issuer);
@@ -306,7 +308,7 @@ const providerCheck = (i: string) =>
 const opensCheck = (i: string) =>
     `Also check that ${i} opens from the internet over HTTPS.`;
 const LIST_PROVIDERS =
-    'To list the provider URLs yourself, run: aws iam list-open-id-connect-providers';
+    'To list the provider URLs yourself, run: aws iam list-open-id-connect-providers.';
 const TERRAFORM_NOTE =
     'If your role comes from Terraform, make sure the CloudFormation stack does not also own it. Kodus did not check this.';
 
@@ -326,7 +328,7 @@ function tokenRejectedText(
     const differs = !!stackIssuer && stackIssuer !== issuer;
     if (differs && (detail === 'other' || !detail)) {
         lines.push(
-            `The stack was set up for ${stackIssuer}. Kodus now signs as ${issuer}. Edit the connection, deploy the stack as an update so the identity provider URL (IssuerUrl) is ${issuer}, then use Test connection.`,
+            `The last template Kodus gave was for ${stackIssuer}. Kodus now signs as ${issuer}. Edit the connection, deploy the stack as an update so the identity provider URL (IssuerUrl) is ${issuer}, then use Test connection.`,
         );
     } else if (detail === 'other' && !stored) {
         lines.push(
@@ -334,7 +336,7 @@ function tokenRejectedText(
         );
     } else if (detail === 'other') {
         lines.push(
-            `AWS refused the sign-in and Kodus could not tell why. Check that ${issuer} opens from the internet over HTTPS, then use Test connection.`,
+            `AWS refused the sign-in. Kodus gave a template for ${issuer} but cannot see whether it was deployed. Most likely cause: the stack in AWS still trusts an older address. Deploy the latest template as a stack update, wait for UPDATE_COMPLETE, then use Test connection.`,
         );
     } else if (detail && DETAIL_TEXT[detail]) {
         lines.push(DETAIL_TEXT[detail](issuer));
@@ -426,7 +428,7 @@ export function signInReport(input: SignInReportInput): string {
         cause === 'token-rejected' && w?.issuer
             ? [
                   w.stackIssuer === w.issuer &&
-                      `Stack trusts: ${w.stackIssuer}. Kodus signs as: ${w.issuer}.`,
+                      `Last template Kodus gave: ${w.stackIssuer}. Kodus signs as: ${w.issuer}. Kodus cannot see which address the stack in AWS trusts.`,
                   ipHostNote(w.issuer),
               ]
                   .filter(Boolean)
