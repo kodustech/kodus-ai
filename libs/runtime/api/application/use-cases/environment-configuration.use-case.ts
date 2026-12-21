@@ -141,12 +141,14 @@ export class EnvironmentConfigurationUseCase {
                 if (a.method !== 'email_password') return metadata(a);
                 if (!loginStates) return { ...metadata(a), login: { state: 'unavailable' } satisfies AccountLoginState };
                 // A state recorded before the account's last save (an edit, or a deleted account recreated under the same role) says
-                // nothing about the account as it is now: the next Run that uses the role tells. A time that cannot be read cannot
-                // show the state is newer than the save, so it is not shown either.
+                // nothing about the account as it is now: the next Run that uses the role tells. A time that cannot be read says
+                // neither: the state is unknown, not "not learned".
                 const recorded = loginStates[a.role];
-                const checked = recorded?.checkedAt ? Date.parse(recorded.checkedAt) : NaN;
+                const checked = recorded ? Date.parse(recorded.checkedAt) : NaN;
                 const saved = a.updatedAt ? Date.parse(a.updatedAt) : undefined;
-                const s = recorded && Number.isFinite(checked) && (saved === undefined || (Number.isFinite(saved) && saved <= checked)) ? recorded : undefined;
+                if (recorded && (!Number.isFinite(checked) || (saved !== undefined && !Number.isFinite(saved))))
+                    return { ...metadata(a), login: { state: 'unavailable' } satisfies AccountLoginState };
+                const s = recorded && (saved === undefined || saved <= checked) ? recorded : undefined;
                 const login: AccountLoginState = s
                     ? { state: s.state, ...(s.at ? { at: s.at } : {}), ...(s.code ? { code: s.code as SessionFailureCode } : {}), ...(s.step !== undefined ? { step: s.step } : {}) }
                     : { state: 'not_learned' };

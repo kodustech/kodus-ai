@@ -153,6 +153,15 @@ const scriptFor = (role: string, path = '/login') => ({
         await store.clearUnavailable(scope, await store.databaseTime());
         expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
     });
+    it('an older sign-in that ends after a newer one began does not stop the newer one from clearing the note', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        const older = await store.databaseTime();
+        await store.markUnavailable(scope, 'd1');
+        const newer = await store.databaseTime();
+        await store.clearUnavailable(scope, older);
+        await store.clearUnavailable(scope, newer);
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+    });
     it('reads its learning start from the database clock, which is the clock verified_at is written with', async () => {
         const began = await store.databaseTime();
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);

@@ -39,14 +39,14 @@ describe('environment configuration view: learned login state', () => {
         expect(by.admin.login).toEqual({ state: 'not_learned' });
         expect(by.viewer.login).toEqual({ state: 'learned', at: '2025-12-01T00:00:00.000Z' });
     });
-    it('reads a state whose time cannot be read as not_learned: nothing shows it is newer than the save', async () => {
+    it('reads a state whose time cannot be read as unavailable: it may or may not be about the account as it is now', async () => {
         const view = await useCase({
             admin: { state: 'learned', at: '2026-12-01T00:00:00.000Z' },
             viewer: { state: 'failed', code: 'not_signed_in', step: 3, checkedAt: 'not a date' },
         }).view(caller);
         const by = Object.fromEntries(view.accounts.map((a) => [a.role, a]));
-        expect(by.admin.login).toEqual({ state: 'not_learned' });
-        expect(by.viewer.login).toEqual({ state: 'not_learned' });
+        expect(by.admin.login).toEqual({ state: 'unavailable' });
+        expect(by.viewer.login).toEqual({ state: 'unavailable' });
     });
     it('logs a login state read that failed, so the unavailable chip is never silent', async () => {
         const uc = useCase('throws') as any;

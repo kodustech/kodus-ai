@@ -2,6 +2,9 @@ import type { Pool } from 'pg';
 
 import { LoginScriptSchema, SESSION_FAILURE_CODES, type LoginScript, type SessionFailureCode } from '@libs/runtime/contracts/login-session';
 
+/** A sign-in that began at $4 leaves a failure note written after it (by a newer attempt). */
+const KEEPS_NOTE = '($4::timestamptz IS NOT NULL AND failure_code IS NOT NULL AND updated_at > $4::timestamptz)';
+
 /**
  * runtime.runtime_login_scripts (docs/runtime/environment-login.md "Learned login"): one learned sign-in per
  * (organization, environment, role); the latest verified one wins, and a failure under another recipe digest never replaces it. The script holds placeholders only, never a value. Written by the worker, read by the
@@ -82,11 +85,13 @@ export class PgLoginScripts implements LoginScripts {
         // updated_at moves on every session that opened: retention counts a year from the last use, and the screen compares an
         // account's last save with it (a session that opened after the save is evidence for the account as it is now).
         // `since` (databaseTime, taken before the sign-in began): a failure noted after it comes from a newer attempt, and stays.
+        // A kept note keeps its updated_at too, so updated_at stays the note's own time while a note is on the row (every
+        // write that sets a note sets updated_at): a later sign-in that began after the note still clears it.
         await this.pool.query(
             `UPDATE runtime.runtime_login_scripts
-             SET failure_code = CASE WHEN $4::timestamptz IS NULL OR updated_at <= $4::timestamptz THEN NULL ELSE failure_code END,
-                 failure_step = CASE WHEN $4::timestamptz IS NULL OR updated_at <= $4::timestamptz THEN NULL ELSE failure_step END,
-                 updated_at = now()
+             SET failure_code = CASE WHEN ${KEEPS_NOTE} THEN failure_code ELSE NULL END,
+                 failure_step = CASE WHEN ${KEEPS_NOTE} THEN failure_step ELSE NULL END,
+                 updated_at = CASE WHEN ${KEEPS_NOTE} THEN updated_at ELSE now() END
              WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND state = 'learned'`,
             [scope.organizationId, scope.environmentId, scope.role, since ?? null],
         );
