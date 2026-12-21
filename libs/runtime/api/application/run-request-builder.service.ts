@@ -89,13 +89,13 @@ export class EnvironmentNotPreparedException extends ConflictException {
     }
 }
 
+const RECIPE_COMPOSE_MAX_BYTES = 262_144;
+
 /**
  * The PR's base commit lacks a compose file the environment's recipe names (the recipe comes from the default branch, the
  * base side boots the PR's base commit): a base from before the recipe cannot boot, and its failure would read as one
  * on main. The trigger answers it with its own reason (`base_predates_recipe`).
  */
-const RECIPE_COMPOSE_MAX_BYTES = 262_144;
-
 export class BasePredatesRecipeException extends ConflictException {
     constructor() {
         super("This pull request's base predates the environment's recipe; update the branch");
