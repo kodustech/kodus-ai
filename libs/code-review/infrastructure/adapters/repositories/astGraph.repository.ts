@@ -707,16 +707,20 @@ export class AstGraphRepository {
     }
 
     /**
-     * The nodes (no edges) of the given files, as a JSON array in the same
-     * shape as the subgraph export, at most `limit` of them. Served by
-     * idx_ast_nodes_repo_file.
+     * The nodes (no edges) whose name is in `names`, from any file but
+     * `excludeFiles`, test nodes left out, as a JSON array in the same shape
+     * as the subgraph export. At most `limit` of them, taken round-robin per
+     * name (every name's first definition, then every name's second, ...),
+     * so a name defined in many files cannot use up the others' share.
+     * Served by idx_ast_nodes_repo_name.
      */
-    async exportFileNodesJsonString(
+    async exportNamedNodesJsonString(
         repoId: string,
-        filePaths: string[],
+        names: string[],
+        excludeFiles: string[],
         limit: number,
     ): Promise<string> {
-        if (filePaths.length === 0 || limit <= 0) return '[]';
+        if (names.length === 0 || limit <= 0) return '[]';
 
         const result = await this.dataSource.query(
             `SELECT COALESCE(json_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -735,12 +739,21 @@ export class AstGraphRepository {
             ))), '[]'::json)::text AS nodes_json
             FROM (
                 SELECT *
-                FROM ast_nodes
-                WHERE repo_id = $1 AND file_path = ANY($2::text[])
-                ORDER BY file_path, line_start
-                LIMIT $3
+                FROM (
+                    SELECT *, row_number() OVER (
+                        PARTITION BY name ORDER BY file_path, line_start
+                    ) AS rn
+                    FROM ast_nodes
+                    WHERE repo_id = $1
+                      AND name = ANY($2::text[])
+                      AND NOT is_test
+                      AND kind <> 'Test'
+                      AND NOT (file_path = ANY($3::text[]))
+                ) ranked
+                ORDER BY rn, name, file_path, line_start
+                LIMIT $4
             ) n`,
-            [repoId, filePaths, limit],
+            [repoId, names, excludeFiles, limit],
         );
 
         return result[0]?.nodes_json || '[]';

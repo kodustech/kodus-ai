@@ -16,13 +16,29 @@ const CONTEXT_OUTPUT_PATH = `${GRAPH_DIR}/context.xml`;
 const BASE_GRAPH_PATH = `${GRAPH_DIR}/base-graph.json`;
 
 /**
- * Bounds on the nodes of imported files added to the DB baseline (see
- * writeBaseGraphToSandbox): the first 50 imported files, sorted, and 2000
- * nodes across them, so a barrel or generated file cannot blow up the
- * graph kodus-graph loads.
+ * Bounds on the same-named nodes added to the DB baseline (see
+ * writeBaseGraphToSandbox): the first 500 names the added lines use, and 2000
+ * nodes across them taken round-robin per name, so every name keeps at least
+ * four of its definitions (two are enough to stay ambiguous).
  */
-const MAX_IMPORTED_BASELINE_FILES = 50;
-const MAX_IMPORTED_BASELINE_NODES = 2000;
+const MAX_BASELINE_NAMES = 500;
+const MAX_BASELINE_NAMED_NODES = 2000;
+
+/**
+ * Reserved words of the languages kodus-graph parses that no function,
+ * method or class can be named after. Dropping them keeps the name budget for
+ * identifiers.
+ */
+const NOT_A_NAME = new Set(
+    (
+        'if else elif for while do switch case break continue return ' +
+        'function func def lambda class struct interface enum import export ' +
+        'package namespace new this self super null nil None True False true ' +
+        'false undefined void var let const static final public private ' +
+        'protected async await yield try catch except finally throw throws ' +
+        'not and or in is instanceof typeof extends implements'
+    ).split(' '),
+);
 
 /**
  * Generates per-PR graph context for code review. Reads the indexed baseline
@@ -108,6 +124,7 @@ export class GraphContextService {
                 sandbox,
                 repoId,
                 filePaths,
+                changedFiles,
                 repo.astGraphSha ?? undefined,
             );
 
@@ -422,6 +439,7 @@ export class GraphContextService {
         sandbox: SandboxInstance,
         repoId: string,
         changedFiles: string[],
+        fileChanges: FileChange[],
         sha?: string,
     ): Promise<void> {
         // Filtered subgraph: only nodes in changed files + direct neighbors.
@@ -435,40 +453,48 @@ export class GraphContextService {
         // The subgraph holds only nodes already linked to the changed files
         // on base, so a call the PR adds to an existing function of an
         // unchanged file resolves to nothing (missing callee, or file="").
-        // Add the nodes, not the edges, of the files the head parse imports.
-        const changed = new Set(changedFiles);
-        const importedFiles = [
-            ...new Set(
-                ((await this.readGraphJson(sandbox))?.edges ?? [])
-                    .filter((e) => e?.kind === 'IMPORTS')
-                    .map((e) => e.target_qualified)
-                    .filter(
-                        (f): f is string =>
-                            typeof f === 'string' && !!f && !changed.has(f),
-                    ),
-            ),
-        ]
-            .sort()
-            .slice(0, MAX_IMPORTED_BASELINE_FILES);
-        if (importedFiles.length > 0) {
-            const importedNodes: any[] = JSON.parse(
-                await this.astGraphRepo.exportFileNodesJsonString(
+        // Add the nodes, not the edges, that carry a name the added lines
+        // use, from every file: kodus-graph then resolves those calls as it
+        // would against the whole base graph, whatever the language and
+        // import form, and a name defined in several files stays ambiguous.
+        const { names, total: namesInDiff } = namesInAddedLines(fileChanges);
+        let namedNodes = 0;
+        if (names.length > 0) {
+            const nodes: any[] = JSON.parse(
+                await this.astGraphRepo.exportNamedNodesJsonString(
                     repoId,
-                    importedFiles,
-                    MAX_IMPORTED_BASELINE_NODES,
+                    names,
+                    changedFiles,
+                    MAX_BASELINE_NAMED_NODES,
                 ),
             );
+            namedNodes = nodes.length;
             const graph = JSON.parse(jsonStr);
             const known = new Set(
                 (graph.nodes ?? []).map((n: any) => n.qualified_name),
             );
-            const added = importedNodes.filter(
-                (n) => !known.has(n.qualified_name),
-            );
+            const added = nodes.filter((n) => !known.has(n.qualified_name));
             if (added.length > 0) {
                 graph.nodes = [...(graph.nodes ?? []), ...added];
                 jsonStr = JSON.stringify(graph);
             }
+        }
+        if (
+            namesInDiff > names.length ||
+            namedNodes >= MAX_BASELINE_NAMED_NODES
+        ) {
+            this.logger.warn({
+                message: `[KODUS-GRAPH] Step 3/4: baseline limit reached, some new calls may resolve to nothing`,
+                context: GraphContextService.name,
+                metadata: {
+                    repoId,
+                    namesInDiff,
+                    namesQueried: names.length,
+                    namedNodes,
+                    maxNames: MAX_BASELINE_NAMES,
+                    maxNodes: MAX_BASELINE_NAMED_NODES,
+                },
+            });
         }
         const baseGraphPath = `${sandbox.repoDir}/${BASE_GRAPH_PATH}`;
 
@@ -478,7 +504,8 @@ export class GraphContextService {
             metadata: {
                 repoId,
                 changedFiles,
-                importedFiles: importedFiles.length,
+                baselineNames: names.length,
+                namedNodes,
                 subgraphChars: jsonStr.length,
                 sha,
             },
@@ -497,26 +524,10 @@ export class GraphContextService {
     ): Promise<string | undefined> {
         const patches: string[] = [];
         for (const file of changedFiles) {
-            const rawPatch = file.patch || file.patchWithLinesStr;
-            if (!rawPatch) continue;
+            const patchBody = unifiedPatchBody(file);
+            if (!patchBody) continue;
             const filePath = file.filename || file.previous_filename || '';
             if (!filePath) continue;
-
-            let patchBody: string;
-            if (file.patch) {
-                patchBody = file.patch;
-            } else {
-                // patchWithLinesStr format: "## file: '...'" header + line-numbered content.
-                // Strip header and line-number prefix — parseDiffHunks only needs @@ headers.
-                patchBody = rawPatch
-                    .split('\n')
-                    .filter((line) => !line.startsWith('## file:'))
-                    .map((line) => {
-                        const m = line.match(/^\s*\d+\s([+ -].*)/);
-                        return m ? m[1] : line;
-                    })
-                    .join('\n');
-            }
 
             const patchNormalized = patchBody.endsWith('\n')
                 ? patchBody
@@ -581,4 +592,46 @@ function extractFilePaths(changedFiles: FileChange[]): string[] {
     return (changedFiles || [])
         .map((f) => f.filename || f.previous_filename)
         .filter(Boolean) as string[];
+}
+
+/**
+ * The file's patch as unified diff hunks. A provider patch is used as it came;
+ * patchWithLinesStr ("## file: '...'" header + line-numbered content) loses
+ * its header and line-number prefixes. Empty when the file has no patch.
+ */
+function unifiedPatchBody(file: FileChange): string {
+    if (file.patch) return file.patch;
+    if (!file.patchWithLinesStr) return '';
+    return file.patchWithLinesStr
+        .split('\n')
+        .filter((line) => !line.startsWith('## file:'))
+        .map((line) => {
+            const m = line.match(/^\s*\d+\s([+ -].*)/);
+            return m ? m[1] : line;
+        })
+        .join('\n');
+}
+
+/**
+ * The identifiers the PR's added lines use, in the order they first appear,
+ * at most MAX_BASELINE_NAMES of them; `total` counts them all. Keywords and
+ * one-letter names are left out.
+ */
+export function namesInAddedLines(changedFiles: FileChange[]): {
+    names: string[];
+    total: number;
+} {
+    const seen = new Set<string>();
+    for (const file of changedFiles || []) {
+        for (const line of unifiedPatchBody(file).split('\n')) {
+            if (!line.startsWith('+') || line.startsWith('+++')) continue;
+            for (const [name] of line.matchAll(/[A-Za-z_$][\w$]*/g)) {
+                if (name.length > 1 && !NOT_A_NAME.has(name)) seen.add(name);
+            }
+        }
+    }
+    return {
+        names: [...seen].slice(0, MAX_BASELINE_NAMES),
+        total: seen.size,
+    };
 }
