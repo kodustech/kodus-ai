@@ -328,5 +328,5 @@ export function deferredText(item: DeferredItem): string {
             ? ` Its review date, ${day(item.until)}, has passed: decide again.`
             : ` Look at it again by ${day(item.until)}.`
         : '';
-    return `${item.title}. ${DEFERRED_CATEGORY_TEXT[item.category]}${who} on ${day(item.at)}.${when}`;
+    return `${item.title}. ${DEFERRED_CATEGORY_TEXT[item.category]}. Decided${who} on ${day(item.at)}.${when}`;
 }

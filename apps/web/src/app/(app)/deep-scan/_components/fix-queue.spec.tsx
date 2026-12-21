@@ -679,7 +679,7 @@ describe("what happened to earlier findings", () => {
         const deferred = within(screen.getByRole("list", { name: "Deferred" }));
         expect(
             deferred.getByText(
-                /Admin route without a check\. Will not fix by lead@example\.com on 2026-12-14\. Look at it again by 2099-01-31\./,
+                /Admin route without a check\. Will not fix\. Decided by lead@example\.com on 2026-12-14\. Look at it again by 2099-01-31\./,
             ),
         ).toBeTruthy();
         expect(

@@ -166,7 +166,7 @@ describe('outcomeSummary', () => {
         })!;
         expect(s.deferred).toHaveLength(2);
         expect(deferredText(s.deferred[0])).toBe(
-            'Any user can read other invoices. Risk accepted by dev@example.com on 2026-12-05. Look at it again by 2027-03-31.',
+            'Any user can read other invoices. Risk accepted. Decided by dev@example.com on 2026-12-05. Look at it again by 2027-03-31.',
         );
         expect(s.deferred[0].reason).toBe('Internal tool only');
         expect(deferredText(s.deferred[1])).toContain(
