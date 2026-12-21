@@ -113,8 +113,27 @@ const INFRA_IMAGES = new Set([
 /** Frameworks whose server listens on 3000 when nothing says otherwise. */
 const PORT_3000_DEPENDENCIES = ['next', 'nuxt', '@nestjs/core', '@remix-run/serve'];
 
+/**
+ * Compose's own tags (docker compose 2.24+): `!override` replaces what an earlier file gave a key, `!reset` removes it.
+ * Read as the value they carry (`!reset` as null when it is a scalar): without them the whole file would not parse.
+ * composeServiceRoots still merges a service's code roots across files, so a service an overlay replaces keeps the
+ * roots the earlier file gave it: they say where its code lives, which is what attribution needs.
+ */
+const COMPOSE_TAGS = (['!override', '!reset'] as const).flatMap((tagName) => [
+    { ...yaml.mapTag, tagName },
+    { ...yaml.seqTag, tagName },
+    yaml.defineScalarTag(tagName, { resolve: (source: string) => (tagName === '!reset' ? null : source), identify: () => false }),
+]);
+
 // Compose files share blocks with anchors and `<<:` merge keys; YAML 1.2 scalars otherwise (`yes` stays a string).
-const COMPOSE_SCHEMA = yaml.CORE_SCHEMA.withTags(yaml.mergeTag);
+const COMPOSE_SCHEMA = yaml.CORE_SCHEMA.withTags(yaml.mergeTag, ...COMPOSE_TAGS);
+
+/**
+ * A dev compose file reuses its anchors more than UNTRUSTED_YAML's twenty times (one `<<: *env` per service). The loader
+ * keeps an alias as a reference, and composeServiceRoots reads only each service's `build` and `volumes`, never walking
+ * the whole document, so a higher bound here cannot expand an alias chain.
+ */
+const COMPOSE_ROOTS_YAML = { ...UNTRUSTED_YAML, maxAliases: 64 } as const;
 
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -294,6 +313,14 @@ function repoDirectory(raw: unknown, base = ''): string | undefined {
 }
 
 /**
+ * The mounts that say where a service's own code lives. A service built from a directory of the repository owns what it
+ * builds: a bind of a directory outside its build (a dev mount of shared `libs`) is code other services build too, so
+ * it is not this service's, and claiming it would blame a service that did not boot for a shared change.
+ */
+const ownMounts = (e: { build: Set<string>; mounts: Set<string> }): string[] =>
+    e.build.size ? [...e.mounts].filter((m) => [...e.build].some((b) => m === b || m.startsWith(`${b}/`))) : [...e.mounts];
+
+/**
  * Every service of these compose files (merged by name, later files override a service's build) with the directories of the
  * repository it runs code from, whether or not a profile switches it off. Paths are relative to the repository root, as the
  * cell resolves them. A root context contributes nothing. Undefined: a file that cannot be read, so no claim is made.
@@ -302,7 +329,7 @@ export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: s
     const merged = new Map<string, { build: Set<string>; mounts: Set<string> }>();
     for (const file of files) {
         // A file YAML cannot parse throws: the caller (compose-services.reader.ts) logs it and records no services.
-        const doc: unknown = yaml.load(file.text, { ...UNTRUSTED_YAML, schema: COMPOSE_SCHEMA });
+        const doc: unknown = yaml.load(file.text, { ...COMPOSE_ROOTS_YAML, schema: COMPOSE_SCHEMA });
         if (!isMap(doc) || !isMap(doc.services)) continue;
         for (const [name, raw] of Object.entries(doc.services)) {
             if (!SERVICE.test(name) || !isMap(raw)) continue;
@@ -331,7 +358,7 @@ export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: s
     }
     return [...merged.entries()]
         .slice(0, COMPOSE_SERVICES_MAX)
-        .map(([name, e]) => ({ name, sourceRoots: [...new Set([...e.build, ...e.mounts])].sort().slice(0, SOURCE_ROOTS_MAX) }));
+        .map(([name, e]) => ({ name, sourceRoots: [...new Set([...e.build, ...ownMounts(e)])].sort().slice(0, SOURCE_ROOTS_MAX) }));
 }
 
 function fromCompose(file: InferenceComposeFile, text: string, dockerfile: DockerfileFacts | undefined): RecipeInference {
