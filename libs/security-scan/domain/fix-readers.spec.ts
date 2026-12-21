@@ -521,6 +521,14 @@ describe('helpers', () => {
             'sid',
         ]);
     });
+    it('keeps three letters only for the cookie name, not an option on its line', () => {
+        const lines = [
+            "res.cookie('sid', s, { priority: 'low', domain: 'app' });",
+        ];
+        expect(keyedLiterals(lines, 1, 1).map((l) => l.value)).toEqual([
+            'sid',
+        ]);
+    });
     it('finds the page script that reads a three-letter session cookie', async () => {
         const { deps } = repo({
             'src/session.ts': [

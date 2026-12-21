@@ -4934,7 +4934,7 @@ describe('SecurityScanEngine: a cookie that carries a credential, read from the 
             'Cookie "sid" carries a credential that page scripts can read',
         );
         expect(cookie.suggestedFix).toMatch(
-            /^Add httpOnly: true where this cookie is set.*First check that no script in the browser reads this cookie/,
+            /^Before you add httpOnly: true, check that no script in the browser reads this cookie\. Kodus searched the code/,
         );
         // The reader check judged the httpOnly step: the page script breaks.
         expect(cookie.readerCheck).toEqual(
@@ -4954,6 +4954,53 @@ describe('SecurityScanEngine: a cookie that carries a credential, read from the 
             llm.mock.calls.map(([req]: any) => req.runName.split('-').pop()),
         ).toEqual(['map']);
     });
+
+    it.each([
+        [
+            'a Set-Cookie header',
+            "    res.setHeader('Set-Cookie', `sid=${sid}; Path=/; Secure`);",
+        ],
+        ['a cookie named by a constant', '    res.cookie(SESSION_COOKIE, sid);'],
+    ])(
+        'does not claim a reader search it could not make: %s',
+        async (_what, line) => {
+            const before = FILES['src/session.ts'];
+            FILES['src/session.ts'] = [
+                "import type { Response } from 'express';",
+                '',
+                'export function startSession(res: Response, sid: string) {',
+                line,
+                '}',
+            ].join('\n');
+            try {
+                const engine = new SecurityScanEngine({
+                    runLens: fakeLens(() => []),
+                    llm: fakeLlm(plan),
+                    collectSurface: jest.fn(async () => ({
+                        ...SURFACE,
+                        hits: [],
+                        files: {},
+                    })),
+                });
+                const result = await engine.run({
+                    ...baseParams(),
+                    identify,
+                    sandbox: withGrep(fakeSandbox()),
+                    meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+                } as any);
+                expect(result.findings).toHaveLength(1);
+                const [cookie] = result.findings;
+                expect(cookie.startLine).toBe(4);
+                expect(cookie.readerCheck?.searchedLiterals ?? []).toEqual([]);
+                expect(cookie.suggestedFix).toContain(
+                    'Kodus could not search the code for readers of this cookie',
+                );
+                expect(cookie.suggestedFix).not.toContain('Kodus searched');
+            } finally {
+                FILES['src/session.ts'] = before;
+            }
+        },
+    );
 
     it('drops a lens report of the same cookie as a duplicate, before it costs a finalize-verified finding', async () => {
         const { verifyScanFinding } = jest.requireMock('./scan-verifier');

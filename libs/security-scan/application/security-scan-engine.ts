@@ -1872,7 +1872,10 @@ export class SecurityScanEngine {
             );
         // Code facts first, with no model call: a lens that reports the same
         // place after them is a duplicate and takes no verify request.
-        for (const finding of await this.readableCookies(params, unit)) {
+        for (const { finding, unsearchedFix } of await this.readableCookies(
+            params,
+            unit,
+        )) {
             const repeats = duplicatesOf(earlier, finding);
             if (
                 isDuplicate(findings, finding) ||
@@ -1886,6 +1889,10 @@ export class SecurityScanEngine {
             if (!repeats.length || this.refreshes(finding, repeats, sighted)) {
                 await this.stampProof(params, finding);
                 await this.attachReaderCheck(params, finding);
+                // The fix says Kodus searched for readers only when it did.
+                if (!finding.readerCheck?.searchedLiterals.length) {
+                    finding.suggestedFix = unsearchedFix;
+                }
                 findings.push(finding);
             } else {
                 sighted.push(...repeats);
@@ -2417,7 +2424,7 @@ export class SecurityScanEngine {
     private async readableCookies(
         params: SecurityScanEngineParams,
         unit: ScanUnit,
-    ): Promise<ScanFinding[]> {
+    ): Promise<{ finding: ScanFinding; unsearchedFix: string }[]> {
         if (isDeepScanDeniedPath(unit.file)) return [];
         let whole: string;
         try {
@@ -2428,7 +2435,7 @@ export class SecurityScanEngine {
         if (typeof whole !== 'string' || whole.startsWith('Error:')) return [];
         return readableCredentialCookies(unit.file, whole).map((cookie) => {
             const copy = readableCookieCopy(cookie);
-            return {
+            const finding: ScanFinding = {
                 unitId: unit.id,
                 vulnerabilityClass: findingClass(
                     'misconfiguration',
@@ -2455,6 +2462,7 @@ export class SecurityScanEngine {
                 appWide: false,
                 verified: true,
             };
+            return { finding, unsearchedFix: copy.suggestedFixUnsearched };
         });
     }
 

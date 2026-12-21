@@ -1,6 +1,11 @@
 import * as path from 'path';
 
-import { namesCredential, readableCredentialCookies } from './cookie-checks';
+import { onlyFlipsHttpOnly } from './fix-readers';
+import {
+    namesCredential,
+    readableCookieCopy,
+    readableCredentialCookies,
+} from './cookie-checks';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const decoys = require(
@@ -215,6 +220,19 @@ describe('readableCredentialCookies', () => {
         ]);
     });
 
+    it('stays silent on a value written in the source: it names something, it signs no one in', () => {
+        expect(
+            scan(
+                'src/a.ts',
+                [
+                    "res.cookie('auth_provider', 'github');",
+                    "res.cookie('session', '', { maxAge: 0 });",
+                    "res.setHeader('Set-Cookie', 'session=abc; Path=/');",
+                ].join('\n'),
+            ),
+        ).toEqual([]);
+    });
+
     it('stays silent in tests, samples, browser code and other languages', () => {
         const line = "res.cookie('sid', sid);";
         expect(scan('src/session.spec.ts', line)).toEqual([]);
@@ -232,6 +250,61 @@ describe('readableCredentialCookies', () => {
                 "// res.cookie('sid', sid);\nconst doc = \"res.cookie('sid', sid)\";",
             ),
         ).toEqual([]);
+    });
+});
+
+describe('readableCookieCopy', () => {
+    const cookie = {
+        startLine: 4,
+        endLine: 4,
+        cookieName: 'sid',
+        setter: 'express' as const,
+        because: 'name' as const,
+        explicitlyReadable: false,
+    };
+
+    it('puts the reader condition before the httpOnly step, in both fixes', () => {
+        const copy = readableCookieCopy(cookie);
+        for (const fix of [copy.suggestedFix, copy.suggestedFixUnsearched]) {
+            expect(fix).toMatch(
+                /^Before you add httpOnly: true, check that no script in the browser reads this cookie\./,
+            );
+            expect(fix).toContain(
+                'If none reads it, add httpOnly: true where the cookie is set',
+            );
+        }
+        expect(copy.suggestedFix).toContain('Kodus searched the code');
+        expect(copy.suggestedFixUnsearched).toContain(
+            'Kodus could not search the code',
+        );
+        expect(copy.suggestedFixUnsearched).not.toContain('Kodus searched');
+    });
+
+    it('words both fixes so the reader check judges them as the httpOnly change alone', () => {
+        const copy = readableCookieCopy(cookie);
+        expect(onlyFlipsHttpOnly(copy.suggestedFix)).toBe(true);
+        expect(onlyFlipsHttpOnly(copy.suggestedFixUnsearched)).toBe(true);
+        const header = readableCookieCopy({
+            ...cookie,
+            setter: 'set-cookie-header',
+            explicitlyReadable: true,
+        });
+        expect(header.suggestedFix).toContain('add the HttpOnly attribute');
+        expect(onlyFlipsHttpOnly(header.suggestedFix)).toBe(true);
+    });
+
+    it('says why the cookie counts as a credential, in plain words', () => {
+        expect(readableCookieCopy(cookie).description).toContain(
+            'because its name says it holds a session, a token or a login',
+        );
+        expect(
+            readableCookieCopy({
+                ...cookie,
+                cookieName: 'u',
+                because: 'value',
+                fromVariable: 'jwt',
+            }).description,
+        ).toContain('what it is set from is named after a session or a token (`jwt`)');
     });
 });
 

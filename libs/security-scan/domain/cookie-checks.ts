@@ -395,6 +395,9 @@ export function readableCredentialCookies(
             [nameArg, valueArg, options] = args;
         }
         if (nameArg === undefined || valueArg === undefined) continue;
+        // A value written in the source is no one's credential: a cookie
+        // that holds 'github' or '' says which, or clears it.
+        if (literalOf(valueArg) !== undefined) continue;
         const flag = httpOnlyOf(options);
         if (flag === 'true' || flag === 'unknown') continue;
         if (flag === 'missing' && !READABLE_BY_DEFAULT[call.setter]) continue;
@@ -428,8 +431,9 @@ export function readableCredentialCookies(
         if (insideNonCode(quoted, m.index)) continue;
         for (const c of headerCookies(text, m.index + m[0].length)) {
             if (/\bhttponly\b/i.test(c.attrs)) continue;
-            // A cookie being cleared holds nothing.
-            if (!c.valueExpr && !/^\s*[^;\s]/.test(c.attrs)) continue;
+            // A value written in the literal is no one's credential, and an
+            // empty one clears the cookie.
+            if (!c.valueExpr) continue;
             if (/csrf|xsrf/i.test(c.name)) continue;
             const byName = namesCredential(c.name);
             const fromVariable =
@@ -471,7 +475,10 @@ const shown = (s: string) => s.replace(/[^\w.$-]/g, '').slice(0, 64);
 export function readableCookieCopy(c: ReadableCredentialCookie): {
     title: string;
     description: string;
+    /** When the reader check searched the code for the cookie's name. */
     suggestedFix: string;
+    /** When it could not: nothing to search by, or the search failed. */
+    suggestedFixUnsearched: string;
 } {
     const name = c.cookieName ? shown(c.cookieName) : undefined;
     const which = name ? `the cookie "${name}"` : 'a cookie';
@@ -495,10 +502,22 @@ export function readableCookieCopy(c: ReadableCredentialCookie): {
             `Kodus treats it as a credential because ${why}.`,
             'A cookie like this can be read by any script running on the page, so one cross-site scripting bug anywhere on the site would let an attacker copy it and act as the logged-in user.',
         ].join(' '),
-        suggestedFix: [
-            `Add ${flag} where this cookie is set, so page scripts can no longer read it.`,
-            'First check that no script in the browser reads this cookie: Kodus searched the code for readers of it by name and lists the ones it found with this issue.',
-            `If a browser script does read it, change that script to ask the server for what it needs, then add ${flag}.`,
-        ].join(' '),
+        suggestedFix: fixText(
+            flag,
+            'Kodus searched the code for the name of this cookie and lists the readers it found with this issue.',
+        ),
+        suggestedFixUnsearched: fixText(
+            flag,
+            'Kodus could not search the code for readers of this cookie here, so look for browser code that reads it through document.cookie or a cookie library.',
+        ),
     };
 }
+
+/** The fix, condition first: the httpOnly step holds only when no page script reads the cookie. */
+const fixText = (flag: string, readers: string) =>
+    [
+        `Before you add ${flag}, check that no script in the browser reads this cookie.`,
+        readers,
+        `If none reads it, add ${flag} where the cookie is set, so page scripts can no longer read it.`,
+        `If a browser script does read it, change that script to ask the server for what it needs first, then add ${flag}.`,
+    ].join(' ');

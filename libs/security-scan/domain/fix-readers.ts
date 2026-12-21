@@ -184,6 +184,10 @@ function kindOf(value: string, line: string): LiteralKind | undefined {
     return undefined;
 }
 
+/** What comes right before a cookie's name: res.cookie(, .set(, setCookie(c, , name: */
+const COOKIE_NAME_SLOT =
+    /(?:\.cookie\s*\(|\.(?:set|get)\s*\(|\b(?:set|get)Cookies?\s*\((?:\s*[\w$]+\s*,)?|\bname\s*:)\s*$/;
+
 /**
  * String literals of length 4+ that name something other code can look up by
  * the same spelling: a cookie, a header, an environment variable, an error
@@ -202,8 +206,11 @@ export function keyedLiterals(
         let m: RegExpExecArray | null;
         while ((m = quoted.exec(line))) {
             const value = m[2];
+            // Three letters only for the cookie's own name, never for an
+            // option on its line ('low', 'dev').
             const min =
-                kindOf(value, line) === 'cookie'
+                kindOf(value, line) === 'cookie' &&
+                COOKIE_NAME_SLOT.test(line.slice(0, m.index))
                     ? READER_CHECK_LIMITS.minCookieLiteral
                     : READER_CHECK_LIMITS.minLiteral;
             if (
