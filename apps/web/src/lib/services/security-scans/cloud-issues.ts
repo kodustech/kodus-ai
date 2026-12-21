@@ -4,6 +4,7 @@ import {
     cloudOrder,
     compareCloudGroups,
     countIsFloor,
+    vulnerabilityPackage,
     type CloudCoverage,
 } from "@libs/security-scan/domain/cloud-groups";
 import {
@@ -86,8 +87,11 @@ export type Issue = {
     step?: string;
     /** Cloud: the read was cut, so the resource count is a floor. */
     floor?: boolean;
-    /** Cloud vulnerability: the advisory id (CVE-…) the group is about. */
-    advisory?: string;
+    /**
+     * Cloud vulnerability of one package: each advisory (CVE-…, GHSA-…) the
+     * row covers, worst first, with Security Hub's own text for it.
+     */
+    advisories?: Advisory[];
     /** Each affected resource, with its own fix command when there is one. */
     resources: {
         id: string;
@@ -103,6 +107,23 @@ export type Issue = {
         /** First CODEOWNERS owner of a repository place. */
         owner?: string;
     }[];
+};
+
+/** One advisory of a package row, as Security Hub reported it. */
+export type Advisory = {
+    id: string;
+    /** The worst severity Security Hub gave it on any resource. */
+    severity: Severity;
+    /** The fixed version, only when every finding of it names the same one. */
+    fixedIn?: string;
+    /** Every fixed version its findings name (they differ per image or distro). */
+    fixedVersions: string[];
+    /** Some finding of it names no fixed version. */
+    unfixed?: boolean;
+    /** Security Hub's remediation text and link for this advisory. */
+    fix?: { text?: string; url?: string };
+    /** How many of the row's resources carry it. */
+    resources: number;
 };
 
 /** Cost findings of reports stored before the cost module was removed. */
@@ -130,10 +151,10 @@ const versioning = (title: string) =>
 
 /**
  * One issue per check, not per finding: the same control on 70 secrets, or
- * the same CVE of one package on 77 images, is one row with its resources
- * inside. The order is what to act on first (cloud-groups.ts). `coverage`
- * says which counts are a floor: a capped Security Hub read, or buckets left
- * out.
+ * every CVE of one package on 77 images, is one row with its resources
+ * inside: one package upgrade usually fixes all of its advisories. The
+ * order is what to act on first (cloud-groups.ts). `coverage` says which
+ * counts are a floor: a capped Security Hub read, or buckets left out.
  */
 export function groupIssues(
     findings: AccountFinding[],
@@ -145,11 +166,8 @@ export function groupIssues(
         const kind = kindOf(f);
         // Older checks kept no package: the title reads "CVE-… - zlib".
         const pkg =
-            kind === "vulnerability"
-                ? (f.package ?? /^CVE-\S+ - (.+)$/.exec(f.title)?.[1])
-                : undefined;
-        // The marks a team made per place stay keyed as before the groups
-        // split by advisory: one package, or one title.
+            kind === "vulnerability" ? vulnerabilityPackage(f) : undefined;
+        // The marks a team made per place are keyed by package, or by title.
         const markGroup = kind + ":" + (pkg ?? f.title);
         const group = cloudGroupKey(kind, f);
         const key = group.key;
@@ -158,7 +176,7 @@ export function groupIssues(
             issue = {
                 key,
                 kind,
-                title: f.title,
+                title: group.advisory ? group.package! : f.title,
                 severity: f.severity,
                 source: f.detail || f.source,
                 origin: f.source,
@@ -166,7 +184,7 @@ export function groupIssues(
                 fix: f.fix,
                 package: group.package ?? pkg,
                 fixedIn: f.fixedIn,
-                ...(group.advisory ? { advisory: group.advisory } : {}),
+                ...(group.advisory ? { advisories: [] } : {}),
                 resources: [],
             };
             byKey.set(key, issue);
@@ -177,16 +195,49 @@ export function groupIssues(
         if (countIsFloor(f.module, coverage)) issue.floor = true;
         issue.fixedIn ||= f.fixedIn;
         if (!issue.fix?.text && f.fix?.text) issue.fix = f.fix;
+        let advisory: Advisory | undefined;
+        if (group.advisory) {
+            // A package row that began with a finding of no advisory id.
+            if (!issue.advisories) {
+                issue.advisories = [];
+                issue.title = group.package!;
+            }
+            advisory = issue.advisories.find((a) => a.id === group.advisory);
+            if (!advisory) {
+                advisory = {
+                    id: group.advisory,
+                    severity: f.severity,
+                    fixedVersions: [],
+                    resources: 0,
+                };
+                issue.advisories.push(advisory);
+            }
+            if (rank[f.severity] < rank[advisory.severity])
+                advisory.severity = f.severity;
+            if (!f.fixedIn) advisory.unfixed = true;
+            else if (!advisory.fixedVersions.includes(f.fixedIn))
+                advisory.fixedVersions.push(f.fixedIn);
+            if (!advisory.fix?.text && (f.fix?.text || f.fix?.url))
+                advisory.fix = { text: f.fix.text, url: f.fix.url };
+        }
         // A line the scan made for many buckets is read as one place per
         // bucket: the same ids and marks as before it was grouped.
         const names = f.resources?.length ? f.resources : [f.resource];
         for (const name of names) {
-            if (
-                issue.resources.some(
-                    (r) => r.id === name && r.title === f.title,
-                )
-            )
+            // A package row lists a resource once, with the advisories on it.
+            const seen = issue.resources.find(
+                (r) => r.id === name && (!!advisory || r.title === f.title),
+            );
+            if (seen) {
+                if (advisory && !seen.note?.split(", ").includes(advisory.id)) {
+                    seen.note = seen.note
+                        ? seen.note + ", " + advisory.id
+                        : advisory.id;
+                    advisory.resources += 1;
+                }
                 continue;
+            }
+            if (advisory) advisory.resources += 1;
             // The scan drops the command of a grouped line (it names one
             // bucket): each place gets its own.
             const own =
@@ -203,12 +254,32 @@ export function groupIssues(
                 ...(f.fix?.then ? { then: f.fix.then } : {}),
                 ...(own ?? {}),
                 ...(f.code ? { code: f.code } : {}),
+                ...(advisory ? { note: advisory.id } : {}),
             });
         }
     }
     const issues = [...byKey.values()];
     for (const issue of issues) {
         const count = issue.resources.length;
+        if (issue.advisories) {
+            for (const a of issue.advisories)
+                a.fixedIn =
+                    a.fixedVersions.length === 1 && !a.unfixed
+                        ? a.fixedVersions[0]
+                        : undefined;
+            issue.advisories.sort(
+                (a, b) =>
+                    rank[a.severity] - rank[b.severity] ||
+                    b.resources - a.resources ||
+                    a.id.localeCompare(b.id),
+            );
+            // Each advisory has its own fixed version: the row names one
+            // only when it holds one advisory and every finding agrees.
+            issue.fixedIn =
+                issue.advisories.length === 1
+                    ? issue.advisories[0].fixedIn
+                    : undefined;
+        }
         const order = cloudOrder({ ...issue, count });
         const copy = cloudGroupCopy({
             kind: issue.kind,
@@ -216,7 +287,11 @@ export function groupIssues(
             origin: issue.origin,
             detail: issue.detail,
             fixText: issue.fix?.text,
-            advisory: issue.advisory,
+            advisories: issue.advisories?.map((a) => ({
+                id: a.id,
+                fixedIn: a.fixedIn,
+                noFix: !a.fixedVersions.length,
+            })),
             package: issue.package,
             fixedIn: issue.fixedIn,
             count,
@@ -252,8 +327,12 @@ export function fixFirst(issues: Issue[], limit = 5): Issue[] {
     return (urgent.length ? urgent : issues).slice(0, limit);
 }
 
-/** Distinct CVEs in a vulnerability issue, from the finding titles. */
+/**
+ * Distinct advisories in a vulnerability issue: a package row's own list,
+ * else the CVE ids of the finding titles.
+ */
 export function cvesOf(issue: Issue) {
+    if (issue.advisories) return issue.advisories.map((a) => a.id);
     return [
         ...new Set(
             issue.resources

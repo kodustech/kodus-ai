@@ -810,7 +810,11 @@ export function IssueRow({
     const [copied, setCopied] = useState("");
     const [all, setAll] = useState(false);
     const cves = issue.kind === "vulnerability" ? cvesOf(issue) : [];
-    const url = safe(issue.fix?.url);
+    // A package row: each advisory keeps its own Security Hub text and link,
+    // shown per advisory, never as the text of the whole row.
+    const advisories = issue.advisories ?? [];
+    const rowFix = advisories.length ? undefined : issue.fix;
+    const url = safe(rowFix?.url);
     const shown = all ? issue.resources : issue.resources.slice(0, SHOWN);
     return (
         <li id={anchor(issue.key)} className="scroll-mt-4">
@@ -834,7 +838,8 @@ export function IssueRow({
                     </span>
                     <span className="text-text-secondary shrink-0 text-xs">
                         {[
-                            cves.length > 1 && plural(cves.length, "CVE"),
+                            cves.length > 1 &&
+                                plural(cves.length, "advisory", "advisories"),
                             countText(issue.resources.length, issue.floor),
                         ]
                             .filter(Boolean)
@@ -878,7 +883,60 @@ export function IssueRow({
                                 {issue.detail}
                             </p>
                         )}
-                    {cves.length > 0 && (
+                    {advisories.length > 0 && (
+                        <details className="group/advisories">
+                            <summary className="text-text-secondary cursor-pointer">
+                                {advisories.length === 1
+                                    ? "The advisory, as Security Hub reports it"
+                                    : `Each of the ${advisories.length} advisories, as Security Hub reports them`}
+                            </summary>
+                            <ul className="space-y-2 pt-1">
+                                {advisories.map((a) => {
+                                    const link = safe(a.fix?.url);
+                                    return (
+                                        <li
+                                            key={a.id}
+                                            className="text-text-secondary">
+                                            <span className="text-text-primary font-medium">
+                                                {a.id}
+                                            </span>
+                                            {" · "}
+                                            {a.severity}
+                                            {" · "}
+                                            {a.fixedIn
+                                                ? `fixed in ${a.fixedIn}`
+                                                : a.fixedVersions.length
+                                                  ? `fixed in ${a.fixedVersions.join(" or ")}, depending on the resource${a.unfixed ? " (some report none)" : ""}`
+                                                  : "no fixed version reported"}
+                                            {" · "}
+                                            {countText(
+                                                a.resources,
+                                                issue.floor,
+                                            )}
+                                            {a.fix?.text && (
+                                                <span className="block">
+                                                    {a.fix.text}
+                                                </span>
+                                            )}
+                                            {link && (
+                                                <a
+                                                    href={link}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="text-primary-light inline-flex items-center gap-1 hover:underline">
+                                                    {awsConsole(link)
+                                                        ? "Open in the AWS console"
+                                                        : "Read the guidance"}
+                                                    <ExternalLink className="size-3" />
+                                                </a>
+                                            )}
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        </details>
+                    )}
+                    {cves.length > 0 && !advisories.length && (
                         <p className="text-text-secondary">
                             {cves.slice(0, 8).join(", ")}
                             {cves.length > 8
@@ -895,12 +953,12 @@ export function IssueRow({
                         </p>
                         <p>
                             {issue.step ??
-                                issue.fix?.text ??
+                                rowFix?.text ??
                                 "AWS sent no recommendation for this one. Open it in the AWS console."}
                         </p>
                         {issue.step &&
-                            issue.fix?.text &&
-                            issue.fix.text !== issue.step && (
+                            rowFix?.text &&
+                            rowFix.text !== issue.step && (
                                 <details className="group/provider">
                                     <summary className="text-text-secondary cursor-pointer">
                                         {providerOwn(issue.origin)
@@ -908,7 +966,7 @@ export function IssueRow({
                                             : "All the steps"}
                                     </summary>
                                     <p className="text-text-secondary pt-1">
-                                        {issue.fix.text}
+                                        {rowFix.text}
                                     </p>
                                 </details>
                             )}
@@ -1191,8 +1249,8 @@ export function IssueRow({
                                 </p>
                                 <p className="text-text-secondary">
                                     {placeKeys.length
-                                        ? issue.advisory && issue.package
-                                            ? `Hidden until the review date on ${target.length > 1 ? "these places" : "this place"}, for every advisory of ${issue.package}, not only ${issue.advisory}: accepted places are kept per package. A new place still shows up.`
+                                        ? issue.advisories && issue.package
+                                            ? `${target.length > 1 ? "These places are" : "This place is"} hidden for ${issue.package} until the review date, with every advisory of it, including any found there later. A new place still shows up.`
                                             : "Only this place is hidden until the review date. A new place with the same problem still shows up."
                                         : "Hidden until the review date."}
                                 </p>

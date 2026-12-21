@@ -106,12 +106,26 @@ it("puts exposure first and groups one problem across resources into one issue",
     expect(
         within(rows[0]).getByText(/Open to anyone on the internet/),
     ).toBeTruthy();
-    // One issue per CVE of a package: CVE-2026-1 on 2 images, CVE-2026-2 on 1.
+    // One row per package: CVE-2026-1 on 2 images and CVE-2026-2 on 1 are
+    // one zlib row on 2 images, with each advisory folded below it.
     const packages = screen.getByRole("region", {
         name: "Vulnerable packages",
     });
-    expect(within(packages).getByText("CVE-2026-1 - zlib")).toBeTruthy();
-    expect(within(packages).getByText("CVE-2026-2 - zlib")).toBeTruthy();
+    expect(within(packages).getByText("zlib")).toBeTruthy();
+    expect(within(packages).queryByText("CVE-2026-1 - zlib")).toBeNull();
+    expect(
+        within(packages).getByText("2 advisories · 2 resources"),
+    ).toBeTruthy();
+    expect(
+        within(packages).getByText(
+            /^zlib: 2 known vulnerabilities \(CVE-2026-1, CVE-2026-2\), found on 2 resources\.$/,
+        ),
+    ).toBeTruthy();
+    expect(
+        within(packages).getByText(
+            "Each of the 2 advisories, as Security Hub reports them",
+        ),
+    ).toBeTruthy();
     expect(within(packages).getAllByText(/fixed in 1\.3\.2/)).toHaveLength(2);
     // Sections with nothing say so, instead of disappearing.
     expect(
@@ -782,7 +796,7 @@ describe("grouped cloud findings", () => {
             "Bucket is public",
             "Root user has no MFA",
             "EC2 instances should not have a public IPv4 address",
-            "CVE-2026-9 - zlib",
+            "zlib",
         ]);
         expect(
             within(rows[2]).getByText(
@@ -803,7 +817,7 @@ describe("grouped cloud findings", () => {
         expect(screen.queryByText(/No known vulnerabilities/)).toBeNull();
     });
 
-    it("says an accepted place of a CVE row covers every advisory of its package", async () => {
+    it("says an accepted place of a package row covers every advisory of that package there", async () => {
         renderPanel();
         const packages = await screen.findByRole("region", {
             name: "Vulnerable packages",
@@ -815,7 +829,7 @@ describe("grouped cloud findings", () => {
         );
         expect(
             within(packages).getByText(
-                /for every advisory of zlib, not only CVE-2026-1: accepted places are kept per package/,
+                /^This place is hidden for zlib until the review date, with every advisory of it, including any found there later\. A new place still shows up\.$/,
             ),
         ).toBeTruthy();
     });

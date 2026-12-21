@@ -63,16 +63,15 @@ it("groups findings of a check made before kinds were kept", () => {
     ]);
     expect(issues.map((i) => [i.kind, i.title, i.resources.length])).toEqual([
         ["exposure", "Bucket is public", 1],
+        // Both critical: the package on more resources comes first.
+        ["vulnerability", "zlib", 2],
         ["account", "Hardware MFA should be enabled for the root user", 1],
-        ["vulnerability", "CVE-2026-1 - zlib", 1],
-        ["vulnerability", "CVE-2026-2 - zlib", 1],
         ["hygiene", "Versioning is off", 1],
     ]);
     expect(fixFirst(issues).map((i) => i.title)).toEqual([
         "Bucket is public",
+        "zlib",
         "Hardware MFA should be enabled for the root user",
-        "CVE-2026-1 - zlib",
-        "CVE-2026-2 - zlib",
     ]);
 });
 
@@ -196,42 +195,131 @@ describe("one row per check", () => {
         expect(issues[0].resources).toHaveLength(34);
     });
 
-    it("groups a vulnerability by CVE and package, and keeps the place marks made per package", () => {
+    it("makes one row of several CVEs on one package, with the worst severity and the CVE list", () => {
         const issues = groupIssues([
-            zlib("CVE-2026-1", "img-a"),
-            zlib("CVE-2026-1", "img-b"),
-            zlib("CVE-2026-2", "img-a"),
+            zlib("CVE-2026-1", "img-a", "medium"),
+            zlib("CVE-2026-1", "img-b", "medium"),
+            zlib("CVE-2026-2", "img-a", "critical"),
+            zlib("CVE-2026-3", "img-c", "low"),
         ]);
-        expect(issues.map((i) => [i.title, i.resources.length])).toEqual([
-            ["CVE-2026-1 - zlib", 2],
-            ["CVE-2026-2 - zlib", 1],
+        expect(issues).toHaveLength(1);
+        const [row] = issues;
+        expect(row.key).toBe("vulnerability:zlib");
+        expect(row.title).toBe("zlib");
+        expect(row.severity).toBe("critical");
+        expect(
+            row.advisories?.map((a) => [a.id, a.severity, a.resources]),
+        ).toEqual([
+            ["CVE-2026-2", "critical", 1],
+            ["CVE-2026-1", "medium", 2],
+            ["CVE-2026-3", "low", 1],
         ]);
-        expect(issues[0].advisory).toBe("CVE-2026-1");
-        // Marks a team saved when zlib was one issue still hide the same place.
-        expect(issues[0].resources[0].key).toBe(
-            placeKey("cloud", "vulnerability:zlib", "img-a"),
+        // A resource is one place, whatever number of advisories it carries.
+        expect(row.resources.map((r) => [r.id, r.note])).toEqual([
+            ["img-a", "CVE-2026-1, CVE-2026-2"],
+            ["img-b", "CVE-2026-1"],
+            ["img-c", "CVE-2026-3"],
+        ]);
+        expect(row.meaning).toBe(
+            "zlib: 3 known vulnerabilities (CVE-2026-2, CVE-2026-1, CVE-2026-3), found on 3 resources.",
         );
-        expect(issues[0].step).toBe(
-            "Upgrade zlib to 1.3.2 or later in the image or function, then rebuild and redeploy.",
+        expect(row.step).toBe(
+            "Upgrade zlib to a version that fixes these, in the images or hosts listed, then rebuild and redeploy. Kodus did not check which version each one runs.",
+        );
+        // Each advisory has its own fixed version: the row names none.
+        expect(row.fixedIn).toBeUndefined();
+        expect(row.resources[0].key).toBe(
+            placeKey("cloud", "vulnerability:zlib", "img-a"),
         );
     });
 
-    it("hides a place accepted on one advisory row on every advisory row of that package, as it did when the package was one row", () => {
+    it("names a fixed version only when every finding of the one advisory agrees", () => {
+        const at = (resource: string, fixedIn?: string) => ({
+            ...(zlib("CVE-2026-1", resource) as object),
+            fixedIn,
+        });
+        const [same] = groupIssues([
+            at("img-a", "1.3.2"),
+            at("img-b", "1.3.2"),
+        ] as never);
+        expect(same.fixedIn).toBe("1.3.2");
+        expect(same.step).toBe(
+            "Upgrade zlib to 1.3.2 or later in the images or hosts listed, then rebuild and redeploy.",
+        );
+        const [differs] = groupIssues([
+            at("img-a", "1.3.2"),
+            at("img-b", "1.2.13-r1"),
+        ] as never);
+        expect(differs.fixedIn).toBeUndefined();
+        expect(differs.advisories?.[0].fixedVersions).toEqual([
+            "1.3.2",
+            "1.2.13-r1",
+        ]);
+        expect(differs.step).toBe(
+            "Upgrade zlib to a version that fixes these, in the images or hosts listed, then rebuild and redeploy. Kodus did not check which version each one runs.",
+        );
+    });
+
+    it("keys Platform End Of Life by its package, as the marks were, and words it by its title", () => {
+        const eol = (resource: string) =>
+            ({
+                module: "threats",
+                severity: "critical",
+                title: "Platform End Of Life",
+                resource,
+                source: "Security Hub",
+                detail: "Inspector",
+                kind: "vulnerability",
+                package: "AMAZON_LINUX_2",
+            }) as never;
+        const [row] = groupIssues([eol("host-a"), eol("host-b")]);
+        expect(row.key).toBe("vulnerability:AMAZON_LINUX_2");
+        expect(row.title).toBe("Platform End Of Life");
+        expect(row.advisories).toBeUndefined();
+        expect(row.resources[0].key).toBe(
+            placeKey("cloud", "vulnerability:AMAZON_LINUX_2", "host-a"),
+        );
+        expect(row.meaning).toBe(
+            "The operating system or runtime in these images, functions or hosts no longer gets security fixes.",
+        );
+    });
+
+    it("hides a package row again with the marks made when the package was one row", () => {
         const issues = groupIssues([
             zlib("CVE-2026-1", "img-a"),
             zlib("CVE-2026-1", "img-b"),
             zlib("CVE-2026-2", "img-a"),
         ]);
-        const mark = {
-            key: issues[0].resources[0].key!,
+        const at = "2026-01-01T00:00:00.000Z";
+        const placeMark = (id: string) => ({
+            key: placeKey("cloud", "vulnerability:zlib", id),
             reason: "rebuilt next sprint",
-            at: "2026-01-01T00:00:00.000Z",
-        };
-        const view = acceptedView(issues, [mark]);
+            at,
+        });
+        // A place accepted on the package covers every advisory on it.
+        const one = acceptedView(issues, [placeMark("img-a")]);
         expect(
-            view.issues.map((i) => [i.title, i.resources.map((r) => r.id)]),
-        ).toEqual([["CVE-2026-1 - zlib", ["img-b"]]]);
-        expect(view.hidden).toBe(2);
+            one.issues.map((i) => [i.title, i.resources.map((r) => r.id)]),
+        ).toEqual([["zlib", ["img-b"]]]);
+        expect(one.hidden).toBe(1);
+        const both = acceptedView(issues, [
+            placeMark("img-a"),
+            placeMark("img-b"),
+        ]);
+        expect(both.issues).toEqual([]);
+        expect(both.hidden).toBe(2);
+        // A mark of the whole package, made before places were kept, names
+        // this row again: it is listed to review against it.
+        const broad = acceptedView(issues, [
+            { key: "vulnerability:zlib", reason: "accepted", at },
+        ]);
+        expect(broad.needsReview.map((r) => r.issue.key)).toEqual([
+            "vulnerability:zlib",
+        ]);
+        expect(broad.needsReview[0].keys).toEqual([
+            placeKey("cloud", "vulnerability:zlib", "img-a"),
+            placeKey("cloud", "vulnerability:zlib", "img-b"),
+        ]);
     });
 
     it("never lowers the severity Security Hub gave: the group shows its worst", () => {

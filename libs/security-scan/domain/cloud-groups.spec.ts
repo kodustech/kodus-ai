@@ -34,23 +34,48 @@ const group = (
 });
 
 describe('cloudGroupKey', () => {
-    it('groups a vulnerability by advisory and package, anything else by title', () => {
+    it('groups a vulnerability by package, anything else by title', () => {
         expect(
             cloudGroupKey('vulnerability', {
                 title: 'CVE-2026-1 - zlib',
                 package: 'zlib',
             }),
         ).toEqual({
-            key: 'vulnerability:zlib:CVE-2026-1',
+            key: 'vulnerability:zlib',
             advisory: 'CVE-2026-1',
             package: 'zlib',
         });
-        // Older findings kept no package: the title names it.
+        // Every advisory of the package lands on the same row.
+        expect(
+            cloudGroupKey('vulnerability', {
+                title: 'GHSA-ab12-cd34 - zlib',
+                package: 'zlib',
+            }).key,
+        ).toBe('vulnerability:zlib');
+        // Older findings kept no package: the title after the CVE id names
+        // it, the same reading the package marks were keyed by.
+        expect(
+            cloudGroupKey('vulnerability', { title: 'CVE-2026-2 - zlib' }).key,
+        ).toBe('vulnerability:zlib');
+        // No package: by title.
         expect(
             cloudGroupKey('vulnerability', {
                 title: 'GHSA-ab12-cd34 - handlebars, handlebars and 2 more',
             }).key,
-        ).toBe('vulnerability:handlebars:GHSA-ab12-cd34');
+        ).toBe(
+            'vulnerability:GHSA-ab12-cd34 - handlebars, handlebars and 2 more',
+        );
+        // No advisory id: by package too, as the marks were keyed.
+        expect(
+            cloudGroupKey('vulnerability', {
+                title: 'Platform End Of Life',
+                package: 'AMAZON_LINUX_2',
+            }),
+        ).toEqual({
+            key: 'vulnerability:AMAZON_LINUX_2',
+            package: 'AMAZON_LINUX_2',
+        });
+        // No package: by title.
         expect(
             cloudGroupKey('vulnerability', { title: 'Platform End Of Life' })
                 .key,
@@ -215,32 +240,76 @@ describe('cloudGroupCopy', () => {
         for (const step of cloudCatalogSteps()) noOrders(step);
     });
 
-    it('rewrites a CVE into the package and version to upgrade to, or a conditional step without one', () => {
-        const fixed = cloudGroupCopy({
+    it('words a package row by its advisories, with a version only when it holds one', () => {
+        const one = cloudGroupCopy({
             kind: 'vulnerability',
-            title: 'CVE-2026-1 - zlib',
-            advisory: 'CVE-2026-1',
+            title: 'zlib',
+            advisories: [{ id: 'CVE-2026-1', fixedIn: '1.3.2' }],
             package: 'zlib',
-            fixedIn: '1.3.2',
             fixText:
                 'Remediation is available. Please refer to the Fixed version in the vulnerability details section above.',
             count: 77,
             floor: true,
         });
-        expect(fixed).toEqual({
+        expect(one).toEqual({
             meaning:
-                'CVE-2026-1 is a known vulnerability in zlib, found on at least 77 resources.',
-            step: 'Upgrade zlib to 1.3.2 or later in the image or function, then rebuild and redeploy.',
+                'zlib: 1 known vulnerability (CVE-2026-1), found on at least 77 resources.',
+            step: 'Upgrade zlib to 1.3.2 or later in the images or hosts listed, then rebuild and redeploy.',
         });
+        const many = cloudGroupCopy({
+            kind: 'vulnerability',
+            title: 'zlib',
+            advisories: [
+                { id: 'CVE-2026-1', fixedIn: '1.3.2' },
+                { id: 'GHSA-ab12-cd34', fixedIn: '1.3.1' },
+                { id: 'CVE-2026-3' },
+            ],
+            package: 'zlib',
+            count: 77,
+            floor: true,
+        });
+        expect(many).toEqual({
+            meaning:
+                'zlib: 3 known vulnerabilities (CVE-2026-1, GHSA-ab12-cd34, CVE-2026-3), found on at least 77 resources.',
+            step: 'Upgrade zlib to a version that fixes these, in the images or hosts listed, then rebuild and redeploy. Kodus did not check which version each one runs. Security Hub reports no fixed version for CVE-2026-3.',
+        });
+        noOrders(many.step);
+        const lots = cloudGroupCopy({
+            kind: 'vulnerability',
+            title: 'zlib',
+            advisories: Array.from({ length: 10 }, (_, n) => ({
+                id: 'CVE-2026-' + n,
+                fixedIn: '2',
+            })),
+            package: 'zlib',
+            count: 2,
+        });
+        expect(lots.meaning).toBe(
+            'zlib: 10 known vulnerabilities (CVE-2026-0, CVE-2026-1, CVE-2026-2, CVE-2026-3, CVE-2026-4, CVE-2026-5, CVE-2026-6, CVE-2026-7 and 2 more), found on 2 resources.',
+        );
         const none = cloudGroupCopy({
             kind: 'vulnerability',
-            title: 'CVE-2026-2 - zlib',
-            advisory: 'CVE-2026-2',
+            title: 'zlib',
+            advisories: [{ id: 'CVE-2026-2' }, { id: 'CVE-2026-4' }],
             package: 'zlib',
             count: 1,
         });
-        expect(none.step).toMatch(/^Security Hub reports no fixed version/);
+        expect(none.step).toMatch(
+            /^Security Hub reports no fixed version of zlib for these advisories\./,
+        );
         noOrders(none.step);
+    });
+
+    it('words Platform End Of Life by its title, not as a package of advisories', () => {
+        const copy = cloudGroupCopy({
+            kind: 'vulnerability',
+            title: 'Platform End Of Life',
+            package: 'AMAZON_LINUX_2',
+            count: 3,
+        });
+        expect(copy.meaning).toBe(
+            'The operating system or runtime in these images, functions or hosts no longer gets security fixes.',
+        );
     });
 
     it('never repeats a provider title that names a destructive step, and points to the provider text', () => {

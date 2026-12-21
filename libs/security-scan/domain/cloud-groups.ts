@@ -2,7 +2,7 @@ import { adviceText } from './advice-guard';
 
 /**
  * How a cloud account's findings read on screen: one group per check (the
- * same control title, or the same advisory in the same package), the order
+ * same control title, or the advisories of one package), the order
  * to act on them, and in plain words what each means and the first step.
  *
  * Display only. A group keeps the worst severity its findings carry, never
@@ -46,14 +46,23 @@ export function advisoryOf(
     return m ? { id: m[1], packages: m[2] } : undefined;
 }
 
-/** The first package a title names: "handlebars, handlebars" reads handlebars. */
-const firstPackage = (packages: string) =>
-    packages.split(/,| and \d+ more| and /)[0].trim();
+/**
+ * The package a vulnerability finding is about: the one the scan stored, or,
+ * for older findings that kept none, what follows the CVE id in the title.
+ * The same reading the marks of a package were keyed by.
+ */
+export function vulnerabilityPackage(f: {
+    title: string;
+    package?: string;
+}): string | undefined {
+    return f.package || /^CVE-\S+ - (.+)$/.exec(f.title.trim())?.[1];
+}
 
 /**
- * The check a finding belongs to. A vulnerability groups by advisory and
- * package (the same CVE in the same package on many images is one thing to
- * upgrade); a finding with no advisory id, and every other kind, by title.
+ * The check a finding belongs to. A vulnerability with a package groups by
+ * it: one upgrade usually fixes every advisory of it, and the row lists them
+ * (`advisory` is the id of this finding, when its title has one). A
+ * vulnerability with no package, and every other kind, groups by title.
  */
 export function cloudGroupKey(
     kind: CloudKind,
@@ -61,18 +70,14 @@ export function cloudGroupKey(
 ): { key: string; advisory?: string; package?: string } {
     if (kind === 'vulnerability') {
         const advisory = advisoryOf(f.title);
-        const pkg =
-            f.package || (advisory ? firstPackage(advisory.packages) : '');
-        if (advisory && pkg)
+        const pkg = vulnerabilityPackage(f);
+        if (pkg)
             return {
-                key: 'vulnerability:' + pkg + ':' + advisory.id,
-                advisory: advisory.id,
+                key: 'vulnerability:' + pkg,
+                ...(advisory ? { advisory: advisory.id } : {}),
                 package: pkg,
             };
-        return {
-            key: 'vulnerability:' + f.title,
-            ...(pkg ? { package: pkg } : {}),
-        };
+        return { key: 'vulnerability:' + f.title };
     }
     return { key: kind + ':' + f.title };
 }
@@ -237,7 +242,11 @@ type CopyInput = {
     detail?: string;
     /** The stored fix text: the provider's for Security Hub. */
     fixText?: string;
-    advisory?: string;
+    /**
+     * A package row: each advisory it holds, worst first. `fixedIn` only when
+     * every finding of it names the same version; `noFix` when none names one.
+     */
+    advisories?: { id: string; fixedIn?: string; noFix?: boolean }[];
     package?: string;
     fixedIn?: string;
     count: number;
@@ -472,6 +481,9 @@ export const cloudCatalogSteps = (): string[] => [
     ...CATALOG.map((e) => e.step),
 ];
 
+/** How many advisory ids a package row names in a sentence; the rest are counted. */
+const ADVISORIES_NAMED = 8;
+
 /** The generic step for a Security Hub control Kodus has no words of its own for. */
 const HUB_STEP =
     'Open one affected resource in Security Hub and read AWS’s recommendation below. Try it on that resource first, check the service still works, then do the rest.';
@@ -495,15 +507,29 @@ export function cloudGroupCopy(g: CopyInput): CloudCopy {
             unchecked: 'whether this step is needed for these resources',
             check: 'each resource listed below, in the provider’s console',
         });
-    if (g.kind === 'vulnerability' && g.advisory) {
+    if (g.kind === 'vulnerability' && g.advisories?.length) {
         const pkg = g.package ?? 'the package';
+        const named = (ids: string[]) =>
+            ids.slice(0, ADVISORIES_NAMED).join(', ') +
+            (ids.length > ADVISORIES_NAMED
+                ? ` and ${ids.length - ADVISORIES_NAMED} more`
+                : '');
+        const n = g.advisories.length;
+        const unfixed = g.advisories
+            .filter((a) => a.noFix ?? !a.fixedIn)
+            .map((a) => a.id);
+        const only = n === 1 ? g.advisories[0] : undefined;
+        const step = only?.fixedIn
+            ? `Upgrade ${pkg} to ${only.fixedIn} or later in the images or hosts listed, then rebuild and redeploy.`
+            : unfixed.length === n
+              ? `Security Hub reports no fixed version of ${pkg} for ${n === 1 ? 'this advisory' : 'these advisories'}. Kodus did not check whether the affected code is used. If it is, replace the package or move to a base image without it.`
+              : `Upgrade ${pkg} to a version that fixes these, in the images or hosts listed, then rebuild and redeploy. Kodus did not check which version each one runs.` +
+                (unfixed.length
+                    ? ` Security Hub reports no fixed version for ${named(unfixed)}.`
+                    : '');
         return {
-            meaning: `${g.advisory} is a known vulnerability in ${pkg}, found on ${countText(g.count, g.floor)}.`,
-            step: guard(
-                g.fixedIn
-                    ? `Upgrade ${pkg} to ${g.fixedIn} or later in the image or function, then rebuild and redeploy.`
-                    : `Security Hub reports no fixed version of ${pkg}. Kodus did not check whether the affected code is used. If it is, replace the package or move to a base image without it.`,
-            ),
+            meaning: `${pkg}: ${plural(n, 'known vulnerability', 'known vulnerabilities')} (${named(g.advisories.map((a) => a.id))}), found on ${countText(g.count, g.floor)}.`,
+            step: guard(step),
         };
     }
     if (g.kind === 'threat')
