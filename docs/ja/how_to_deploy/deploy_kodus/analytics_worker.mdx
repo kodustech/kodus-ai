@@ -19,7 +19,7 @@ Analytics Worker は **Enterprise 専用**のアドオンです。[Cockpit](/ja/
   OLTP の Postgres からプルリクエストとレビューセッションを読み取り、
   `analytics` スキーマに投影します。コンテナの起動時にも 1 回実行されます。
 - **分類器**（`ANALYTICS_CLASSIFIER_CRON`、デフォルトは 30 分ごと）— LLM を呼び出して、
-  各 PR にタイプ（feature/bugfix/refactor など）のタグを付けます。使用するのは、環境変数で設定したモデル（[LLM プロバイダーの設定](/ja/how_to_deploy/deploy_kodus/generic_vm#llm-プロバイダーの設定)を参照）であり、**AI providers** ページで接続したモデルではありません。
+  各 PR にタイプ（feature/bugfix/refactor など）のタグを付けます。使用するのは **AI providers** ページでコードレビュー用に設定したモデルです。接続していない場合は、環境変数で設定したモデル（[LLM プロバイダーの設定](/ja/how_to_deploy/deploy_kodus/generic_vm#llm-プロバイダーの設定)を参照）を使用します。
 
 メインの `worker` から分離することで、長時間実行される取り込みクエリが
 コードレビューのイベントループに影響しません。
