@@ -31,11 +31,6 @@ import {
 } from '@libs/sandbox/domain/contracts/sandbox-lease-manager.contract';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { GraphIndexerService } from '@libs/code-review/infrastructure/adapters/services/graph/graph-indexer.service';
-import { KODUS_GRAPH_VERSION } from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
-import {
-    AstGraphStatus,
-    RepositoryModel,
-} from '@libs/code-review/infrastructure/adapters/repositories/schemas/repository.model';
 import {
     IRepositoryService,
     REPOSITORY_SERVICE_TOKEN,
@@ -64,13 +59,6 @@ interface AstGraphBuildJobPayload {
     fullName: string;
     platform: string;
     organizationAndTeamData: OrganizationAndTeamData;
-    /**
-     * 'parser-version': a merge queued this rebuild only because the graph
-     * came from another kodus-graph version.
-     */
-    reason?: 'parser-version';
-    /** Head of the merge that queued a 'parser-version' rebuild. */
-    newSha?: string;
 }
 
 const GIT_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
@@ -201,36 +189,6 @@ export class AstGraphBuildJobProcessor implements IJobProcessorService {
                 throw new Error(
                     `Repository ${payload.repositoryId} not found in DB — cannot resolve clone params`,
                 );
-            }
-
-            if (this.parserAlreadyCurrent(payload, repoRecord)) {
-                // An earlier rebuild in the queue already moved this graph to
-                // this parser version. The merge that queued this one still
-                // needs to land: an incremental diffs the checkout against the
-                // stored revision, without a full parse.
-                signal?.throwIfAborted();
-                await raceWithAbortSignal(
-                    this.enqueueIncremental(payload, payload.newSha),
-                    signal,
-                );
-                await raceWithAbortSignal(
-                    this.markCompleted(
-                        jobId,
-                        {
-                            repositoryId: payload.repositoryId,
-                            skipped:
-                                'graph already built by this parser version',
-                        },
-                        attempt.attemptId,
-                    ),
-                    signal,
-                );
-                this.logger.log({
-                    message: `[AST-GRAPH-JOB] Skipped parser-version rebuild for ${repoLabel}: already on ${KODUS_GRAPH_VERSION}, queued an incremental`,
-                    context: AstGraphBuildJobProcessor.name,
-                    metadata: { jobId, repositoryId: payload.repositoryId },
-                });
-                return;
             }
 
             signal?.throwIfAborted();
@@ -481,7 +439,27 @@ export class AstGraphBuildJobProcessor implements IJobProcessorService {
             return;
         }
         signal?.throwIfAborted();
-        await this.enqueueIncremental(payload, mergedDuringBuild);
+        await this.jobQueueService.enqueue({
+            correlationId: payload.repositoryId,
+            workflowType: WorkflowType.AST_GRAPH_INCREMENTAL,
+            handlerType: HandlerType.SIMPLE_FUNCTION,
+            payload: {
+                repositoryId: payload.repositoryId,
+                changedFiles: [],
+                newSha: GIT_SHA.test(mergedDuringBuild)
+                    ? mergedDuringBuild
+                    : undefined,
+                cloneUrl: '',
+                defaultBranch: payload.defaultBranch,
+                fullName: payload.fullName,
+                platform: payload.platform,
+                organizationAndTeamData: payload.organizationAndTeamData,
+            },
+            status: JobStatus.PENDING,
+            priority: 0,
+            retryCount: 0,
+            maxRetries: 3,
+        });
         // Compare-and-clear: a merge deferred after this read keeps its record.
         await this.repositoryService.clearMergeDeferredDuringBuild(
             payload.repositoryId,
@@ -495,48 +473,6 @@ export class AstGraphBuildJobProcessor implements IJobProcessorService {
                 headSha,
                 mergedDuringBuild,
             },
-        });
-    }
-
-    /**
-     * A rebuild queued for the parser version, on a graph a full build of
-     * this version has since published. Any other state (building, failed,
-     * an older version) still takes the full build.
-     */
-    private parserAlreadyCurrent(
-        payload: AstGraphBuildJobPayload,
-        repo: RepositoryModel,
-    ): boolean {
-        return (
-            payload.reason === 'parser-version' &&
-            repo.astGraphStatus === AstGraphStatus.READY &&
-            repo.astGraphParserVersion === KODUS_GRAPH_VERSION
-        );
-    }
-
-    /** An incremental from the stored revision to the default branch head. */
-    private async enqueueIncremental(
-        payload: AstGraphBuildJobPayload,
-        newSha: string | undefined,
-    ): Promise<void> {
-        await this.jobQueueService.enqueue({
-            correlationId: payload.repositoryId,
-            workflowType: WorkflowType.AST_GRAPH_INCREMENTAL,
-            handlerType: HandlerType.SIMPLE_FUNCTION,
-            payload: {
-                repositoryId: payload.repositoryId,
-                changedFiles: [],
-                newSha: newSha && GIT_SHA.test(newSha) ? newSha : undefined,
-                cloneUrl: '',
-                defaultBranch: payload.defaultBranch,
-                fullName: payload.fullName,
-                platform: payload.platform,
-                organizationAndTeamData: payload.organizationAndTeamData,
-            },
-            status: JobStatus.PENDING,
-            priority: 0,
-            retryCount: 0,
-            maxRetries: 3,
         });
     }
 
