@@ -976,6 +976,15 @@ describe('decideStatedIntent: an HTML page answered where the text names an API 
         expect(out.statedIntents).toEqual([expect.objectContaining({ assertions: 1, held: 0, inconclusive: 1, failures: [] })]);
     });
 
+    it('still decides when only the PR answers a page (main answered JSON)', () => {
+        const json = (r: number): GateStep => {
+            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 401, headers: { 'content-type': 'application/json' }, body: '{"error":"unauthorized"}' } } as unknown as ProbeResult;
+            return { stepId: `j${++n}`, probeId: p.id, side: 'base', round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+        };
+        const out = decideStatedIntent(decision, [json(1), json(2), htmlRound('pr', 1, 'ed95d1f4')], [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
     it('still decides on a route of the diff that serves the page itself', () => {
         const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'GET /till/history', mismatch: true, pinnedImageId: IMAGE });
         expect(out.decision.verdict).toBe('intent_mismatch');

@@ -1258,9 +1258,11 @@ function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
  * when it has one (DECLINED_FIX): the same words always come from the same cause.
  */
 function byNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): { words?: string; fix?: string; entryPoints: string[] }[] {
+    const noProbe = new Map<string, RuntimeRunReport['uncovered']>();
+    for (const u of report.uncovered) if (u.reason === 'no_probe') noProbe.set(u.entryPoint, [...(noProbe.get(u.entryPoint) ?? []), u]);
     const by = new Map<string | undefined, { words?: string; fix?: string; entryPoints: string[] }>();
     for (const entryPoint of entryPoints) {
-        const mine = report.uncovered.filter((u) => u.entryPoint === entryPoint && u.reason === 'no_probe');
+        const mine = noProbe.get(entryPoint) ?? [];
         const words = new Set(mine.map((u) => (u.noProbeCause && u.noProbeCause !== 'target_not_exposed' ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause }) : undefined)));
         const key = words.size === 1 ? [...words][0] : undefined;
         const declined = key ? mine.find((u) => u.noProbeCause === 'planner_declined' && u.declinedCause)?.declinedCause : undefined;

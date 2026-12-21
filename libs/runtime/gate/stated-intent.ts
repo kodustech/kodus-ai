@@ -465,10 +465,13 @@ export function decideStatedIntent<D extends VerdictLike>(
     // handler's own only on a route main has (one the diff adds has none). A PR 401/403 is then an auth change, never "not tested".
     const added = opts.addedByDiff ?? decision.verdict === 'new_endpoint';
     const mainReached = steps.some((s) => s.executor === 'observer' && s.side === 'base' && mainReachedHandler(s.fields.status, added));
-    // An HTML page on every PR round to a request no entry point of the diff backs is the page server's answer
-    // (the index a single-page app serves for any path, main's the same page but for its bundle's hash): the request
-    // never reached the route the text names, so its status and body decide no assertion.
-    const pageServed = opts.entryPoint === 'unmapped' && rounds.every((s) => HTML_MARKUP_FIELD in s.fields);
+    // An HTML page on every round of both sides to a request no entry point of the diff backs is the page server's
+    // answer (the index a single-page app serves for any path, main's the same page but for its bundle's hash): the
+    // request never reached the route the text names, so its status and body decide no assertion. Main must have
+    // answered the page too: an HTML answer the PR alone gives (an error page where main answered JSON) still decides.
+    const base = steps.filter((s) => s.executor === 'observer' && s.side === 'base');
+    const html = (s: GateStep) => HTML_MARKUP_FIELD in s.fields;
+    const pageServed = opts.entryPoint === 'unmapped' && rounds.every(html) && base.length > 0 && base.every(html);
     const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };
     // A lent rule that does not hold here is about its own example's value ("9 keyboards: total = subtotal",
     // kr-shop #16): it says nothing of this request, so it neither flags nor explains.

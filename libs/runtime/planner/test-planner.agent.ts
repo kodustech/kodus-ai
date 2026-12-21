@@ -291,8 +291,13 @@ function sharesOf(lengths: number[], total: number): number[] {
 }
 
 const CUT_MARK = '\n[cut to fit the round]';
-const clip = (text: string, chars: number) =>
-    text.length <= chars ? text : `${text.slice(0, Math.max(0, chars - CUT_MARK.length))}${CUT_MARK}`;
+const clip = (text: string, chars: number) => {
+    if (text.length <= chars) return text;
+    let end = Math.max(0, chars - CUT_MARK.length);
+    // Never split a surrogate pair: half an emoji is malformed text to the model.
+    if (end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    return `${text.slice(0, end)}${CUT_MARK}`;
+};
 
 /** The commands' outputs as a later round reads them, within RESENT_OUTPUTS full outputs. */
 export function observedOutputs(observations: readonly PlanObservation[]): string {

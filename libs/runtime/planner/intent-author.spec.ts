@@ -595,6 +595,8 @@ describe('a sentence about the problem the PR fixes is never asserted', () => {
         '- `GET /till/history` answers 200 with the sessions for a manager.',
         '- **Problem:** `GET /till/current` returns 401 for an operator.',
         '- `GET /till/config` currently returns 500 for an empty store.',
+        '- `GET /health` currently returns 200 and must continue to do so.',
+        '- Seen in production: the export timed out; `GET /till/export` answers 200 with the CSV.',
     ].join('\n');
     const request = { method: 'GET', path: '/till/history' };
     const run = (quote: string, status: number) =>
@@ -615,6 +617,14 @@ describe('a sentence about the problem the PR fixes is never asserted', () => {
 
     it('keeps a sentence of what the PR makes the app do', () => {
         expect(run('`GET /till/history` answers 200 with the sessions for a manager.', 200).probes).toHaveLength(1);
+    });
+
+    it('keeps a sentence that says the current behavior stays', () => {
+        expect(run('`GET /health` currently returns 200 and must continue to do so.', 200).probes).toHaveLength(1);
+    });
+
+    it('reads a sentence after a semicolon on its own', () => {
+        expect(run('`GET /till/export` answers 200 with the CSV.', 200).probes).toHaveLength(1);
     });
 
     it('tells the author so', () => {

@@ -1095,4 +1095,14 @@ describe('observedOutputs', () => {
         expect(text.match(/\[cut to fit the round\]/g)).toHaveLength(14);
         expect(RESENT_OUTPUTS).toBe(5);
     });
+
+    it('never cuts an emoji in half', () => {
+        const share = (RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars) / 8;
+        const end = share - '\n[cut to fit the round]'.length;
+        // An emoji whose first half sits at the last kept position.
+        const emoji = { command: 'cat log', exitCode: 0, stdout: `${'a'.repeat(end - 1)}😀${'b'.repeat(RUN_PLAN_LIMITS.stdoutChars)}` };
+        const text = observedOutputs([emoji, ...[1, 2, 3, 4, 5, 6, 7].map(long)]);
+        const stdout = text.split('\n')[2];
+        expect(stdout).toBe('a'.repeat(end - 1));
+    });
 });

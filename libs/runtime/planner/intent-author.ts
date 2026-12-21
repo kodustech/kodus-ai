@@ -296,7 +296,10 @@ const quotesTests = (quoted: string, raw: string | undefined) =>
 const PROBLEM_HEADING =
     /^(?:motiva[çc][ãa]o|motivation|context(?:o)?|background|problem(?:a)?|the problem|bug|issue|why|por ?qu[eê]|root cause|causa(?: raiz)?|symptoms?|sintomas?|current behaviou?r|comportamento atual|before|antes|steps to reproduce|how to reproduce|reprodu[çc][ãa]o|como reproduzir)$/i;
 const OBSERVED_BEFORE =
-    /\b(?:seen|observed|reproduced|reported|happens|happening)\s+(?:in|on)\s+(?:production|prod|staging)\b|\b(?:visto|vista|observad[oa]|reproduzid[oa]|reportad[oa])\s+em\s+(?:produ[çc][ãa]o|prod|staging)\b|\bcurrently\b|\batualmente\b|\bbefore this (?:pr|pull request|change|fix)\b|\bantes (?:desta|dessa|deste|desse) (?:pr|pull request|mudan[çc]a|corre[çc][ãa]o)\b/i;
+    /\b(?:seen|observed|reproduced|reported|happens|happening)\s+(?:in|on)\s+(?:production|prod|staging)\b|\b(?:visto|vista|observad[oa]|reproduzid[oa]|reportad[oa])\s+em\s+(?:produ[çc][ãa]o|prod|staging)\b|\bbefore this (?:pr|pull request|change|fix)\b|\bantes (?:desta|dessa|deste|desse) (?:pr|pull request|mudan[çc]a|corre[çc][ãa]o)\b/i;
+/** "currently" alone says when, not that it is the bug: it reports the problem unless the sentence says the behavior stays. */
+const CURRENTLY = /\bcurrently\b|\batualmente\b/i;
+const STAYS = /\b(?:must|should|will|needs? to)\s+(?:continue|keep|still|remain|stay)\b|\b(?:still|unchanged|as before)\b|\bcontinu(?:e|es|ar|a|ará)\b|\bmant[eé]m\b|\bdeve (?:continuar|manter|seguir)\b|\bcomo antes\b/i;
 /** A markdown heading's text, or a line that is only a bold label ("**Problem:**"): the section the lines below it sit in. */
 const sectionOf = (line: string) => {
     const t = line.trim();
@@ -305,7 +308,7 @@ const sectionOf = (line: string) => {
 };
 /** A line that opens with a bold label of its own ("**Problem:** the modal..."): the label of that line only. */
 const inlineLabelOf = (line: string) => /^\s*(?:[-*+]\s+|\d+[.)]\s+)?\*\*([^*]+?):?\*\*\s*:?\s*\S/.exec(line)?.[1].replace(/[:*_`]/g, '').trim();
-export const reportsObservedProblem = (sentence: string) => OBSERVED_BEFORE.test(sentence);
+export const reportsObservedProblem = (sentence: string) => OBSERVED_BEFORE.test(sentence) || (CURRENTLY.test(sentence) && !STAYS.test(sentence));
 /** The quote reports what was observed before the PR, or sits in a section (or behind a label) of its source about the problem. */
 export function quotesProblem(quoted: string, raw: string | undefined): boolean {
     if (reportsObservedProblem(quoted)) return true;
@@ -320,7 +323,7 @@ export function quotesProblem(quoted: string, raw: string | undefined): boolean 
         if (!text.includes(quoted)) continue;
         const label = inlineLabelOf(line) ?? section;
         if (label !== undefined && PROBLEM_HEADING.test(label)) return true;
-        if (text.split(/(?<=[.!?])\s+/).some((sentence) => sentence.includes(quoted) && reportsObservedProblem(sentence))) return true;
+        if (text.split(/(?<=[.;!?])\s+/).some((sentence) => sentence.includes(quoted) && reportsObservedProblem(sentence))) return true;
     }
     return false;
 }
