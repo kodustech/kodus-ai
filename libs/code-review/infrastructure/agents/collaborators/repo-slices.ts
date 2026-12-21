@@ -272,15 +272,26 @@ interface HunkLine {
     kind: '+' | '-' | ' ';
     /** Indentation width, without the diff marker. */
     indent: number;
+    /** The indentation its holder is looked up from (see `depthOf`). */
+    depth: number;
     /**
      * Neither opens nor closes a scope: blank, an opening bracket alone (an
-     * Allman `{`), or a comment or directive, which may sit at column 0 inside
-     * a body (`#if DEBUG`, `//`). A closing bracket (`}`) is not bare: it ends
-     * what is open at its indentation.
+     * Allman `{`), a comment or directive, which may sit at column 0 inside a
+     * body (`#if DEBUG`, `//`), or a line that goes on with the statement above
+     * it (`) -> None:`, `rescue`, a label). A closing brace (`}`) is not bare:
+     * it ends what is open at its indentation.
      */
     bare: boolean;
+    /** Annotations only (`@Transactional`, `[Required]`, `#[derive(Debug)]`). */
+    annotation: boolean;
+    /** Starts with a closing bracket. */
+    closes: boolean;
     /** New-file line number; a removed line carries its successor's. */
     line: number;
+    /**
+     * On a removed line, only used to look its neighbours up in the old file:
+     * a removed definition is never returned.
+     */
     name: string;
 }
 
@@ -300,10 +311,84 @@ const indentOf = (text: string): number =>
 
 const BLANK_OR_OPENING_BRACKET = /^\s*(?:[{([;,][\s{}()[\];,]*)?$/;
 const COMMENT_OR_DIRECTIVE = /^\s*(?:\/\/|\/\*|\*|#|--|<!--)/;
+/**
+ * Goes on with the statement above instead of closing it: the rest of a
+ * parameter list or array (`)`, `]`), a further clause (`else`, `rescue`,
+ * `where`) or a label (`retry:`, `public:`). Python's `try:` opens a block.
+ */
+const CONTINUES_ABOVE =
+    /^\s*(?:[)\]]|(?:else|elsif|elif|except|finally|rescue|ensure|where)\b|(?!try:)[A-Za-z_]\w*:\s*$)/;
+const CLOSING_BRACKET_FIRST = /^\s*[)\]}]/;
+const CLOSING_BRACKET_ALONE = /^\s*[)\]}][;,]?\s*$/;
+const DOC_COMMENT_LINE = /^\s*\*(?:\s|\/|$)/;
+const DECORATOR = String.raw`@[A-Za-z_][\w.]*(?:\((?:[^()]|\([^()]*\))*\))?`;
+const DECORATOR_GOING_ON = String.raw`@[A-Za-z_][\w.]*\((?:[^()]|\([^()]*\))*\(?`;
+const RUST_OR_PHP_ATTRIBUTE = String.raw`#!?\[.*`;
+const CSHARP_ATTRIBUTES = String.raw`\[[A-Z][^\]]*\](?:\s*\[[A-Z][^\]]*\])*`;
+/**
+ * A trimmed line of annotations only: decorators with their arguments, closed
+ * (`@Input() @Output()`) or going on below (`@Component({`), Rust and PHP
+ * attributes, C# attributes. No two quantifiers can take the same space, so a
+ * long line that fails costs one pass.
+ */
+const ANNOTATION_ONLY = new RegExp(
+    String.raw`^(?:${DECORATOR}(?:\s*${DECORATOR})*|${DECORATOR_GOING_ON}|${RUST_OR_PHP_ATTRIBUTE}|${CSHARP_ATTRIBUTES})$`,
+);
 
 const isBare = (text: string, name: string): boolean =>
     !name &&
-    (BLANK_OR_OPENING_BRACKET.test(text) || COMMENT_OR_DIRECTIVE.test(text));
+    (BLANK_OR_OPENING_BRACKET.test(text) ||
+        COMMENT_OR_DIRECTIVE.test(text) ||
+        CONTINUES_ABOVE.test(text));
+
+/**
+ * The indentation a line's holder is looked up from. A closing bracket with
+ * more after it (`) -> None:`, `}, [deps]);`) ends the opener at its own
+ * indentation, which still holds it. A lone closing bracket is left to the
+ * scope around it: git often moves one between two definitions. A doc
+ * comment's `*` line sits one column past its `/**`.
+ */
+function depthOf(text: string): number {
+    const indent = indentOf(text);
+    if (DOC_COMMENT_LINE.test(text)) return Math.max(0, indent - 1);
+    if (CLOSING_BRACKET_FIRST.test(text) && !CLOSING_BRACKET_ALONE.test(text)) {
+        return indent + 1;
+    }
+    return indent;
+}
+
+const isSearchable = (name: string): boolean =>
+    name.length >= 5 &&
+    !NOISE_NAMES.has(name) &&
+    !NOISE_NAMES.has(name.toLowerCase());
+
+function toHunkLine(
+    kind: HunkLine['kind'],
+    text: string,
+    definedName: string,
+    line: number,
+): HunkLine {
+    return {
+        kind,
+        indent: indentOf(text),
+        depth: depthOf(text),
+        bare: isBare(text, definedName),
+        annotation: !definedName && ANNOTATION_ONLY.test(text.trim()),
+        closes: CLOSING_BRACKET_FIRST.test(text),
+        line,
+        name: isSearchable(definedName) ? definedName : '',
+    };
+}
+
+/** One side of the diff, as `holdersOf` reads it. */
+interface Side {
+    /** The lines still open, by strictly growing indentation. */
+    open: HunkLine[];
+    /** Indentation of the annotations being read, -1 when none. */
+    annotated: number;
+    /** The holder found for each changed line among them. */
+    pending: string[];
+}
 
 /**
  * The definitions a hunk's changed lines sit in, added definitions included.
@@ -313,29 +398,63 @@ const isBare = (text: string, name: string): boolean =>
  * before it is never taken for the holder. A bare line is never a holder, but
  * a changed one still has one (an edited comment touches its method). Past the
  * hunk's first line, the header holds what is indented deeper than it, and a
- * line at top level sits in nothing. Indentation opens a body in every
- * language, so no per-language table is needed.
+ * line at top level sits in nothing.
  *
- * One pass: the lines still open are kept as a stack of strictly growing
- * indentation, so a lookup walks one entry per indentation level, never the
- * hunk. A hunk is repository text of any size.
+ * Each side of the diff is read on its own: a removed line among the lines of
+ * the old file, an added one among those of the new, so a deleted definition
+ * never holds an added line. A changed annotation belongs to the definition
+ * right below it; when its block ends on anything else, each of its lines
+ * keeps the holder found for it.
+ *
+ * One pass: a lookup walks one entry per indentation level, never the hunk. A
+ * hunk is repository text of any size.
  */
 function holdersOf(hunk: Hunk): Set<string> {
     const holders = new Set<string>();
-    const open: HunkLine[] = [];
-    for (const line of hunk.lines) {
-        if (line.kind !== ' ') {
-            const holder = holderAt(open, line.indent, hunk.header);
-            if (holder) holders.add(holder);
+    const add = (name: string) => {
+        if (name) holders.add(name);
+    };
+    const settle = (side: Side, owner: string) => {
+        for (const holder of side.pending) add(owner || holder);
+        side.pending = [];
+        side.annotated = -1;
+    };
+    const visit = (side: Side, line: HunkLine, changed: boolean) => {
+        if (side.annotated >= 0 && !continuesAnnotation(line, side.annotated)) {
+            settle(side, line.indent === side.annotated ? line.name : '');
         }
-        if (line.bare || line.kind === '-') continue;
+        if (side.annotated < 0 && line.annotation) {
+            side.annotated = line.indent;
+        }
+        if (changed) {
+            const holder = holderAt(side.open, line.depth, hunk.header);
+            if (side.annotated >= 0) side.pending.push(holder);
+            else add(holder);
+        }
+        if (line.bare) return;
+        const { open } = side;
         while (open.length && open[open.length - 1].indent >= line.indent) {
             open.pop();
         }
         open.push(line);
+    };
+
+    const oldSide: Side = { open: [], annotated: -1, pending: [] };
+    const newSide: Side = { open: [], annotated: -1, pending: [] };
+    for (const line of hunk.lines) {
+        if (line.kind !== '+') visit(oldSide, line, line.kind === '-');
+        if (line.kind !== '-') visit(newSide, line, line.kind === '+');
     }
+    settle(oldSide, '');
+    settle(newSide, '');
     return holders;
 }
+
+/** Still among annotations at `indent`: their arguments, another, a closer. */
+const continuesAnnotation = (line: HunkLine, indent: number): boolean =>
+    line.bare ||
+    line.indent > indent ||
+    (line.indent === indent && (line.annotation || line.closes));
 
 function holderAt(
     open: HunkLine[],
@@ -385,13 +504,14 @@ function readHunks(
 
         const text = rawLine.substring(1);
         if (rawLine.startsWith('-')) {
-            hunk.lines.push({
-                kind: '-',
-                indent: indentOf(text),
-                bare: isBare(text, ''),
-                line: currentLine + 1,
-                name: '',
-            });
+            hunk.lines.push(
+                toHunkLine(
+                    '-',
+                    text,
+                    definedNameOf(text, true),
+                    currentLine + 1,
+                ),
+            );
             continue;
         }
 
@@ -403,18 +523,7 @@ function readHunks(
         const name = isInModifiedRange(currentLine, modifiedRanges)
             ? definedNameOf(content, true)
             : '';
-        const searchable =
-            name.length >= 5 &&
-            !NOISE_NAMES.has(name) &&
-            !NOISE_NAMES.has(name.toLowerCase());
-
-        hunk.lines.push({
-            kind: added ? '+' : ' ',
-            indent: indentOf(text),
-            bare: isBare(text, name),
-            line: currentLine,
-            name: searchable ? name : '',
-        });
+        hunk.lines.push(toHunkLine(added ? '+' : ' ', text, name, currentLine));
     }
 
     return hunks;
