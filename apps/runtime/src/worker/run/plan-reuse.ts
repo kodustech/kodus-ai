@@ -43,6 +43,11 @@ export interface PlanReuseInput {
     plannerVersion: string;
     /** The recipe the Run booted with (its content): its roles and notes reach the planner. */
     recipe?: string;
+    /**
+     * The environment's test accounts as the planner is told them: header roles (name, service, header, scheme) and email &
+     * password logins (name, kind 'session'). An account added since a plan was made changes the question; never a value.
+     */
+    accounts?: { roles: Array<[string, string, string, string?]>; logins: string[] };
 }
 
 /** The key of a plan's input: two Runs with the same key ask the planner the same question. */
@@ -51,6 +56,8 @@ export function planReuseKey(input: PlanReuseInput): string {
     // The recipe is appended only when there is one, so a key made without it keeps the value shipped releases stored.
     const parts: unknown[] = [input.plannerVersion, input.headSha, input.baseSha, input.environmentId, [...input.entryPoints].sort(), input.targets];
     if (input.recipe !== undefined) parts.push(sha256Hex(input.recipe));
+    // Appended only when the environment has an account, so a key made without one keeps its stored value.
+    if (input.accounts && (input.accounts.roles.length || input.accounts.logins.length)) parts.push({ accounts: input.accounts });
     return sha256Hex(insertionOrderJson(parts));
 }
 

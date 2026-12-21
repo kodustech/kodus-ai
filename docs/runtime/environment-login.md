@@ -57,10 +57,13 @@ sequenceDiagram
    (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`), and the cell accepts them on a runtime claim of the base or PR side only, never on a suite, preview or setup claim (`agent/acquire.go`). The hub has no bot flag on a claim (`forkPullRequest` is set on the PR side for a fork or a bot); a bot's base claim gets no binding because the product pins logins for a trusted Run only.
 2. **Learning.** When an environment has an Email & Password account and no script for its current recipe digest, the
    worker runs the login learner on the base claim before planning, with its own budget (it does not use the planner's
-   two exploration rounds). The learner is a model loop through the product's model-turn gateway with two tools:
+   two exploration rounds). The learner is a model loop through the product's model-turn gateway (its own toolset,
+   `runtime-login-v1`: the gateway refuses a planner tool in it and these tools anywhere else) with two tools:
    `explore` (a browser exploration that runs signed out and only looks at the page: the worker and the cell both refuse a placeholder in it, because nothing is typed while exploring) and `save_login` (the only place placeholders go: the steps and a CSS
    selector visible only when signed in). The worker checks a saved script by opening a session with it on base; only a
-   script that signs in is stored.
+   script that signs in is stored. A canary in what the model would read, the Run's stop or its deadline ends the
+   learning: the tool answers a fixed text (never the error), nothing more is stored, and `login.learn.aborted` is logged.
+   A model that saves nothing leaves the account as it was: no sign-in was tried, so nothing is marked failed.
 3. **Session.** A new step, `session.open { role, script }`, on a runtime claim. The cell resolves the binding, registers
    the values in the claim's redactor before anything runs, swaps the placeholders, runs the runner in `login` mode on a
    throwaway context, and keeps the resulting session (cookies, local storage, and the first `Authorization` header the
@@ -72,7 +75,11 @@ sequenceDiagram
      the app target. `Set-Cookie` values in the answer are blanked, since a rotated session is a value the redactor has
      never seen.
 5. **Failure.** A role whose session fails to open on either side is withheld on both sides: one side signed in and the
-   other not would read as a regression. Its probes are not sent; their entry points are inconclusive with cause
+   other not would read as a regression. Before the replay, the precheck opens the role on both claims (and lifts a
+   withhold the planner's recon recorded before the script was learned); after a `machine.reset` each round reopens the
+   session on its own claim only, and the side that cannot sends nothing. Every sign-in is its own step (a resumed Run
+   signs in again). A cell that does not name `loginSessions` gets the claim without the login bindings: the role is
+   withheld (`unavailable`), the Run goes on. Its probes are not sent; their entry points are inconclusive with cause
    `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`). There is no separate `login_failed` cause. A replay that fails on base marks the script stale and the next Run learns again, but only when the failure is the sign-in's own (`login_page`, `field_missing`, `not_a_password_field`, `step_failed`, `not_signed_in`). A `timeout`, `unavailable` or `runner_failed` leaves the script alone, and `credential_unavailable` is noted for the screen without touching it.
 
 ### Stored

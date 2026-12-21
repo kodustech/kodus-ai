@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { BrowserExploreRequestSchema, type BrowserExploreRequest } from '@libs/runtime/contracts/browser-exploration';
 import {
     LOGIN_PLACEHOLDER_ANYWHERE,
@@ -39,6 +40,8 @@ export interface LoginLearnerArgs {
     /** Applied to everything the model reads: throws when a canary shows. It cannot mask configured-login values (the worker holds none; the cell masks). */
     guard: (text: string) => string;
     log?: { info(o: Record<string, unknown>): void };
+    /** The Run's stop and deadline: once aborted, no tool runs and nothing is stored. */
+    signal?: AbortSignal;
 }
 export type LoginLearned = { status: 'learned' } | { status: 'failed'; code: SessionFailureCode; step?: number } | { status: 'skipped'; reason: string };
 
@@ -70,12 +73,19 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         return { status: 'skipped', reason: 'no_browser_or_session' };
     }
     const startedAt = (await a.store.databaseTime?.()) ?? new Date();
+    // This learning's own step ids: a resumed workflow learns again, and a step id the hub or the cell already saw is not run again.
+    const learning = randomUUID();
     let explores = 0;
     let saves = 0;
-    let last: LoginLearned = { status: 'failed', code: 'not_signed_in' };
+    // No save at all (the model gave up, or answered with no tool call) is no failure of the sign-in: nothing is marked.
+    let last: LoginLearned = { status: 'skipped', reason: 'no_script' };
     let done = false;
-    const handle: LoginToolHandler = async (tool, input) => {
-        if (done) return 'The login is already settled.';
+    // Why the loop was stopped from inside a tool: a canary, the Run's stop or any error. The model loop (AI SDK) turns a throw
+    // in a tool into a tool result the model reads, so a tool never throws: it records the cause, settles the login and
+    // answers a fixed text (never the error's), and the learner reads the cause once the loop returns.
+    let stopped: unknown;
+    const STOPPED = 'Stopped: the login cannot go on.';
+    const act: LoginToolHandler = async (tool, input) => {
         if (tool === 'explore') {
             if (explores >= LOGIN_LEARNER_LIMITS.exploreRounds) return 'No exploration rounds left: save_login now.';
             explores += 1;
@@ -86,7 +96,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
             // The learner explores signed out: a role here would start from a session that is not open yet.
             const { role: _role, ...rest } = parsed.data;
             const request: BrowserExploreRequest = rest;
-            const r = await env.exploreBrowser!(a.baseClaimId, request, stableStepId(a.runId, a.attempt, `login:${scope.role}:explore:${explores}`));
+            const r = await env.exploreBrowser!(a.baseClaimId, request, stableStepId(a.runId, a.attempt, `login:${scope.role}:${learning}:explore:${explores}`));
             if ('code' in r && !('status' in r)) return `The exploration could not run (${(r as EnvError).code}).`;
             return a.guard(JSON.stringify(r)).slice(0, 12_000);
         }
@@ -96,7 +106,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         if (!script.success) return 'Refused: steps and signedIn do not form a valid sign-in.';
         const request = SessionOpenRequestSchema.safeParse({ role: scope.role, script: script.data, viewport: { width: 1280, height: 800 }, timeoutMs: LOGIN_SESSION_LIMITS.timeoutMs });
         if (!request.success) return `Refused: ${request.error.issues[0]?.message ?? 'not a valid sign-in'}.`;
-        const opened = await env.openSession!(a.baseClaimId, request.data, stableStepId(a.runId, a.attempt, `login:${scope.role}:save:${saves}`));
+        const opened = await env.openSession!(a.baseClaimId, request.data, stableStepId(a.runId, a.attempt, `login:${scope.role}:${learning}:save:${saves}`));
         if ('status' in opened && opened.status === 'open') {
             await a.store.saveLearned(scope, a.recipeDigest, script.data, startedAt);
             last = { status: 'learned' };
@@ -112,12 +122,31 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         }
         return `The sign-in did not open: ${failure.code}${failure.step !== undefined ? ` at step ${failure.step}` : ''}. ${saves < LOGIN_LEARNER_LIMITS.saveAttempts ? 'Fix it and save again.' : 'No attempts left.'}`;
     };
+    const handle: LoginToolHandler = async (tool, input) => {
+        if (stopped === undefined && a.signal?.aborted) stopped = a.signal.reason ?? new Error('aborted');
+        if (stopped !== undefined) {
+            done = true;
+            return STOPPED;
+        }
+        if (done) return 'The login is already settled.';
+        try {
+            return await act(tool, input);
+        } catch (e) {
+            stopped = e;
+            done = true;
+            return STOPPED;
+        }
+    };
     try {
         await a.loop(loginPrompt(scope.role, a.loginPath), handle);
     } catch (e) {
-        // A canary or any failure of the loop: nothing is stored as learned; the Run goes on without this login.
-        a.log?.info({ msg: 'login.learn.aborted', runId: a.runId, role: scope.role, error: e instanceof Error ? e.name : 'error' });
-        last = { status: 'failed', code: 'runner_failed' };
+        stopped ??= e;
+    }
+    if (stopped !== undefined) {
+        // A canary, the Run's stop or any failure of the loop: nothing more is stored; the Run goes on without this login.
+        a.log?.info({ msg: 'login.learn.aborted', runId: a.runId, role: scope.role, error: stopped instanceof Error ? stopped.name : 'error' });
+        // `last` is set inside the tools (a closure): read it as the union, not as its initial value.
+        if ((last as LoginLearned).status !== 'learned') last = { status: 'failed', code: 'runner_failed' };
     }
     if (last.status === 'failed') {
         // Only a failure of the sign-in itself says the script is wrong; an unreadable credential is the account's to fix, and a timeout or an unavailable runner says nothing.

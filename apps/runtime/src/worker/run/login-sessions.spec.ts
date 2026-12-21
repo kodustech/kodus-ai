@@ -26,7 +26,7 @@ function setup(results: Record<string, 'open' | 'fail'>, code = 'not_signed_in')
         },
     } as never;
     const roles = new RunRoles({}, {}, undefined, logins);
-    attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
+    attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
     return { roles, env, calls, marked, scripts, notes, failedSince };
 }
 const common = (s: ReturnType<typeof setup>) => ({ env: s.env, roles: s.roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts: s.scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
@@ -46,7 +46,7 @@ describe('login sessions in a Run', () => {
         } as never;
         const roles = new RunRoles({}, {}, undefined, logins);
         const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
-        attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
+        attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
         const failures = await precheckLogins({ env, roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
         expect(failures).toEqual([]);
         expect(calls).toEqual(['base', 'pr']);
@@ -118,20 +118,62 @@ describe('login sessions in a Run', () => {
         expect(await precheckLogins(common(s))).toEqual([]);
         results.pr = 'fail';
         s.roles.invalidateSessions('pr');
-        // The base probe is prepared first: it must not go signed in while the PR side cannot.
-        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in') });
+        // Each side reopens on its own claim: the base session is still open, the PR's reopen fails and sends nothing.
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
         expect(await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in') });
         expect(s.roles.sessionFailureOf('admin')).toMatchObject({ code: 'not_signed_in' });
+        // From then on the role is withheld on both sides.
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's3' })).toMatchObject({ failure: expect.stringContaining('on either side') });
+    });
+    it('a round opens the session on its own claim only, never on the other side, which may be resetting', async () => {
+        const s = setup({ base: 'open', pr: 'open' });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
+        expect(s.calls).toEqual(['base']);
+    });
+    it('a withhold the planner\'s recon recorded before the script was learned is lifted once both sides sign in', async () => {
+        // No script yet: recon (during planning) tries the role and the opener answers unavailable.
+        const stored: { script?: unknown } = {};
+        const scripts: LoginScripts = { get: async () => stored.script as never, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
+        const env = { openSession: async () => ({ status: 'open', durationMs: 1 }) } as never;
+        const roles = new RunRoles({}, {}, undefined, logins);
+        attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
+        expect(await prepareRole(roles, { env, claimId: 'base', probe, stepId: 'recon' })).toMatchObject({ failure: expect.stringContaining('unavailable') });
+        // Learning stores the script; the precheck opens both sides.
+        stored.script = script;
+        expect(await precheckLogins({ env, roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 })).toEqual([]);
+        expect(roles.sessionFailureOf('admin')).toBeUndefined();
+        expect(await prepareRole(roles, { env, claimId: 'pr', probe, stepId: 'replay' })).toEqual({ probe });
+    });
+    it('a resumed Run signs in again: every sign-in is its own step, so a step id already seen is never sent again', async () => {
+        const seen = new Set<string>();
+        const env = {
+            openSession: async (_claimId: string, _req: unknown, stepId: string) => {
+                // The hub refuses a step id it already holds (transport_lost, here unavailable).
+                if (seen.has(stepId)) return { status: 'failed', code: 'unavailable', durationMs: 1 };
+                seen.add(stepId);
+                return { status: 'open', durationMs: 1 };
+            },
+        } as never;
+        const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
+        for (let resume = 0; resume < 2; resume++) {
+            // A worker restart: the same Run, attempt and claims, with nothing of the process before it.
+            const roles = new RunRoles({}, {}, undefined, logins);
+            attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
+            expect(await precheckLogins({ env, roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 })).toEqual([]);
+        }
+        expect(seen.size).toBe(4);
     });
     it('a role first used after the precheck (kept check, intent probe) that fails on one side is withheld on both', async () => {
         const s = setup({ base: 'open', pr: 'fail' });
-        // No precheck ran for this role: the first probe opens it lazily, on both sides.
-        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in') });
-        expect(await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('on either side') });
+        // No precheck ran for this role: each side opens it lazily on its own claim; the PR side fails and sends nothing.
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in') });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's2' })).toMatchObject({ failure: expect.stringContaining('on either side') });
     });
     it('a role first used lazily that opens on both sides sends the probe', async () => {
         const s = setup({ base: 'open', pr: 'open' });
         expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' })).toEqual({ probe });
         expect(s.calls).toEqual(['base', 'pr']);
     });
     it('a role name in both the configured logins and the recipe roles: the configured login wins, never the printenv path', async () => {
@@ -142,13 +184,13 @@ describe('login sessions in a Run', () => {
             const execs: unknown[] = [];
             const opened: string[] = [];
             const env = { exec: async (...a: unknown[]) => (execs.push(a), { ok: true }), openSession: async (c: string) => (opened.push(c), { status: 'open', durationMs: 1 }) } as never;
-            attachLoginSessions({ roles, scripts: { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
+            attachLoginSessions({ roles, scripts: { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
             expect(roles.loginOverrides).toEqual(['admin']);
             expect(roles.sessionRoleNames()).toEqual(['admin']);
             expect(Object.keys(roles.roles)).toEqual([]);
             expect(await prepareRole(roles, { env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
             expect(execs).toEqual([]);
-            expect(opened).toEqual(['base', 'pr']);
+            expect(opened).toEqual(['base']);
         }
     });
     it('role names that exist only on Object.prototype are never reported as overrides', () => {

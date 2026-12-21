@@ -1636,6 +1636,13 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
         targets: req.environment.expose,
         plannerVersion: TEST_PLANNER_VERSION,
         recipe: req.environment.recipe?.content,
+        // The accounts the planner is told (names, never a value or a reference): one added since makes a new plan.
+        accounts: {
+            roles: Object.entries(req.configuredRoles ?? {})
+                .map(([name, r]): [string, string, string, string?] => [name, r.service, r.header, ...(r.scheme ? [r.scheme] : [])] as [string, string, string, string?])
+                .sort((a, b) => a[0].localeCompare(b[0])),
+            logins: Object.keys(req.configuredLogins ?? {}).sort(),
+        },
     });
     const past = deps.pastPlans
         ? await deps.pastPlans
@@ -2028,7 +2035,7 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         // Learned login: the stored script of each login role opens on both claims, with no model (login-sessions.ts).
         const loginDigest = req.environment.setupKey ?? req.environment.imageId;
         if (run.roles && deps.loginScripts && Object.keys(req.configuredLogins ?? {}).length)
-            attachLoginSessions({ roles: run.roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt, claims: { base: ready.base.claimId, pr: ready.pr.claimId } });
+            attachLoginSessions({ roles: run.roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt });
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
@@ -2431,13 +2438,26 @@ async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly 
     const known = new Set(roles.sessionRoleNames());
     for (const role of new Set(used)) {
         if (!known.has(role)) continue;
+        // The Run's stop and its deadline, as the replay reads them: a stopped or late Run learns nothing more, and a learning
+        // under way stops its model turns, explorations and sign-ins.
+        const cancel = deps.cancellationSignal?.();
+        const left = run.deadlineAt === undefined ? undefined : run.deadlineAt - deps.now().getTime();
+        if (cancel?.aborted || (left !== undefined && left <= 0)) {
+            deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, role, reason: cancel?.aborted ? 'stopped' : 'deadline' });
+            break;
+        }
+        const signals = [...(cancel ? [cancel] : []), ...(left !== undefined ? [AbortSignal.timeout(left)] : [])];
+        const signal = signals.length ? AbortSignal.any(signals) : undefined;
         const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId, role };
         try {
             if (await deps.loginScripts.get(scope, recipeDigest)) continue;
             const canaries = deps.canaries.forRun(req);
             await learnLogin({
                 env: deps.env,
-                loop: deps.loginLoop ? deps.loginLoop({ role, runId: req.runId, attempt: req.attempt, runToken: req.runToken }) : workerLoginLoop({ client: deps.loginModel!, runId: req.runId, attempt: req.attempt, runToken: req.runToken, role }),
+                loop: deps.loginLoop
+                    ? deps.loginLoop({ role, runId: req.runId, attempt: req.attempt, runToken: req.runToken, ...(signal ? { signal } : {}) })
+                    : workerLoginLoop({ client: deps.loginModel!, runId: req.runId, attempt: req.attempt, runToken: req.runToken, role, ...(signal ? { signal } : {}) }),
+                ...(signal ? { signal } : {}),
                 store: deps.loginScripts,
                 scope,
                 recipeDigest,

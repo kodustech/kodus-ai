@@ -11,8 +11,8 @@ import type { WorkerModelTurnClient } from './http-model-turn';
 export const LOGIN_TURN_MAX_OUTPUT_TOKENS = 1_500;
 
 /**
- * The learner's model loop through the product's model-turn gateway (task 'runtime.plan', the same client and auth the planner
- * uses). Its own step cap: every explore and every save is one step. Anything model-bound goes through `LoginLearnerArgs.guard`
+ * The learner's model loop through the product's model-turn gateway (task 'runtime.plan', toolset 'runtime-login-v1', the same
+ * client and auth the planner uses). Its own step cap: every explore and every save is one step. Anything model-bound goes through `LoginLearnerArgs.guard`
  * before it reaches here: the loop only carries the prompt and the tool results the learner already checked (canaries; values are masked by the cell).
  */
 export function workerLoginLoop(a: { client: WorkerModelTurnClient; runId: string; attempt: number; runToken: string; role: string; signal?: AbortSignal }): LoginModelLoop {
@@ -33,6 +33,8 @@ export function workerLoginLoop(a: { client: WorkerModelTurnClient; runId: strin
                         maxOutputTokens: Math.min(options.maxOutputTokens !== undefined && options.maxOutputTokens > 0 ? options.maxOutputTokens : LOGIN_TURN_MAX_OUTPUT_TOKENS, LOGIN_TURN_MAX_OUTPUT_TOKENS),
                         ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
                     },
+                    // Its own toolset: the gateway's frame check refuses the planner's tool names here, and these anywhere else.
+                    'runtime-login-v1',
                 );
                 return toSdkModelTurnResult(request, await a.client.complete({ runId: a.runId, runToken: a.runToken, request, signal: options.abortSignal })).generation;
             },

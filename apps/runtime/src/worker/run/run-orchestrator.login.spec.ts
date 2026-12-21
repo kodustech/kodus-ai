@@ -30,7 +30,7 @@ async function planWithRole(roleOn: 'probe' | 'given' = 'probe') {
     return { plan, key: asked[0]?.key as string };
 }
 
-async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form', pullRequest: Record<string, unknown> = {}, seeded = false, roleOn: 'probe' | 'given' = 'probe') {
+async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form', pullRequest: Record<string, unknown> = {}, seeded = false, roleOn: 'probe' | 'given' = 'probe', tweak?: (h: ReturnType<typeof inMemoryRunDeps>) => void) {
     const { plan, key } = await planWithRole(roleOn);
     const h = inMemoryRunDeps();
     h.deps.pastPlans = { find: async () => ({ runId: 'x', plan: { ...plan, reuseKey: key } }) } as never;
@@ -49,8 +49,9 @@ async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, sn
         sides.push(claimId);
         return (openResults.shift() === 'open' ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'not_signed_in', step: 2, durationMs: 1 }) as never;
     };
+    tweak?.(h);
     await h.projection.upsert(req.runId, { runId: req.runId } as never).catch(() => undefined);
-    const result = await runRuntimeRun(req, h.deps);
+    const result = await runRuntimeRun(req, h.deps).catch((e) => ({ error: e }));
     return { result, store, marked, sides, h, req, exploreClaims };
 }
 
@@ -85,7 +86,33 @@ describe('learned login in a Run', () => {
         const seen: string[] = [];
         const out = await run(async (_p, handle) => { seen.push(await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })); await handle('save_login', script); }, ['open', 'open', 'open'], (c) => `page ${c}`);
         expect(out.store.has('admin')).toBe(false);
-        expect(seen).toEqual([]);
+        // The model reads a fixed stop, never the canary nor the error: the SDK would hand a thrown error back to the model.
+        expect(seen).toEqual(['Stopped: the login cannot go on.']);
+    });
+    it('the learning runs under the Run\'s stop and deadline: its loop gets a signal, and a stopped Run learns nothing', async () => {
+        const signals: Array<AbortSignal | undefined> = [];
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const loop = h.deps.loginLoop!;
+            h.deps.loginLoop = (a) => (signals.push(a.signal), loop(a));
+        });
+        expect(out.store.get('admin')).toEqual(script);
+        expect(signals).toHaveLength(1);
+        expect(signals[0]).toBeInstanceOf(AbortSignal);
+        expect(signals[0]!.aborted).toBe(false);
+
+        let called = false;
+        const stop = new AbortController();
+        const stopped = await run(async () => void (called = true), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const step = h.deps.step;
+            // The Run is stopped once testing starts: learning comes after planning, so it reads the signal stopped.
+            h.deps.cancellationSignal = () => stop.signal;
+            h.deps.step = (async (name: string, fn: () => Promise<unknown>) => {
+                if (name === 'testing:at') stop.abort();
+                return step(name as never, fn as never);
+            }) as never;
+        });
+        expect(called).toBe(false);
+        expect(stopped.store.has('admin')).toBe(false);
     });
     it.each([['a fork', { fork: true }], ['a bot author', { authorIsBot: true }]])('%s: no session open on either side, even with a login configured and a script stored', async (_n, pr) => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, pr, true);
