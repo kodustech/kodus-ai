@@ -1070,6 +1070,8 @@ export class CodeManagementService implements ICodeManagementService {
             prNumber: number;
             body: string;
             suggestion?: ISuggestionByPR;
+            /** Azure Repos opens the thread closed; others ignore it. */
+            resolved?: boolean;
             /** 'throw': a refused permission (GitHub) throws CommentPermissionRefusedError instead of answering null. */
             refusal?: 'throw';
         },
