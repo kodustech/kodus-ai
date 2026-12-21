@@ -106,7 +106,7 @@ export type OrganizationLicenseActive = WithCreditBalance & {
 export type CreditBalance = {
     balanceUsd: number;
     lowThresholdUsd: number;
-    markupPct: number;
+    markupPct?: number;
     packsUsd: number[];
     minPurchaseUsd: number;
     maxPurchaseUsd: number;
