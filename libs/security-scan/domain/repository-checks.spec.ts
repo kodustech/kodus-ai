@@ -20,9 +20,12 @@ import {
     AGENT_RULES,
     STANDARDS,
     sensitiveIssues,
+    SENSITIVE_ADVICE,
+    SENSITIVE_RULES,
     repositoryChecks,
 } from './repository-checks';
 import { fixQueue } from './fix-queue';
+import { findUnconditionalOrders, STATIC_EVIDENCE } from './advice-guard';
 
 const risk = (path: string, extra: object = {}) => ({
     rule: 'repository-secret',
@@ -911,9 +914,8 @@ describe('sensitiveIssues', () => {
         expect(out[0].resources[0].note).toBe(
             'Terraform state · Kodus listed the name only. It did not read this file.',
         );
-        expect(out[0].fix.text).toBe(
-            'Everyone with read access to the repository has this file. Rotate what it holds first, then remove it from the repository and its history.',
-        );
+        expect(out[0].fix.text).toContain('did not open');
+        expect(out[0].fix.text).toContain('keep it');
         expect(out[1].fix.text).toContain('did not open');
         expect(out[1].fix.text).not.toContain('filter-repo');
         for (const i of out)
@@ -921,6 +923,33 @@ describe('sensitiveIssues', () => {
                 expect(r.key).toBe(
                     placeKey('sensitive', 'credential-file', r.id),
                 );
+    });
+
+    it('never orders a rotation or a history rewrite for a file it did not open', () => {
+        const kinds = [
+            'Git credentials',
+            'Password database',
+            'Terraform state',
+            'AWS credentials file',
+            'Other credential file',
+        ];
+        const out = sensitiveIssues(
+            kinds.map((kind, i) => src([{ path: 'x' + i + '/file', kind }])),
+        );
+        const texts = [
+            ...out.map((i) => i.fix.text),
+            ...kinds.flatMap((k) => [SENSITIVE_ADVICE[k]?.maybe ?? '']),
+            SENSITIVE_RULES['credential-file'].fix,
+        ];
+        for (const t of texts) {
+            expect(t).toContain('did not open');
+            expect(t).toContain('keep it');
+            expect(findUnconditionalOrders(t)).toEqual([]);
+        }
+        for (const k of kinds) expect(SENSITIVE_ADVICE[k]).toBeDefined();
+        expect(
+            STATIC_EVIDENCE['SENSITIVE_RULES.credential-file'],
+        ).toBeUndefined();
     });
 
     it('says for a file Kodus did not open what to look for, by kind', () => {

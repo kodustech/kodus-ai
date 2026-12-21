@@ -73,17 +73,10 @@ function buildModel(exp, b, sha) {
     // Rows of the repository checks, as the screen lists them.
     const live = b.checks.liveCheckOf(accounts, true);
     const issues = b.checks.repositoryChecks(sources, live);
-    const sensitive = sources.flatMap((s) => s.sensitiveFiles || []);
-    const maybeKinds = b.checks.SENSITIVE_MAYBE ? [...b.checks.SENSITIVE_MAYBE] : unique(sensitive.map((f) => f.kind));
     const jobs = sources.flatMap((s) => (s.agentRisks || []).flatMap((r) => r.idTokenJobs || []));
     const rowEvidence = (key) => {
-        // Two classes since the key split: a file Kodus did not open never has evidence.
-        if (key.startsWith('sensitive:credential-file-unopened')) return false;
-        if (key.startsWith('sensitive:'))
-            return rules.evidence.sensitive(
-                sensitive.filter((f) => !(b.checks.isUnopenedSensitive ? b.checks.isUnopenedSensitive(f) : maybeKinds.includes(f.kind))),
-                maybeKinds,
-            );
+        // Kodus never opens a credential file: the name alone is not evidence for an order.
+        if (key.startsWith('sensitive:')) return false;
         if (key === 'secret:repository-secret-live') return true;
         return rules.evidence.readInFile(key);
     };

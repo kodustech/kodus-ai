@@ -1120,7 +1120,7 @@ export const SENSITIVE_RULES: RuleCopy = {
     'credential-file': {
         title: 'Credential file committed to the repository',
         source: 'Everyone who can read the repository has it, in every clone and fork, and in Git history.',
-        fix: 'Everyone with read access to the repository has this file. Rotate what it holds first, then remove it from the repository and its history.',
+        fix: 'Kodus did not open this file, so it does not know what it holds. If it holds a real token, password or key, rotate that and remove the file from history. If it only holds placeholders or a test sample, keep it.',
     },
     'credential-file-unopened': {
         title: 'Credential file committed to the repository',
@@ -1166,6 +1166,21 @@ export const SENSITIVE_ADVICE: Record<string, { maybe: string }> = {
     'Cloud service-account key file': {
         maybe: 'Kodus did not open this file. If it holds a private_key, rotate that key and remove the file from history. If it is a schema or a sample, keep it.',
     },
+    'Git credentials': {
+        maybe: 'Kodus did not open this file. If a line holds a login with a token or password, rotate that token and remove the file from history. If it only holds placeholders or a test sample, keep it.',
+    },
+    'Password database': {
+        maybe: 'Kodus did not open this file. If it holds hashes or passwords of real accounts, rotate them and remove the file from history. If it is a demo or test fixture, keep it.',
+    },
+    'Terraform state': {
+        maybe: 'Kodus did not open this file. If the state holds real resource attributes such as passwords or keys, rotate them and move the state to a remote backend. If it is an empty or sample state, keep it.',
+    },
+    'AWS credentials file': {
+        maybe: 'Kodus did not open this file. If it holds an access key that is live, check its last use in IAM, then rotate it and remove the file from history. If the keys are dummy values for a local emulator, keep it.',
+    },
+    'Other credential file': {
+        maybe: 'Kodus did not open this file. If it holds a live token or key, rotate it and remove the file from history. If it holds a placeholder, keep it.',
+    },
 };
 const SENSITIVE_NAME_NOTE =
     'Kodus listed the name only. It did not read this file.';
@@ -1196,15 +1211,6 @@ export function sensitiveIssues(
                     fix: {
                         text: adviceText({
                             text: copy.fix,
-                            // The file name says it holds secrets by design.
-                            ...(maybe
-                                ? { evidence: undefined }
-                                : {
-                                      evidence: {
-                                          kind: 'static' as const,
-                                          ref: 'file name is a credential kind',
-                                      },
-                                  }),
                             unchecked: 'whether these files hold a credential',
                             check: 'the files listed in this row',
                         }),
@@ -1245,7 +1251,7 @@ export function sensitiveIssues(
         const only = [...kinds.get(key)!];
         const advice =
             only.length === 1 ? SENSITIVE_ADVICE[only[0]] : undefined;
-        if (key.startsWith('sensitive:credential-file-unopened') && advice)
+        if (key.startsWith('sensitive:credential-file') && advice)
             issue.fix = { text: advice.maybe };
     }
     return [...byKey.values()].sort(

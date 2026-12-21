@@ -137,8 +137,6 @@ export const STATIC_EVIDENCE: Record<string, string> = {
         'Kodus read the exact line: the config reaches the cloud metadata address.',
     'SECRET_RULES.repository-secret-live':
         'The provider answered that the key works today: the trigger is the evidence.',
-    'SENSITIVE_RULES.credential-file':
-        'The file name says it is a credential file of a kind that holds secrets by design.',
 };
 
 /** Sentences of an LLM review that order a step: replaced, never kept as written. */
