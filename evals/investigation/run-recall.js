@@ -389,6 +389,7 @@ async function main() {
 
     const {
         applyCallGraphVariant,
+        effectiveCallGraphVariant,
         mergeCapturedCallGraphs,
     } = require('./callgraph-context');
     const { auditCallGraphCases } = require('./callgraph-evidence');
@@ -435,6 +436,12 @@ async function main() {
         }
     }
     try {
+        // Without a sandbox the review reads no graph: the artifact must say
+        // so instead of the variant that was asked for.
+        args.callGraph = effectiveCallGraphVariant(args.callGraph, {
+            sandbox: process.env.RECALL_SANDBOX === 'none' ? 'none' : 'alive',
+            capturedCases: capturedCallGraphCases,
+        });
         selectedTests = selectedTests.map((test) => ({
             ...test,
             vars: applyCallGraphVariant(test.vars || {}, args.callGraph),

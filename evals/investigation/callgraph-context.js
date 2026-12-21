@@ -69,6 +69,24 @@ function callGraphOverride(vars = {}) {
 }
 
 /**
+ * The variant the review actually runs. The stage reads a call graph only
+ * through a sandbox (`AgentReviewStage.buildCallGraph` returns none without
+ * `sandboxHandle`), so with RECALL_SANDBOX=none every arm runs with no graph:
+ * that run is labelled `off`, and one that asks for a graph is refused.
+ */
+function effectiveCallGraphVariant(variant, { sandbox, capturedCases = 0 }) {
+    if (sandbox !== 'none') {
+        return variant;
+    }
+    if (variant === 'required' || capturedCases > 0) {
+        throw new Error(
+            `--call-graph=${variant} with ${capturedCases} captured graph(s) needs a sandbox: with RECALL_SANDBOX=none the review reads no call graph`,
+        );
+    }
+    return 'off';
+}
+
+/**
  * Puts the graphs capture-private-callgraphs.js wrote (`{cases: {<caseId>:
  * {callGraph}}}`) into each case's `vars.callGraph`. Returns how many cases
  * received one.
@@ -93,5 +111,6 @@ module.exports = {
     extractCallGraph,
     applyCallGraphVariant,
     callGraphOverride,
+    effectiveCallGraphVariant,
     mergeCapturedCallGraphs,
 };
