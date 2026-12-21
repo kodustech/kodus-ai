@@ -1,5 +1,6 @@
 import { cweFamily } from '@libs/issues/domain/scan-fingerprint';
 
+import { findingClass } from './cwe-class';
 import type { ScanReportedFinding } from './security-scan.types';
 
 /**
@@ -51,8 +52,15 @@ export function sameCauseByEvidence(
     a: ScanReportedFinding,
     b: ScanReportedFinding,
 ): boolean {
-    if (a.vulnerabilityClass !== b.vulnerabilityClass) return false;
     if (!a.cwe || a.cwe !== b.cwe) return false;
+    // As each is filed now: an issue stored before the class followed the
+    // CWE still carries the lens that saw it.
+    if (
+        findingClass(a.vulnerabilityClass, a.cwe) !==
+        findingClass(b.vulnerabilityClass, b.cwe)
+    ) {
+        return false;
+    }
     if (!sameFilePath(a.filePath, b.filePath)) return false;
     const pa = a.attackPath ?? [];
     const pb = b.attackPath ?? [];

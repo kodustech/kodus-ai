@@ -1476,6 +1476,78 @@ describe('SecurityScanEngine', () => {
         ]);
     });
 
+    it('files a finding under the class of the weakness it names, not the lens that saw it', async () => {
+        // The access-control lens runs first and reports the command
+        // injection in the unguarded handler; the injection lens then finds
+        // the same bug, which is a repeat of it and dropped.
+        const SHELL = {
+            label: 'security',
+            relevantFile: 'src/admin/exec.ts',
+            relevantLinesStart: 2,
+            relevantLinesEnd: 2,
+            suggestionContent:
+                'Entry: src/admin/exec.ts:1\nreq.query.dir is concatenated into the shell command with no guard on the route.',
+        };
+        const base = fakeLlm({
+            units: [
+                {
+                    file: 'src/admin/exec.ts',
+                    relatedFiles: [],
+                    classes: ['authz', 'injection'],
+                    priority: 90,
+                    reason: '',
+                },
+            ],
+        });
+        const llm = jest.fn(async (req: any) =>
+            req.runName.endsWith('-finalize')
+                ? {
+                      title: 'Anyone runs shell commands through dir',
+                      severity: 'critical',
+                      cwe: 'CWE-78',
+                      attackPath: [
+                          { file: 'src/admin/exec.ts', line: 2, note: 'exec' },
+                      ],
+                      fix: 'Pass dir as an argument, without a shell.',
+                  }
+                : base(req),
+        );
+        const verify = jest.fn(async (_input: any) => ({
+            keep: true,
+            rationale: '',
+            judged: true,
+        }));
+        const result = await new SecurityScanEngine({
+            runLens: fakeLens((file, cls) =>
+                file.endsWith('exec.ts') &&
+                (cls === 'authz' || cls === 'injection')
+                    ? [SHELL]
+                    : [],
+            ),
+            llm: llm as any,
+            verify: verify as any,
+            collectSurface: jest.fn(async () => SURFACE),
+        }).run({
+            ...baseParams(),
+            identify,
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        expect(result.findings).toEqual([
+            expect.objectContaining({
+                vulnerabilityClass: 'injection',
+                cwe: 'CWE-78',
+                filePath: 'src/admin/exec.ts',
+            }),
+        ]);
+        // The verifier judged it as an injection, not as access control.
+        expect(verify).toHaveBeenCalledTimes(1);
+        expect(verify.mock.calls[0][0].userPrompt).toContain(
+            'Reported finding (Injection, CWE-78',
+        );
+    });
+
     it('asks the model only about reported findings that could share the root cause', async () => {
         const far = {
             vulnerabilityClass: 'injection',

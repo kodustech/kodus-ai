@@ -306,14 +306,26 @@ describe('sameCauseByEvidence', () => {
 
     it('keeps apart another CWE, another class and another file', () => {
         expect(sameCauseByEvidence(a, { ...b, cwe: 'CWE-400' })).toBe(false);
+        // A class the CWE does not move: the AI-features lens keeps its own.
         expect(
             sameCauseByEvidence(a, {
                 ...b,
-                vulnerabilityClass: 'authz' as const,
+                vulnerabilityClass: 'llm' as const,
             }),
         ).toBe(false);
         expect(
             sameCauseByEvidence(a, { ...b, filePath: 'internal/other.go' }),
         ).toBe(false);
+    });
+
+    it('joins an issue stored under the lens that saw it with the same bug filed by its CWE', () => {
+        // Stored before the class followed the CWE: an unbounded cache the
+        // access-control lens reported, CWE-770.
+        expect(
+            sameCauseByEvidence(a, {
+                ...b,
+                vulnerabilityClass: 'authz' as const,
+            }),
+        ).toBe(true);
     });
 });

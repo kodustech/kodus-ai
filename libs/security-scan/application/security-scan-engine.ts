@@ -32,6 +32,7 @@ import {
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { runWithUsageMeter, type UsageMeter } from '@libs/llm/usage-meter';
 import { cweFamily, cweId } from '@libs/issues/domain/scan-fingerprint';
+import { findingClass } from '../domain/cwe-class';
 import { isPlaceholderTest } from '@libs/issues/domain/reproduction';
 import { stampOf } from '../domain/proof-age';
 import { runAgentLoopViaCore } from '@libs/code-review/infrastructure/agents/core/core-agent-loop.adapter';
@@ -1819,6 +1820,8 @@ export class SecurityScanEngine {
         resume?: ScanUnitProgress,
     ): Promise<AuditResult> {
         const findings: ScanFinding[] = [];
+        // The lens that reported each finding: its class may be another.
+        const lensOf = new Map<ScanFinding, VulnClass>();
         // Findings the independent check refuted: never reported.
         const refuted: RefutedFinding[] = [];
         let failures = 0;
@@ -1891,8 +1894,9 @@ export class SecurityScanEngine {
                     hits,
                     signal,
                 );
+                // What this lens reported, whatever class each was filed under.
                 const already = findings.filter(
-                    (f) => f.vulnerabilityClass === vulnClass,
+                    (f) => lensOf.get(f) === vulnClass,
                 );
                 if (pass > 0 && already.length) {
                     input.userPrompt += `\n\nAlready reported in these files by an earlier reading (do not report these again; look for the others):\n${already
@@ -2071,10 +2075,11 @@ export class SecurityScanEngine {
                     // Only what would be reported takes the independent
                     // check: a refuted finding is dropped, and an open issue
                     // it repeated is not found again by it.
+                    // Judged against its own class's brief, not the lens's.
                     const verdict = await this.verifyFinding(
                         params,
                         unit,
-                        vulnClass,
+                        finding.vulnerabilityClass,
                         hits,
                         finding,
                         signal,
@@ -2124,6 +2129,7 @@ export class SecurityScanEngine {
                         await this.stampProof(params, finding);
                         await this.attachReaderCheck(params, finding);
                         findings.push(finding);
+                        lensOf.set(finding, vulnClass);
                         recordReportedStep(this.trace, {
                             vulnerabilityClass: vulnClass,
                             step: output.steps ?? 0,
@@ -2574,10 +2580,13 @@ export class SecurityScanEngine {
             located: located[i],
         }));
 
+        const cwe = normalizeCwe(structured.cwe) ?? DEFAULT_CWE[vulnClass];
         return {
             unitId: unit.id,
-            vulnerabilityClass: vulnClass,
-            cwe: normalizeCwe(structured.cwe) ?? DEFAULT_CWE[vulnClass],
+            // Filed under the weakness it names, not the lens that saw it: an
+            // SQL injection the access-control lens reports is an injection.
+            vulnerabilityClass: findingClass(vulnClass, cwe),
+            cwe,
             title:
                 structured?.title?.trim() ||
                 (firstLine ?? 'Security vulnerability').slice(0, 120),
