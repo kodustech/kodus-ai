@@ -4771,7 +4771,12 @@ describe('SecurityScanEngine: the reader check', () => {
             sandbox,
             meter,
         } as any);
-        return { result, meter, llm };
+        // The cookie line also holds a readable credential cookie, which the
+        // code check reports on its own: these tests read the lens's finding.
+        const lens = result.findings.filter(
+            (f) => f.vulnerabilityClass === 'authz',
+        );
+        return { result, meter, llm, lens };
     }
 
     it('stores who reads the cookie the fix would hide, with no model call of its own', async () => {
@@ -4780,8 +4785,8 @@ describe('SecurityScanEngine: the reader check', () => {
                 ? "src/web/order-page.tsx:12:const v = document.cookie.includes('order_handoff');"
                 : 'No matches found.',
         );
-        const { result, llm } = await runWith(grep);
-        const finding = result.findings[0];
+        const { lens, llm } = await runWith(grep);
+        const finding = lens[0];
         expect(finding.readerCheck).toMatchObject({
             status: 'breaks-reader',
             commitSha: 'abc123',
@@ -4805,7 +4810,7 @@ describe('SecurityScanEngine: the reader check', () => {
     });
 
     it('stamps a kept finding with the commit and blobs of its file and attack path', async () => {
-        const { result } = await runWith(
+        const { lens } = await runWith(
             jest.fn(async () => 'No matches found.'),
             [
                 '100644 c0 0\tsrc/orders/orders.controller.ts',
@@ -4813,7 +4818,7 @@ describe('SecurityScanEngine: the reader check', () => {
                 '100644 x0 0\tsrc/unrelated.ts',
             ].join('\u0000'),
         );
-        const finding = result.findings[0];
+        const finding = lens[0];
         expect(finding.provenAt?.commitSha).toBe('abc123');
         expect(finding.provenAt?.files[0]).toEqual({
             path: 'src/orders/orders.controller.ts',
@@ -4828,15 +4833,171 @@ describe('SecurityScanEngine: the reader check', () => {
     });
 
     it('keeps the finding and its prose fix when the search fails', async () => {
-        const { result } = await runWith(
+        const { lens } = await runWith(
             jest.fn(async () => {
                 throw new Error('sandbox gone');
             }),
         );
-        expect(result.findings).toHaveLength(1);
-        expect(result.findings[0].readerCheck).toBeUndefined();
-        expect(result.findings[0].suggestedFix).toBe(
+        expect(lens).toHaveLength(1);
+        expect(lens[0].readerCheck).toBeUndefined();
+        expect(lens[0].suggestedFix).toBe(
             'Set httpOnly: true on the cookie.',
         );
+    });
+});
+
+describe('SecurityScanEngine: a cookie that carries a credential, read from the code', () => {
+    const COOKIE_FILES: Record<string, string> = {
+        'src/session.ts': [
+            "import type { Response } from 'express';",
+            '',
+            'export function startSession(res: Response, sid: string, refresh: string) {',
+            "    res.cookie('sid', sid, { secure: true, sameSite: 'lax' });",
+            "    res.cookie('refresh', refresh, { httpOnly: true, secure: true, sameSite: 'strict' });",
+            '}',
+        ].join('\n'),
+        'web/session.ts': [
+            'export function currentSession() {',
+            '    return document.cookie.match(/(?:^|; )sid=([^;]+)/)?.[1];',
+            '}',
+        ].join('\n'),
+    };
+    beforeAll(() => Object.assign(FILES, COOKIE_FILES));
+    afterAll(() => {
+        for (const f of Object.keys(COOKIE_FILES)) delete FILES[f];
+    });
+
+    /** The sandbox's grep over the files above, as rg prints it. */
+    const withGrep = (sandbox: any) => {
+        sandbox.remoteCommands.grep = jest.fn(
+            async (pattern: string, path: string) => {
+                const re = new RegExp(pattern);
+                const out: string[] = [];
+                for (const [file, body] of Object.entries(COOKIE_FILES)) {
+                    if (path !== '.' && !file.startsWith(`${path}/`)) continue;
+                    body.split('\n').forEach((text, i) => {
+                        if (re.test(text)) out.push(`${file}:${i + 1}:${text}`);
+                    });
+                }
+                return out.length ? out.join('\n') : 'No matches found.';
+            },
+        );
+        return sandbox;
+    };
+
+    const plan = {
+        units: [
+            {
+                file: 'src/session.ts',
+                relatedFiles: [],
+                classes: ['misconfiguration'],
+                priority: 90,
+                reason: 'sets cookies',
+            },
+        ],
+    };
+
+    it('reports the readable session cookie with no model call, verified, with the page script that reads it', async () => {
+        const runLens = fakeLens(() => []);
+        const llm = fakeLlm(plan);
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm,
+            collectSurface: jest.fn(async () => ({
+                ...SURFACE,
+                hits: [],
+                files: {},
+            })),
+        });
+        const result = await engine.run({
+            ...baseParams(),
+            identify,
+            sandbox: withGrep(fakeSandbox()),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        expect(result.findings).toHaveLength(1);
+        const [cookie] = result.findings;
+        expect(cookie).toEqual(
+            expect.objectContaining({
+                vulnerabilityClass: 'misconfiguration',
+                cwe: 'CWE-1004',
+                severity: 'medium',
+                filePath: 'src/session.ts',
+                startLine: 4,
+                endLine: 4,
+                symbol: 'startSession',
+                verified: true,
+            }),
+        );
+        expect(cookie.title).toBe(
+            'Cookie "sid" carries a credential that page scripts can read',
+        );
+        expect(cookie.suggestedFix).toMatch(
+            /^Add httpOnly: true where this cookie is set.*First check that no script in the browser reads this cookie/,
+        );
+        // The reader check judged the httpOnly step: the page script breaks.
+        expect(cookie.readerCheck).toEqual(
+            expect.objectContaining({
+                status: 'breaks-reader',
+                judged: 'http-only',
+            }),
+        );
+        expect(cookie.readerCheck?.readers[0]).toEqual({
+            file: 'web/session.ts',
+            line: 2,
+            kind: 'production',
+            clientRead: true,
+        });
+        // No finalize, no independent check: only the map and the lens ran.
+        expect(
+            llm.mock.calls.map(([req]: any) => req.runName.split('-').pop()),
+        ).toEqual(['map']);
+    });
+
+    it('drops a lens report of the same cookie as a duplicate, before it costs a finalize-verified finding', async () => {
+        const { verifyScanFinding } = jest.requireMock('./scan-verifier');
+        verifyScanFinding.mockClear();
+        const runLens = fakeLens((file, cls) =>
+            file === 'src/session.ts' && cls === 'misconfiguration'
+                ? [
+                      {
+                          label: 'security',
+                          relevantFile: 'src/session.ts',
+                          relevantLinesStart: 4,
+                          relevantLinesEnd: 4,
+                          suggestionContent:
+                              'The sid cookie is set without httpOnly.',
+                      },
+                  ]
+                : [],
+        );
+        const base = fakeLlm(plan);
+        const llm = jest.fn(async (req: any) => {
+            const out = await base(req);
+            return req.runName.endsWith('-finalize')
+                ? { ...out, cwe: 'CWE 1004' }
+                : out;
+        });
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm: llm as any,
+            collectSurface: jest.fn(async () => ({
+                ...SURFACE,
+                hits: [],
+                files: {},
+            })),
+        });
+        const result = await engine.run({
+            ...baseParams(),
+            identify,
+            sandbox: withGrep(fakeSandbox()),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        expect(result.findings).toHaveLength(1);
+        expect(result.findings[0].verified).toBe(true);
+        expect(result.findings[0].title).toMatch(/^Cookie "sid"/);
+        expect(verifyScanFinding).not.toHaveBeenCalled();
     });
 });

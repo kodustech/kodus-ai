@@ -56,8 +56,10 @@ const ALLOWED: Record<string, Partial<Record<Kind, number>>> = {
     // prompt: lens and verifier tools (guardOf), the surface search, the
     // snippets (readAround), the reproduction hints (testHints). The rest is
     // git metadata, the reproduction sandbox and the attack-path compare.
+    // local: the unit's file parsed by the cookie check (readableCookies);
+    // it reaches no prompt, only the finding's cookie name and lines.
     'application/security-scan-engine.ts': {
-        remoteCommands: 10,
+        remoteCommands: 11,
         sandboxRun: 5,
         runReadingExit: 1,
         runCommand: 10,

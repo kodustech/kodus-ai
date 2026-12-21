@@ -78,6 +78,11 @@ import { sameRootCause, type RootCauseCall } from './scan-consolidation';
 import { runReadingExit } from './sandbox-run';
 import { checkReaders } from '../domain/fix-readers';
 import {
+    READABLE_COOKIE_CWE,
+    readableCookieCopy,
+    readableCredentialCookies,
+} from '../domain/cookie-checks';
+import {
     buildForecast,
     LensCostLedger,
     type LensCostHistory,
@@ -1865,6 +1870,28 @@ export class SecurityScanEngine {
                     pass,
                 })),
             );
+        // Code facts first, with no model call: a lens that reports the same
+        // place after them is a duplicate and takes no verify request.
+        for (const finding of await this.readableCookies(params, unit)) {
+            const repeats = duplicatesOf(earlier, finding);
+            if (
+                isDuplicate(findings, finding) ||
+                (repeats.length && !this.mayRefresh(finding, repeats))
+            ) {
+                sighted.push(...repeats);
+                if (repeats.length) this.sightOwnPlace(finding, sighted);
+                continue;
+            }
+            if (repeats.length) this.sightOwnPlace(finding, sighted);
+            if (!repeats.length || this.refreshes(finding, repeats, sighted)) {
+                await this.stampProof(params, finding);
+                await this.attachReaderCheck(params, finding);
+                findings.push(finding);
+            } else {
+                sighted.push(...repeats);
+            }
+        }
+
         for (const { vulnClass, pass } of runs) {
             // Past the slice's deadline a lens could run into the job's hard
             // cut, which fails the scan: stop here, and the unit resumes in
@@ -2378,6 +2405,57 @@ export class SecurityScanEngine {
         } catch {
             // Read as an older finding: never outdated, never upgraded.
         }
+    }
+
+    /**
+     * Cookies in the unit's own file that carry a credential and that page
+     * scripts can read (see cookie-checks.ts): a code fact, read with no
+     * model call, so the finding is verified by the rule that read it.
+     * Fail-open: a file that cannot be read yields nothing, and the lenses
+     * still read it.
+     */
+    private async readableCookies(
+        params: SecurityScanEngineParams,
+        unit: ScanUnit,
+    ): Promise<ScanFinding[]> {
+        if (isDeepScanDeniedPath(unit.file)) return [];
+        let whole: string;
+        try {
+            whole = await params.sandbox.remoteCommands.read(unit.file, 0, 0);
+        } catch {
+            return [];
+        }
+        if (typeof whole !== 'string' || whole.startsWith('Error:')) return [];
+        return readableCredentialCookies(unit.file, whole).map((cookie) => {
+            const copy = readableCookieCopy(cookie);
+            return {
+                unitId: unit.id,
+                vulnerabilityClass: findingClass(
+                    'misconfiguration',
+                    READABLE_COOKIE_CWE,
+                ),
+                cwe: READABLE_COOKIE_CWE,
+                title: copy.title,
+                description: copy.description,
+                severity: 'medium' as const,
+                filePath: unit.file,
+                startLine: cookie.startLine,
+                endLine: cookie.endLine,
+                language: unit.language,
+                symbol: enclosingSymbol(whole, cookie.startLine),
+                attackPath: [
+                    {
+                        file: unit.file,
+                        line: cookie.startLine,
+                        note: 'The cookie is set here, readable by page scripts.',
+                        located: 'exact' as const,
+                    },
+                ],
+                suggestedFix: copy.suggestedFix,
+                appWide: false,
+                verified: true,
+            };
+        });
     }
 
     /**
