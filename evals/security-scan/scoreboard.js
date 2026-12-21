@@ -150,7 +150,9 @@ function buildModel(exp, b, sha) {
         const guarded =
             area === 'infrastructure' && b.review && typeof text === 'string'
                 ? b.review.guardReviewOrders(b.review.guardInfrastructureReview(text, b.review.checksRunOf(app)))
-                : text;
+                : area === 'supply' && b.review && typeof text === 'string' && b.review.guardSupplyReview
+                  ? b.review.guardSupplyReview(text, app)
+                  : text;
         push('review.' + area, 'review.' + area, guarded, { copy: guarded === text ? 'stored' : rebuilt });
     }
     for (const [n, job] of (exp.fixJobs || []).entries())

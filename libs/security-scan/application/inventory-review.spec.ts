@@ -453,4 +453,117 @@ describe('infrastructure review', () => {
             run.mockRestore();
         }
     });
+
+    describe('a read cut by its limits', () => {
+        const cut = () =>
+            report({
+                partial: true,
+                partialCauses: { containers: true, packages: true },
+                containerFiles: 3,
+                containerUnread: Array.from(
+                    { length: 20 },
+                    (_, i) => 'deploy/chart-' + i + '.yaml',
+                ),
+                agentCoverage: {
+                    workflows: { found: 5, read: 3 },
+                    instructions: { found: 2, read: 2 },
+                },
+                packagesCut: {
+                    listed: 1500,
+                    notListed: 4749,
+                    directNotListed: 0,
+                    invalid: 0,
+                    lockfilesCut: [],
+                },
+            });
+        const slot = {
+            provider: BYOKProvider.OPENAI_COMPATIBLE,
+            model: 'test',
+            apiKey: 'fixture',
+        } as never;
+
+        it('says beside each file count how many files were not read, and never that there is no Terraform', async () => {
+            const run = jest.spyOn(LLM, 'run').mockResolvedValue({
+                infrastructure:
+                    'Infrastructure checks read 3 container files, 0 Terraform files and 3 workflow files. Pin the base images.',
+            } as never);
+            try {
+                const review = await reviewInventory(
+                    cut(),
+                    ['infrastructure'],
+                    slot,
+                    'org',
+                );
+                expect(review.infrastructure).toBe(
+                    'Checks run: 3 Dockerfiles and compose files (20 or more not read), 3 workflow files (2 not read), 5 agent files (2 not read), the credential search. Terraform was not ruled out: some files were not read, and they could hold it. Pin the base images.',
+                );
+                expect(review.infrastructure).not.toMatch(
+                    /\b(no|0) terraform/i,
+                );
+                const evidence = JSON.parse(
+                    (run.mock.calls[0][0] as { user: string }).user
+                        .replace(/^[^{]*/, '')
+                        .replace(/[^}]*$/, ''),
+                );
+                expect(evidence.infrastructure.checksRun.unread).toEqual({
+                    containerFiles: { count: 20, more: true },
+                    workflowFiles: 2,
+                    agentFiles: 2,
+                    terraform: true,
+                });
+            } finally {
+                run.mockRestore();
+            }
+        });
+
+        it('says how many dependency links the package list left out beside a package count', async () => {
+            const run = jest.spyOn(LLM, 'run').mockResolvedValue({
+                supply: 'Inventory shows 1,500 dependency links across 779 package versions. Keep them current.',
+            } as never);
+            try {
+                const review = await reviewInventory(
+                    cut(),
+                    ['supply'],
+                    slot,
+                    'org',
+                );
+                expect(review.supply).toBe(
+                    'Inventory shows 1,500 dependency links across 779 package versions. The package list stops at 1,500 dependency links: 4,749 more of 6,249 were not listed and not checked. Keep them current.',
+                );
+            } finally {
+                run.mockRestore();
+            }
+        });
+
+        it('keeps a sentence that only uses a file count, after what the read left out', () => {
+            const run = {
+                ...checksRunOf(cut()),
+                actionsUnpinned: { actions: 16, files: 30, uses: 113 },
+            };
+            expect(
+                guardInfrastructureReview(
+                    'Pin the 16 actions in 30 files, 113 uses. Secrets sit in 3 files.',
+                    run,
+                ),
+            ).toBe(
+                'Checks run: 3 Dockerfiles and compose files (20 or more not read), 3 workflow files (2 not read), 5 agent files (2 not read), the credential search. Terraform was not ruled out: some files were not read, and they could hold it. Pin the 16 actions in 30 files, 113 uses. Secrets sit in 3 files.',
+            );
+        });
+
+        it('leaves a complete read as written', () => {
+            const text = 'Infrastructure checks read 4 container files.';
+            expect(checksRunOf(report()).unread).toBeUndefined();
+            expect(guardInfrastructureReview(text, checksRunOf(report()))).toBe(
+                text,
+            );
+        });
+
+        it('counts an older scan with only the partial flag as not ruling out Terraform', () => {
+            const old = report({ partial: true });
+            expect(checksRunOf(old).unread).toEqual({
+                containerFiles: { count: 0, more: true },
+                terraform: true,
+            });
+        });
+    });
 });

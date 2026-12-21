@@ -179,3 +179,56 @@ test('the baseline file holds paths and counts, never a secret-looking value', (
     assert.ok(md.length > 0);
     assert.doesNotMatch(md, /AKIA|ghp_|_authToken=/);
 });
+
+// A read cut by its limits: the counts in the review say what was not read,
+// and Terraform is never called absent while files that could hold it were not read.
+const cutExport = () => ({
+    scan: {
+        status: 'completed',
+        coverage: { unitsTotal: 10, unitsDone: 10, filesBeyondPlan: 40 },
+        readGaps: ['containers', 'packages'],
+        applicationReport: {
+            partial: true,
+            catalog: false,
+            buckets: [],
+            sources: [
+                {
+                    repository: { id: '1', fullName: 'acme/shop', platform: 'GITHUB', host: 'github.com' },
+                    partial: true,
+                    partialCauses: { containers: true, packages: true },
+                    resources: [],
+                    packages: [],
+                    advisoriesChecked: true,
+                    containerFiles: 3,
+                    containerUnread: Array.from({ length: 20 }, (_, i) => 'deploy/chart-' + i + '.yaml'),
+                    terraformFiles: 0,
+                    agentCoverage: { workflows: { found: 2, read: 2 }, skills: { found: 1, read: 1 }, instructions: { found: 1, read: 1 }, settings: { found: 1, read: 1 } },
+                    packagesCut: { listed: 1500, notListed: 320, directNotListed: 0, invalid: 0, lockfilesCut: [] },
+                },
+            ],
+            review: {
+                infrastructure: 'Infrastructure checks read 3 container files, 0 Terraform files and 2 workflow files. Pin the base images.',
+                supply: 'Inventory shows 1,500 dependency links across 700 package versions. Keep them current.',
+            },
+        },
+    },
+    fixJobs: [],
+    cloudReports: [],
+});
+test('fixture: counts over a cut read name what was not read, and no Terraform is not claimed', () => {
+    const r = scoreExport(cutExport(), { sha: 'test' });
+    assert.deepEqual(r.falseGreens.map((g) => g.rule), []);
+    assert.equal(r.harmful.length, 0);
+});
+test('the stored copy of that fixture is still caught by the rules', () => {
+    const app = cutExport().scan.applicationReport;
+    const found = rules.falseGreens(
+        model({
+            readGaps: ['containers', 'packages'],
+            filesBeyondPlan: 40,
+            sources: [{ containerGap: true, packagesCut: app.sources[0].packagesCut }],
+            strings: Object.entries(app.review).map(([k, text]) => ({ field: 'review.' + k, rowKey: 'review.' + k, copy: 'stored', text })),
+        }),
+    ).map((g) => g.rule);
+    assert.deepEqual([...new Set(found)].sort(), ['file-count-omits-cut', 'no-terraform-while-containers-unread', 'package-count-omits-cut']);
+});
