@@ -109,7 +109,11 @@ export class WorkerModule {
                 module: WorkerModule,
                 imports: [
                     ...baseImports,
-                    SharedPostgresModule.forRoot({ poolSize: 6 }),
+                    // The slice host runs every slice of this worker at
+                    // once; the parent only claims and heartbeats.
+                    SharedPostgresModule.forRoot({
+                        poolSize: isSecurityScanSliceProcess() ? 20 : 6,
+                    }),
                     RabbitMQWrapperModule.register({
                         enableConsumers: !isSecurityScanSliceProcess(),
                         securityScanOnly: true,
@@ -150,7 +154,14 @@ export class WorkerModule {
                     // Runtime's retry topology only where it is on, on a
                     // channel of its own.
                     ...(isKodyRuntimeEnabled(process.env)
-                        ? [RuntimePublishModule, RuntimeTriggerModule, RuntimePullRequestGateModule, ...(isExternalMaintenanceEnabled(process.env) ? [RuntimeExternalMaintenanceModule] : [])]
+                        ? [
+                              RuntimePublishModule,
+                              RuntimeTriggerModule,
+                              RuntimePullRequestGateModule,
+                              ...(isExternalMaintenanceEnabled(process.env)
+                                  ? [RuntimeExternalMaintenanceModule]
+                                  : []),
+                          ]
                         : []),
                 ],
                 providers: [
