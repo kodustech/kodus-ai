@@ -37,11 +37,12 @@ function controllableProcessor() {
 function fakeProcess() {
     const proc = new EventEmitter() as EventEmitter & SliceHostProcess;
     const replies: unknown[] = [];
+    const heaps: unknown[] = [];
     proc.send = jest.fn((message) => {
-        replies.push(message);
+        (message.type === 'heap' ? heaps : replies).push(message);
         return true;
     });
-    return { proc, replies };
+    return { proc, replies, heaps };
 }
 
 function context(processor: unknown): SliceAppContext {
@@ -104,6 +105,26 @@ describe('runSecurityScanSliceHost', () => {
         finish('job-2');
         await flush();
         expect(replies).toContainEqual({ type: 'exit', runId: '2', code: 0 });
+    });
+
+    it('tells the parent its heap after each slice', async () => {
+        const processor = { process: jest.fn().mockResolvedValue(undefined) };
+        const { proc, heaps } = fakeProcess();
+
+        void runSecurityScanSliceHost(context(processor), {
+            process: proc,
+            heapReportMs: 0,
+        });
+        proc.emit('message', { type: 'run', runId: '1', jobId: 'job-1' });
+        await flush();
+
+        expect(heaps).toEqual([
+            {
+                type: 'heap',
+                used: expect.any(Number),
+                limit: expect.any(Number),
+            },
+        ]);
     });
 
     it('replies 1 for a slice that failed', async () => {

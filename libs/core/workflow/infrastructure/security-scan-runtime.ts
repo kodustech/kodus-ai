@@ -50,6 +50,13 @@ export const SECURITY_SCAN_HEARTBEAT_STALE_MS = 2 * 60 * 1000;
  */
 export const SECURITY_SCAN_SLICE_EXIT_PREEMPTED = 75;
 
+/**
+ * Slice result when the host it ran in died under it (sysexits
+ * EX_SOFTWARE). The slice goes back to its queue: the scan goes on from
+ * its last unit, and the slice runs alone next time (slice runner).
+ */
+export const SECURITY_SCAN_SLICE_EXIT_HOST_LOST = 70;
+
 export { CLAIM_CONFLICT_REQUEUE_DELAY_MS } from '../domain/errors/claim-conflict.error';
 
 /**
