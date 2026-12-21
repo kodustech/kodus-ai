@@ -64,12 +64,15 @@ export class ForceFinalizePolicy implements AgentPolicy {
         const shortRun = last < 6;
         if (!shortRun && view.stepNumber < last - within) return {};
         const done = this.opts.doneToolName;
+        // Says the reply must be the tool call: without the tool gate, a model
+        // told "on step N" tends to end the run early with a text summary.
+        const only = `Only findings sent through ${done} count; a text reply ends the run with none.`;
         const content =
             step >= last
-                ? `You are on step ${last} of ${last}. Call ${done} now with the findings you have.`
+                ? `You are on step ${last} of ${last}. Call ${done} now with the findings you have. ${only}`
                 : step === last - 1
-                  ? `You are on step ${step} of ${last}. On the next step you must call ${done} with your findings.`
-                  : `You are on step ${step} of ${last}. On step ${last} you must call ${done} with your findings.`;
+                  ? `You are on step ${step} of ${last}. Call ${done} with your findings on this step or the next. ${only}`
+                  : `You are on step ${step} of ${last}. Call ${done} with your findings by step ${last}. ${only}`;
         return {
             injectNote: { role: 'user', content },
             emit: [

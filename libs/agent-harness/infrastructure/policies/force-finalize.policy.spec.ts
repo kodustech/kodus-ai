@@ -46,10 +46,15 @@ describe('ForceFinalizePolicy', () => {
         it('never narrows the tools and counts down a 3-step run from step 1', () => {
             const notes = [0, 1, 2].map((n) => k.prepareStep(view(n, 3)));
             for (const d of notes) expect(d.activeTools).toBeUndefined();
+            const only =
+                ' Only findings sent through submitResult count; a text reply ends the run with none.';
             expect(notes.map((d) => d.injectNote?.content)).toEqual([
-                'You are on step 1 of 3. On step 3 you must call submitResult with your findings.',
-                'You are on step 2 of 3. On the next step you must call submitResult with your findings.',
-                'You are on step 3 of 3. Call submitResult now with the findings you have.',
+                'You are on step 1 of 3. Call submitResult with your findings by step 3.' +
+                    only,
+                'You are on step 2 of 3. Call submitResult with your findings on this step or the next.' +
+                    only,
+                'You are on step 3 of 3. Call submitResult now with the findings you have.' +
+                    only,
             ]);
         });
 
