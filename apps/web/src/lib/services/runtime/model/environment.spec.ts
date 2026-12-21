@@ -1,3 +1,5 @@
+import { isSetupInFlight } from "@libs/runtime/api/domain/setup-in-flight";
+
 import type { EnvironmentSetup } from "../contracts";
 import {
     activeSetupMs,
@@ -410,8 +412,12 @@ describe("environmentNextStep (the top of the environment page)", () => {
     });
 
     it("setting up: points at the steps, never at another setup", () => {
+        // A setup asked for just now: one past the API's 3 h is no longer on its way (isEnvironmentBusy).
+        const requestedAt = new Date().toISOString();
         for (const state of ["setup_requested", "setting_up"])
-            expect(step(state, setup({ state: "setting_up" }))).toMatchObject({
+            expect(
+                environmentNextStep({ environmentId: "env-1", state, setupRequestedAt: requestedAt, setup: setup({ state: "setting_up", requestedAt }) } as any),
+            ).toMatchObject({
                 title: "Setting up",
                 action: { kind: "link", href: "#setup" },
             });
@@ -890,3 +896,33 @@ describe("the environment template line", () => {
     });
 });
 
+
+describe("isEnvironmentBusy: the API's rule for a setup on its way", () => {
+    // The API takes a new setup request once the one on its way is older than SETUP_IN_FLIGHT_MAX_MS (3 h); the
+    // button stayed disabled for ever on a setup whose record never left setting_up.
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    const HOUR = 3_600_000;
+
+    it("lets a new setup be asked for once the API would take it", () => {
+        const stuck = { state: "setting_up" as const, setup: setup({ state: "setting_up", requestedAt: ago(3 * HOUR + 1) }) };
+        expect(isEnvironmentBusy(stuck, now)).toBe(false);
+        expect(isEnvironmentBusy({ state: "setup_requested", setupRequestedAt: ago(3 * HOUR + 1) }, now)).toBe(false);
+        expect(isEnvironmentBusy({ ...stuck, setup: setup({ state: "setting_up", requestedAt: ago(HOUR) }) }, now)).toBe(true);
+        expect(isEnvironmentBusy({ state: "setup_requested", setupRequestedAt: ago(HOUR) }, now)).toBe(true);
+    });
+
+    it("answers as the API's isSetupInFlight does", () => {
+        const cases = [
+            { state: "setting_up" as const, setupRequestedAt: ago(HOUR), setup: setup({ state: "setting_up", requestedAt: ago(HOUR) }) },
+            { state: "setup_requested" as const, setupRequestedAt: ago(HOUR), setup: setup({ state: "blocked", requestedAt: ago(5 * HOUR) }) },
+            { state: "setup_requested" as const, setupRequestedAt: ago(4 * HOUR), setup: setup({ state: "active", requestedAt: ago(9 * HOUR) }) },
+            { state: "setting_up" as const, setup: setup({ state: "setting_up", requestedAt: ago(3 * HOUR - 1) }) },
+            { state: "setting_up" as const, setup: setup({ state: "setting_up", requestedAt: ago(3 * HOUR) }) },
+        ];
+        for (const env of cases) {
+            const record = env.setup.requestedAt >= (env.setupRequestedAt ?? "") ? { state: env.state, requestedAt: env.setup.requestedAt } : { state: env.setup.state, requestedAt: env.setup.requestedAt };
+            expect(isEnvironmentBusy(env, now)).toBe(isSetupInFlight({ state: env.state, setupRequestedAt: env.setupRequestedAt }, record, new Date(now)));
+        }
+    });
+});

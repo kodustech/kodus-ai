@@ -107,6 +107,8 @@ describe("the last setup, read while its section is closed", () => {
                     state: "setting_up",
                     setup: setup({
                         state: "setting_up" as EnvironmentSetup["state"],
+                        // Asked for just now: one past the API's 3 h is no longer on its way (isEnvironmentBusy).
+                        requestedAt: new Date().toISOString(),
                         finishedAt: undefined,
                         steps: [
                             { name: "recipe", state: "done" },

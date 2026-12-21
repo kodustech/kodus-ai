@@ -408,6 +408,7 @@ export class EnvironmentViewBuilder {
             return {
                 environmentId: e.environmentId,
                 ...(state ? { state } : {}),
+                ...(e.setupRequestedAt ? { setupRequestedAt: e.setupRequestedAt } : {}),
                 ...(ours
                     ? { setup: { state: ours.state, requestedAt: ours.requestedAt, updatedAt: ours.updatedAt, ...(ours.progressAt ? { progress: { updatedAt: ours.progressAt } } : {}) } }
                     : {}),
@@ -473,6 +474,7 @@ export class EnvironmentViewBuilder {
             managed: env.managed === true,
             ...(repositories ? { repositories } : {}),
             ...(state ? { state } : {}),
+            ...(env.setupRequestedAt ? { setupRequestedAt: env.setupRequestedAt } : {}),
             ...(env.diagnosticHold !== undefined ? { diagnosticHold: env.diagnosticHold } : {}),
             ...(env.machineSize !== undefined ? { machineSize: env.machineSize } : {}),
             ...(machineSizeOffer ? { machineSizeOffer } : {}),
@@ -584,6 +586,8 @@ const effectiveState = (
 export interface RuntimeEnvironmentStatusView {
     environmentId: string;
     state?: RuntimeEnvironmentState;
+    /** When the product row last asked for a setup (RuntimeEnvironmentView.setupRequestedAt). */
+    setupRequestedAt?: string;
     setup?: Pick<EnvironmentSetupRecord, 'state' | 'requestedAt' | 'updatedAt'> & { progress?: { updatedAt: string } };
     updatedAt?: string;
 }

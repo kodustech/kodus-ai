@@ -199,7 +199,8 @@ describe("Environment page", () => {
     it("a setup in progress opens its steps", () => {
         mockEnvironment.data = env({
             state: "setting_up",
-            setup: setup({ state: "setting_up" as EnvironmentSetup["state"] }),
+            // Asked for now: one past the API's 3 h is no longer on its way (isEnvironmentBusy).
+            setup: setup({ state: "setting_up" as EnvironmentSetup["state"], requestedAt: new Date().toISOString() }),
         });
         render(<EnvironmentDetailPage environmentId="env-1" />);
         expect(fold("Last setup")!.open).toBe(true);

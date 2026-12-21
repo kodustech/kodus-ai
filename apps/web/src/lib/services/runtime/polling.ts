@@ -197,7 +197,7 @@ export const environmentsRefetchInterval = (
         | undefined,
     opts: { now: number; failures?: number },
 ): number | false => {
-    const busy = (envs ?? []).filter((e) => isEnvironmentBusy(e));
+    const busy = (envs ?? []).filter((e) => isEnvironmentBusy(e, opts.now));
     if (busy.length === 0) return false;
     const moving = busy.some((e) => setupAge(e, opts.now) < STUCK_SETUP_MS);
     return moving ? backoffMs(3 * SECOND, opts.failures ?? 0, MINUTE) : MINUTE;
