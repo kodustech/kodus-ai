@@ -260,7 +260,7 @@ export class KodyIssuesTools {
                 readOnlyHint: true,
             },
             description:
-                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries a readiness tier: proven, assumes (holds under the stated assumption) or blocked (only its open question is given; read the code at its place before changing anything). Otherwise it carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
+                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries a readiness tier: proven, assumes (holds under the stated assumption), recheck (proven on an older version of the code, which has changed since; confirm it is still there before acting on it) or blocked (only its open question is given; read the code at its place before changing anything). Otherwise it carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
             inputSchema,
             outputSchema: z.object({
                 success: z.boolean(),

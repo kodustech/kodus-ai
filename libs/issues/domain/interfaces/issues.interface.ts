@@ -92,6 +92,17 @@ export interface IIssueEvidence {
     verified?: boolean;
     /** Who else reads what the fix would change; see `ReaderCheck`. */
     readerCheck?: import('../reader-check').ReaderCheck;
+    /**
+     * The commit and file blobs the finding was checked against when it was
+     * stored. Unset on findings from before it was recorded.
+     */
+    provenAt?: import('@libs/security-scan/domain/proof-age').CodeStamp;
+    /**
+     * The same files as the last scan that saw the finding without storing
+     * it again (no fresh check) found them: a changed blob means the proof
+     * is from an older version of the code. See proofOutdated.
+     */
+    seenAt?: import('@libs/security-scan/domain/proof-age').CodeStamp;
 }
 
 export interface IIssue {

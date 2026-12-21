@@ -315,6 +315,42 @@ describe("findingProof", () => {
         ).toMatch(/if the fact below holds/);
     });
 
+    it("no longer calls proven a finding whose code changed after the proof", () => {
+        const provenAt = {
+            commitSha: "c1",
+            files: [{ path: "src/a.ts", blob: "b1" }],
+        };
+        const reproduced = {
+            ...base,
+            verified: true,
+            reproduction: {
+                path: "t.ts",
+                content: "",
+                command: "npx jest t.ts",
+                executed: true,
+                reproduced: true,
+            },
+            provenAt,
+        };
+        expect(
+            findingProof({
+                ...reproduced,
+                seenAt: { ...provenAt, commitSha: "c2" },
+            })?.label,
+        ).toMatch(/^Proven: reproduced/);
+        const outdated = findingProof({
+            ...reproduced,
+            seenAt: {
+                commitSha: "c2",
+                files: [{ path: "src/a.ts", blob: "b2" }],
+            },
+        });
+        expect(outdated?.tone).toBe("warning");
+        expect(outdated?.label).toBe(
+            "Proven on an older version of this code, which has changed since. Check that the problem is still there before acting on it.",
+        );
+    });
+
     it("puts a sandbox reproduction above the check", () => {
         expect(
             findingProof({

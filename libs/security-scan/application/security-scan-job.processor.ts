@@ -15,6 +15,8 @@ import {
     unitsPartlyRead,
 } from '../domain/coverage-gaps';
 import { mergeRefuted } from '../domain/refuted-findings';
+import { parseStagedListing } from '../domain/coverage-ledger';
+import { seenStamps } from '../domain/proof-age';
 import type { AccountSummary, AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
 import { sweepSecrets, withSecrets, type Sweep } from './secret-sweep';
@@ -845,6 +847,26 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             .catch(() => undefined);
         const headSha = head?.stdout?.trim();
         const commitSha = headSha || scan.commitSha;
+        // What this checkout holds per file, read once and only when a
+        // finding is seen without being stored again: an earlier proof made
+        // on another blob of its files is shown as from an older version.
+        let checkoutBlobs: Promise<Map<string, string>> | undefined;
+        const seenAtOf = async (found: ScanReportedFinding[]) => {
+            checkoutBlobs ??= Promise.resolve()
+                .then(() =>
+                    sandbox.run(`git -C ${sandbox.repoDir} ls-files -s -z`, {
+                        timeoutMs: 60_000,
+                    }),
+                )
+                .then((r) =>
+                    r?.exitCode === 0 && r.stdout
+                        ? parseStagedListing(r.stdout)
+                        : new Map<string, string>(),
+                )
+                .catch(() => new Map<string, string>());
+            const seenAt = seenStamps(commitSha, await checkoutBlobs, found);
+            return Object.keys(seenAt).length ? { seenAt } : {};
+        };
         // The scan's first job: the one that sets its commit.
         const firstJob = !scan.commitSha;
         // Without the commit, nothing ties the scan to one: its continuations
@@ -1219,6 +1241,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                             fingerprints: sighted.map((s) => s.fingerprint!),
                             scanId: scan.uuid,
                             foundAgain: true,
+                            ...(await seenAtOf(sighted)),
                         });
                     counts.reopened += reopened;
                     counts.stillOpen += stillOpen;
@@ -1544,21 +1567,22 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 ),
             ),
         );
+        const heldOver = (scan.reported ?? []).filter(
+            (r) =>
+                !readAgain.has(
+                    `${r.vulnerabilityClass}\u0000${normalizeScanPath(r.filePath)}`,
+                ),
+        );
         const held = await this.issuesService.markScanFindingsSeen({
             organizationId: scan.organizationId,
             repositoryPlatform: scan.repository.platform as PlatformType,
             repositoryHost: scan.repository.host ?? '',
             repositoryId: scan.repository.id,
-            fingerprints: (scan.reported ?? [])
-                .filter(
-                    (r) =>
-                        !readAgain.has(
-                            `${r.vulnerabilityClass}\u0000${normalizeScanPath(r.filePath)}`,
-                        ),
-                )
+            fingerprints: heldOver
                 .map((r) => r.fingerprint)
                 .filter((fp): fp is string => !!fp),
             scanId: scan.uuid,
+            ...(heldOver.length ? await seenAtOf(heldOver) : {}),
         });
         counts.stillOpen += held.sighted;
 
@@ -1834,6 +1858,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                             : {}),
                         ...(finding.readerCheck
                             ? { readerCheck: finding.readerCheck }
+                            : {}),
+                        ...(finding.provenAt
+                            ? { provenAt: finding.provenAt }
                             : {}),
                     },
                     lastSeenScanId: scan.uuid,

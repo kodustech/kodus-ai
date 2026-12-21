@@ -4656,8 +4656,17 @@ describe('SecurityScanEngine: the reader check', () => {
         '',
     ].join('\n');
 
-    async function runWith(grep: jest.Mock) {
+    async function runWith(grep: jest.Mock, listing?: string) {
         const sandbox = fakeSandbox();
+        if (listing) {
+            const run = sandbox.run.getMockImplementation()!;
+            sandbox.run.mockImplementation(
+                async (command: string, opts: any) =>
+                    command.includes('ls-files -s -z')
+                        ? { exitCode: 0, stdout: listing }
+                        : run(command, opts),
+            );
+        }
         sandbox.remoteCommands.read.mockImplementation(async (path: string) =>
             path === 'src/orders/orders.controller.ts'
                 ? CONTROLLER
@@ -4721,6 +4730,29 @@ describe('SecurityScanEngine: the reader check', () => {
                 String(req.runName).replace(/^.*-(map|finalize)$/, '$1'),
             ),
         ).toEqual(['map', 'finalize']);
+    });
+
+    it('stamps a kept finding with the commit and blobs of its file and attack path', async () => {
+        const { result } = await runWith(
+            jest.fn(async () => 'No matches found.'),
+            [
+                '100644 c0 0\tsrc/orders/orders.controller.ts',
+                '100644 s0 0\tsrc/orders/orders.service.ts',
+                '100644 x0 0\tsrc/unrelated.ts',
+            ].join('\u0000'),
+        );
+        const finding = result.findings[0];
+        expect(finding.provenAt?.commitSha).toBe('abc123');
+        expect(finding.provenAt?.files[0]).toEqual({
+            path: 'src/orders/orders.controller.ts',
+            blob: 'c0',
+        });
+        // Only files the finding sits on: its own and its attack path.
+        const paths = finding.provenAt!.files.map((f) => f.path);
+        expect(paths).not.toContain('src/unrelated.ts');
+        for (const step of finding.attackPath)
+            if (step.file !== 'src/unrelated.ts')
+                expect(paths).toContain(step.file);
     });
 
     it('keeps the finding and its prose fix when the search fails', async () => {

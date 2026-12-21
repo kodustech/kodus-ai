@@ -537,6 +537,52 @@ describe('buildFixPrompt: a deep scan finding only as far as its evidence goes',
         expect(prompt).toContain('CWE-798 · found at 0123456789ab');
     });
 
+    it('asks to check again, with no step that cannot be undone, once the proven code changed', () => {
+        const provenAt = {
+            commitSha: 'c1',
+            files: [{ path: 'src/orders/orders.controller.ts', blob: 'b1' }],
+        };
+        const proven = {
+            ...keyFinding,
+            evidence: { attackPath: [], verified: true, provenAt },
+        };
+        // Seen again at the same blob: still proven, the fix as written.
+        expect(
+            buildFixPrompt([
+                {
+                    ...proven,
+                    evidence: {
+                        ...proven.evidence,
+                        seenAt: { ...provenAt, commitSha: 'c2' },
+                    },
+                },
+            ]),
+        ).toContain('Rotate the signing key and delete it');
+        const prompt = buildFixPrompt([
+            {
+                ...proven,
+                evidence: {
+                    ...proven.evidence,
+                    seenAt: {
+                        commitSha: 'c2',
+                        files: [
+                            {
+                                path: 'src/orders/orders.controller.ts',
+                                blob: 'b2',
+                            },
+                        ],
+                    },
+                },
+            },
+        ]);
+        expect(prompt).toContain('Signing key committed');
+        expect(prompt).toContain(
+            'Check first: the proof is from an older version of the code',
+        );
+        expect(prompt).toContain('Proven on an older version of this code');
+        expect(prompt).not.toMatch(/filter-repo|Rotate the signing key/);
+    });
+
     it('keeps the fix of a proven finding and of a code review issue as written', () => {
         const proven = buildFixPrompt([
             { ...keyFinding, evidence: { attackPath: [], verified: true } },

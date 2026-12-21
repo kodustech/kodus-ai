@@ -739,6 +739,120 @@ describe('fix text of a code finding: do no harm', () => {
     });
 });
 
+describe('a proof from an older version of the code', () => {
+    const at = {
+        vulnerabilityClass: 'secret_identity',
+        filePath: 'src/keys.ts',
+        startLine: 7,
+    };
+    const destructive =
+        'Rotate the signing key and delete the old one from the repository.';
+    const provenAt = {
+        commitSha: 'c1',
+        files: [
+            { path: 'src/keys.ts', blob: 'b1' },
+            { path: 'src/routes.ts', blob: 'r1' },
+        ],
+    };
+    const proven = { verified: true, provenAt };
+    const reproduced = {
+        verified: true,
+        reproduction: { executed: true, reproduced: true },
+        provenAt,
+    };
+
+    it('stays proven while a later scan saw its files at the same blobs', () => {
+        const seenAt = {
+            commitSha: 'c2',
+            files: [
+                { path: 'src/keys.ts', blob: 'b1' },
+                { path: 'src/routes.ts', blob: 'r1' },
+            ],
+        };
+        expect(findingReadiness({ ...proven, seenAt }, at)).toEqual({
+            tier: 'proven',
+        });
+        expect(findingFixText(destructive, { tier: 'proven' }, at)).toBe(
+            destructive,
+        );
+    });
+
+    it('asks to check again once a later scan saw one of its files changed, and never orders a destructive step', () => {
+        const seenAt = {
+            commitSha: 'c2',
+            files: [
+                { path: 'src/keys.ts', blob: 'b1' },
+                { path: 'src/routes.ts', blob: 'r2' },
+            ],
+        };
+        for (const evidence of [proven, reproduced]) {
+            const readiness = findingReadiness({ ...evidence, seenAt }, at);
+            expect(readiness.tier).toBe('recheck');
+            expect(readiness.recheck).toBe(
+                'This was proven on an older version of src/keys.ts. The code has changed since, so the proof may no longer hold: check again that the problem is still there before acting on it.',
+            );
+            const fix = findingFixText(destructive, readiness, at);
+            expect(fix).toBe(
+                'Check first: the proof is from an older version of the code at src/keys.ts:7. Read the code there now and confirm the problem is still there. Leave every step that cannot be undone until it is confirmed.',
+            );
+            expect(findUnconditionalOrders(fix)).toEqual([]);
+            const description = guardFindingDescription(
+                'The key is committed.\n\n**Fix**\n' + destructive,
+                readiness,
+                at,
+            );
+            expect(findUnconditionalOrders(description)).toEqual([]);
+        }
+        // In the queue too: the row keeps its title, with the reason.
+        const [row] = fixQueue({
+            findings: [
+                {
+                    uuid: 'i-1',
+                    title: 'Signing key committed',
+                    severity: 'high',
+                    status: 'open',
+                    filePath: 'src/keys.ts',
+                    startLine: 7,
+                    vulnerabilityClass: 'secret_identity',
+                    evidence: { ...proven, seenAt },
+                },
+            ],
+        });
+        expect(row.title).toBe('Signing key committed');
+        expect(row.readiness?.tier).toBe('recheck');
+        expect(row.readiness?.recheck).toMatch(/older version of src\/keys.ts/);
+    });
+
+    it("keeps today's reading for a finding with no stored code version", () => {
+        const changed = {
+            commitSha: 'c2',
+            files: [{ path: 'src/keys.ts', blob: 'b9' }],
+        };
+        // No proof stamp: a later sighting cannot make it outdated.
+        expect(
+            findingReadiness({ verified: true, seenAt: changed }, at),
+        ).toEqual({ tier: 'proven' });
+        // No sighting since: nothing says the code changed.
+        expect(findingReadiness(proven, at)).toEqual({ tier: 'proven' });
+        // Never an upgrade: unjudged stays an open question, an assumption
+        // stays an assumption, whatever the stamps say.
+        expect(findingReadiness({ provenAt, seenAt: changed }, at).tier).toBe(
+            'blocked',
+        );
+        expect(
+            findingReadiness(
+                {
+                    verified: true,
+                    assumption: 'The key is used in production.',
+                    provenAt,
+                    seenAt: provenAt,
+                },
+                at,
+            ).tier,
+        ).toBe('assumes');
+    });
+});
+
 describe('when a refuted finding is worth reading again', () => {
     it('names the place and the evidence that would reopen it, per class', () => {
         expect(

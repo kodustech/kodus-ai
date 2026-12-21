@@ -211,6 +211,12 @@ function section(issue: FixPromptIssue, n: number): string {
         description?.trim() ? `Description:\n${data(description.trim())}` : '',
     ];
 
+    if (readiness?.tier === 'recheck') {
+        out.push(
+            'Proven on an older version of this code: a later scan saw the file changed and did not check it again. Read the code at the location now and confirm the problem is still there before changing anything; if it is gone, say so and change nothing. Take no step that cannot be undone (delete, rotate, revoke, force-push, drop) without asking.',
+        );
+    }
+
     if (issue.evidence?.verified === false) {
         out.push(
             'Not verified: the independent check could not finish on this finding. Confirm in the code that it is reachable before changing anything; if it is not, say so and change nothing.',

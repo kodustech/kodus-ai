@@ -1,5 +1,6 @@
 import { adviceText, findUnconditionalOrders } from './advice-guard';
 import { CLASS_TECHNICAL, classQuestion } from './class-words';
+import { proofOutdated, type CodeStamp } from './proof-age';
 /**
  * One list of what to fix, across what a deep scan found: confirmed code
  * findings, repository checks, dependency alerts and cloud priorities, in
@@ -91,13 +92,20 @@ export function findingNeeds(
  * - assumes: the independent check kept it under one stated assumption;
  * - blocked: the evidence is missing (the check failed, or was not
  *   recorded): only the open question is shown, never the finding's text.
+ * - recheck: it was proven, but a later scan saw a file the proof was made
+ *   on at another version: the proof may no longer hold. Like assumes and
+ *   blocked, nothing that cannot be undone is advised until it is checked.
  * Missing data never reads as proven.
  */
-export type FindingTier = 'proven' | 'assumes' | 'blocked';
+export type FindingTier = 'proven' | 'assumes' | 'blocked' | 'recheck';
 
 export type FindingReadinessEvidence = FindingNeedsEvidence & {
     verified?: boolean;
     reproduction?: { executed?: boolean; reproduced?: boolean };
+    /** The code the finding was checked against when it was stored. */
+    provenAt?: CodeStamp;
+    /** The same files as a later scan that did not check it again saw them. */
+    seenAt?: CodeStamp;
 };
 
 export type FindingReadiness = {
@@ -106,6 +114,8 @@ export type FindingReadiness = {
     assumption?: string;
     /** blocked: the open question, the only text shown for it. */
     question?: string;
+    /** recheck: why the proof may no longer hold, in plain words. */
+    recheck?: string;
 };
 
 /** The place and class of a finding, for its open question. */
@@ -132,13 +142,15 @@ export function findingReadiness(
     const reproduced =
         evidence?.reproduction?.executed === true &&
         evidence.reproduction.reproduced === true;
-    if (reproduced) return { tier: 'proven' };
-    if (evidence?.verified === true) {
-        const assumption = clean(evidence.assumption ?? '', FOOTHOLD_MAX);
-        return assumption
-            ? { tier: 'assumes', assumption }
+    const assumption =
+        evidence?.verified === true
+            ? clean(evidence.assumption ?? '', FOOTHOLD_MAX)
+            : '';
+    if (reproduced || (evidence?.verified === true && !assumption))
+        return proofOutdated(evidence?.provenAt, evidence?.seenAt)
+            ? { tier: 'recheck', recheck: recheckText(place) }
             : { tier: 'proven' };
-    }
+    if (assumption) return { tier: 'assumes', assumption };
     const why =
         evidence?.verified === false
             ? 'The independent check could not judge it.'
@@ -149,11 +161,16 @@ export function findingReadiness(
     };
 }
 
+/** Why a proof from an older version of the code is not shown as proven. */
+export const recheckText = (place: FindingPlace = {}) =>
+    `This was proven on an older version of ${place.filePath ? clean(place.filePath, 300) : 'this code'}. The code has changed since, so the proof may no longer hold: check again that the problem is still there before acting on it.`;
+
 /** What a tier badge says. */
 export const TIER_LABEL: Record<FindingTier, string> = {
     proven: 'Proven',
     assumes: 'Holds if',
     blocked: 'Open question',
+    recheck: 'Check again',
 };
 
 /**
@@ -173,6 +190,8 @@ export function findingFixText(
         });
     if (!findUnconditionalOrders(fix).length) return fix;
     const at = findingPlaceText(place);
+    if (readiness.tier === 'recheck')
+        return `Check first: the proof is from an older version of the code at ${at}. Read the code there now and confirm the problem is still there. Leave every step that cannot be undone until it is confirmed.`;
     return readiness.tier === 'assumes' && readiness.assumption
         ? `Check first that this holds: ${readiness.assumption} Then change the code at ${at}. Leave every step that cannot be undone until it is confirmed.`
         : `Check first: read the code at ${at} and confirm the report. Leave every step that cannot be undone until it is confirmed.`;

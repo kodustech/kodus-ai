@@ -165,6 +165,9 @@ export class IssuesRepository implements IIssuesRepository {
                 'evidence.reproduction.executed': 1,
                 'evidence.reproduction.reproduced': 1,
                 'evidence.assumption': 1,
+                // Whether the proof is from an older version of the code.
+                'evidence.provenAt': 1,
+                'evidence.seenAt': 1,
                 // The precondition line of a code finding's row.
                 'evidence.foothold': 1,
                 'evidence.attackPath.file': 1,
@@ -1025,6 +1028,26 @@ export class IssuesRepository implements IIssuesRepository {
                 },
             },
         );
+        // What this scan saw the files at, on issues whose proof recorded
+        // the code it was made on: a later read tells an outdated proof.
+        const stamped = Object.entries(params.seenAt ?? {}).filter(
+            ([fingerprint]) => params.fingerprints.includes(fingerprint),
+        );
+        if (stamped.length) {
+            await this.issuesModel.bulkWrite(
+                stamped.map(([fingerprint, stamp]) => ({
+                    updateOne: {
+                        filter: {
+                            ...theseFindings,
+                            fingerprint,
+                            'evidence.provenAt': { $exists: true },
+                        },
+                        update: { $set: { 'evidence.seenAt': stamp } },
+                    },
+                })),
+                { ordered: false },
+            );
+        }
         // A place an issue lists under one of these identities (found again,
         // but dropped as a repeat of the issue that holds it): that place is
         // seen, so this scan does not prune it. The issue itself is marked

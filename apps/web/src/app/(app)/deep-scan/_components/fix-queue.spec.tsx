@@ -601,6 +601,37 @@ it("gives each code row its readiness tier, the assumption it holds under, and t
     expect(screen.queryByText("Raw SQL in search")).toBeNull();
 });
 
+it("asks to check again a code row proven on code that changed since", () => {
+    const provenAt = {
+        commitSha: "c1",
+        files: [{ path: "src/keys.ts", blob: "b1" }],
+    };
+    const findings = [
+        {
+            uuid: "k",
+            title: "Signing key committed",
+            severity: "high",
+            status: "open",
+            filePath: "src/keys.ts",
+            evidence: {
+                verified: true,
+                provenAt,
+                seenAt: {
+                    commitSha: "c2",
+                    files: [{ path: "src/keys.ts", blob: "b2" }],
+                },
+            },
+        },
+    ] as IssueListItem[];
+    render(<FixQueue scans={[]} findings={findings} />);
+    expect(screen.getByText("Signing key committed")).toBeTruthy();
+    expect(screen.getByText("Check again")).toBeTruthy();
+    expect(screen.queryByText("Proven")).toBeNull();
+    expect(screen.getByTestId("queue-recheck").textContent).toMatch(
+        /^This was proven on an older version of src\/keys.ts\./,
+    );
+});
+
 describe("what happened to earlier findings", () => {
     const codeScan = {
         uuid: "latest",

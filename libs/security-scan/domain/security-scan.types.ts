@@ -325,6 +325,11 @@ export interface ScanFinding {
      * low severity, and when the search could not run.
      */
     readerCheck?: import('@libs/issues/domain/reader-check').ReaderCheck;
+    /**
+     * The commit and the blobs of its file and attack-path files it was
+     * checked against. Unset when git could not list the checkout.
+     */
+    provenAt?: import('./proof-age').CodeStamp;
     reproduction?: {
         path: string;
         content: string;

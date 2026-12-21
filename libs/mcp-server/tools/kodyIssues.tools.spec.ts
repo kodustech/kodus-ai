@@ -215,6 +215,23 @@ describe('KodyIssuesTools deep scan readiness', () => {
             reproduction: { executed: true, reproduced: true },
         },
     };
+    const provenAt = {
+        commitSha: 'c1',
+        files: [{ path: 'src/orders.ts', blob: 'b1' }],
+    };
+    const outdated = {
+        ...base,
+        uuid: 'outdated',
+        evidence: {
+            attackPath: [],
+            reproduction: { executed: true, reproduced: true },
+            provenAt,
+            seenAt: {
+                commitSha: 'c2',
+                files: [{ path: 'src/orders.ts', blob: 'b2' }],
+            },
+        },
+    };
     const review = {
         uuid: 'review',
         organizationId: 'org-1',
@@ -224,7 +241,7 @@ describe('KodyIssuesTools deep scan readiness', () => {
             'It crashes on empty input.\n\n**Fix**\nDelete the cache and rotate the key.',
         filePath: 'src/a.ts',
     };
-    const all = [blocked, assumes, proven, review];
+    const all = [blocked, assumes, proven, outdated, review];
     const issuesService = {
         findById: jest.fn(
             async (id: string) => all.find((i) => i.uuid === id) ?? null,
@@ -309,6 +326,20 @@ describe('KodyIssuesTools deep scan readiness', () => {
         expect(sure.description).toContain('Rotate the signing key');
     });
 
+    it('asks to check again a finding proven on code that has changed since', async () => {
+        const out = await details('outdated');
+        expect(out.readiness).toEqual({
+            tier: 'recheck',
+            recheck:
+                'This was proven on an older version of src/orders.ts. The code has changed since, so the proof may no longer hold: check again that the problem is still there before acting on it.',
+        });
+        expect(out.title).toBe(base.title);
+        expect(out.description).not.toContain('Rotate the signing key');
+        expect(out.description).toContain(
+            'Check first: the proof is from an older version of the code at src/orders.ts:12.',
+        );
+    });
+
     it('returns a code review issue as it is', async () => {
         expect(await details('review')).toEqual(review);
         const list = (
@@ -316,6 +347,6 @@ describe('KodyIssuesTools deep scan readiness', () => {
                 .listKodyIssues()
                 .execute({ organizationId: 'org-1' })) as any
         ).structuredContent.data;
-        expect(list[3]).toEqual(review);
+        expect(list.at(-1)).toEqual(review);
     });
 });

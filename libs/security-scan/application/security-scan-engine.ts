@@ -33,6 +33,7 @@ import type { NormalizedModel } from '@libs/llm/byok-config';
 import { runWithUsageMeter, type UsageMeter } from '@libs/llm/usage-meter';
 import { cweFamily, cweId } from '@libs/issues/domain/scan-fingerprint';
 import { isPlaceholderTest } from '@libs/issues/domain/reproduction';
+import { stampOf } from '../domain/proof-age';
 import { runAgentLoopViaCore } from '@libs/code-review/infrastructure/agents/core/core-agent-loop.adapter';
 import { providerErrorFromResult } from '@libs/code-review/infrastructure/agents/collaborators/provider-error';
 import type {
@@ -2120,6 +2121,7 @@ export class SecurityScanEngine {
                         !repeats.length ||
                         this.refreshes(finding, repeats, sighted)
                     ) {
+                        await this.stampProof(params, finding);
                         await this.attachReaderCheck(params, finding);
                         findings.push(finding);
                         recordReportedStep(this.trace, {
@@ -2337,6 +2339,41 @@ export class SecurityScanEngine {
         Promise<{ commitSha?: string; blobs: Map<string, string> }>
     >();
 
+    /** The checkout's commit and blobs, read once per sandbox. */
+    private factsOf(sandbox: SandboxInstance) {
+        let facts = this.checkoutFacts.get(sandbox);
+        if (!facts) {
+            facts = Promise.all([
+                this.headOf(sandbox),
+                this.blobsOf(sandbox),
+            ]).then(([commitSha, blobs]) => ({ commitSha, blobs }));
+            this.checkoutFacts.set(sandbox, facts);
+        }
+        return facts;
+    }
+
+    /**
+     * The code a kept finding was checked against: the commit and the blobs
+     * of its file and the files on its attack path. A later scan that sees
+     * one of them at another blob shows the proof as from an older version.
+     * Fail-open: without it the finding reads as before.
+     */
+    private async stampProof(
+        params: SecurityScanEngineParams,
+        finding: ScanFinding,
+    ): Promise<void> {
+        try {
+            const { commitSha, blobs } = await this.factsOf(params.sandbox);
+            const stamp = stampOf(commitSha, blobs, [
+                finding.filePath,
+                ...(finding.attackPath ?? []).map((step) => step.file),
+            ]);
+            if (stamp) finding.provenAt = stamp;
+        } catch {
+            // Read as an older finding: never outdated, never upgraded.
+        }
+    }
+
     /**
      * Who else reads what a medium or higher finding's fix would change,
      * found by a literal search of the checkout: no model call, nothing run.
@@ -2349,15 +2386,7 @@ export class SecurityScanEngine {
         if (finding.severity === 'low') return;
         try {
             const sandbox = params.sandbox;
-            let facts = this.checkoutFacts.get(sandbox);
-            if (!facts) {
-                facts = Promise.all([
-                    this.headOf(sandbox),
-                    this.blobsOf(sandbox),
-                ]).then(([commitSha, blobs]) => ({ commitSha, blobs }));
-                this.checkoutFacts.set(sandbox, facts);
-            }
-            const { commitSha, blobs } = await facts;
+            const { commitSha, blobs } = await this.factsOf(sandbox);
             if (!commitSha) return;
             const check = await checkReaders(
                 {

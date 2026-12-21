@@ -222,6 +222,13 @@ const FindingRow = ({
                             If: {readiness.assumption}
                         </span>
                     )}
+                    {readiness.recheck && (
+                        <span
+                            className="text-text-secondary truncate text-xs"
+                            data-testid="finding-recheck">
+                            {readiness.recheck}
+                        </span>
+                    )}
                 </span>
 
                 <span className="text-text-secondary hidden truncate text-xs md:block">

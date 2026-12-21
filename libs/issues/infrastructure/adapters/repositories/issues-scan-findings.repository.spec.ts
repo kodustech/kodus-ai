@@ -975,6 +975,43 @@ describe('IssuesRepository.markScanFindingsSeen', () => {
         expect(update.$unset).toEqual({ resolvedAt: '' });
     });
 
+    it('records what the scan saw the files at, only on an issue whose proof recorded its code', async () => {
+        const updateMany = jest.fn(async () => ({ modifiedCount: 1 }));
+        const bulkWrite = jest.fn(async () => ({}));
+        const repository = new IssuesRepository({
+            updateMany,
+            bulkWrite,
+        } as any);
+        const stamp = {
+            commitSha: 'c2',
+            files: [{ path: 'src/a.ts', blob: 'b2' }],
+        };
+
+        await repository.markScanFindingsSeen({
+            ...scope,
+            fingerprints: ['fp-1', 'fp-2'],
+            scanId: 'scan-2',
+            // fp-3 is not among the findings this call marks.
+            seenAt: { 'fp-1': stamp, 'fp-3': stamp },
+        });
+
+        expect(bulkWrite).toHaveBeenCalledTimes(1);
+        const [ops] = bulkWrite.mock.calls[0] as unknown as [any[]];
+        const { fingerprint: _all, ...repositoryScope } = identity;
+        expect(ops).toEqual([
+            {
+                updateOne: {
+                    filter: {
+                        ...repositoryScope,
+                        'fingerprint': 'fp-1',
+                        'evidence.provenAt': { $exists: true },
+                    },
+                    update: { $set: { 'evidence.seenAt': stamp } },
+                },
+            },
+        ]);
+    });
+
     it('writes nothing without fingerprints', async () => {
         const updateMany = jest.fn();
         const repository = new IssuesRepository({ updateMany } as any);

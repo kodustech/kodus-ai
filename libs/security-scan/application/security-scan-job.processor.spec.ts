@@ -637,6 +637,53 @@ describe('SecurityScanJobProcessor', () => {
         );
     });
 
+    it('stores the code a finding was checked against, and what a later sighting saw its files at', async () => {
+        const provenAt = {
+            commitSha: 'abc123',
+            files: [{ path: 'src/orders.controller.ts', blob: 'b1' }],
+        };
+        const { processor, issuesService, sandbox } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 1 },
+                    [{ ...finding, provenAt }],
+                    [{ ...finding, fingerprint: 'fp-y' }],
+                ],
+            ],
+            result: finishedResult(),
+        });
+        const listing =
+            [
+                '100644 b2 0\tsrc/orders.controller.ts',
+                '100644 c1 0\tsrc/other.ts',
+            ].join('\u0000') + '\u0000';
+        sandbox.run.mockImplementation((async (params: any) =>
+            String(params?.command ?? params).includes('ls-files')
+                ? { stdout: listing, exitCode: 0 }
+                : { stdout: 'abc123\n', exitCode: 0 }) as any);
+        await processor.process('job-1');
+
+        expect(issuesService.upsertScanFinding).toHaveBeenCalledWith(
+            expect.objectContaining({
+                evidence: expect.objectContaining({ provenAt }),
+            }),
+        );
+        expect(issuesService.markScanFindingsSeen).toHaveBeenCalledWith(
+            expect.objectContaining({
+                fingerprints: ['fp-y'],
+                foundAgain: true,
+                seenAt: {
+                    'fp-y': {
+                        commitSha: 'abc123',
+                        files: [
+                            { path: 'src/orders.controller.ts', blob: 'b2' },
+                        ],
+                    },
+                },
+            }),
+        );
+    });
+
     it('writes no issue once another job holds the scan', async () => {
         const { processor, issuesService, scans } = setup({
             unitEvents: [

@@ -75,6 +75,14 @@ export interface MarkScanFindingsSeenParams extends ScanRepositoryScope {
      * Without it, only open findings are marked.
      */
     foundAgain?: boolean;
+    /**
+     * Per fingerprint, the commit and blobs this scan saw the finding's files
+     * at. Stored only on an issue whose proof recorded what it was made on.
+     */
+    seenAt?: Record<
+        string,
+        import('@libs/security-scan/domain/proof-age').CodeStamp
+    >;
 }
 
 /** A file and a class an open scan finding sits at. */

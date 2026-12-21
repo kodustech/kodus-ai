@@ -1,3 +1,4 @@
+import type { CodeStamp } from "@libs/security-scan/domain/proof-age";
 import type { SeverityLevel } from "src/core/types";
 
 export type IssueStatus = "open" | "dismissed" | "resolved";
@@ -122,6 +123,9 @@ export type IssueSecurityDetails = {
         foothold?: string;
         /** False when the independent check could not judge it. */
         verified?: boolean;
+        /** The code it was checked against, and the same files as a later scan saw them. */
+        provenAt?: CodeStamp;
+        seenAt?: CodeStamp;
         /** Who else reads what the fix would change, found by literal search. */
         readerCheck?: IssueReaderCheck;
     };
@@ -186,6 +190,9 @@ export type IssueListItem = {
         assumption?: string;
         foothold?: string;
         attackPath?: { file: string; line: number; note: string }[];
+        /** The code it was checked against, and as a later scan saw it. */
+        provenAt?: CodeStamp;
+        seenAt?: CodeStamp;
     };
     /** Deep scan findings: what became of it (the overview's outcome summary). */
     resolvedAt?: string;

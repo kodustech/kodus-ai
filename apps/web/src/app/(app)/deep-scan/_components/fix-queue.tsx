@@ -512,6 +512,13 @@ export function FixQueue({
                                 If: {item.readiness.assumption}
                             </span>
                         )}
+                        {item.readiness?.recheck && (
+                            <span
+                                className="text-text-secondary w-full pl-8 text-xs break-words"
+                                data-testid="queue-recheck">
+                                {item.readiness.recheck}
+                            </span>
+                        )}
                         {item.needs && (
                             <span
                                 className="text-text-primary w-full pl-8 text-xs break-words"

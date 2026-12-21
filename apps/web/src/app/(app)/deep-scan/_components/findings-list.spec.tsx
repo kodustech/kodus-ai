@@ -110,6 +110,35 @@ describe("FindingsList readiness tier", () => {
         );
     });
 
+    it("asks to check again a finding proven on code that changed since", () => {
+        const provenAt = {
+            commitSha: "c1",
+            files: [{ path: "src/a.ts", blob: "b1" }],
+        };
+        renderList([
+            {
+                ...finding("1", "r1"),
+                evidence: {
+                    verified: true,
+                    provenAt,
+                    seenAt: {
+                        commitSha: "c2",
+                        files: [{ path: "src/a.ts", blob: "b2" }],
+                    },
+                },
+            },
+        ]);
+
+        expect(tierOf()).toBe("recheck");
+        expect(screen.getByText("Check again")).toBeTruthy();
+        expect(screen.getByTestId("finding-title").textContent).toBe(
+            "Finding 1",
+        );
+        expect(screen.getByTestId("finding-recheck").textContent).toBe(
+            "This was proven on an older version of src/a.ts. The code has changed since, so the proof may no longer hold: check again that the problem is still there before acting on it.",
+        );
+    });
+
     it("shows only the open question of a finding with no evidence, never its title", () => {
         renderList([
             {

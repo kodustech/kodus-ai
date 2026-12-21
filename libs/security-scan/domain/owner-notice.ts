@@ -4,7 +4,11 @@
  * with no independent check is told only as its open question. Pure.
  */
 import { CLASS_IMPACT } from './class-words';
-import { findingReadiness, findingPlaceText } from './fix-queue';
+import {
+    findingReadiness,
+    findingPlaceText,
+    type FindingReadinessEvidence,
+} from './fix-queue';
 
 export type OwnedFinding = {
     uuid: string;
@@ -16,11 +20,10 @@ export type OwnedFinding = {
         email?: string;
         origin?: 'pr_author' | 'codeowners' | 'last_author';
     };
-    evidence?: {
-        verified?: boolean;
-        reproduction?: { executed?: boolean; reproduced?: boolean };
-        assumption?: string;
-    };
+    evidence?: Pick<
+        FindingReadinessEvidence,
+        'verified' | 'reproduction' | 'assumption' | 'provenAt' | 'seenAt'
+    >;
 };
 
 /** What can happen, per class: see class-words. */
@@ -34,6 +37,8 @@ export function ownerLine(f: OwnedFinding): string {
     const impact =
         IMPACT_TEXT[f.vulnerabilityClass ?? ''] ?? 'a security weakness';
     const where = findingPlaceText(f);
+    if (readiness.tier === 'recheck')
+        return `At ${where}, ${impact}. How sure: it was proven, but on an older version of this code, and the code has changed since. Next step: check that the problem is still there, then fix it.`;
     return readiness.tier === 'proven'
         ? `At ${where}, ${impact}. How sure: proven. Next step: open it in Kodus and apply its fix.`
         : `At ${where}, ${impact}. How sure: holds if this is true: ${readiness.assumption} Next step: check that first, then fix it.`;
@@ -48,7 +53,13 @@ export type OwnerGroup = {
     email: string;
     name: string;
     findings: OwnedFinding[];
-    tiers: { proven: number; assumes: number; questions: number };
+    tiers: {
+        proven: number;
+        assumes: number;
+        questions: number;
+        /** Proven on code that has changed since: to check again first. */
+        recheck: number;
+    };
 };
 
 /**
@@ -83,18 +94,19 @@ export function groupByOwner(findings: readonly OwnedFinding[]): {
             email,
             name,
             findings: [],
-            tiers: { proven: 0, assumes: 0, questions: 0 },
+            tiers: { proven: 0, assumes: 0, questions: 0, recheck: 0 },
         };
         group.findings.push(f);
         const tier = findingReadiness(f.evidence, f).tier;
         if (tier === 'proven') group.tiers.proven++;
         else if (tier === 'assumes') group.tiers.assumes++;
+        else if (tier === 'recheck') group.tiers.recheck++;
         else group.tiers.questions++;
         groups.set(email, group);
     }
     // Proven first inside a notice: the ones to act on now.
     const rank = (f: OwnedFinding) =>
-        ['proven', 'assumes', 'blocked'].indexOf(
+        ['proven', 'assumes', 'recheck', 'blocked'].indexOf(
             findingReadiness(f.evidence, f).tier,
         );
     for (const g of groups.values())

@@ -237,6 +237,13 @@ export const findingProof = (
     evidence: IssueSecurityDetails["evidence"],
 ): { label: string; tone: "danger" | "warning" | "neutral" } | undefined => {
     if (!evidence) return undefined;
+    // Proven on code a later scan saw changed: no longer shown as proven.
+    if (findingReadiness(evidence).tier === "recheck") {
+        return {
+            label: "Proven on an older version of this code, which has changed since. Check that the problem is still there before acting on it.",
+            tone: "warning",
+        };
+    }
     const { reproduction } = evidence;
     if (reproduction?.executed === true && reproduction.reproduced === true) {
         return {

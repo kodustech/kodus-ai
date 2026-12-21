@@ -62,8 +62,9 @@ const ALLOWED: Record<string, Partial<Record<Kind, number>>> = {
         runReadingExit: 1,
         runCommand: 10,
     },
-    // git metadata: HEAD of the checkout.
-    'application/security-scan-job.processor.ts': { sandboxRun: 1 },
+    // git metadata: HEAD of the checkout, and its blob listing (which
+    // version of a file an earlier proof was made on).
+    'application/security-scan-job.processor.ts': { sandboxRun: 2 },
 };
 
 function sources(dir: string): string[] {
