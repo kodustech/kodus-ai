@@ -589,9 +589,13 @@ export function coldBuildTimeout(side: { blockers: BlockerInput[]; buildingAtTim
     );
 }
 
-/** could_not_boot is written only when the base's boot is blocked (run-orchestrator.ts): its cause is the uncovered paths' blocker. */
+/**
+ * could_not_boot is written only when the base's boot is blocked (run-orchestrator.ts): its cause is the uncovered paths'
+ * blocker, else the boot failure's own kind (a PR with no behavior entry point, such as a dependency-only change, has no
+ * uncovered path to carry it).
+ */
 function bootFailureOf(state: RunState, uncovered: Uncovered[], boot?: RunBootFailure): Pick<RuntimeRunReport, 'bootFailure'> {
-    const kind = uncovered.find((u) => u.reason === 'blocker' && u.blocker)?.blocker?.kind;
+    const kind = uncovered.find((u) => u.reason === 'blocker' && u.blocker)?.blocker?.kind ?? boot?.kind;
     if (state !== 'could_not_boot' || !kind) return {};
     // Both sides came up; the cell had no prepared image of the environment (run-orchestrator.ts).
     if (boot?.signature === 'environment_not_prepared') return { bootFailure: { failsOnBase: false, kind, needsSetup: true } };
