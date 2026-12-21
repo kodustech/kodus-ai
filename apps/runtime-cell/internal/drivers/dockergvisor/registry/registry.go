@@ -136,8 +136,11 @@ type Config struct {
 type Registries struct {
 	cfg Config
 	mu  sync.Mutex
-	// holds counts the builds on each environment's seed storage.
-	holds map[string]int
+	// holds counts the builds on each environment's seed storage, and
+	// claimHolds those of each claim (renewSeed tells a sibling's from
+	// another claim's).
+	holds      map[string]int
+	claimHolds map[string]map[string]int
 	// seededBy is the claim whose seeding builds an environment's seed
 	// storage holds (renewSeed).
 	seededBy map[string]string
@@ -155,7 +158,7 @@ type hooks struct {
 
 // New is the registries of a cell on cfg.
 func New(cfg Config) *Registries {
-	return &Registries{cfg: cfg, holds: map[string]int{}, seededBy: map[string]string{}}
+	return &Registries{cfg: cfg, holds: map[string]int{}, claimHolds: map[string]map[string]int{}, seededBy: map[string]string{}}
 }
 
 func (s *Registries) log() *slog.Logger { return s.cfg.Log() }
@@ -275,9 +278,10 @@ func (s *Registries) Start(ctx context.Context, ref driver.MachineRef, service, 
 		s: s, seed: seeds, envKey: key, repo: Repo(service), tag: registryTag(ref.MachineID),
 		name: "kodus-registry-" + strconv.FormatInt(s.cfg.Now().UnixNano(), 36) + "-" + strconv.FormatInt(registrySeq.Add(1), 36),
 	}
-	r.release = s.hold(key, seedDir)
+	claim := ref.Tags[driver.TagClaim]
+	r.release = s.hold(key, seedDir, claim)
 	if seeds {
-		s.renewSeed(key, seedDir, ref.Tags[driver.TagClaim])
+		s.renewSeed(key, seedDir, claim)
 	}
 	fail := func(err error) (*Registry, error) {
 		r.Stop(context.WithoutCancel(ctx))
@@ -427,12 +431,16 @@ func (r *Registry) Stop(ctx context.Context) {
 	}
 }
 
-// hold counts a build on an environment's seed storage until the returned
-// release. The first holder wipes a seed past its bound.
-func (s *Registries) hold(key, seedDir string) func() {
+// hold counts a build of claim on an environment's seed storage until the
+// returned release. The first holder wipes a seed past its bound.
+func (s *Registries) hold(key, seedDir, claim string) func() {
 	s.mu.Lock()
 	first := s.holds[key] == 0
 	s.holds[key]++
+	if s.claimHolds[key] == nil {
+		s.claimHolds[key] = map[string]int{}
+	}
+	s.claimHolds[key][claim]++
 	s.mu.Unlock()
 	if first {
 		if size, err := storageSize(seedDir); err != nil || size > s.cfg.KeepBytes {
@@ -446,6 +454,12 @@ func (s *Registries) hold(key, seedDir string) func() {
 			s.mu.Lock()
 			if s.holds[key]--; s.holds[key] <= 0 {
 				delete(s.holds, key)
+			}
+			if s.claimHolds[key][claim]--; s.claimHolds[key][claim] <= 0 {
+				delete(s.claimHolds[key], claim)
+			}
+			if len(s.claimHolds[key]) == 0 {
+				delete(s.claimHolds, key)
 			}
 			s.mu.Unlock()
 		})
@@ -467,14 +481,23 @@ func (s *Registries) renewSeed(key, dir, claim string) {
 		return
 	}
 	s.mu.Lock()
-	fresh := s.seededBy[key] != claim && s.holds[key] <= 1
-	// A claim that found the seed held writes on top of it, and its later
-	// services do not wipe what its first one wrote.
+	// Only a build of another claim keeps the seed: the services of one
+	// setup build side by side, and each holds the seed before the first
+	// renews it (none serves it before its own renewal, so the first one's
+	// wipe takes nothing a sibling wrote). The decision and the move are one
+	// step under the lock, so no later claim's seed is taken by this one.
+	others := s.holds[key] - s.claimHolds[key][claim]
+	fresh := s.seededBy[key] != claim && others == 0
+	// A claim that found the seed held by another writes on top of it, and
+	// its later services do not wipe what its first one wrote.
 	s.seededBy[key] = claim
-	s.mu.Unlock()
+	var moved string
+	var err error
 	if fresh {
-		s.wipeSeed(key, dir)
+		moved, err = s.moveAside(dir)
 	}
+	s.mu.Unlock()
+	s.removeMoved(moved, err)
 }
 
 // wipeSeed removes a seed storage no other build holds (the caller holds it).
@@ -490,6 +513,11 @@ func (s *Registries) wipeSeed(key, dir string) {
 		moved, err = s.moveAside(dir)
 	}
 	s.mu.Unlock()
+	s.removeMoved(moved, err)
+}
+
+// removeMoved removes a seed moveAside took out of the tree, outside the lock.
+func (s *Registries) removeMoved(moved string, err error) {
 	if err != nil {
 		s.log().Warn("build.registry.seed_wipe_failed", "err", err)
 		return
