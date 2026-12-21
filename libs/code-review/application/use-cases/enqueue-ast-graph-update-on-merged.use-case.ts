@@ -66,7 +66,8 @@ export type EnqueueAstGraphUpdateResult =
  *   - Skip if baseBranch !== repo.defaultBranch
  *   - > 500 files, or a graph built by another kodus-graph version (or by
  *     one before the version was recorded) → full rebuild, unless one is
- *     already queued
+ *     already queued. Rebuilds that pile up behind the first one find the
+ *     graph on this version and run as incrementals instead
  *   - Otherwise → incremental update
  */
 @Injectable()
@@ -193,8 +194,8 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
         // a graph from another parser version stays stale in unchanged files.
         const parserOutdated =
             repo.astGraphParserVersion !== KODUS_GRAPH_VERSION;
-        const useFullRebuild =
-            parserOutdated || changedFiles.length > MAX_GRAPH_INCREMENTAL_FILES;
+        const tooManyFiles = changedFiles.length > MAX_GRAPH_INCREMENTAL_FILES;
+        const useFullRebuild = parserOutdated || tooManyFiles;
 
         // The processor diffs the checkout it clones against the stored
         // revision, not this merge's file list. A job that has not started
@@ -233,6 +234,13 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
                           fullName: repo.fullName,
                           platform: repo.platform,
                           organizationAndTeamData,
+                          // Only the version asked for it: a rebuild that
+                          // finds the graph already on this version runs an
+                          // incremental instead (see AstGraphBuildJobProcessor).
+                          ...(!tooManyFiles && {
+                              reason: 'parser-version',
+                              newSha,
+                          }),
                       },
                       status: JobStatus.PENDING,
                       priority: 0,

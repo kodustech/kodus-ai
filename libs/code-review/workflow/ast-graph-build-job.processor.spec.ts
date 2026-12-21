@@ -14,6 +14,8 @@ jest.mock('@libs/core/log/logger', () => ({
 }));
 
 import { AstGraphBuildJobProcessor } from './ast-graph-build-job.processor';
+import { AstGraphStatus } from '@libs/code-review/infrastructure/adapters/repositories/schemas/repository.model';
+import { KODUS_GRAPH_VERSION } from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 
 // This session found the production bug this pins: a worker crash between
@@ -170,6 +172,89 @@ describe('AstGraphBuildJobProcessor — sandbox creation via lease manager', () 
             repositoryService.clearMergeDeferredDuringBuild,
         ).toHaveBeenCalledWith('repo-1', 'unknown:1');
         expect(completed()).toBe(true);
+    });
+
+    describe('a rebuild queued for the parser version', () => {
+        const merge = 'a'.repeat(40);
+        const queued = (payload: Record<string, unknown>) =>
+            jobRepository.findOne.mockResolvedValue({
+                ...job,
+                payload: { ...job.payload, ...payload },
+            });
+        const stored = (repo: Record<string, unknown>) =>
+            repositoryService.findById.mockResolvedValue({
+                externalId: 'ext-1',
+                defaultBranch: 'main',
+                fullName: 'org/repo',
+                ...repo,
+            });
+        const completed = () =>
+            jobRepository.update.mock.calls.find(
+                ([, data]) => data?.status === JobStatus.COMPLETED,
+            );
+
+        it('runs an incremental instead once an earlier rebuild moved the graph to this version', async () => {
+            queued({ reason: 'parser-version', newSha: merge });
+            stored({
+                astGraphStatus: AstGraphStatus.READY,
+                astGraphParserVersion: KODUS_GRAPH_VERSION,
+            });
+
+            await processor.process('job-1');
+
+            expect(codeManagementService.getCloneParams).not.toHaveBeenCalled();
+            expect(leaseManager.acquire).not.toHaveBeenCalled();
+            expect(graphIndexer.fullBuild).not.toHaveBeenCalled();
+            expect(jobQueue.enqueue).toHaveBeenCalledTimes(1);
+            expect(jobQueue.enqueue.mock.calls[0][0]).toMatchObject({
+                workflowType: 'AST_GRAPH_INCREMENTAL',
+                correlationId: 'repo-1',
+                payload: {
+                    repositoryId: 'repo-1',
+                    changedFiles: [],
+                    newSha: merge,
+                },
+            });
+            expect(completed()?.[1].result).toEqual({
+                repositoryId: 'repo-1',
+                skipped: 'graph already built by this parser version',
+            });
+        });
+
+        it.each([
+            [
+                'the stored graph is still on another version',
+                { reason: 'parser-version' },
+                {
+                    astGraphStatus: AstGraphStatus.READY,
+                    astGraphParserVersion: '0.3.0',
+                },
+            ],
+            [
+                'another build is publishing the graph',
+                { reason: 'parser-version' },
+                {
+                    astGraphStatus: AstGraphStatus.BUILDING,
+                    astGraphParserVersion: KODUS_GRAPH_VERSION,
+                },
+            ],
+            [
+                'the rebuild was queued for something else',
+                {},
+                {
+                    astGraphStatus: AstGraphStatus.READY,
+                    astGraphParserVersion: KODUS_GRAPH_VERSION,
+                },
+            ],
+        ])('builds in full when %s', async (_case, payload, repo) => {
+            queued(payload);
+            stored(repo);
+
+            await processor.process('job-1');
+
+            expect(graphIndexer.fullBuild).toHaveBeenCalledTimes(1);
+            expect(jobQueue.enqueue).not.toHaveBeenCalled();
+        });
     });
 
     it('acquires the sandbox through the lease manager with a job-unique prKey', async () => {
