@@ -292,6 +292,49 @@ describe('TokenPricingUseCase', () => {
         expect(info.pricing.cacheRead.default).toBeCloseTo(0.31e-6, 12);
     });
 
+    // Regression: a BYOK id spells its provider with `_` (`opencode_go/`),
+    // models.dev with `-` (`opencode-go`). The id missed the provider's own
+    // entry and fell to the bare alias, owned by whichever reseller models.dev
+    // listed first (3x the input, 17x the cache-read price).
+    it('prices an underscore-provider id at that provider’s own entry, not the bare alias', async () => {
+        const cost = (input: number, output: number, cache_read: number) => ({
+            id: 'deepseek-v4.1-flash',
+            cost: { input, output, cache_read },
+        });
+        mockedAxios.get.mockImplementation(async (url: string) => {
+            if (url === MODELS_DEV_URL) {
+                return {
+                    data: {
+                        'requesty': {
+                            id: 'requesty',
+                            models: {
+                                'deepseek-v4.1-flash': cost(0.5, 1.5, 0.05),
+                            },
+                        },
+                        'opencode-go': {
+                            id: 'opencode-go',
+                            models: {
+                                'deepseek-v4.1-flash': cost(0.15, 0.6, 0.003),
+                            },
+                        },
+                    },
+                };
+            }
+            if (url === LITELLM_URL) return { data: {} };
+            throw new Error(`Unexpected URL ${url}`);
+        });
+
+        const info = await useCase.execute('opencode_go/deepseek-v4.1-flash');
+
+        expect(info.id).toBe('opencode-go/deepseek-v4.1-flash');
+        expect(info.pricing.input.default).toBeCloseTo(0.15e-6, 12);
+        expect(info.pricing.output.default).toBeCloseTo(0.6e-6, 12);
+        expect(info.pricing.cacheRead.default).toBeCloseTo(0.003e-6, 12);
+        // The bare id keeps resolving as before.
+        const bare = await useCase.execute('deepseek-v4.1-flash');
+        expect(bare.provider).toBe('requesty');
+    });
+
     it('returns all-zero pricing for an unknown model', async () => {
         mockCatalogs();
 

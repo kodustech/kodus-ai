@@ -609,10 +609,19 @@ export class TokenPricingUseCase {
         // a deep-pathed provider id shares with the catalog's bare alias.
         const bareLastSegment = colonNormalized.split('/').pop()!;
 
+        // BYOK and LiteLLM spell a provider with `_` (`opencode_go/`,
+        // `fireworks_ai/`), models.dev with `-` (`opencode-go/`). Without this
+        // form the id falls to the bare alias, which another provider owns at
+        // its own price.
+        const hyphenProvider = colonNormalized.includes('/')
+            ? colonNormalized.replace(/^[^/]+/, (p) => p.replace(/_/g, '-'))
+            : colonNormalized;
+
         const direct = [
             normalized,
             lowered,
             colonNormalized,
+            hyphenProvider,
             withoutPrefix,
             bareLastSegment,
         ];
