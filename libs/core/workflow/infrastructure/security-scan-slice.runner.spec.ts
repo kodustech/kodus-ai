@@ -5,169 +5,186 @@ import { SliceChildExitError } from '@libs/core/workflow/domain/errors/slice-chi
 import {
     isSliceChildPreemptedExit,
     parseSliceChildExit,
-    runSecurityScanSliceChild,
-    type SpawnSliceChild,
+    SecurityScanSliceHost,
+    type ForkSliceHost,
+    type SliceHostCommand,
 } from './security-scan-slice.runner';
 import {
     SECURITY_SCAN_SLICE_EXIT_PREEMPTED,
-    SECURITY_SCAN_SLICE_JOB_ID_ENV,
+    SECURITY_SCAN_SLICE_HOST_ENV,
 } from './security-scan-runtime';
 
-class FakeChild extends EventEmitter {
-    killed = false;
-    exitCode: number | null = null;
-    kill = jest.fn((signal?: string) => {
-        this.killed = true;
-        this.exitCode = signal === 'SIGKILL' ? null : 1;
-        this.emit('exit', this.exitCode, signal ?? 'SIGTERM');
-        return true;
-    });
+class FakeHost extends EventEmitter {
+    connected = true;
+    pid = 4242;
+    sent: SliceHostCommand[] = [];
+    send = jest.fn(
+        (command: SliceHostCommand, cb?: (e: Error | null) => void) => {
+            this.sent.push(command);
+            cb?.(null);
+            return true;
+        },
+    );
+    runIdFor(jobId: string): string {
+        const run = this.sent.find(
+            (c) => c.type === 'run' && c.jobId === jobId,
+        );
+        if (!run) throw new Error(`no run for ${jobId}`);
+        return run.runId;
+    }
+    finish(jobId: string, code: number): void {
+        this.emit('message', {
+            type: 'exit',
+            runId: this.runIdFor(jobId),
+            code,
+        });
+    }
 }
 
-describe('runSecurityScanSliceChild', () => {
+function hostWith(...children: FakeHost[]) {
+    const queue = [...children];
+    const fork = jest.fn(
+        () => queue.shift() as unknown as ReturnType<ForkSliceHost>,
+    );
+    const host = new SecurityScanSliceHost({
+        fork,
+        env: { FOO: 'bar' },
+        execPath: '/usr/bin/node',
+        scriptPath: '/app/dist/apps/worker/main.js',
+        abortGraceMs: 1_000,
+    });
+    return { host, fork };
+}
+
+describe('SecurityScanSliceHost', () => {
     afterEach(() => {
         jest.useRealTimers();
-        jest.clearAllTimers();
     });
 
-    it('spawns the worker entry with the slice job id and no inspect args', async () => {
-        const child = new FakeChild();
-        const spawn = jest.fn(
-            () => child as unknown as ReturnType<SpawnSliceChild>,
-        );
+    it('forks one host for many slices and sends each one to it', async () => {
+        const child = new FakeHost();
+        const { host, fork } = hostWith(child);
 
-        const done = runSecurityScanSliceChild('job-1', {
-            spawn,
-            env: { FOO: 'bar' },
-            execPath: '/usr/bin/node',
-            scriptPath: '/app/dist/apps/worker/main.js',
-        });
+        const first = host.run('job-1');
+        const second = host.run('job-2');
 
-        expect(spawn).toHaveBeenCalledWith(
-            '/usr/bin/node',
-            ['/app/dist/apps/worker/main.js'],
+        expect(fork).toHaveBeenCalledTimes(1);
+        expect(fork).toHaveBeenCalledWith(
+            '/app/dist/apps/worker/main.js',
+            [],
             expect.objectContaining({
+                execPath: '/usr/bin/node',
+                execArgv: [],
                 stdio: 'inherit',
                 env: expect.objectContaining({
                     FOO: 'bar',
-                    [SECURITY_SCAN_SLICE_JOB_ID_ENV]: 'job-1',
+                    [SECURITY_SCAN_SLICE_HOST_ENV]: '1',
                 }),
             }),
         );
+        expect(host.inFlight).toBe(2);
 
-        child.emit('exit', 0, null);
-        await done;
+        child.finish('job-2', 0);
+        await second;
+        child.finish('job-1', 0);
+        await first;
+        expect(host.inFlight).toBe(0);
     });
 
-    it('rejects when the child exits non-zero', async () => {
-        const child = new FakeChild();
-        const spawn = jest.fn(
-            () => child as unknown as ReturnType<SpawnSliceChild>,
-        );
+    it('rejects only the slice that failed', async () => {
+        const child = new FakeHost();
+        const { host } = hostWith(child);
 
-        const done = runSecurityScanSliceChild('job-1', {
-            spawn,
-            scriptPath: '/app/main.js',
-            execPath: '/usr/bin/node',
-        });
-        child.emit('exit', 1, null);
+        const ok = host.run('job-1');
+        const bad = host.run('job-2');
+        child.finish('job-2', 1);
 
-        await expect(done).rejects.toThrow(/exited 1/);
+        await expect(bad).rejects.toThrow(/exited 1 for job job-2/);
+        child.finish('job-1', 0);
+        await ok;
     });
 
-    it('kills the child when aborted', async () => {
-        const child = new FakeChild();
-        const spawn = jest.fn(
-            () => child as unknown as ReturnType<SpawnSliceChild>,
-        );
+    it('stops an aborted slice inside the host and reports it preempted', async () => {
+        const child = new FakeHost();
+        const { host } = hostWith(child);
         const abort = new AbortController();
 
-        const done = runSecurityScanSliceChild('job-1', {
-            spawn,
-            abortSignal: abort.signal,
-            scriptPath: '/app/main.js',
-            execPath: '/usr/bin/node',
-        });
+        const done = host.run('job-1', { abortSignal: abort.signal });
+        const other = host.run('job-2');
         abort.abort();
 
-        await expect(done).rejects.toThrow(/exited/);
-        expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+        expect(child.sent).toContainEqual({
+            type: 'abort',
+            runId: child.runIdFor('job-1'),
+        });
+        child.finish('job-1', SECURITY_SCAN_SLICE_EXIT_PREEMPTED);
+        const error = await done.catch((e) => e);
+        expect(isSliceChildPreemptedExit(error)).toBe(true);
+
+        // The other slice keeps running in the same host.
+        expect(host.inFlight).toBe(1);
+        child.finish('job-2', 0);
+        await other;
     });
 
-    it('kills the child when the parent wait is exceeded', async () => {
+    it('gives up an aborted slice the host never answers', async () => {
         jest.useFakeTimers();
-        const child = new FakeChild();
-        child.kill = jest.fn(() => {
-            child.killed = true;
-            return true;
-        });
-        const spawn = jest.fn(
-            () => child as unknown as ReturnType<SpawnSliceChild>,
-        );
+        const child = new FakeHost();
+        const { host } = hostWith(child);
+        const abort = new AbortController();
 
-        const done = runSecurityScanSliceChild('job-1', {
-            spawn,
-            parentWaitMs: 1_000,
-            scriptPath: '/app/main.js',
-            execPath: '/usr/bin/node',
-        });
+        const done = host.run('job-1', { abortSignal: abort.signal });
+        const caught = done.catch((e) => e);
+        abort.abort();
+        await jest.advanceTimersByTimeAsync(1_000);
+
+        expect(isSliceChildPreemptedExit(await caught)).toBe(true);
+        expect(host.inFlight).toBe(0);
+    });
+
+    it('aborts and rejects a slice past the parent wait', async () => {
+        jest.useFakeTimers();
+        const child = new FakeHost();
+        const { host } = hostWith(child);
+
+        const done = host.run('job-1', { parentWaitMs: 1_000 });
         const rejected = expect(done).rejects.toThrow(/exceeded 1000ms/);
         await jest.advanceTimersByTimeAsync(1_000);
         await rejected;
-        expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-        jest.useRealTimers();
+        expect(child.sent).toContainEqual({
+            type: 'abort',
+            runId: child.runIdFor('job-1'),
+        });
     });
 
-    it('falls back to the default wait when parentWaitMs is 0', async () => {
-        jest.useFakeTimers();
-        const child = new FakeChild();
-        child.kill = jest.fn(() => true);
-        const spawn = jest.fn(
-            () => child as unknown as ReturnType<SpawnSliceChild>,
-        );
+    it('fails every slice of a host that died, and forks a new host next', async () => {
+        const dead = new FakeHost();
+        const next = new FakeHost();
+        const { host, fork } = hostWith(dead, next);
 
-        const done = runSecurityScanSliceChild('job-1', {
-            spawn,
-            parentWaitMs: 0,
-            scriptPath: '/app/main.js',
-            execPath: '/usr/bin/node',
-        });
-        await jest.advanceTimersByTimeAsync(1);
-        expect(child.kill).not.toHaveBeenCalled();
+        const first = host.run('job-1');
+        const second = host.run('job-2');
+        dead.emit('exit', null, 'SIGKILL');
+
+        await expect(first).rejects.toThrow(/exited SIGKILL for job job-1/);
+        await expect(second).rejects.toThrow(/exited SIGKILL for job job-2/);
+
+        const third = host.run('job-3');
+        expect(fork).toHaveBeenCalledTimes(2);
+        next.finish('job-3', 0);
+        await third;
+    });
+
+    it('never reports a slice as done when its host exited 0', async () => {
+        const child = new FakeHost();
+        const { host } = hostWith(child);
+
+        const done = host.run('job-1');
         child.emit('exit', 0, null);
-        await done;
-        jest.useRealTimers();
-    });
 
-    it('SIGKILLs a child that ignores SIGTERM', async () => {
-        jest.useFakeTimers();
-        const child = new FakeChild();
-        child.kill = jest.fn((signal?: string) => {
-            child.killed = true;
-            if (signal === 'SIGKILL') {
-                child.emit('exit', null, 'SIGKILL');
-            }
-            return true;
-        });
-        const spawn = jest.fn(
-            () => child as unknown as ReturnType<SpawnSliceChild>,
-        );
-        const abort = new AbortController();
-
-        const done = runSecurityScanSliceChild('job-1', {
-            spawn,
-            abortSignal: abort.signal,
-            scriptPath: '/app/main.js',
-            execPath: '/usr/bin/node',
-        });
-        const assertion = expect(done).rejects.toThrow(/exited SIGKILL/);
-        abort.abort();
-        expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-        expect(child.kill).not.toHaveBeenCalledWith('SIGKILL');
-        await jest.advanceTimersByTimeAsync(5_000);
-        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-        await assertion;
-        jest.useRealTimers();
+        const error = await done.catch((e) => e);
+        expect(error).toBeInstanceOf(SliceChildExitError);
+        expect(error.code).toBeNull();
     });
 });
 
