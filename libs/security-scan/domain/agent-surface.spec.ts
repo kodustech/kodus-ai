@@ -1446,15 +1446,63 @@ describe('static cloud keys in deploy workflows (workflow-static-cloud-key)', ()
 
     it('reports a deploy job that passes an AWS key from secrets, at the key line', () => {
         const [r] = only('.github/workflows/deploy.yml', staticAws);
+        // No keyless example in the repository: medium, not a gate row.
         expect(r).toMatchObject({
             rule,
-            severity: 'high',
+            severity: 'medium',
             provider: 'aws',
             keyName: 'aws-access-key-id',
             line: 9,
             jobs: ['deploy'],
         });
         expect(r.keylessExample).toBeUndefined();
+    });
+
+    it('is high only when the repository already signs in without a key', () => {
+        const [r] = only(
+            '.github/workflows/deploy.yml',
+            staticAws,
+            new Map([['.github/workflows/other.yml', keyless]]),
+        );
+        expect(r.keylessExample).toBeDefined();
+        expect(r.severity).toBe('high');
+    });
+
+    it('does not call an S3-compatible store or another action AWS or Azure', () => {
+        const deploy = (lines: string[]) =>
+            wf(
+                [
+                    '  deploy:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    ...lines,
+                    '      - run: terraform apply',
+                ].join('\n'),
+            );
+        const r2 = deploy([
+            '      - run: aws s3 sync dist s3://b',
+            '        env:',
+            '          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}',
+        ]);
+        const endpoint = deploy([
+            '      - run: aws s3 sync dist s3://b --endpoint-url https://x.example',
+            '        env:',
+            '          AWS_ACCESS_KEY_ID: ${{ secrets.STORE_KEY }}',
+        ]);
+        const okta = deploy([
+            '      - uses: o/okta-login@' + 'b'.repeat(40),
+            '        with:',
+            '          client-secret: ${{ secrets.OKTA_SECRET }}',
+        ]);
+        const azure = deploy([
+            '      - uses: azure/login@' + 'b'.repeat(40),
+            '        with:',
+            '          client-secret: ${{ secrets.AZ_SECRET }}',
+        ]);
+        expect(only('.github/workflows/deploy.yml', r2)).toEqual([]);
+        expect(only('.github/workflows/deploy.yml', endpoint)).toEqual([]);
+        expect(only('.github/workflows/deploy.yml', okta)).toEqual([]);
+        expect(only('.github/workflows/deploy.yml', azure)).toHaveLength(1);
     });
 
     it('stays quiet for the keyless sign-in', () => {

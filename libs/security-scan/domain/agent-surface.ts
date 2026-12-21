@@ -505,14 +505,15 @@ function runUntraced(run: string): string | undefined {
         .filter((x) => x && !x.startsWith('#'));
     // A step that asks for the token itself is read as the consumer.
     const bad = segments.find(
-        (x) =>
-            !OIDC_RUN.test(x) && (!RUN_LOCAL.test(x) || /\$\(|`/.test(x)),
+        (x) => !OIDC_RUN.test(x) && (!RUN_LOCAL.test(x) || /\$\(|`/.test(x)),
     );
     if (bad === undefined) return undefined;
     return (
         'a run step (' +
-        (bad.split(/\s+/)[0].replace(/[^\w./@-]/g, '').slice(0, 30) ||
-            'script') +
+        (bad
+            .split(/\s+/)[0]
+            .replace(/[^\w./@-]/g, '')
+            .slice(0, 30) || 'script') +
         ')'
     );
 }
@@ -846,7 +847,10 @@ const GCP_KEY_NAMES = new Set([
     'google_application_credentials',
     'google_credentials',
 ]);
-const AZURE_KEY_NAMES = new Set(['azure_client_secret', 'client-secret']);
+const AZURE_KEY_NAMES = new Set(['azure_client_secret']);
+/** Secret names of S3-compatible stores that are not AWS. */
+const NOT_AWS_SECRET =
+    /(?:^|[^a-z0-9])(?:r2|minio|spaces|b2|backblaze|wasabi|cloudflare|ceph|do)(?:[^a-z0-9]|$)/i;
 const GCP_SECRET_NAME = /GCP.*(?:SA|SERVICE.?ACCOUNT).*KEY|GOOGLE_CREDENTIALS/i;
 const AWS_SECRET_NAME = /AWS.*(?:ACCESS.?KEY|SECRET.?(?:ACCESS)?.?KEY)/i;
 const SECRET_REF = /\$\{\{\s*secrets\.([\w-]+)/;
@@ -862,14 +866,22 @@ function staticKeyProvider(
     key: string,
     value: unknown,
     action: string,
+    customEndpoint = false,
 ): CloudProvider | undefined {
     if (typeof value !== 'string') return undefined;
     const secret = SECRET_REF.exec(value)?.[1];
     if (!secret) return undefined;
     const k = key.toLowerCase();
-    if (AWS_KEY_NAMES.has(k) || AWS_SECRET_NAME.test(secret)) return 'aws';
+    if (AWS_KEY_NAMES.has(k) || AWS_SECRET_NAME.test(secret))
+        // A custom endpoint or a store-specific secret name is not AWS.
+        return customEndpoint || NOT_AWS_SECRET.test(secret)
+            ? undefined
+            : 'aws';
     if (GCP_KEY_NAMES.has(k) || GCP_SECRET_NAME.test(secret)) return 'gcp';
-    if (AZURE_KEY_NAMES.has(k) || (k === 'creds' && action === 'azure/login'))
+    if (
+        AZURE_KEY_NAMES.has(k) ||
+        (action === 'azure/login' && (k === 'creds' || k === 'client-secret'))
+    )
         return 'azure';
     return undefined;
 }
@@ -954,11 +966,28 @@ function staticKeysOf(path: string, body: string, doc: any): StaticKey[] {
             ]),
         ];
         const seen = new Set<CloudProvider>();
+        // An endpoint set anywhere in the job means a store that is not AWS.
+        const customEndpoint =
+            blocks.some(
+                ([b]) =>
+                    !!b &&
+                    typeof b === 'object' &&
+                    Object.keys(b as object).some((k) => /endpoint/i.test(k)),
+            ) ||
+            steps.some(
+                (s) =>
+                    typeof s?.run === 'string' && /--endpoint-url/.test(s.run),
+            );
         for (const [block, action, top] of blocks) {
             if (!block || typeof block !== 'object') continue;
             // `creds` belongs to the step's action, which is read from its own with: block.
             for (const [k, v] of Object.entries(block as object)) {
-                const provider = staticKeyProvider(k, v, action);
+                const provider = staticKeyProvider(
+                    k,
+                    v,
+                    action,
+                    customEndpoint,
+                );
                 const keyName = named(k);
                 if (!provider || !keyName || seen.has(provider)) continue;
                 seen.add(provider);
@@ -1108,7 +1137,7 @@ function staticCloudKeyRisks(
         const example = keylessExample(provider, path, files);
         risks.push({
             rule: 'workflow-static-cloud-key',
-            severity: isDevPlace(path) ? 'low' : 'high',
+            severity: isDevPlace(path) ? 'low' : example ? 'high' : 'medium',
             path,
             ...(lines.length ? { line: Math.min(...lines) } : {}),
             name: CLOUD_LABEL[provider],

@@ -1175,8 +1175,11 @@ describe('static cloud key rows', () => {
         expect(t).not.toMatch(/^Not checked/);
         expect(t.indexOf('Run one deploy')).toBeGreaterThan(-1);
         expect(t.indexOf('Run one deploy')).toBeLessThan(
-            t.indexOf('then delete'),
+            t.indexOf('only when nothing else needs it, delete'),
         );
+        // Kodus never checked other users of the key: the delete is conditional.
+        expect(t).toContain('Kodus did not check who else uses this key');
+        expect(t).not.toContain('then delete');
         expect(t).toContain('role-to-assume');
         expect(t).toContain(
             'This repository already does it in .github/workflows/release.yml:14. Copy that sign-in.',

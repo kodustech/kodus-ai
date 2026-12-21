@@ -119,11 +119,11 @@ const ACTIONS_DEPENDABOT_SET =
 
 /** Move to the keyless sign-in first, verify one deploy, only then delete the stored key. */
 const STATIC_KEY_FIX = {
-    aws: "Sign in without a stored key. Use aws-actions/configure-aws-credentials with role-to-assume and give that job id-token: write; the role must trust GitHub's OIDC provider for this repository and branch. Run one deploy that way, then delete the stored access key in AWS and the repository secret.",
-    gcp: 'Sign in with workload identity federation (google-github-actions/auth with workload_identity_provider and service_account, job permission id-token: write) instead of a JSON key. Run one deploy that way, then delete the key and the repository secret.',
-    azure: 'Sign in with a federated credential (azure/login with client-id, tenant-id and subscription-id, job permission id-token: write) instead of a client secret. Run one deploy that way, then delete the client secret and the repository secret.',
+    aws: "Sign in without a stored key. Use aws-actions/configure-aws-credentials with role-to-assume and give that job id-token: write; the role must trust GitHub's OIDC provider for this repository and branch. Run one deploy that way. Kodus did not check who else uses this key: look at its last use in IAM, and only when nothing else needs it, delete it and the repository secret.",
+    gcp: 'Sign in with workload identity federation (google-github-actions/auth with workload_identity_provider and service_account, job permission id-token: write) instead of a JSON key. Run one deploy that way. Kodus did not check who else uses this key: look at its last use in Google Cloud, and only when nothing else needs it, delete it and the repository secret.',
+    azure: 'Sign in with a federated credential (azure/login with client-id, tenant-id and subscription-id, job permission id-token: write) instead of a client secret. Run one deploy that way. Kodus did not check who else uses this client secret: look at its sign-ins in Microsoft Entra, and only when nothing else needs it, delete it and the repository secret.',
     generic:
-        'Sign in without a stored key: role-to-assume with id-token: write for AWS, workload identity federation for Google Cloud, a federated credential for Azure. Run one deploy that way, then delete the stored key and the repository secret.',
+        'Sign in without a stored key: role-to-assume with id-token: write for AWS, workload identity federation for Google Cloud, a federated credential for Azure. Run one deploy that way. Kodus did not check who else uses this key: look at its last use in the cloud account, and only when nothing else needs it, delete it and the repository secret.',
 };
 const STATIC_KEY_NONE =
     'No workflow in this repository signs in without a stored key yet.';

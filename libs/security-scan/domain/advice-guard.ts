@@ -130,7 +130,7 @@ export const STATIC_EVIDENCE: Record<string, string> = {
     'AGENT_RULES.agent-file-secret':
         'Kodus read the exact line: a literal credential in an instruction or skill file.',
     'AGENT_RULES.workflow-static-cloud-key':
-        'Kodus read the workflow: a deploy job passes a stored cloud key from secrets. The text orders the keyless sign-in first, one deploy to check it, and only then the delete.',
+        'Kodus read the workflow: a deploy job passes a stored cloud key from secrets. The text orders the keyless sign-in first, one deploy to check it, and leaves the delete to a check of the other users of the key.',
     'AGENT_RULES.hidden-instructions':
         'Kodus read the exact characters: invisible text has no working use in an instruction file.',
     'AGENT_RULES.agent-metadata-address':
