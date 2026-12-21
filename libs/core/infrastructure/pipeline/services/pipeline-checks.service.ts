@@ -258,6 +258,13 @@ export class PipelineChecksService implements IPipelineChecksService {
         stageName: string,
         status: CheckStatus = CheckStatus.IN_PROGRESS,
     ): Promise<void> {
+        // Only GitHub and Forgejo publish check runs; the others get the null
+        // adapter, so there is nothing to start and no repository full name to
+        // parse per stage (#2938).
+        if (!this.checksAdapterFactory.supportsPlatform(context.platformType)) {
+            return;
+        }
+
         const data = this.getContextData(observerContext, context);
         if (!data) return;
 
@@ -356,6 +363,10 @@ export class PipelineChecksService implements IPipelineChecksService {
         status: CheckStatus,
         conclusion?: CheckConclusion,
     ): Promise<void> {
+        if (!this.checksAdapterFactory.supportsPlatform(context.platformType)) {
+            return;
+        }
+
         const data = this.getContextData(observerContext, context);
         if (!data) return;
 
@@ -416,6 +427,10 @@ export class PipelineChecksService implements IPipelineChecksService {
         stageName?: string,
         reason?: string,
     ): Promise<CheckFinalization | null> {
+        if (!this.checksAdapterFactory.supportsPlatform(context.platformType)) {
+            return null;
+        }
+
         const data = this.getContextData(observerContext, context);
         if (!data) return null;
 
