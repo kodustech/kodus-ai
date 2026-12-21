@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 )
 
@@ -49,17 +48,19 @@ func TestFirstExceptionTakesAPythonTracebacksExceptionLine(t *testing.T) {
 }
 
 // A log of tracebacks that never reach their exception line is read once, not once per traceback.
+// Many open tracebacks are read once, not once each: the work is counted in lines read, never in wall time (a bound
+// in seconds does not hold under -race on a shared runner).
 func TestFirstExceptionReadsManyOpenTracebacksOnce(t *testing.T) {
-	lines := make([]string, 0, 40000)
-	for i := 0; i < 20000; i++ {
+	lines := make([]string, 0, 4000)
+	for i := 0; i < 2000; i++ {
 		lines = append(lines, "  Traceback (most recent call last):", "  frame")
 	}
-	start := time.Now()
-	if got := FirstException(lines); got != -1 {
+	reads := 0
+	if got := firstException(lines, func() { reads++ }); got != -1 {
 		t.Fatalf("index %d", got)
 	}
-	if took := time.Since(start); took > 2*time.Second {
-		t.Fatalf("took %s", took)
+	if reads > 2*len(lines) {
+		t.Fatalf("%d lines read for %d lines", reads, len(lines))
 	}
 }
 
