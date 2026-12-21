@@ -1214,7 +1214,7 @@ export class ClaimService {
             claimId,
             cellId,
             cellOwner: session.owner,
-            ...(session.features?.includes('browserExplore') ? { capabilities: { browserExplore: 'v1' as const } } : {}),
+            ...claimCapabilities(session.features),
             ...withRunIdentity(runIdentityFor(session, req)),
             leaseExpiresAt,
             hardExpiresAt,
@@ -1459,3 +1459,12 @@ function runIdentityFor(session: CellSession, req: AcquireInput): ClaimRunIdenti
 }
 
 const withRunIdentity = (identity: ClaimRunIdentity | undefined) => (identity ? { identity } : {});
+
+/** What a claim's cell may be asked beyond the base protocol (Claim.capabilities): none when it names neither. */
+function claimCapabilities(features: readonly string[] | undefined): Pick<Claim, 'capabilities'> {
+    const capabilities = {
+        ...(features?.includes('browserExplore') ? { browserExplore: 'v1' as const } : {}),
+        ...(features?.includes('loginSessions') ? { loginSessions: 'v1' as const } : {}),
+    };
+    return Object.keys(capabilities).length ? { capabilities } : {};
+}

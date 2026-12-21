@@ -2083,6 +2083,18 @@ describe('CellHub', () => {
     });
 });
 
+describe('the login sessions a claim\'s cell can hold', () => {
+    it('tells the worker on the claim, so a Run on a cell without them learns no sign-in', async () => {
+        const t = setup();
+        const withIt = await t.acquireOn(await t.connect('cell-a', 'kodus', { features: ['browserExplore', 'loginSessions'] }), 'cell-a');
+        expect(withIt).toMatchObject({ capabilities: { browserExplore: 'v1', loginSessions: 'v1' } });
+        const t2 = setup();
+        const without = await t2.acquireOn(await t2.connect('cell-a', 'kodus', { features: ['browserExplore'] }), 'cell-a');
+        if ('status' in without) throw new Error('blocked');
+        expect(without.capabilities).toEqual({ browserExplore: 'v1' });
+    });
+});
+
 const exploreRequest = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, timeoutMs: 1000 };
 const exploreResult = { status: 'observed', snapshot: 'button Cart [ref=e1]', candidates: [{ ref: 'e1', selector: '#cart' }], actionsCompleted: 1, durationMs: 2, cliCalls: 3, truncated: false };
 describe('local browser exploration transport', () => {

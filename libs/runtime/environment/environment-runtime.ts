@@ -135,8 +135,11 @@ export interface RecipeForClaim {
 }
 
 export interface Claim {
-    /** Only when the owning cell negotiated local native browser exploration. */
-    capabilities?: { browserExplore: 'v1' };
+    /**
+     * What the owning cell negotiated: `browserExplore`, local native browser exploration; `loginSessions`, a sign-in kept
+     * per claim and role (session.open; docs/runtime/environment-login.md). Each absent when the cell does not name it.
+     */
+    capabilities?: { browserExplore?: 'v1'; loginSessions?: 'v1' };
     /**
      * The Run's drawn identifiers the cell set in this claim's workload (AcquireRequest.identity);
      * absent when it did not (an older cell, a setup): the workload keeps the recipe's own values.
