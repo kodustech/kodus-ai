@@ -36,7 +36,11 @@ describe("NotExaminedAreas", () => {
 
         expect(screen.getByText(/Not read to the end · 30 areas/)).toBeTruthy();
         expect(screen.getByText("src/orders.ts")).toBeTruthy();
-        expect(screen.getByText(/Authorization, Injection/)).toBeTruthy();
+        expect(
+            screen.getByText(
+                /Not checked: can someone read or change data, or run actions, they should not \(authorization\)\? can input run as code or as part of a query \(injection\)\?/,
+            ),
+        ).toBeTruthy();
         expect(screen.getByText(/not read/)).toBeTruthy();
         expect(screen.getByText("And 28 more.")).toBeTruthy();
     });

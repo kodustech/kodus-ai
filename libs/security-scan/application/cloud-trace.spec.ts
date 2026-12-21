@@ -344,7 +344,9 @@ describe('the review never asks for credentials', () => {
         expect(review.cloud).toContain(
             'Kodus tried to sign in as https://app.example.test/i to',
         );
-        expect(review.cloud).toContain('In IAM, Identity providers');
+        expect(review.cloud).toContain(
+            'In the AWS console, IAM, Identity providers',
+        );
         expect(review.cloud).not.toMatch(/credential/i);
         expect(SIGN_IN_TEXT['token-rejected']).not.toMatch(/supply/);
     });

@@ -3,6 +3,7 @@
  * happen, how sure Kodus is, and the next step, in closed words. A finding
  * with no independent check is told only as its open question. Pure.
  */
+import { CLASS_IMPACT } from './class-words';
 import { findingReadiness, findingPlaceText } from './fix-queue';
 
 export type OwnedFinding = {
@@ -22,17 +23,8 @@ export type OwnedFinding = {
     };
 };
 
-/** What can happen, per class, for a reader who is not a security specialist. */
-export const IMPACT_TEXT: Record<string, string> = {
-    authz: 'someone may read or change data, or run actions, they should not',
-    injection: 'input may run as code or as part of a query',
-    ssrf: 'the server may be made to call addresses it should not reach',
-    data_exposure: 'private data may reach someone who should not see it',
-    secret_identity: 'a credential or an identity may be used by someone else',
-    misconfiguration: 'a setting may leave a way in open',
-    resource_exhaustion: 'requests may use up memory, time or money',
-    llm: 'the AI feature may be steered into doing something it should not',
-};
+/** What can happen, per class: see class-words. */
+export const IMPACT_TEXT: Record<string, string> = CLASS_IMPACT;
 
 /** One finding's line for its owner. */
 export function ownerLine(f: OwnedFinding): string {

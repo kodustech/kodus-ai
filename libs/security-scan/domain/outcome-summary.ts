@@ -14,7 +14,8 @@
  * the code is not told: no stored field says it (a refutation keeps only the
  * model's own words).
  */
-import { CLASS_WORDS, findingPlaceText, findingReadiness } from './fix-queue';
+import { classImpact } from './class-words';
+import { findingPlaceText, findingReadiness } from './fix-queue';
 import { clean } from './repository-checks';
 
 export type OutcomeScan = {
@@ -128,8 +129,10 @@ const path = (p: string) =>
 function shownTitle(f: OutcomeFinding): string {
     const readiness = findingReadiness(f.evidence, f);
     if (readiness.tier !== 'blocked') return clean(f.title, 160);
-    const what = CLASS_WORDS[f.vulnerabilityClass ?? ''] ?? 'security';
-    return `Unconfirmed ${what} finding at ${findingPlaceText(f)}`;
+    const impact = classImpact(f.vulnerabilityClass);
+    return impact
+        ? `Unconfirmed finding at ${findingPlaceText(f)}: ${impact}`
+        : `Unconfirmed security finding at ${findingPlaceText(f)}`;
 }
 
 const actor = (

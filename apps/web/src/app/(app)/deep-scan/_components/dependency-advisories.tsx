@@ -154,7 +154,10 @@ export function DependencyAdvisories({
                         !!state.tracked &&
                         !state.packages?.length &&
                         !state.failed && (
-                            <p>No advisories for the versions checked.</p>
+                            <p>
+                                No known vulnerabilities published for the
+                                versions checked.
+                            </p>
                         )
                     )}
                     {!!state.runtimes?.length && (
@@ -287,7 +290,7 @@ function AdvisoryList({
                                   ? `Upgrade to ${p.upgradeTo} or later${!p.direct && p.via?.length ? ", through " + p.via.join(", ") : ""}.`
                                   : p.ecosystem &&
                                       !["Go", "crates.io"].includes(p.ecosystem)
-                                    ? "Upgrade to the fixed version each advisory names."
+                                    ? "Upgrade to the fixed version each security notice names."
                                     : "No fixed version yet."}
                         </p>
                         {p.reach && (

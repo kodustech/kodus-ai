@@ -614,7 +614,7 @@ describe('readiness of a code finding', () => {
         expect(failed).toEqual({
             tier: 'blocked',
             question:
-                'Open question: is there a real injection issue at src/orders.ts:42? The independent check could not judge it.',
+                'Open question: at src/orders.ts:42, can input run as code or as part of a query (injection)? The independent check could not judge it.',
         });
         // Stored before the check was recorded: never proven.
         expect(findingReadiness(undefined, place).tier).toBe('blocked');
@@ -622,7 +622,7 @@ describe('readiness of a code finding', () => {
             'blocked',
         );
         expect(findingReadiness({}, {}).question).toBe(
-            'Open question: is there a real security issue at this place? The scan holds no independent check of it.',
+            'Open question: at this place, is there a real security issue? The scan holds no independent check of it.',
         );
     });
 
@@ -652,7 +652,7 @@ describe('readiness of a code finding', () => {
         });
         expect(row.readiness?.tier).toBe('blocked');
         expect(row.title).toBe(
-            'Open question: is there a real injection issue at src/orders.ts:42? The independent check could not judge it.',
+            'Open question: at src/orders.ts:42, can input run as code or as part of a query (injection)? The independent check could not judge it.',
         );
         expect(row.needs).toBeUndefined();
         expect(JSON.stringify(row)).not.toMatch(/SQL injection|raw SQL/);
@@ -748,10 +748,10 @@ describe('when a refuted finding is worth reading again', () => {
                 startLine: 3,
             }),
         ).toBe(
-            'Reopen when the code at src/admin.ts:3 changes, or when new evidence shows a caller reaches it without the access check the verifier found.',
+            'Reopen when the code at src/admin.ts:3 changes, or when new evidence shows a caller reaches it without the access check the second check found.',
         );
         expect(refutedReopenWhen({ vulnerabilityClass: 'other' })).toBe(
-            'Reopen when the code at this place changes, or when new evidence shows the path the verifier ruled out.',
+            'Reopen when the code at this place changes, or when new evidence shows the problem the second check ruled out.',
         );
     });
 });

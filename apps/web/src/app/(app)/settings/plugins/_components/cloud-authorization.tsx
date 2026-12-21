@@ -35,9 +35,9 @@ const names = {
 };
 /** Who can deploy it: the template creates identities and grants, which ordinary users cannot. */
 const deployer = {
-    aws: "Deploy it as an IAM administrator of this account: it creates an OIDC identity provider and a role (iam:CreateOpenIDConnectProvider, iam:CreateRole, iam:PutRolePolicy).",
-    gcp: "Deploy it as someone who can create workload identity pools, custom roles and IAM bindings in this project.",
-    azure: "Deploy it as an Owner or User Access Administrator of this resource group: it creates a managed identity and a role assignment.",
+    aws: "Deploy it signed in as an administrator of this account. It lets Kodus sign in without a stored key and gives it a read-only role; nothing else changes. (It creates an IAM OIDC identity provider and a role: iam:CreateOpenIDConnectProvider, iam:CreateRole, iam:PutRolePolicy.)",
+    gcp: "Deploy it signed in as someone who can manage access in this project. It lets Kodus sign in without a stored key and gives it a read-only role. (It creates a workload identity pool, a custom role and IAM bindings.)",
+    azure: "Deploy it signed in as an Owner or User Access Administrator of this resource group. It gives Kodus its own read-only identity, with no stored key. (It creates a managed identity and a role assignment.)",
 };
 function templateFile(s: Setup) {
     return (

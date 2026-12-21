@@ -37,7 +37,7 @@ describe("issues table title of a deep scan finding", () => {
     it("shows only the open question of a finding with no evidence", () => {
         titleCell({ ...base, evidence: { verified: false } });
         expect(screen.getByTestId("title").textContent).toBe(
-            "Open question: is there a real injection issue at src/search.ts:5? The independent check could not judge it.",
+            "Open question: at src/search.ts:5, can input run as code or as part of a query (injection)? The independent check could not judge it.",
         );
         expect(screen.getByText("Open question")).toBeTruthy();
         expect(document.body.textContent).not.toContain("Raw SQL");

@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { apiErrorMessage } from "src/core/utils/api-error";
 
+import { moduleNames } from "./cloud-account-check";
 import { CloudAuthorization, type Setup } from "./cloud-authorization";
 import {
     awsRegions,
@@ -132,7 +133,13 @@ export function testLine(
         .join(" ");
 }
 const label = (modules: string[]) =>
-    modules.map((m) => m[0].toUpperCase() + m.slice(1)).join(", ");
+    modules
+        .map(
+            (m) =>
+                moduleNames[m as keyof typeof moduleNames] ??
+                m[0].toUpperCase() + m.slice(1),
+        )
+        .join(", ");
 const scopeHint = {
     aws: "Leave empty and Kodus lists the account's buckets and reads their settings, never objects. List names to restrict the role to exactly those buckets, with no listing.",
     gcp: "Leave empty and Deep Scan reads the buckets this repository declares in Terraform: the role may read bucket settings across the project, never objects. List names to grant the role on exactly those buckets.",

@@ -93,7 +93,7 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         render(<IssueDetailsRightSheet issues={[]} />);
 
         expect(screen.getByTestId("sheet-title").textContent).toBe(
-            "Open question: is there a real secret or identity issue at src/keys.ts:7? The independent check could not judge it.",
+            "Open question: at src/keys.ts:7, can a credential or an identity be used by someone else (secret or identity)? The independent check could not judge it.",
         );
         expect(screen.getByText("Open question")).toBeTruthy();
         expect(document.body.textContent).not.toMatch(

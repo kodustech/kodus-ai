@@ -466,7 +466,7 @@ export async function checkFixPlaces(
         if (first.verdict === 'untouched')
             return {
                 code: 'sink-untouched',
-                reason: 'change does not touch the sink',
+                reason: 'the PR does not change the line where the problem happens',
             };
         if (
             first.code === 'too-large' ||

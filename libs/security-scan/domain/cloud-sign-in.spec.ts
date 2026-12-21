@@ -274,13 +274,13 @@ it('words each new detail with the issuer, and falls back without one', () => {
     const text = (detail: Parameters<typeof signInText>[3], issuer?: string) =>
         signInText('token-rejected', undefined, 'aws', detail, issuer);
     expect(text('thumbprint-mismatch', ISSUER)).toBe(
-        `AWS does not trust the certificate of ${ISSUER}. In IAM, Identity providers, open the provider for that address and update its thumbprint, or deploy the current stack as an update. In IAM, Identity providers, check there is a provider whose URL is exactly ${ISSUER}. If it differs or is missing, deploy the current stack as an update.`,
+        `AWS refused the sign-in because it does not trust the HTTPS certificate of ${ISSUER}, so the account was not read. Open the provider for that address in the AWS console (IAM, Identity providers) and update its thumbprint, or deploy the current stack as an update. In the AWS console, IAM, Identity providers (the list of who may sign in without a key), check there is a provider whose URL is exactly ${ISSUER}. If it differs or is missing, deploy the current stack as an update.`,
     );
     expect(text('issuer-mismatch', ISSUER)).toBe(
         `The token names an address that the provider in your stack does not list. Deploy the current stack as an update so the provider URL is exactly ${ISSUER}.`,
     );
     expect(text('claim-invalid', ISSUER)).toMatch(
-        /^AWS refused a claim in the sign-in token \(subject or audience\)\. Deploy the current stack as an update; its role trusts this connection by id\. In IAM, Identity providers/,
+        /^AWS refused a claim in the sign-in token \(subject or audience\)\. Deploy the current stack as an update; its role trusts this connection by id\. In the AWS console, IAM, Identity providers/,
     );
     expect(text('token-malformed', ISSUER)).toBe(
         'AWS could not read the sign-in token. This is on the Kodus side; run the scan again, and contact support if it repeats.',
@@ -339,7 +339,9 @@ it('shows both issuers, the change, and the dev host sentence, and invents nothi
     const b =
         'https://new.example/api/proxy/api/cloud-identity/c_' + 'a'.repeat(32);
     const changed = addressNotes(b, a);
-    expect(changed).toContain(`Last template Kodus gave: ${a}. Kodus signs as: ${b}.`);
+    expect(changed).toContain(
+        `Last template Kodus gave: ${a}. Kodus signs as: ${b}.`,
+    );
     expect(changed).toContain(
         `The last template Kodus gave was for ${a}. Kodus now signs as ${b}. The address changed`,
     );
@@ -392,8 +394,8 @@ describe('the sign-in text puts the cause and one action first', () => {
             'other',
             issuer,
         );
-        expect(text).toContain('In IAM, Identity providers');
-        expect(text.indexOf('In IAM')).toBeGreaterThan(
+        expect(text).toContain('In the AWS console, IAM, Identity providers');
+        expect(text.indexOf('In the AWS console, IAM')).toBeGreaterThan(
             text.indexOf('then use Test connection'),
         );
         expect(text).toContain('aws iam list-open-id-connect-providers');
@@ -401,15 +403,21 @@ describe('the sign-in text puts the cause and one action first', () => {
 
     it('names the likely cause when the stack issuer was never stored, and invents no address', () => {
         const text = signInReport(stored);
-        expect(text.startsWith(`Kodus tried to sign in as ${issuer} to ${role}.`)).toBe(true);
+        expect(
+            text.startsWith(`Kodus tried to sign in as ${issuer} to ${role}.`),
+        ).toBe(true);
         expect(text).toContain('Most likely cause');
-        expect(text).toContain('trusts the address Kodus had when the stack was created');
-        expect(text).toContain('Kodus does not have the address the stack was set up for');
+        expect(text).toContain(
+            'trusts the address Kodus had when the stack was created',
+        );
+        expect(text).toContain(
+            'Kodus does not have the address the stack was set up for',
+        );
         expect(text).not.toContain('The last template Kodus gave was for http');
         const hosts = text.match(/https:\/\/[^\s/]+/g) ?? [];
         expect(new Set(hosts)).toEqual(new Set(['https://app.example.test']));
         expect(text.indexOf('deploy the stack as an update')).toBeLessThan(
-            text.indexOf('In IAM'),
+            text.indexOf('In the AWS console, IAM'),
         );
     });
 
@@ -432,23 +440,36 @@ describe('the sign-in text puts the cause and one action first', () => {
     it('leads with deploying the latest template when the template names the current address', () => {
         // Kodus records the address when it hands out a template, not when
         // the stack is deployed: it must not read as what AWS trusts.
-        const text = signInText('token-rejected', undefined, 'aws', 'other', issuer, issuer, true);
+        const text = signInText(
+            'token-rejected',
+            undefined,
+            'aws',
+            'other',
+            issuer,
+            issuer,
+            true,
+        );
         expect(text).toContain('cannot see whether it was deployed');
         expect(text).toContain('Deploy the latest template as a stack update');
-        expect(text.indexOf('Deploy the latest template')).toBeLessThan(text.indexOf('In IAM'));
-        expect(text).toContain(`Also check that ${issuer} opens from the internet over HTTPS.`);
+        expect(text.indexOf('Deploy the latest template')).toBeLessThan(
+            text.indexOf('In the AWS console, IAM'),
+        );
+        expect(text).toContain(
+            `Also check that ${issuer} opens from the internet over HTTPS.`,
+        );
         expect(text).not.toContain('Stack trusts');
     });
 
     it('orders cause, provider check, internet check, IP note, error line', () => {
-        const ip = 'https://203.0.113.9.sslip.io/api/proxy/api/cloud-identity/c_1';
+        const ip =
+            'https://203.0.113.9.sslip.io/api/proxy/api/cloud-identity/c_1';
         const text = signInReport({
             ...stored,
             signedWith: { ...stored.signedWith, issuer: ip },
         });
         const order = [
             text.indexOf('Most likely cause'),
-            text.indexOf('In IAM'),
+            text.indexOf('In the AWS console, IAM'),
             text.indexOf('opens from the internet'),
             text.indexOf('comes from an IP'),
             text.indexOf('AWS said: InvalidIdentityTokenException.'),
@@ -458,13 +479,36 @@ describe('the sign-in text puts the cause and one action first', () => {
     });
 
     it('shows the Terraform note only for detail other and a Terraform role, as unverified', () => {
-        const base = ['token-rejected', undefined, 'aws', 'other', issuer] as const;
-        expect(signInText(...base, null, false, true)).toContain('Kodus did not check this.');
-        expect(signInText(...base, null, false, false)).not.toContain('Terraform');
-        expect(signInText('token-rejected', undefined, 'aws', 'thumbprint-mismatch', issuer, null, false, true)).not.toContain('Terraform');
+        const base = [
+            'token-rejected',
+            undefined,
+            'aws',
+            'other',
+            issuer,
+        ] as const;
+        expect(signInText(...base, null, false, true)).toContain(
+            'Kodus did not check this.',
+        );
+        expect(signInText(...base, null, false, false)).not.toContain(
+            'Terraform',
+        );
+        expect(
+            signInText(
+                'token-rejected',
+                undefined,
+                'aws',
+                'thumbprint-mismatch',
+                issuer,
+                null,
+                false,
+                true,
+            ),
+        ).not.toContain('Terraform');
     });
 
     it('keeps the fixed sentence for a record with no signedWith', () => {
-        expect(signInReport({ cause: 'token-rejected' })).toBe(SIGN_IN_TEXT['token-rejected']);
+        expect(signInReport({ cause: 'token-rejected' })).toBe(
+            SIGN_IN_TEXT['token-rejected'],
+        );
     });
 });

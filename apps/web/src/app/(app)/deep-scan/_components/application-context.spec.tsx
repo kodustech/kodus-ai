@@ -557,7 +557,9 @@ it("says what the Cloud environments read covers", () => {
         return <ContextOptions choice={choice} disabled={false} />;
     }
     render(<Form />);
-    const blurb = screen.getByText(/Security Hub and GuardDuty findings/);
+    const blurb = screen.getByText(
+        /security alerts \(Security Hub, GuardDuty\)/,
+    );
     expect(blurb.textContent).toContain("IAM");
 });
 

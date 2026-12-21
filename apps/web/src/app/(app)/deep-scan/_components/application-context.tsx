@@ -82,9 +82,9 @@ const icons = {
 };
 const descriptions: Record<Analysis, string> = {
     code: "Vulnerabilities in source code",
-    supply: "Dependencies and advisories",
+    supply: "Packages with known vulnerabilities",
     infrastructure: "Terraform, Docker, K8s, Helm",
-    cloud: "S3 bucket settings, Security Hub and GuardDuty findings, IAM account checks",
+    cloud: "Storage bucket settings (S3), security alerts (Security Hub, GuardDuty) and account access checks (IAM)",
 };
 const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
 

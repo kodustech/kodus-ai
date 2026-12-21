@@ -86,8 +86,8 @@ describe("RefutedFindings", () => {
                 .getAllByTestId("refuted-reopen-when")
                 .map((p) => p.textContent),
         ).toEqual([
-            "Reopen when the code at src/orders.ts:12 changes, or when new evidence shows a caller reaches it without the access check the verifier found.",
-            "Reopen when the code at src/search.ts:5 changes, or when new evidence shows input a user controls reaches it without the escaping or validation the verifier found.",
+            "Reopen when the code at src/orders.ts:12 changes, or when new evidence shows a caller reaches it without the access check the second check found.",
+            "Reopen when the code at src/search.ts:5 changes, or when new evidence shows input a user controls reaches it without the escaping or validation the second check found.",
         ]);
     });
 });

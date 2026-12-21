@@ -36,7 +36,7 @@ describe('a notice to the owner of new findings', () => {
         tiers: { proven: 1, assumes: 1, questions: 2 },
         lines: [
             'At src/a.ts:1, private data may reach someone who should not see it. How sure: proven. Next step: open it in Kodus and apply its fix.',
-            'Open question: is there a real injection issue at src/b.ts:2? The independent check could not judge it. Next step: open it in Kodus and confirm or dismiss it.',
+            'Open question: at src/b.ts:2, can input run as code or as part of a query (injection)? The independent check could not judge it. Next step: open it in Kodus and confirm or dismiss it.',
         ],
     };
 

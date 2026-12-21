@@ -127,8 +127,8 @@ describe("FindingsList readiness tier", () => {
             .getAllByTestId("finding-title")
             .map((t) => t.textContent);
         expect(titles).toEqual([
-            "Open question: is there a real injection issue at src/a.ts:42? The independent check could not judge it.",
-            "Open question: is there a real security issue at src/a.ts? The scan holds no independent check of it.",
+            "Open question: at src/a.ts:42, can input run as code or as part of a query (injection)? The independent check could not judge it.",
+            "Open question: at src/a.ts, is there a real security issue? The scan holds no independent check of it.",
         ]);
         expect(document.body.textContent).not.toMatch(
             /SQL injection|Old report/,

@@ -1,4 +1,9 @@
 import {
+    CLASS_IMPACT,
+    classLabel,
+    classTechnicalLabel,
+} from "@libs/security-scan/domain/class-words";
+import {
     findingReadiness,
     type FindingReadiness,
 } from "@libs/security-scan/domain/fix-queue";
@@ -100,7 +105,7 @@ export const formatScanOutcome = (
         [outcome.reopened, "reopened"],
         [outcome.resolved, "resolved"],
         [outcome.dismissed, "dismissed"],
-        [outcome.refuted ?? 0, "refuted on verification"],
+        [outcome.refuted ?? 0, "ruled out by a second check"],
         [outcome.consolidated ?? 0, "folded as duplicates"],
     ] as const;
 
@@ -119,16 +124,25 @@ export const SCAN_STATUS_LABEL = {
     cancelled: "Cancelled",
 } as const satisfies Record<SecurityScan["status"], string>;
 
-export const VULNERABILITY_CLASS_LABEL = {
-    authz: "Authorization",
-    injection: "Injection",
-    ssrf: "SSRF",
-    data_exposure: "Data exposure",
-    secret_identity: "Secrets and identity",
-    misconfiguration: "Misconfiguration",
-    resource_exhaustion: "Resource exhaustion",
-    llm: "AI features",
-} as const satisfies Record<SecurityVulnerabilityClass, string>;
+// Fails to compile when a class the issues carry has no plain words.
+const classImpact: Record<SecurityVulnerabilityClass, string> = CLASS_IMPACT;
+const vulnerabilityClasses = Object.keys(
+    classImpact,
+) as SecurityVulnerabilityClass[];
+
+/**
+ * A class named alone, in plain words: what can happen ("Input may run as
+ * code or as part of a query"). The technical name is a detail: see
+ * VULNERABILITY_CLASS_TECHNICAL.
+ */
+export const VULNERABILITY_CLASS_LABEL = Object.fromEntries(
+    vulnerabilityClasses.map((c) => [c, classLabel(c)]),
+) as Record<SecurityVulnerabilityClass, string>;
+
+/** "Injection", "SSRF": shown only beside the plain label. */
+export const VULNERABILITY_CLASS_TECHNICAL = Object.fromEntries(
+    vulnerabilityClasses.map((c) => [c, classTechnicalLabel(c)!]),
+) as Record<SecurityVulnerabilityClass, string>;
 
 export const OWNER_ORIGIN_NOTE = {
     pr_author: "PR author",
@@ -427,7 +441,8 @@ export const fixCheckSummary = (
         }
         case "sink-untouched":
             return {
-                heading: "Not confirmed: change does not touch the sink",
+                heading:
+                    "Not confirmed: the PR does not change the line where the problem happens",
                 lines: [
                     `PR ${pr} does not change the code at ${primary ? place(primary) : "the finding"}, where the finding ends.`,
                     ...notes,

@@ -187,7 +187,7 @@ describe('outcomeSummary', () => {
             ],
         })!;
         expect(s.notChecked[0].title).toBe(
-            'Unconfirmed authorization finding at src/read.ts:7',
+            'Unconfirmed finding at src/read.ts:7: someone may read or change data, or run actions, they should not (authorization)',
         );
     });
 

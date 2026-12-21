@@ -276,7 +276,7 @@ it("names what the cloud refused, and never a removed module", async () => {
     data.modules = { posture: "read", threats: "denied", cost: "denied" };
     renderPanel();
     expect(
-        await screen.findByText(/AWS refused the Threats read/),
+        await screen.findByText(/AWS refused the Security alerts read/),
     ).toBeTruthy();
     expect(screen.queryByText(/Cost/)).toBeNull();
     expect(screen.getByText(/Read by the deep scan/)).toBeTruthy();
@@ -387,7 +387,7 @@ it("names a refused governance read instead of showing the account as clean", as
     data.findings = [];
     renderPanel();
     expect(
-        await screen.findByText(/AWS refused the Account governance read/),
+        await screen.findByText(/AWS refused the Account access settings read/),
     ).toBeTruthy();
     expect(screen.queryByText(/No failed security controls/)).toBeNull();
 });
@@ -400,7 +400,7 @@ it("says what governance checked, not that every control passed, when Security H
     renderPanel(["posture", "threats", "governance"]);
     expect(
         await screen.findByText(
-            "Nothing found in Account governance. Threats not read.",
+            "Nothing found in Account access settings. Security alerts not read.",
         ),
     ).toBeTruthy();
     expect(screen.queryByText(/No failed security controls/)).toBeNull();
@@ -440,7 +440,7 @@ it("shows Google Cloud governance, exposure included, and names Google Cloud whe
         within(exposed).getByText("Firewall opens SSH or RDP to the internet"),
     ).toBeTruthy();
     // Storage is not part of this read on Google Cloud: no "not read" for it.
-    expect(screen.queryByText(/Posture not read/)).toBeNull();
+    expect(screen.queryByText(/Storage settings not read/)).toBeNull();
     unmount();
 
     data.modules = { governance: "denied" };
@@ -455,7 +455,7 @@ it("shows Google Cloud governance, exposure included, and names Google Cloud whe
     );
     expect(
         await screen.findByText(
-            /Google Cloud refused the Account governance read/,
+            /Google Cloud refused the Account access settings read/,
         ),
     ).toBeTruthy();
 });

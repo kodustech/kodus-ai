@@ -12,6 +12,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@components/ui/select";
+import { classQuestion } from "@libs/security-scan/domain/class-words";
 import {
     useThreatModel,
     type TeamMark,
@@ -33,16 +34,6 @@ const assets = {
     business: "Business-critical",
 } as const;
 const criticalities = { high: "High", medium: "Medium", low: "Low" } as const;
-const classNames: Record<string, string> = {
-    authz: "access control",
-    injection: "injection",
-    ssrf: "SSRF",
-    data_exposure: "data exposure",
-    secret_identity: "secrets and identity",
-    misconfiguration: "misconfiguration",
-    resource_exhaustion: "resource exhaustion",
-    llm: "AI features",
-};
 
 /** What the team says about an area, in words. */
 export function markSummary(team: TeamMark) {
@@ -177,18 +168,21 @@ function AreaRow({
                 <p className="text-text-secondary text-xs">
                     {seen.entryPoints} entry{" "}
                     {seen.entryPoints === 1 ? "point" : "points"} ·{" "}
-                    {seen.authChecks} auth{" "}
+                    {seen.authChecks} access{" "}
                     {seen.authChecks === 1 ? "check" : "checks"} · {seen.sinks}{" "}
                     dangerous {seen.sinks === 1 ? "operation" : "operations"}
+                    {/* Questions to check, never a claim: this is the map, not a finding. */}
                     {seen.classes.length
-                        ? " · " +
-                          seen.classes.map((c) => classNames[c] ?? c).join(", ")
+                        ? " · to check: " +
+                          seen.classes
+                              .map((c) => classQuestion(c) + "?")
+                              .join(" ")
                         : ""}
                     {seen.frameworks.length
                         ? " · " + seen.frameworks.join(", ")
                         : ""}
                     {seen.entryPoints > 0 && seen.authChecks === 0
-                        ? " · no auth check seen in this file"
+                        ? " · no access check seen in this file"
                         : ""}
                 </p>
             )}

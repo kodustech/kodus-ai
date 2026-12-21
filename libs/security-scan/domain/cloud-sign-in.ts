@@ -229,7 +229,7 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
 /** Details with their own sentence; 'other' is built in signInText from what is known. */
 const DETAIL_TEXT: Partial<Record<SignInDetail, (issuer: string) => string>> = {
     'thumbprint-mismatch': (i) =>
-        `AWS does not trust the certificate of ${i}. In IAM, Identity providers, open the provider for that address and update its thumbprint, or deploy the current stack as an update.`,
+        `AWS refused the sign-in because it does not trust the HTTPS certificate of ${i}, so the account was not read. Open the provider for that address in the AWS console (IAM, Identity providers) and update its thumbprint, or deploy the current stack as an update.`,
     'issuer-mismatch': (i) =>
         `The token names an address that the provider in your stack does not list. Deploy the current stack as an update so the provider URL is exactly ${i}.`,
     'claim-invalid': () =>
@@ -304,7 +304,7 @@ export function addressNotes(issuer?: string, stackIssuer?: string): string {
 }
 
 const providerCheck = (i: string) =>
-    `In IAM, Identity providers, check there is a provider whose URL is exactly ${i}. If it differs or is missing, deploy the current stack as an update.`;
+    `In the AWS console, IAM, Identity providers (the list of who may sign in without a key), check there is a provider whose URL is exactly ${i}. If it differs or is missing, deploy the current stack as an update.`;
 const opensCheck = (i: string) =>
     `Also check that ${i} opens from the internet over HTTPS.`;
 const LIST_PROVIDERS =

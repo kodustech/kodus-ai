@@ -281,7 +281,7 @@ describe('KodyIssuesTools deep scan readiness', () => {
             expect(leaked(out)).toEqual([]);
             expect(out.readiness.tier).toBe('blocked');
             expect(out.title).toContain(
-                'Open question: is there a real authorization issue at src/orders.ts:12?',
+                'Open question: at src/orders.ts:12, can someone read or change data, or run actions, they should not (authorization)?',
             );
             expect(out).toMatchObject({
                 uuid: 'blocked',

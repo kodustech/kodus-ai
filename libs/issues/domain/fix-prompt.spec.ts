@@ -509,7 +509,7 @@ describe('buildFixPrompt: a deep scan finding only as far as its evidence goes',
             { ...keyFinding, evidence: { attackPath: [], verified: false } },
         ]);
         expect(prompt).toContain(
-            'Open question: is there a real secret or identity issue at src/orders/orders.controller.ts:7? The independent check could not judge it.',
+            'Open question: at src/orders/orders.controller.ts:7, can a credential or an identity be used by someone else (secret or identity)? The independent check could not judge it.',
         );
         expect(prompt).not.toMatch(/Signing key committed|filter-repo|Rotate/);
         // Stored before the check was recorded: the same.

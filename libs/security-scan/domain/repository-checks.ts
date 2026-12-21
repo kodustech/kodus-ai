@@ -203,21 +203,21 @@ export const AGENT_RULES: RuleCopy = {
     },
     'agent-unrestricted-shell': {
         title: 'Agent may run any shell command without asking',
-        source: "A prompt injection becomes a command on the developer's machine",
+        source: "Text the agent reads (an issue, a web page, a file) can tell it to run a command on the developer's machine (prompt injection)",
         fix: 'Replace the blanket rule with the commands the team actually runs (for example Bash(pnpm test:*)), and keep permission prompts on.',
     },
     'mcp-unpinned': {
-        title: 'MCP server not pinned to a version',
+        title: 'Agent tool server (MCP) not pinned to a version',
         source: 'A new publish changes what your agents run, with no commit',
         fix: "Pin an exact version in the server's arguments (package@1.2.3), and update it through a pull request like any dependency.",
     },
     'mcp-plain-http': {
-        title: 'MCP server reached over plain HTTP',
+        title: 'Agent tool server (MCP) reached over plain HTTP',
         source: 'Anyone on the network can read or change what the agent receives',
         fix: "Use the server's https:// URL. If it has none, run it locally instead.",
     },
     'mcp-literal-secret': {
-        title: 'Secret written in the MCP config',
+        title: 'Secret written in the agent tool server (MCP) config',
         source: 'Everyone who can read the repository has it',
         fix: 'Revoke the secret now, then read it from an environment variable in the config and keep the value out of the repository. Removing it from the file does not remove it from Git history.',
     },
@@ -241,7 +241,7 @@ export const AGENT_RULES: RuleCopy = {
 Object.assign(AGENT_RULES, {
     'agent-self-edit': {
         title: 'Agent may change its own configuration without asking',
-        source: 'A prompt injection can widen its own permissions or add a hook, and the next session runs it',
+        source: 'Text the agent reads can tell it to widen its own permissions or add a hook, and the next session runs it (prompt injection)',
         fix: 'Limit Edit and Write rules to the source folders the team works in, and keep .claude/, CLAUDE.md, AGENTS.md and .mcp.json behind a permission prompt (or in permissions.deny).',
     },
     'agent-install-allowed': {
@@ -256,7 +256,7 @@ Object.assign(AGENT_RULES, {
     },
     'agent-exfiltration-path': {
         title: 'Agent can reach the network and read secret files',
-        source: 'A prompt injection can read a secret and send it out in one step',
+        source: 'Text the agent reads can tell it to read a secret and send it out in one step (prompt injection)',
         fix: 'Add Read(./.env*) and other secret paths to permissions.deny, and keep network tools (WebFetch, curl) behind a prompt or limited to the domains the team uses.',
     },
     'agent-metadata-address': {

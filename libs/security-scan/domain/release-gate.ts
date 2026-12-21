@@ -132,16 +132,15 @@ export type GateReport = {
 };
 
 const CONCERN_NOTES: Record<GateConcernCode, string> = {
-    'live-aws-key':
-        observedAdvice(
-            'A leaked AWS key is active in a connected account. Deactivate it.',
-        ),
+    'live-aws-key': observedAdvice(
+        'A leaked AWS key is active in a connected account. Deactivate it.',
+    ),
     'agent-risk':
-        'The agent files have high risks. Open Fix first in Deep Scan.',
+        'The AI agent settings in this repository carry high risks, such as letting an agent run commands, install code or reach secrets without a person approving. Open Fix first in Deep Scan to see each one.',
     'cloud-account-failed':
-        'A connected cloud account was not read. Open the Cloud tab for the cause.',
+        'A connected cloud account was not read, so problems in it are not known: it is not clean. Open the Cloud tab for the cause and the fix.',
     'dependencies-unchecked':
-        'Dependencies were not checked for vulnerabilities. Turn on Dependency alerts or run the scan again.',
+        'Packages were not checked for known vulnerabilities, so an affected package would not show. Turn on Dependency alerts or run the scan again.',
     'schedule-failing':
         'The scheduled deep scan did not start its last run. Open Schedules in Deep Scan.',
 };

@@ -595,7 +595,7 @@ it("gives each code row its readiness tier, the assumption it holds under, and t
     expect(screen.getByText("Open question")).toBeTruthy();
     expect(
         screen.getByText(
-            "Open question: is there a real injection issue at src/search.ts:5? The independent check could not judge it.",
+            "Open question: at src/search.ts:5, can input run as code or as part of a query (injection)? The independent check could not judge it.",
         ),
     ).toBeTruthy();
     expect(screen.queryByText("Raw SQL in search")).toBeNull();

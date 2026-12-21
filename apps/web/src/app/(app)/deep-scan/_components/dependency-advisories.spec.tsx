@@ -137,7 +137,9 @@ it("shows a pinned Node version that missed a security release, and other ecosys
     expect(screen.getByText("PyPI")).toBeTruthy();
     expect(screen.getByText("Go 1.20.0")).toBeTruthy();
     expect(
-        screen.getByText("Upgrade to the fixed version each advisory names."),
+        screen.getByText(
+            "Upgrade to the fixed version each security notice names.",
+        ),
     ).toBeTruthy();
 });
 it("says where the code uses each package, and never calls an unused one safe", () => {

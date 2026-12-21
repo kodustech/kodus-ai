@@ -48,6 +48,7 @@ import {
     readerLink,
     reproductionStatus,
     VULNERABILITY_CLASS_LABEL,
+    VULNERABILITY_CLASS_TECHNICAL,
 } from "./format";
 
 const linkClassName =
@@ -70,6 +71,9 @@ export const IssueSecurityFacts = ({
     const cweLink = cwe ? cweUrl(cwe) : undefined;
     const vulnerabilityClass = security?.vulnerabilityClass
         ? VULNERABILITY_CLASS_LABEL[security.vulnerabilityClass]
+        : undefined;
+    const technical = security?.vulnerabilityClass
+        ? VULNERABILITY_CLASS_TECHNICAL[security.vulnerabilityClass]
         : undefined;
     const symbol = security ? formatSymbolLines(security) : undefined;
     const ownerNote = owner?.origin
@@ -102,19 +106,30 @@ export const IssueSecurityFacts = ({
                 <div className="flex gap-3">
                     <ShieldIcon className="text-secondary-light size-4.5 shrink-0" />
                     <span className="text-text-secondary">
-                        {cwe &&
-                            (cweLink ? (
-                                <Link
-                                    target="_blank"
-                                    href={cweLink}
-                                    className={linkClassName}>
-                                    {cwe}
-                                </Link>
-                            ) : (
-                                cwe
-                            ))}
-                        {cwe && vulnerabilityClass && " · "}
-                        {vulnerabilityClass}
+                        {/* What can happen first; the technical names after it. */}
+                        {vulnerabilityClass && (
+                            <span className="text-text-primary">
+                                {vulnerabilityClass}
+                            </span>
+                        )}
+                        {(technical || cwe) && (
+                            <span className="text-text-tertiary">
+                                {vulnerabilityClass && " · "}
+                                {technical}
+                                {technical && cwe && " · "}
+                                {cwe &&
+                                    (cweLink ? (
+                                        <Link
+                                            target="_blank"
+                                            href={cweLink}
+                                            className={linkClassName}>
+                                            {cwe}
+                                        </Link>
+                                    ) : (
+                                        cwe
+                                    ))}
+                            </span>
+                        )}
                     </span>
                 </div>
             )}

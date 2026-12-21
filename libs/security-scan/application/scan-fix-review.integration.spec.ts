@@ -606,7 +606,11 @@ const gate = resolveMongoTestGate('kodus_test', false);
             await deliver('merged');
             expect(await issue()).toMatchObject({
                 status: 'open',
-                fixChecks: [{ reason: 'change does not touch the sink' }],
+                fixChecks: [
+                    {
+                        reason: 'the PR does not change the line where the problem happens',
+                    },
+                ],
             });
         });
 

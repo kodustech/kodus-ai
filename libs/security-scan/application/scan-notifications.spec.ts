@@ -214,7 +214,7 @@ describe('owners of new findings', () => {
                 (m) => m.event === NotificationEvent.DEEP_SCAN_OWNED_FINDINGS,
             );
         expect(owned.payload.lines[1]).toBe(
-            'Open question: is there a real injection issue at src/export.ts:4? The independent check could not judge it. Next step: open it in Kodus and confirm or dismiss it.',
+            'Open question: at src/export.ts:4, can input run as code or as part of a query (injection)? The independent check could not judge it. Next step: open it in Kodus and confirm or dismiss it.',
         );
     });
 

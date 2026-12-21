@@ -284,7 +284,9 @@ it("offers the AWS deploy as commands for the connection's account, region and t
     expect(
         screen.getByText(/credentials for account 123456789012/),
     ).toBeTruthy();
-    expect(screen.getByText(/as an IAM administrator/)).toBeTruthy();
+    expect(
+        screen.getByText(/signed in as an administrator of this account/),
+    ).toBeTruthy();
     expect(screen.getByText(/Finish within 24\s+hours/)).toBeTruthy();
 });
 
@@ -343,7 +345,7 @@ it("sends the chosen modules and the Terraform source with the connection", asyn
     fireEvent.change(screen.getByLabelText(/AWS account ID/), {
         target: { value: "123456789012" },
     });
-    fireEvent.click(screen.getByRole("checkbox", { name: /Threats/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Security alerts/ }));
     fireEvent.click(screen.getByRole("radio", { name: /Terraform/ }));
     fireEvent.click(
         await screen.findByRole("checkbox", { name: "example/app" }),
@@ -425,9 +427,9 @@ it("waits for AWS before turning on a module added to a connected account, and t
             .getByRole("radio", { name: /Terraform/ })
             .getAttribute("aria-checked"),
     ).toBe("true");
-    fireEvent.click(screen.getByRole("checkbox", { name: /Threats/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Security alerts/ }));
     fireEvent.click(screen.getByText("Save changes"));
-    await screen.findByText("Threats: waiting for AWS");
+    await screen.findByText("Security alerts: waiting for AWS");
     expect(mockSave).toHaveBeenCalledWith("team", {
         operation: "update",
         id,
@@ -446,10 +448,10 @@ it("waits for AWS before turning on a module added to a connected account, and t
     fireEvent.click(open);
     fireEvent.focus(window);
     await screen.findByText(/not granted yet/);
-    expect(screen.getByText("Threats: waiting for AWS")).toBeTruthy();
+    expect(screen.getByText("Security alerts: waiting for AWS")).toBeTruthy();
     fireEvent.click(screen.getByText("Test again"));
     await screen.findByText(/Every module you chose is active/);
-    expect(screen.queryByText("Threats: waiting for AWS")).toBeNull();
+    expect(screen.queryByText("Security alerts: waiting for AWS")).toBeNull();
     expect(screen.queryByText("Update the grants")).toBeNull();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
@@ -489,7 +491,7 @@ it("opens a connection with a change still waiting on the stack update, and can 
     });
     render(<CloudPlugins />);
     expect(
-        screen.getByText(/Threats waiting for the stack update/),
+        screen.getByText(/Security alerts waiting for the stack update/),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
     await screen.findByText("Update the grants");

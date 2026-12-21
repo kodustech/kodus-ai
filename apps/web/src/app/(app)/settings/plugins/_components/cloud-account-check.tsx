@@ -65,10 +65,10 @@ export function signedInLine(
 }
 
 export const moduleNames: Record<CloudModule, string> = {
-    posture: "Posture",
-    threats: "Threats",
+    posture: "Storage settings",
+    threats: "Security alerts",
     keys: "Leaked keys",
-    governance: "Account governance",
+    governance: "Account access settings",
 };
 const CHECK_NAMES = {
     policy: "public access status",
@@ -126,7 +126,8 @@ export function emptyText(
             const read = [
                 threats?.source === "Security Hub" &&
                     "Security Hub" + (region ? " (region " + region + ")" : ""),
-                report.modules.governance === "read" && "IAM account checks",
+                report.modules.governance === "read" &&
+                    "account access checks (IAM)",
             ].filter(Boolean);
             return (
                 "No failed security controls of medium severity and above found in what was read: " +
@@ -136,7 +137,7 @@ export function emptyText(
         }
         case "vulnerability":
             return (
-                "No critical, high or medium CVEs found in what was read: Security Hub findings" +
+                "No known vulnerabilities (CVEs) of critical, high or medium severity found in what was read: Security Hub findings" +
                 at +
                 "."
             );

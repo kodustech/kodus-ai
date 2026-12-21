@@ -4,7 +4,10 @@ import {
 } from "@services/security-scans/plan-forecast";
 import type { SecurityScan } from "@services/security-scans/types";
 
-import { VULNERABILITY_CLASS_LABEL } from "../../issues/_components/security-scan/format";
+import {
+    VULNERABILITY_CLASS_LABEL,
+    VULNERABILITY_CLASS_TECHNICAL,
+} from "../../issues/_components/security-scan/format";
 
 type Row = NonNullable<
     NonNullable<SecurityScan["coverage"]>["byClass"]
@@ -96,6 +99,20 @@ export function ClassCoverage({ scan }: { scan: SecurityScan }) {
                                         {VULNERABILITY_CLASS_LABEL[
                                             r.vulnerabilityClass
                                         ] ?? r.vulnerabilityClass}
+                                        {VULNERABILITY_CLASS_TECHNICAL[
+                                            r.vulnerabilityClass
+                                        ] && (
+                                            <span className="text-text-tertiary">
+                                                {" "}
+                                                (
+                                                {
+                                                    VULNERABILITY_CLASS_TECHNICAL[
+                                                        r.vulnerabilityClass
+                                                    ]
+                                                }
+                                                )
+                                            </span>
+                                        )}
                                     </span>
                                     <span
                                         className={`${STATE_CLASS[r.state]} tabular-nums`}>

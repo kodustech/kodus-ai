@@ -5,10 +5,10 @@ import { CloudAccountRows } from "./cloud-account-rows";
 
 jest.mock("../../settings/plugins/_components/cloud-account-check", () => ({
     moduleNames: {
-        posture: "Posture",
-        threats: "Threats",
+        posture: "Storage settings",
+        threats: "Security alerts",
         keys: "Leaked keys",
-        governance: "Account governance",
+        governance: "Account access settings",
     },
 }));
 
@@ -39,7 +39,7 @@ it("shows a failed account as Not read in danger and a partial one as Partly rea
     ).toBeTruthy();
     expect(
         screen.getByText(
-            "Read: Posture. Not granted: Account governance. 41 of 52 buckets read.",
+            "Read: Storage settings. Not granted: Account access settings. 41 of 52 buckets read.",
         ),
     ).toBeTruthy();
 });
@@ -86,7 +86,7 @@ it("names the region and the threat filter the account was read with", () => {
     );
     expect(
         screen.getByText(
-            "Read: Threats. Threats from Security Hub: medium severity and above, page limit reached. Region: us-east-1.",
+            "Read: Security alerts. Threats from Security Hub: medium severity and above, page limit reached. Region: us-east-1.",
         ),
     ).toBeTruthy();
 });
@@ -148,7 +148,10 @@ it.each([
     ],
     ["audience-mismatch", "lists a different audience than Kodus signs for"],
     ["other", "Most likely cause: your AWS stack trusts the address Kodus had"],
-    ["thumbprint-mismatch", "AWS does not trust the certificate of " + issuer],
+    [
+        "thumbprint-mismatch",
+        "does not trust the HTTPS certificate of " + issuer,
+    ],
     [undefined, "whose URL is exactly " + issuer],
 ])(
     "shows what the sign-in used and what to check for detail %s",
@@ -211,7 +214,9 @@ it("shows both values but no change when they are equal, and only the issuer wit
         />,
     );
     expect(same.container.textContent).toContain("Last template Kodus gave:");
-    expect(same.container.textContent).not.toContain("The last template Kodus gave was for");
+    expect(same.container.textContent).not.toContain(
+        "The last template Kodus gave was for",
+    );
     same.unmount();
     const old = render(
         <CloudAccountRows accounts={[withStack({ issuer: stackB })]} />,
@@ -233,7 +238,7 @@ it("warns that an IP-derived address moves with its host", () => {
 it("lists every enabled module as not read when the sign-in failed", () => {
     const { container } = render(<CloudAccountRows accounts={[refused]} />);
     expect(container.textContent).toContain(
-        "Not read: Posture, Threats. The sign-in failed.",
+        "Not read: Storage settings, Security alerts. The sign-in failed.",
     );
 });
 
@@ -255,10 +260,12 @@ it("lists Read, Not granted and Failed, and never says clean for an unread modul
             ]}
         />,
     );
-    expect(container.textContent).toContain("Read: Posture.");
-    expect(container.textContent).toContain("Not granted: Account governance.");
+    expect(container.textContent).toContain("Read: Storage settings.");
     expect(container.textContent).toContain(
-        "Failed: Threats (run the scan again).",
+        "Not granted: Account access settings.",
+    );
+    expect(container.textContent).toContain(
+        "Failed: Security alerts (run the scan again).",
     );
     expect(container.textContent).toContain(
         "No findings in the modules that were read (1 of 3).",

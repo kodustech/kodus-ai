@@ -1,6 +1,5 @@
+import { classQuestion } from "@libs/security-scan/domain/class-words";
 import type { SecurityScan } from "@services/security-scans/types";
-
-import { VULNERABILITY_CLASS_LABEL } from "../../issues/_components/security-scan/format";
 
 /**
  * The areas a scan did not read to the end, by file and check: a clean
@@ -31,9 +30,11 @@ export function NotExaminedAreas({ scan }: { scan: SecurityScan }) {
                                 {area.file}
                             </code>
                             {" · "}
+                            {/* A question, never a claim: nothing was found here. */}
+                            Not checked:{" "}
                             {area.classes
-                                .map((c) => VULNERABILITY_CLASS_LABEL[c] ?? c)
-                                .join(", ")}
+                                .map((c) => classQuestion(c) + "?")
+                                .join(" ")}
                             <span className="text-text-tertiary">
                                 {" · "}
                                 {area.state === "failed"

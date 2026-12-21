@@ -1,4 +1,5 @@
 import { adviceText, findUnconditionalOrders } from './advice-guard';
+import { CLASS_TECHNICAL, classQuestion } from './class-words';
 /**
  * One list of what to fix, across what a deep scan found: confirmed code
  * findings, repository checks, dependency alerts and cloud priorities, in
@@ -114,16 +115,8 @@ export type FindingPlace = {
     startLine?: number;
 };
 
-export const CLASS_WORDS: Record<string, string> = {
-    authz: 'authorization',
-    injection: 'injection',
-    ssrf: 'SSRF',
-    data_exposure: 'data exposure',
-    secret_identity: 'secret or identity',
-    misconfiguration: 'misconfiguration',
-    resource_exhaustion: 'resource exhaustion',
-    llm: 'AI feature',
-};
+/** The technical name of each class, a detail only: see class-words. */
+export const CLASS_WORDS: Record<string, string> = CLASS_TECHNICAL;
 
 /** "src/a.ts:12", the file alone, or "this place" when nothing is known. */
 export const findingPlaceText = (place: FindingPlace) =>
@@ -146,14 +139,13 @@ export function findingReadiness(
             ? { tier: 'assumes', assumption }
             : { tier: 'proven' };
     }
-    const what = CLASS_WORDS[place.vulnerabilityClass ?? ''] ?? 'security';
     const why =
         evidence?.verified === false
             ? 'The independent check could not judge it.'
             : 'The scan holds no independent check of it.';
     return {
         tier: 'blocked',
-        question: `Open question: is there a real ${what} issue at ${findingPlaceText(place)}? ${why}`,
+        question: `Open question: at ${findingPlaceText(place)}, ${classQuestion(place.vulnerabilityClass)}? ${why}`,
     };
 }
 
@@ -220,19 +212,19 @@ export function refutedReopenWhen(record: {
 }): string {
     const at = findingPlaceText(record);
     const what: Record<string, string> = {
-        authz: 'a caller reaches it without the access check the verifier found',
+        authz: 'a caller reaches it without the access check the second check found',
         injection:
-            'input a user controls reaches it without the escaping or validation the verifier found',
+            'input a user controls reaches it without the escaping or validation the second check found',
         ssrf: 'an address a user controls reaches the request it makes',
         data_exposure:
             'what it returns reaches a caller that should not see it',
         secret_identity: 'the value turns out to be a working credential',
         misconfiguration: 'the setting is used outside development',
         resource_exhaustion:
-            'a caller can reach it without the limit the verifier found',
+            'a caller can reach it without the limit the second check found',
         llm: 'outside text reaches the model or the tools it can call',
     };
-    return `Reopen when the code at ${at} changes, or when new evidence shows ${what[record.vulnerabilityClass ?? ''] ?? 'the path the verifier ruled out'}.`;
+    return `Reopen when the code at ${at} changes, or when new evidence shows ${what[record.vulnerabilityClass ?? ''] ?? 'the problem the second check ruled out'}.`;
 }
 
 /** Distinct files an attack path runs through; none when it names no file. */
