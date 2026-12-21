@@ -72,11 +72,22 @@ type GrepCall = { args: unknown; output: string };
 type GrepHit = { path: string; line: number };
 
 const GREP_FOUND_NOTHING = /^(No matches found|No files matching|Error[: ])/;
-// `path:line:` (the path holds no colon and is not only digits); a grep
-// on one file prints `line:` without a path; `-C` context is `path-line-`.
-const GREP_MATCH = /^([^:]*\D[^:]*):(\d+):/;
-const GREP_FILE_MATCH = /^(\d+):/;
-const GREP_CONTEXT = /^(?:.*\D-)?\d+-/;
+const DIGITS = /^\d+$/;
+// `-C` context: `path-line-` or, on one file, `line-`.
+const GREP_CONTEXT = /^\d+-|\D-\d+-/;
+
+/** A match line as `path:line:` (the path holds no colon and is not only
+ *  digits) or, on one file, `line:` with no path. Index scans, not a
+ *  pattern: the line is repository content. */
+function grepMatch(line: string): { path?: string; line: number } | null {
+    const first = line.indexOf(':');
+    if (first <= 0) return null;
+    const head = line.slice(0, first);
+    if (DIGITS.test(head)) return { line: Number(head) };
+    const second = line.indexOf(':', first + 1);
+    const number = second > 0 ? line.slice(first + 1, second) : '';
+    return DIGITS.test(number) ? { path: head, line: Number(number) } : null;
+}
 
 function grepArgs(args: unknown) {
     const record = (args ?? {}) as Record<string, unknown>;
@@ -106,16 +117,12 @@ export function grepHits(calls: GrepCall[]): {
         if (repo) return { hits, incomplete: 'linked_repo' };
         for (const line of text.split('\n')) {
             if (!line.trim() || line === '--') continue;
-            const match = GREP_MATCH.exec(line);
-            const fileMatch = !match && GREP_FILE_MATCH.exec(line);
-            if (match || fileMatch) {
-                const hitPath = match ? normalizePath(match[1]) : path;
+            const match = grepMatch(line);
+            if (match) {
+                const hitPath = match.path ? normalizePath(match.path) : path;
                 if (hitPath.split('/').includes('..'))
                     return { hits, incomplete: 'path_outside_repo' };
-                hits.push({
-                    path: hitPath,
-                    line: Number(match ? match[2] : fileMatch![1]),
-                });
+                hits.push({ path: hitPath, line: match.line });
                 continue;
             }
             if (GREP_CONTEXT.test(line)) continue;
@@ -428,7 +435,7 @@ export function kodyRuleEvidenceVerifier(
                         for (const name of text.split('\n')) {
                             if (name.trim())
                                 listed.push(
-                                    /^\d+$/.test(name.trim())
+                                    DIGITS.test(name.trim())
                                         ? path
                                         : normalizePath(name.trim()),
                                 );
@@ -450,7 +457,8 @@ export function kodyRuleEvidenceVerifier(
             const parsed = grepHits(lineCalls);
             if (parsed.incomplete) return withhold(parsed.incomplete);
             const { hits } = parsed;
-            if (!listed.every((name) => hits.some(({ path }) => path === name)))
+            const hitPaths = new Set(hits.map(({ path }) => path));
+            if (!listed.every((name) => hitPaths.has(name)))
                 return withhold('listed_file_not_matched');
             const readCited = !readsShowLine(
                 readEvidence,
