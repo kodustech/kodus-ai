@@ -3696,12 +3696,54 @@ export class ForgejoService implements Omit<
 
             if (!pr) return null;
 
-            return {
-                shouldApprove:
-                    pr.state === PullRequestState.OPENED && !pr.isDraft,
-                reason: pr.isDraft ? 'PR is a draft' : undefined,
-            };
+            const shouldApprove =
+                pr.state === PullRequestState.OPENED && !pr.isDraft;
+            if (!shouldApprove) {
+                return {
+                    shouldApprove,
+                    reason: pr.isDraft ? 'PR is a draft' : undefined,
+                };
+            }
+
+            // The cron hands the approval to this method on the no-policy
+            // path, as on GitHub and Bitbucket; without the call below the
+            // check ran every pass and nothing was ever submitted (#3131).
+            const reviewStatus = await this.getReviewStatusByPullRequest({
+                organizationAndTeamData: params.organizationAndTeamData,
+                repository: params.repository,
+                prNumber: params.prNumber,
+            });
+            if (reviewStatus !== PullRequestReviewState.APPROVED) {
+                this.logger.log({
+                    message: `Approving PR#${params.prNumber}`,
+                    context: ForgejoService.name,
+                    metadata: {
+                        organizationId:
+                            params.organizationAndTeamData?.organizationId,
+                        prNumber: params.prNumber,
+                        repository: params.repository.name,
+                    },
+                });
+                await this.approvePullRequest({
+                    organizationAndTeamData: params.organizationAndTeamData,
+                    prNumber: params.prNumber,
+                    repository: params.repository,
+                });
+            }
+
+            return { shouldApprove };
         } catch (error) {
+            this.logger.error({
+                message: 'Error checking or approving pull request',
+                context: ForgejoService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData?.organizationId,
+                    prNumber: params.prNumber,
+                    repository: params.repository.name,
+                },
+            });
             return null;
         }
     }
