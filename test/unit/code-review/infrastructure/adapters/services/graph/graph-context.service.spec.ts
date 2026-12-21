@@ -104,6 +104,7 @@ describe('GraphContextService', () => {
             exportSubgraphJsonString: jest
                 .fn()
                 .mockResolvedValue('{"nodes":[],"edges":[]}'),
+            exportNamedNodesJsonString: jest.fn().mockResolvedValue('[]'),
         } as any;
 
         mockRepositoryRepo = {
@@ -318,13 +319,9 @@ describe('GraphContextService', () => {
 
         it('should return the legacy context when only the DB-baseline read fails', async () => {
             const legacySpy = jest.spyOn(service, 'generateContextLegacy');
-            // graph.json reads are the head parse's, not context.xml's.
-            let contextReads = 0;
-            mockSandbox.readFile.mockImplementation(async (path: string) => {
-                if (path.endsWith('/graph.json')) return '{}';
-                if (++contextReads === 1) throw new Error('read timed out');
-                return 'legacy context';
-            });
+            mockSandbox.readFile
+                .mockRejectedValueOnce(new Error('read timed out'))
+                .mockResolvedValueOnce('legacy context');
             const changedFiles = createChangedFiles(['src/handler.ts'], {
                 withPatch: true,
             });
@@ -344,7 +341,7 @@ describe('GraphContextService', () => {
                 changedFiles,
                 'main',
             );
-            expect(contextReads).toBe(2);
+            expect(mockSandbox.readFile).toHaveBeenCalledTimes(2);
         });
     });
 
@@ -511,15 +508,10 @@ describe('GraphContextService', () => {
     });
 
     describe('the DB baseline kodus-graph reads', () => {
-        // Base: run() in src/a.ts calls helperA (src/b.ts) and other
-        // (src/util.ts). The PR adds calls to helperB and clamp, existing
-        // functions of those unchanged, already-imported files.
-        const dbNode = (
-            file: string,
-            name: string,
-            line: number,
-            params: string,
-        ) => ({
+        // Base: run() in src/a.ts calls helperA (src/b.ts). The PR adds calls
+        // to helperB and clamp, existing functions of unchanged files that
+        // base never linked to run().
+        const dbNode = (file: string, name: string, line: number) => ({
             kind: 'Function',
             name,
             qualified_name: `${file}::${name}`,
@@ -528,19 +520,13 @@ describe('GraphContextService', () => {
             line_end: line + 2,
             language: 'TypeScript',
             is_test: false,
-            params,
+            params: '(x: number)',
             return_type: 'number',
         });
-        const run = dbNode('src/a.ts', 'run', 3, '(x: number)');
-        const helperA = dbNode('src/b.ts', 'helperA', 0, '(x: number)');
-        const helperB = dbNode('src/b.ts', 'helperB', 4, '(x: number)');
-        const clamp = dbNode(
-            'src/util.ts',
-            'clamp',
-            0,
-            '(v: number, lo: number, hi: number)',
-        );
-        const other = dbNode('src/util.ts', 'other', 4, '()');
+        const run = dbNode('src/a.ts', 'run', 3);
+        const helperA = dbNode('src/b.ts', 'helperA', 0);
+        const helperB = dbNode('src/b.ts', 'helperB', 4);
+        const clamp = dbNode('src/util/math.ts', 'clamp', 0);
         const subgraphEdges = [
             {
                 kind: 'CALLS',
@@ -550,55 +536,10 @@ describe('GraphContextService', () => {
                 line: 4,
                 confidence: 0.9,
             },
-            {
-                kind: 'CALLS',
-                source_qualified: run.qualified_name,
-                target_qualified: other.qualified_name,
-                file_path: 'src/a.ts',
-                line: 5,
-                confidence: 0.9,
-            },
-            {
-                kind: 'CONTAINS',
-                source_qualified: 'src/a.ts',
-                target_qualified: run.qualified_name,
-                file_path: 'src/a.ts',
-                line: 0,
-            },
         ];
-        const headGraph = JSON.stringify({
-            nodes: [{ ...run, line_end: 7 }],
-            edges: [
-                {
-                    kind: 'IMPORTS',
-                    source_qualified: 'src/a.ts',
-                    target_qualified: 'src/util.ts',
-                    file_path: 'src/a.ts',
-                    line: 1,
-                },
-                {
-                    kind: 'IMPORTS',
-                    source_qualified: 'src/a.ts',
-                    target_qualified: 'src/b.ts',
-                    file_path: 'src/a.ts',
-                    line: 0,
-                },
-                {
-                    kind: 'IMPORTS',
-                    source_qualified: 'src/a.ts',
-                    target_qualified: 'src/a.ts',
-                    file_path: 'src/a.ts',
-                    line: 2,
-                },
-                {
-                    kind: 'CONTAINS',
-                    source_qualified: 'src/a.ts',
-                    target_qualified: run.qualified_name,
-                    file_path: 'src/a.ts',
-                    line: 0,
-                },
-            ],
-        });
+
+        const withPatch = (patch: string) =>
+            createChangedFiles(['src/a.ts']).map((f) => ({ ...f, patch }));
 
         function writtenBaseGraph() {
             const call = mockSandbox.writeFile.mock.calls.find(([path]) =>
@@ -608,91 +549,129 @@ describe('GraphContextService', () => {
         }
 
         beforeEach(() => {
-            mockSandbox.readFile.mockImplementation(async (path: string) =>
-                path.endsWith('/graph.json') ? headGraph : promptContent,
-            );
             mockAstGraphRepo.exportSubgraphJsonString.mockResolvedValue(
                 JSON.stringify({
                     sha: 'sha-main',
-                    nodes: [run, helperA, other],
+                    nodes: [run, helperA],
                     edges: subgraphEdges,
                 }),
             );
-            mockAstGraphRepo.exportFileNodesJsonString = jest
-                .fn()
-                .mockResolvedValue(
-                    JSON.stringify([helperA, helperB, clamp, other]),
-                );
+            mockAstGraphRepo.exportNamedNodesJsonString.mockResolvedValue(
+                JSON.stringify([helperA, helperB, clamp]),
+            );
         });
 
-        it('holds the nodes of the files the head parse imports, so a new call into an unchanged file resolves', async () => {
+        it('adds the base nodes named by the added lines, from any file, so a new call into an unchanged file resolves', async () => {
             await service.generateContext(
                 mockSandbox,
-                createChangedFiles(['src/a.ts'], { withPatch: true }),
+                withPatch(
+                    '@@ -3,3 +3,3 @@\n export function run(x: number) {\n-    return helperA(x);\n+    return helperB(clamp(helperA(x)));\n }',
+                ),
                 REPO_ID,
             );
 
             expect(
-                mockAstGraphRepo.exportFileNodesJsonString,
-            ).toHaveBeenCalledWith(REPO_ID, ['src/b.ts', 'src/util.ts'], 2000);
-            const base = writtenBaseGraph();
-            const files = Object.fromEntries(
-                base.nodes.map((n: any) => [n.name, n.file_path]),
+                mockAstGraphRepo.exportNamedNodesJsonString,
+            ).toHaveBeenCalledWith(
+                REPO_ID,
+                ['helperB', 'clamp', 'helperA'],
+                ['src/a.ts'],
+                2000,
             );
-            expect(files).toEqual({
-                run: 'src/a.ts',
-                helperA: 'src/b.ts',
-                other: 'src/util.ts',
-                helperB: 'src/b.ts',
-                clamp: 'src/util.ts',
-            });
+            const base = writtenBaseGraph();
+            expect(base.nodes.map((n: any) => n.qualified_name).sort()).toEqual(
+                [
+                    'src/a.ts::run',
+                    'src/b.ts::helperA',
+                    'src/b.ts::helperB',
+                    'src/util/math.ts::clamp',
+                ].sort(),
+            );
             // Nodes only: the edges stay the subgraph's.
             expect(base.edges).toEqual(subgraphEdges);
             expect(base.sha).toBe('sha-main');
         });
 
-        it('caps the imported files it asks for', async () => {
-            const many = Array.from({ length: 60 }, (_, i) => ({
-                kind: 'IMPORTS',
-                source_qualified: 'src/a.ts',
-                target_qualified: `src/m${String(i).padStart(2, '0')}.ts`,
-                file_path: 'src/a.ts',
-                line: i,
-            }));
-            mockSandbox.readFile.mockImplementation(async (path: string) =>
-                path.endsWith('/graph.json')
-                    ? JSON.stringify({ nodes: [run], edges: many })
-                    : promptContent,
+        it('keeps every definition of a name, so a call on an untyped receiver stays ambiguous', async () => {
+            const queueSave = dbNode('src/queue.js', 'save', 1);
+            const orderSave = dbNode('src/order.js', 'save', 1);
+            mockAstGraphRepo.exportNamedNodesJsonString.mockResolvedValue(
+                JSON.stringify([queueSave, orderSave]),
             );
 
             await service.generateContext(
                 mockSandbox,
-                createChangedFiles(['src/a.ts'], { withPatch: true }),
+                withPatch('@@ -1,1 +1,1 @@\n+    return order.save(x);'),
                 REPO_ID,
             );
 
-            const [, files] = (
-                mockAstGraphRepo.exportFileNodesJsonString as jest.Mock
-            ).mock.calls[0];
-            expect(files).toHaveLength(50);
-            expect(files[49]).toBe('src/m49.ts');
+            const files = writtenBaseGraph()
+                .nodes.filter((n: any) => n.name === 'save')
+                .map((n: any) => n.file_path);
+            expect(files).toEqual(['src/queue.js', 'src/order.js']);
         });
 
-        it('writes the subgraph as exported when the head parse imports nothing', async () => {
-            mockSandbox.readFile.mockImplementation(async (path: string) =>
-                path.endsWith('/graph.json') ? '{}' : promptContent,
+        it('reads names only from added lines, without keywords or one-letter names', async () => {
+            await service.generateContext(
+                mockSandbox,
+                withPatch(
+                    '@@ -1,3 +1,3 @@\n const kept = unchanged(y);\n-gone(x);\n+if (x) return save(order);',
+                ),
+                REPO_ID,
             );
+
+            const [, names] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(names).toEqual(['save', 'order']);
+        });
+
+        it('reads the added lines of a line-numbered patch too', async () => {
+            const files = createChangedFiles(['src/a.ts']).map((f) => ({
+                ...f,
+                patchWithLinesStr:
+                    "## file: 'src/a.ts'\n@@ -3,1 +3,1 @@\n4 +    return helperB(x);",
+            }));
+
+            await service.generateContext(mockSandbox, files, REPO_ID);
+
+            const [, names] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(names).toEqual(['helperB']);
+        });
+
+        it('asks for at most 500 names, the first ones the added lines use', async () => {
+            const lines = Array.from(
+                { length: 600 },
+                (_, i) => `+    call${i}(x);`,
+            ).join('\n');
 
             await service.generateContext(
                 mockSandbox,
-                createChangedFiles(['src/a.ts'], { withPatch: true }),
+                withPatch(`@@ -1,1 +1,600 @@\n${lines}`),
+                REPO_ID,
+            );
+
+            const [, names] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(names).toHaveLength(500);
+            expect(names[0]).toBe('call0');
+            expect(names[499]).toBe('call499');
+        });
+
+        it('writes the subgraph as exported when the added lines name nothing', async () => {
+            await service.generateContext(
+                mockSandbox,
+                withPatch('@@ -1,1 +1,1 @@\n-    x();\n+    }'),
                 REPO_ID,
             );
 
             expect(
-                mockAstGraphRepo.exportFileNodesJsonString,
+                mockAstGraphRepo.exportNamedNodesJsonString,
             ).not.toHaveBeenCalled();
-            expect(writtenBaseGraph().nodes).toEqual([run, helperA, other]);
+            expect(writtenBaseGraph().nodes).toEqual([run, helperA]);
         });
     });
 

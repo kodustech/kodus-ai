@@ -567,33 +567,45 @@ describe('AstGraphRepository — exportSubgraphJsonString', () => {
     });
 });
 
-describe('AstGraphRepository — exportFileNodesJsonString', () => {
-    it('does not query for no files or no budget', async () => {
+describe('AstGraphRepository — exportNamedNodesJsonString', () => {
+    it('does not query for no names or no budget', async () => {
         const query = jest.fn();
         const repo = makeRepo(query);
 
-        expect(await repo.exportFileNodesJsonString('REPO', [], 10)).toBe('[]');
         expect(
-            await repo.exportFileNodesJsonString('REPO', ['src/b.ts'], 0),
+            await repo.exportNamedNodesJsonString('REPO', [], ['src/a.ts'], 10),
+        ).toBe('[]');
+        expect(
+            await repo.exportNamedNodesJsonString(
+                'REPO',
+                ['save'],
+                ['src/a.ts'],
+                0,
+            ),
         ).toBe('[]');
         expect(query).not.toHaveBeenCalled();
     });
 
-    it('returns the nodes_json string, passes [repoId, files, limit] and limits the rows', async () => {
+    it('passes [repoId, names, excluded files, limit] and returns nodes_json', async () => {
         const query = jest
             .fn()
-            .mockResolvedValue([{ nodes_json: '[{"name":"helperB"}]' }]);
+            .mockResolvedValue([{ nodes_json: '[{"name":"save"}]' }]);
         const repo = makeRepo(query);
 
-        const out = await repo.exportFileNodesJsonString(
+        const out = await repo.exportNamedNodesJsonString(
             'REPO',
-            ['src/b.ts'],
+            ['save'],
+            ['src/a.ts'],
             2000,
         );
 
-        expect(out).toBe('[{"name":"helperB"}]');
-        expect(query.mock.calls[0][1]).toEqual(['REPO', ['src/b.ts'], 2000]);
-        expect(query.mock.calls[0][0]).toContain('LIMIT $3');
+        expect(out).toBe('[{"name":"save"}]');
+        expect(query.mock.calls[0][1]).toEqual([
+            'REPO',
+            ['save'],
+            ['src/a.ts'],
+            2000,
+        ]);
         expect(query.mock.calls[0][0]).not.toContain('ast_edges');
     });
 
@@ -602,7 +614,7 @@ describe('AstGraphRepository — exportFileNodesJsonString', () => {
             jest.fn().mockResolvedValue([{ nodes_json: null }]),
         );
         expect(
-            await repo.exportFileNodesJsonString('REPO', ['src/b.ts'], 10),
+            await repo.exportNamedNodesJsonString('REPO', ['save'], [], 10),
         ).toBe('[]');
     });
 });

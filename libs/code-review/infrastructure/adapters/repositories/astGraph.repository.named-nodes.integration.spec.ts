@@ -1,0 +1,252 @@
+/**
+ * INTEGRATION TEST — AstGraphRepository.exportNamedNodesJsonString against a
+ * real Postgres: the base nodes the code review's graph baseline adds for the
+ * names a PR's added lines use. Pins that the node budget is shared
+ * round-robin per name (a name defined in thousands of places, like a
+ * generated client, cannot crowd out another name), that test nodes and the
+ * changed files are left out, and that the query reads idx_ast_nodes_repo_name.
+ *
+ * It creates its own schema with the ast_nodes table and the indexes of
+ * migrations 1775690886942-AstGraphTables and
+ * 2026122100000000-AstNodesRepoNameIndex. Locally, an unreachable Postgres
+ * skips the suite with a warning; in CI it fails.
+ */
+require('dotenv').config();
+
+import { randomUUID } from 'node:crypto';
+import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
+
+import { AstGraphRepository } from './astGraph.repository';
+
+const schema = `it_astnamed_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+
+const connection = {
+    host: process.env.TEST_PG_HOST ?? 'localhost',
+    port: parseInt(
+        process.env.TEST_PG_PORT ?? process.env.API_PG_DB_PORT ?? '5432',
+        10,
+    ),
+    username:
+        process.env.TEST_PG_USER ??
+        process.env.API_PG_DB_USERNAME ??
+        'kodusdev',
+    password:
+        process.env.TEST_PG_PASSWORD ??
+        process.env.API_PG_DB_PASSWORD ??
+        'kodusdev',
+    database:
+        process.env.TEST_PG_DB ?? process.env.API_PG_DB_DATABASE ?? 'kodus_db',
+};
+
+const dataSource = new KodusDataSource({
+    type: 'postgres',
+    ...connection,
+    logging: false,
+    synchronize: false,
+    entities: [],
+    // Every query of this suite, the repository's included, resolves the
+    // unqualified ast_* tables in the suite's own schema.
+    extra: { options: `-c search_path=${schema}` },
+});
+
+const UNREACHABLE = new Set([
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ETIMEDOUT',
+]);
+
+const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
+// CI fails on an unreachable Postgres instead of skipping. Any CI marker
+// counts (CI=true, CI=1, ...) except an explicit false or 0.
+const ciMarker = (process.env.CI ?? '').trim().toLowerCase();
+const runningInCi = ciMarker !== '' && ciMarker !== 'false' && ciMarker !== '0';
+
+type Node = { name: string; qualified_name: string; file_path: string };
+
+(skipIntegration ? describe.skip : describe)(
+    'AstGraphRepository.exportNamedNodesJsonString (integration, real Postgres)',
+    () => {
+        let canRun = true;
+        const executed: string[] = [];
+        let repository: AstGraphRepository;
+
+        const repoId = randomUUID();
+        const otherRepoId = randomUUID();
+
+        const named = async (
+            names: string[],
+            excludeFiles: string[],
+            limit: number,
+        ): Promise<Node[]> =>
+            JSON.parse(
+                await repository.exportNamedNodesJsonString(
+                    repoId,
+                    names,
+                    excludeFiles,
+                    limit,
+                ),
+            );
+
+        beforeAll(async () => {
+            try {
+                await dataSource.initialize();
+            } catch (error) {
+                const code = (error as { code?: string })?.code ?? '';
+                if (UNREACHABLE.has(code) && !runningInCi) {
+                    canRun = false;
+                    console.warn(
+                        `[integration] Postgres unreachable (${code}): the named-nodes query was NOT exercised.`,
+                    );
+                    return;
+                }
+                throw error;
+            }
+
+            const recording = {
+                query: (sql: string, params?: unknown[]) => {
+                    executed.push(sql);
+                    return dataSource.query(sql, params);
+                },
+            };
+            repository = new AstGraphRepository(
+                {} as any,
+                {} as any,
+                recording as unknown as DataSource,
+            );
+
+            await dataSource.query(`CREATE SCHEMA ${schema}`);
+            await dataSource.query(`
+                CREATE TABLE ast_nodes (
+                    id BIGSERIAL PRIMARY KEY,
+                    repo_id uuid NOT NULL,
+                    kind text NOT NULL,
+                    name text NOT NULL,
+                    qualified_name text NOT NULL,
+                    file_path text NOT NULL,
+                    line_start integer, line_end integer, language text,
+                    parent_name text, params text, return_type text,
+                    modifiers text, is_test boolean NOT NULL DEFAULT false,
+                    file_hash text,
+                    CONSTRAINT uq_it_nodes UNIQUE (repo_id, qualified_name)
+                );
+                CREATE INDEX idx_ast_nodes_repo_qual ON ast_nodes (repo_id, qualified_name);
+                CREATE INDEX idx_ast_nodes_repo_kind ON ast_nodes (repo_id, kind);
+                CREATE INDEX idx_ast_nodes_repo_file ON ast_nodes (repo_id, file_path);
+                CREATE INDEX idx_ast_nodes_repo_name ON ast_nodes (repo_id, name);
+            `);
+
+            const insert = (
+                repo: string,
+                kind: string,
+                name: string,
+                file: string,
+                line: number,
+                isTest = false,
+            ) =>
+                dataSource.query(
+                    `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language, is_test)
+                     VALUES ($1, $2, $3, $4, $5, $6, $6 + 2, 'typescript', $7)`,
+                    [
+                        repo,
+                        kind,
+                        name,
+                        `${file}::${name}@${line}`,
+                        file,
+                        line,
+                        isTest,
+                    ],
+                );
+
+            for (const repo of [repoId, otherRepoId]) {
+                await insert(repo, 'Function', 'clamp', 'src/utils/math.ts', 1);
+                await insert(repo, 'Method', 'save', 'src/order.ts', 3);
+                await insert(repo, 'Method', 'save', 'src/queue.ts', 5);
+                await insert(repo, 'Method', 'save', 'src/a.ts', 9); // a changed file
+                await insert(
+                    repo,
+                    'Test',
+                    'save',
+                    'test/save.spec.ts',
+                    1,
+                    true,
+                );
+                await insert(
+                    repo,
+                    'Function',
+                    'save',
+                    'test/helpers.ts',
+                    1,
+                    true,
+                );
+            }
+            // A generated client that defines `request` 2500 times, sorting
+            // before src/utils: with ORDER BY file_path it took the budget.
+            await dataSource.query(
+                `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language)
+                 SELECT $1, 'Method', 'request', 'src/api/generated.ts::request@' || i, 'src/api/generated.ts', i, i, 'typescript'
+                 FROM generate_series(1, 2500) i`,
+                [repoId],
+            );
+            // A repo large enough for the planner to prefer an index.
+            await dataSource.query(
+                `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language)
+                 SELECT $1, 'Function', 'fn' || i, 'gen/f' || i || '.ts::fn' || i, 'gen/f' || i || '.ts', 1, 2, 'typescript'
+                 FROM generate_series(1, 50000) i`,
+                [repoId],
+            );
+            await dataSource.query(`ANALYZE ast_nodes;`);
+        });
+
+        afterAll(async () => {
+            if (dataSource.isInitialized) {
+                await dataSource.query(
+                    `DROP SCHEMA IF EXISTS ${schema} CASCADE`,
+                );
+                await dataSource.destroy();
+            }
+        });
+
+        it('keeps every definition of a name, without test nodes, changed files or other repos', async () => {
+            if (!canRun) return;
+            const nodes = await named(['save'], ['src/a.ts'], 2000);
+            expect(nodes.map((n) => n.file_path).sort()).toEqual([
+                'src/order.ts',
+                'src/queue.ts',
+            ]);
+        });
+
+        it('shares the budget round-robin per name, so a name defined everywhere does not crowd out the others', async () => {
+            if (!canRun) return;
+            const nodes = await named(
+                ['request', 'clamp', 'save'],
+                ['src/a.ts'],
+                2000,
+            );
+            expect(nodes).toHaveLength(2000);
+            expect(nodes.filter((n) => n.name === 'clamp')).toHaveLength(1);
+            expect(nodes.filter((n) => n.name === 'save')).toHaveLength(2);
+            expect(nodes.filter((n) => n.name === 'request')).toHaveLength(
+                1997,
+            );
+        });
+
+        it('reads idx_ast_nodes_repo_name', async () => {
+            if (!canRun) return;
+            executed.length = 0;
+            await named(['clamp'], [], 2000);
+            const plan = (
+                await dataSource.query(`EXPLAIN ${executed.at(-1)}`, [
+                    repoId,
+                    ['clamp'],
+                    [],
+                    2000,
+                ])
+            )
+                .map((row: Record<string, string>) => row['QUERY PLAN'])
+                .join('\n');
+            expect(plan).toMatch(/idx_ast_nodes_repo_name/);
+        });
+    },
+);
