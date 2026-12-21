@@ -232,3 +232,29 @@ test('the stored copy of that fixture is still caught by the rules', () => {
     ).map((g) => g.rule);
     assert.deepEqual([...new Set(found)].sort(), ['file-count-omits-cut', 'no-terraform-while-containers-unread', 'package-count-omits-cut']);
 });
+
+test('the outcome summary is scored: a cut file is not fixed, and its copy reads no false green', () => {
+    const exp = {
+        scan: {
+            _id: { $oid: 'latest' },
+            status: 'stopped_by_budget',
+            analyses: ['code'],
+            commitSha: 'bbbbbbbbbb',
+            createdAt: '2026-12-15T12:00:00Z',
+            coverage: { examinedFiles: ['src/read.ts'], examinedByClass: [{ vulnerabilityClass: 'authz', filePaths: ['src/read.ts'] }] },
+        },
+        issues: [
+            { uuid: 'gone', title: 'Invoices readable', status: 'resolved', filePath: 'src/read.ts', vulnerabilityClass: 'authz', createdAt: '2026-12-01T00:00:00Z', lastSeenCommitSha: 'aaaaaaaaaa', lastMissedScanId: 'latest', evidence: { verified: true } },
+            { uuid: 'cut', title: 'Exports readable', status: 'open', filePath: 'src/export.ts', vulnerabilityClass: 'authz', createdAt: '2026-12-01T00:00:00Z', evidence: { verified: true } },
+        ],
+    };
+    const r = scoreExport(exp, { sha: 'test' });
+    const model = require('./scoreboard').buildModel(exp, require('./scoreboard').loadBuilders(), 'test');
+    const fixed = model.strings.filter((s) => s.field === 'outcome.fixed').map((s) => s.text);
+    const notChecked = model.strings.filter((s) => s.field === 'outcome.notChecked').map((s) => s.text);
+    assert.equal(fixed.length, 1);
+    assert.match(fixed[0], /^Invoices readable\./);
+    assert.match(notChecked[0], /^Exports readable\. Not checked again/);
+    assert.equal(r.summary.harmful, 0);
+    assert.equal(r.summary.falseGreens, 0);
+});

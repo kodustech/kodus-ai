@@ -42,6 +42,7 @@ function loadBuilders() {
         queue: at('domain/fix-queue'),
         gate: at('domain/release-gate'),
         signIn: at('domain/cloud-sign-in'),
+        outcome: at('domain/outcome-summary'),
         packages: require(path.join(WEB_LIB, 'package-answer')),
     };
 }
@@ -158,6 +159,32 @@ function buildModel(exp, b, sha) {
     for (const [n, job] of (exp.fixJobs || []).entries())
         for (const field of ['prompt', 'instructions', 'text', 'summary', 'note'])
             push('fixJob.' + field, 'fixJob:' + n, job && job[field], { copy: 'stored' });
+
+    // What happened to earlier findings, as the overview words it. The export
+    // may carry the repository's findings (`issues`) and accepted checks
+    // (`acceptedRisks`); without them the summary has nothing to say. The
+    // team's own reasons are quoted apart on screen and are not Kodus copy.
+    if (b.outcome) {
+        const summary = b.outcome.outcomeSummary({
+            latest: {
+                uuid: String(scan._id && scan._id.$oid ? scan._id.$oid : scan.uuid || 'export'),
+                createdAt: scan.createdAt && scan.createdAt.$date ? scan.createdAt.$date : scan.createdAt,
+                status: scan.status,
+                commitSha: scan.commitSha,
+                analyses: scan.analyses,
+                coverage: scan.coverage,
+            },
+            findings: exp.issues || [],
+            accepted: exp.acceptedRisks || [],
+        });
+        if (b.outcome.hasOutcome(summary)) {
+            push('outcome.headline', 'outcome', b.outcome.outcomeHeadline(summary));
+            for (const item of summary.fixed) push('outcome.fixed', 'outcome:' + item.issueId, b.outcome.fixedText(item));
+            for (const item of summary.notChecked) push('outcome.notChecked', 'outcome:' + item.issueId, b.outcome.notCheckedText(item));
+            for (const item of summary.deferred)
+                push('outcome.deferred', 'outcome:' + (item.kind === 'finding' ? item.issueId : item.key), b.outcome.deferredText(item));
+        }
+    }
 
     // Package answers, as the Dependencies tab words them.
     for (const [n, s] of sources.entries()) {

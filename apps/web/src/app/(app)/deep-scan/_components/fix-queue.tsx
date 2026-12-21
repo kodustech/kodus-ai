@@ -32,6 +32,7 @@ import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-bu
 import { FindingTierBadge } from "../../issues/_components/security-scan/finding-tier-badge";
 import { formatOwner } from "../../issues/_components/security-scan/format";
 import { cloudOf, itemUrl } from "./item-link";
+import { OutcomeSummary } from "./outcome-summary";
 import { reportPresent } from "./security-overview";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
@@ -421,7 +422,12 @@ export function FixQueue({
         (i) => i.severity === "critical" || i.severity === "high",
     );
     const [all, setAll] = useState(false);
-    if (!queue.length && !fixed.length && !comparison?.notCompared.length)
+    if (
+        !queue.length &&
+        !fixed.length &&
+        !comparison?.notCompared.length &&
+        !findings.some((f) => f.status !== "open")
+    )
         return null;
     const shown = all ? queue : first.length ? first : queue.slice(0, 10);
     return (
@@ -563,20 +569,12 @@ export function FixQueue({
                         : `Show ${queue.length - shown.length} lower priority`}
                 </button>
             )}
-            {fixed.length > 0 && (
-                <details className="text-sm">
-                    <summary className="text-text-secondary cursor-pointer text-xs">
-                        Fixed since the last scan ({fixed.length})
-                    </summary>
-                    <ul className="divide-y rounded-lg border">
-                        {fixed.map((item) => (
-                            <li key={item.key} className="px-3 py-2">
-                                {item.title}
-                            </li>
-                        ))}
-                    </ul>
-                </details>
-            )}
+            <OutcomeSummary
+                scans={scans}
+                findings={findings}
+                alsoFixed={fixed}
+                navigate={navigate}
+            />
         </section>
     );
 }

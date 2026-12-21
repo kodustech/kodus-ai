@@ -97,6 +97,16 @@ export type SecurityScan = {
     commitSha?: string;
     coverage?: {
         examinedFiles: string[];
+        /** Per class, the files read to the end; absent on older scans. */
+        examinedByClass?: {
+            vulnerabilityClass: SecurityVulnerabilityClass;
+            filePaths: string[];
+        }[];
+        /** Areas an earlier scan of the same commit read for this one. */
+        inheritedExaminedByClass?: {
+            vulnerabilityClass: SecurityVulnerabilityClass;
+            filePaths: string[];
+        }[];
         unitsTotal: number;
         unitsDone: number;
         unitsFailed: number;

@@ -595,3 +595,95 @@ it("gives each code row its readiness tier, the assumption it holds under, and t
     ).toBeTruthy();
     expect(screen.queryByText("Raw SQL in search")).toBeNull();
 });
+
+describe("what happened to earlier findings", () => {
+    const codeScan = {
+        uuid: "latest",
+        status: "stopped_by_budget",
+        analyses: ["code"],
+        commitSha: "bbbbbbbbbb",
+        repository: { ...repository, fullName: "org/app" },
+        createdAt: "2026-12-15T12:00:00Z",
+        coverage: {
+            examinedFiles: ["src/read.ts"],
+            examinedByClass: [
+                { vulnerabilityClass: "authz", filePaths: ["src/read.ts"] },
+            ],
+        },
+    } as unknown as SecurityScan;
+    const earlier = {
+        severity: "high",
+        source: "security_scan",
+        vulnerabilityClass: "authz",
+        repository: { ...repository, name: "app" },
+        createdAt: "2026-12-01T12:00:00Z",
+        lastSeenCommitSha: "aaaaaaaaaa",
+        evidence: { verified: true },
+    };
+
+    it("never counts as fixed a finding in a file the scan stopped before reading", () => {
+        const findings = [
+            {
+                ...earlier,
+                uuid: "gone",
+                title: "Invoices readable by anyone",
+                status: "resolved",
+                filePath: "src/read.ts",
+                lastMissedScanId: "latest",
+            },
+            {
+                ...earlier,
+                uuid: "cut",
+                title: "Exports readable by anyone",
+                status: "open",
+                filePath: "src/export.ts",
+            },
+        ] as IssueListItem[];
+        render(<FixQueue scans={[codeScan]} findings={findings} />);
+        const fixed = within(screen.getByRole("list", { name: "Fixed" }));
+        expect(fixed.getByText(/Invoices readable by anyone/)).toBeTruthy();
+        expect(fixed.queryByText(/Exports readable by anyone/)).toBeNull();
+        const notChecked = within(
+            screen.getByRole("list", { name: "Not counted as fixed" }),
+        );
+        expect(
+            notChecked.getByText(
+                /Exports readable by anyone\. Not checked again/,
+            ),
+        ).toBeTruthy();
+        expect(
+            screen.getByText(
+                "After the scan of 2026-12-15: 1 fixed, 1 finding not counted as fixed.",
+            ),
+        ).toBeTruthy();
+    });
+
+    it("lists a dismissed finding with who, why and when to look again", () => {
+        const findings = [
+            {
+                ...earlier,
+                uuid: "dismissed",
+                title: "Admin route without a check",
+                status: "dismissed",
+                filePath: "src/admin.ts",
+                dismissal: {
+                    category: "will-not-fix",
+                    reason: "Route is removed next release",
+                    by: { email: "lead@example.com" },
+                    at: "2026-12-14T00:00:00Z",
+                    until: "2099-01-31T00:00:00Z",
+                },
+            },
+        ] as IssueListItem[];
+        render(<FixQueue scans={[codeScan]} findings={findings} />);
+        const deferred = within(screen.getByRole("list", { name: "Deferred" }));
+        expect(
+            deferred.getByText(
+                /Admin route without a check\. Will not fix by lead@example\.com on 2026-12-14\. Look at it again by 2099-01-31\./,
+            ),
+        ).toBeTruthy();
+        expect(
+            deferred.getByText("Why: “Route is removed next release”"),
+        ).toBeTruthy();
+    });
+});

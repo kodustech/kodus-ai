@@ -169,6 +169,15 @@ export class IssuesRepository implements IIssuesRepository {
                 'evidence.attackPath.file': 1,
                 'evidence.attackPath.line': 1,
                 'evidence.attackPath.note': 1,
+                // What became of a deep scan finding: fixed, not checked
+                // again, or deferred (the overview's outcome summary).
+                'resolvedAt': 1,
+                'lastSeenCommitSha': 1,
+                'lastMissedScanId': 1,
+                'duplicateOf': 1,
+                'verifiedFixes.number': 1,
+                'verifiedFixes.url': 1,
+                'dismissal': 1,
             })
             .exec();
         return mapSimpleModelsToEntities(docs, IssuesEntity);

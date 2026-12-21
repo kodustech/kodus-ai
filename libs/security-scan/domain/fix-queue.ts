@@ -114,7 +114,7 @@ export type FindingPlace = {
     startLine?: number;
 };
 
-const CLASS_WORDS: Record<string, string> = {
+export const CLASS_WORDS: Record<string, string> = {
     authz: 'authorization',
     injection: 'injection',
     ssrf: 'SSRF',

@@ -187,6 +187,14 @@ export type IssueListItem = {
         foothold?: string;
         attackPath?: { file: string; line: number; note: string }[];
     };
+    /** Deep scan findings: what became of it (the overview's outcome summary). */
+    resolvedAt?: string;
+    lastSeenCommitSha?: string;
+    /** The scan that last read its place without finding it. */
+    lastMissedScanId?: string;
+    duplicateOf?: string;
+    verifiedFixes?: { number: number; url: string }[];
+    dismissal?: IssueSecurityDetails["dismissal"];
 };
 
 export type IssueItem = {

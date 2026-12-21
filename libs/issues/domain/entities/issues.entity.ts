@@ -49,6 +49,7 @@ export class IssuesEntity implements Entity<IIssue> {
     public fixChecks?: IIssue['fixChecks'];
     public lastSeenAt?: string;
     public resolvedAt?: string;
+    public lastMissedScanId?: string;
     public occurrences?: IIssueOccurrence[];
     public fingerprintAliases?: string[];
     public duplicateOf?: string;
@@ -85,6 +86,7 @@ export class IssuesEntity implements Entity<IIssue> {
         this.verifiedFixes = issue.verifiedFixes;
         this.fixChecks = issue.fixChecks;
         this.resolvedAt = issue.resolvedAt;
+        this.lastMissedScanId = issue.lastMissedScanId;
         this.occurrences = issue.occurrences;
         this.fingerprintAliases = issue.fingerprintAliases;
         this.duplicateOf = issue.duplicateOf;
