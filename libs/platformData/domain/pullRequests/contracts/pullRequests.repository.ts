@@ -1,4 +1,5 @@
 import type {
+    SuggestionWrite,
     UpdateSuggestionOptions,
     KodyChangeRequestFinding,
     KodyChangeRequestRecord,
@@ -537,6 +538,11 @@ export interface IPullRequestsRepository {
         updateData: Partial<ISuggestion>,
         organizationAndTeamData: OrganizationAndTeamData,
         options?: UpdateSuggestionOptions,
+    ): Promise<PullRequestsEntity | null>;
+    updateSuggestionsOfPullRequest(
+        writes: SuggestionWrite[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        options: { pullRequestId?: string; projection?: string[] },
     ): Promise<PullRequestsEntity | null>;
     updateSyncedSuggestionsFlag(
         pullRequestNumbers: number[],

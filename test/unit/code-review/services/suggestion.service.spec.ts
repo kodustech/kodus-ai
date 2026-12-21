@@ -23,6 +23,7 @@ describe('SuggestionService', () => {
 
     const mockPullRequestService = {
         updateSuggestion: jest.fn(),
+        updateSuggestionsOfPullRequest: jest.fn(),
         findByNumberAndRepositoryName: jest.fn(),
     };
 

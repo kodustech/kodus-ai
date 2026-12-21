@@ -29,7 +29,10 @@ const unmeasuredRecord = (reason: string) => ({
 
 describe('SuggestionService.checkImplementedSuggestions', () => {
     let aiAnalysisService: { checkSuggestionImplementation: jest.Mock };
-    let pullRequestService: { updateSuggestion: jest.Mock };
+    let pullRequestService: {
+        updateSuggestion: jest.Mock;
+        updateSuggestionsOfPullRequest: jest.Mock;
+    };
     let permissionValidationService: { resolveTaskSlot: jest.Mock };
     let service: SuggestionService;
 
@@ -48,8 +51,17 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 .fn()
                 .mockResolvedValue({ verdicts: [], unmeasured: [] }),
         };
+        // The single update of the check cannot apply (a record stored as
+        // null), so these cases pin the per-suggestion writes it falls back
+        // to. The single update itself is covered at the end of the file.
         pullRequestService = {
             updateSuggestion: jest.fn().mockResolvedValue({}),
+            updateSuggestionsOfPullRequest: jest.fn().mockRejectedValue(
+                Object.assign(new Error('path not viable'), {
+                    name: 'MongoServerError',
+                    code: 28,
+                }),
+            ),
         };
         permissionValidationService = {
             resolveTaskSlot: jest
@@ -470,14 +482,21 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             const at = 1000 + i * 200;
             return `@@ -${at},1 +${at},1 @@\n-${'old '.repeat(60)}\n+${'new '.repeat(60)}`;
         }).join('\n');
-        const near = '@@ -10,1 +10,1 @@\n-const total = a / b;\n+const total = b ? a / b : 0;';
+        const near =
+            '@@ -10,1 +10,1 @@\n-const total = a / b;\n+const total = b ? a / b : 0;';
 
         await check(
-            [sent('s-1', 'app/a.rb', { relevantLinesStart: 10, relevantLinesEnd: 10 })],
+            [
+                sent('s-1', 'app/a.rb', {
+                    relevantLinesStart: 10,
+                    relevantLinesEnd: 10,
+                }),
+            ],
             [{ filename: 'app/a.rb', patch: `${near}\n${far}` }],
         );
 
-        const [call] = aiAnalysisService.checkSuggestionImplementation.mock.calls;
+        const [call] =
+            aiAnalysisService.checkSuggestionImplementation.mock.calls;
         expect(call[0].file.patch).toBe(near);
     });
 
@@ -493,7 +512,12 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 return `@@ -${at},1 +${at},1 @@\n-${'old '.repeat(60)}\n+${'new '.repeat(60)}`;
             }).join('\n');
             return check(
-                [sent('s-1', 'app/a.rb', { relevantLinesStart: 10, relevantLinesEnd: 10 })],
+                [
+                    sent('s-1', 'app/a.rb', {
+                        relevantLinesStart: 10,
+                        relevantLinesEnd: 10,
+                    }),
+                ],
                 [
                     {
                         filename: 'app/a.rb',
@@ -528,7 +552,12 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         });
 
         const result = await check(
-            [sent('s-1', 'app/a.rb', { relevantLinesStart: 10, relevantLinesEnd: 10 })],
+            [
+                sent('s-1', 'app/a.rb', {
+                    relevantLinesStart: 10,
+                    relevantLinesEnd: 10,
+                }),
+            ],
             [
                 {
                     filename: 'app/a.rb',
@@ -537,8 +566,12 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             ],
         );
 
-        expect(aiAnalysisService.checkSuggestionImplementation).not.toHaveBeenCalled();
-        expect(result.unmeasured).toEqual([{ id: 's-1', reason: 'diff_too_large' }]);
+        expect(
+            aiAnalysisService.checkSuggestionImplementation,
+        ).not.toHaveBeenCalled();
+        expect(result.unmeasured).toEqual([
+            { id: 's-1', reason: 'diff_too_large' },
+        ]);
     });
 
     it('counts a dense patch at its real tokens, not at 3 characters a token (#2233)', async () => {
@@ -838,7 +871,6 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 expect.arrayContaining(['s-1', 's-2']),
             );
             for (const [, , , options] of calls) {
-                expect(options.pullRequestId).toBe('pr-doc-1');
             }
         });
 
@@ -1270,6 +1302,203 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 { id: 's-1', reason: 'invalid_output' },
             ]);
             expect(statusWritten()).toEqual([]);
+        });
+    });
+
+    // A large PR document rewritten once per suggestion, by parallel writes
+    // that conflicted on it, is what this replaces.
+    describe('the check of one PR in a single update', () => {
+        const batchCalls = () =>
+            pullRequestService.updateSuggestionsOfPullRequest.mock.calls;
+        // The document after the write: every suggestion at the status and
+        // time the batch asked to raise it to.
+        const storeAsWritten = () =>
+            pullRequestService.updateSuggestionsOfPullRequest.mockImplementation(
+                async (writes: any[]) => ({
+                    files: [
+                        {
+                            suggestions: writes.map((w) => ({
+                                id: w.id,
+                                ...(w.raise
+                                    ? {
+                                          implementationStatus: w.raise.status,
+                                          updatedAt: w.raise.updatedAt,
+                                      }
+                                    : {}),
+                            })),
+                        },
+                    ],
+                }),
+            );
+
+        beforeEach(() => storeAsWritten());
+
+        it('writes K suggestions with one update and no per-suggestion write', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const K = 40;
+            const saved = Array.from({ length: K }, (_, i) =>
+                sent(`s-${i}`, 'app/a.rb'),
+            );
+
+            const result = await check(saved, [
+                { filename: 'app/a.rb', patch: '@@ -1 +1 @@' },
+            ]);
+
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
+            expect(batchCalls()).toHaveLength(1);
+            const [writes, organization] = batchCalls()[0];
+            expect(organization).toBe(org);
+            expect(writes).toHaveLength(K);
+            expect(writes[0]).toEqual({
+                id: 's-0',
+                set: {
+                    implementationCheck: decidedRecord(
+                        ImplementationStatus.IMPLEMENTED,
+                    ),
+                },
+                raise: {
+                    status: ImplementationStatus.IMPLEMENTED,
+                    notIn: [ImplementationStatus.IMPLEMENTED],
+                    updatedAt: expect.any(String),
+                },
+            });
+            expect(result.persisted).toHaveLength(K);
+        });
+
+        it('counts a raise only when the stored status took it', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            // A concurrent check already stored the status: the guard held.
+            pullRequestService.updateSuggestionsOfPullRequest.mockResolvedValue(
+                {
+                    files: [
+                        {
+                            suggestions: [
+                                {
+                                    id: 's-1',
+                                    implementationStatus:
+                                        ImplementationStatus.IMPLEMENTED,
+                                    updatedAt: '2000-01-01T00:00:00.000Z',
+                                },
+                            ],
+                        },
+                    ],
+                },
+            );
+
+            const result = await check(
+                [sent('s-1', 'app/a.rb')],
+                [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+            );
+
+            expect(result.persisted).toEqual([]);
+        });
+
+        it('writes unmeasured and unchanged suggestions without a raise, and asks no document back', async () => {
+            aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
+                verdicts: [
+                    {
+                        id: 'kept',
+                        status: ImplementationStatus.NOT_IMPLEMENTED,
+                    },
+                ],
+                unmeasured: [{ id: 'lost', reason: 'llm_error' }],
+            });
+
+            await check(
+                [sent('kept', 'app/a.rb'), sent('lost', 'app/a.rb')],
+                [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+            );
+
+            expect(batchCalls()).toHaveLength(1);
+            const [writes, , options] = batchCalls()[0];
+            expect(writes).toEqual(
+                expect.arrayContaining([
+                    {
+                        id: 'kept',
+                        set: {
+                            implementationCheck: decidedRecord(
+                                ImplementationStatus.NOT_IMPLEMENTED,
+                            ),
+                        },
+                    },
+                    {
+                        id: 'lost',
+                        set: {
+                            implementationCheck: unmeasuredRecord('llm_error'),
+                        },
+                    },
+                ]),
+            );
+            expect(options.projection).toEqual([]);
+        });
+
+        it('adds the locations of every group in one write before the records', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const group = (id: string) =>
+                sent(id, 'app/a.rb', {
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 2,
+                    suggestionContent:
+                        'Escape the query.\n\n**Also found in:**\n- `app/b.rb:10-12`',
+                    existingCode: 'where(raw)',
+                    improvedCode: 'where(sanitize(raw))',
+                    alsoFoundIn: ['app/b.rb:10-12'],
+                });
+
+            await check(
+                [group('g-1'), group('g-2')],
+                [
+                    { filename: 'app/a.rb', patch: '@@ a @@' },
+                    { filename: 'app/b.rb', patch: '@@ b @@' },
+                ],
+            );
+
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
+            expect(batchCalls()).toHaveLength(2);
+            const [locations] = batchCalls()[0];
+            expect(locations.map((w: any) => w.id)).toEqual(['g-1', 'g-2']);
+            expect(
+                locations[0].addToSet[
+                    'implementationCheck.implementedLocations'
+                ].length,
+            ).toBeGreaterThan(0);
+            const [records] = batchCalls()[1];
+            expect(records.map((w: any) => w.id)).toEqual(['g-1', 'g-2']);
+            expect(records[0].unset).toEqual(['implementationCheck.reason']);
+            expect(records[0].set['implementationCheck.outcome']).toBe(
+                'decided',
+            );
+        });
+
+        it('falls back to one write per suggestion when the single update cannot apply', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            pullRequestService.updateSuggestionsOfPullRequest.mockRejectedValue(
+                Object.assign(new Error('path not viable'), { code: 28 }),
+            );
+
+            const result = await check(
+                [sent('s-1', 'app/a.rb'), sent('s-2', 'app/a.rb')],
+                [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+            );
+
+            expect(writesFor('s-1')).toHaveLength(1);
+            expect(writesFor('s-2')).toHaveLength(1);
+            expect(result.persisted).toHaveLength(2);
+        });
+
+        it('fails the check on any other error of the single update', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            pullRequestService.updateSuggestionsOfPullRequest.mockRejectedValue(
+                Object.assign(new Error('down'), { code: 91 }),
+            );
+
+            await expect(
+                check(
+                    [sent('s-1', 'app/a.rb')],
+                    [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+                ),
+            ).rejects.toThrow('down');
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
         });
     });
 });

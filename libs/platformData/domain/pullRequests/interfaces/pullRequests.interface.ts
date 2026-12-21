@@ -407,3 +407,23 @@ export type UpdateSuggestionOptions = {
      */
     pullRequestId?: string;
 };
+
+/** One suggestion's part of a write that changes several suggestions of one PR at once. */
+export type SuggestionWrite = {
+    id: string;
+    /** Fields of the suggestion (dotted paths) set. */
+    set?: Record<string, unknown>;
+    /** Fields of the suggestion (dotted paths) removed. */
+    unset?: string[];
+    /** Values added, each once, to array fields of the suggestion (dotted paths). */
+    addToSet?: Record<string, string[]>;
+    /**
+     * Sets `implementationStatus` and `updatedAt` only while the stored status
+     * is none of `notIn`; the rest of the write applies either way.
+     */
+    raise?: {
+        status: ImplementationStatus;
+        notIn: ImplementationStatus[];
+        updatedAt: string;
+    };
+};
