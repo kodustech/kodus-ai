@@ -272,11 +272,46 @@ class TestPlannerStopPolicy implements AgentPolicy {
     }
 }
 
-const observed = (o: PlanObservation) =>
-    // S-51: the cell redacted what it knew, the worker refused canaries; the token-pattern net runs again here.
-    redactPatterns(
-        `$ ${o.command}\nexit ${o.exitCode}\n${o.stdout}${o.stderr ? `\n[stderr]\n${o.stderr}` : ''}`,
-    ).text;
+/**
+ * Full outputs a later round re-sends at most: the commands' output shares what this many took (stdout and stderr each),
+ * so more commands (RUN_PLAN_LIMITS.maxExplore) never leave a later round less room to plan than 5 did.
+ */
+export const RESENT_OUTPUTS = 5;
+
+/** Each length's share of `total`: the short ones whole, the rest split evenly between the longer ones. */
+function sharesOf(lengths: number[], total: number): number[] {
+    const out = new Array<number>(lengths.length);
+    let left = total;
+    const order = lengths.map((_, i) => i).sort((a, b) => lengths[a] - lengths[b]);
+    order.forEach((i, k) => {
+        out[i] = Math.min(lengths[i], Math.floor(left / (order.length - k)));
+        left -= out[i];
+    });
+    return out;
+}
+
+const CUT_MARK = '\n[cut to fit the round]';
+const clip = (text: string, chars: number) =>
+    text.length <= chars ? text : `${text.slice(0, Math.max(0, chars - CUT_MARK.length))}${CUT_MARK}`;
+
+/** The commands' outputs as a later round reads them, within RESENT_OUTPUTS full outputs. */
+export function observedOutputs(observations: readonly PlanObservation[]): string {
+    // S-51: the cell redacted what it knew, the worker refused canaries; the token-pattern net runs again here, before any cut.
+    const shown = observations.map((o) => ({
+        command: redactPatterns(o.command).text,
+        exitCode: o.exitCode,
+        stdout: redactPatterns(o.stdout).text,
+        stderr: o.stderr ? redactPatterns(o.stderr).text : '',
+    }));
+    const out = sharesOf(shown.map((o) => o.stdout.length), RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars);
+    const err = sharesOf(shown.map((o) => o.stderr.length), RESENT_OUTPUTS * RUN_PLAN_LIMITS.stderrChars);
+    return shown
+        .map((o, i) => {
+            const stderr = clip(o.stderr, err[i]);
+            return `$ ${o.command}\nexit ${o.exitCode}\n${clip(o.stdout, out[i])}${stderr ? `\n[stderr]\n${stderr}` : ''}`;
+        })
+        .join('\n\n');
+}
 
 /** Routes the import graph found per unmapped file (import-graph/reach.ts). */
 export type ReachedBy = Record<string, ReachedRoute[]>;
@@ -401,7 +436,7 @@ export function testPlannerPrompt(input: Pick<TestPlannerInput, 'repositoryName'
     parts.push(`The diff (data):\n${redactPatterns(r.diff).text}`);
     if (r.round > 0) {
         parts.push(
-            `Round ${r.round + 1}. Your notes from the round before (data):\n${redactPatterns(r.notes ?? '(none)').text}\n\nThe commands you asked for ran on the base machine (data):\n${r.observations.map(observed).join('\n\n') || '(none)'}`,
+            `Round ${r.round + 1}. Your notes from the round before (data):\n${redactPatterns(r.notes ?? '(none)').text}\n\nThe commands you asked for ran on the base machine (data):\n${observedOutputs(r.observations) || '(none)'}`,
         );
     }
     if (r.recon) {

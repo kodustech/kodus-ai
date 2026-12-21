@@ -133,6 +133,11 @@ interface CommitGraph {
     ctx: ResolveContext;
     /** Files read at this commit; null when the read gave nothing. */
     nodes: Map<string, GraphNode | null>;
+    /**
+     * The deadline passed while the tree and the configs were read: the tree may be partial and the aliases and workspace
+     * packages missing, so the graph serves the call that built it and is never kept for another.
+     */
+    cut?: true;
 }
 
 /** What the planner kept of the commits it read, by a key that names one commit of one repository. */
@@ -403,7 +408,8 @@ async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, 
     const paths = await treeOf(reader, changed, deadline, spend);
     if (!paths.length) return undefined;
     const files = new Set(paths);
-    return { paths, files, ctx: await contextOf(reader, paths, files, spend, deadline, changed, known), nodes: new Map() };
+    const ctx = await contextOf(reader, paths, files, spend, deadline, changed, known);
+    return { paths, files, ctx, nodes: new Map(), ...(Date.now() >= deadline ? { cut: true as const } : {}) };
 }
 
 /** The node of a file read, scanned for imports and routes; the scan's bytes are counted, and the event loop gets a turn between files. */
@@ -570,10 +576,9 @@ async function reachGraph(source: TimedSource, changedPaths: readonly string[], 
         }
         // No graph adds no route, so the plan is unchanged and the file stays unmapped (never settled).
         const g = await pending.catch(() => undefined);
-        if (!g) {
-            if (source.cacheKey) cache.delete(source.cacheKey);
-            return undefined;
-        }
+        // No graph, or one the deadline cut, is not kept: the next round builds it again under its own deadline.
+        if ((!g || g.cut) && source.cacheKey) cache.delete(source.cacheKey);
+        if (!g) return undefined;
         return await reach(source, g, changedPaths, wanted, spend);
     } catch {
         // Same fail-safe as an unlistable tree: nothing found leaves the prompt and the unmapped files as they were.

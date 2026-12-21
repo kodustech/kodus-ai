@@ -6,7 +6,7 @@ import { MockLanguageModelV3 } from 'ai/test';
 
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
-import { checkPlanSubmission, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
+import { checkPlanSubmission, RUN_PLAN_LIMITS, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
 
 import type { RepoReader } from './repo-reader';
 import { searchCode } from './code-search';
@@ -15,7 +15,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown } from './test-planner.agent';
+import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -1068,5 +1068,31 @@ describe('browser target wording', () => {
     it('tells the model a browser probe runs on the first http target unless it sets target', () => {
         expect(BROWSER_PROBE_RULES).toContain('first http target');
         expect(BROWSER_PROBE_RULES).toContain('"target":{"service","port"}');
+    });
+});
+
+describe('observedOutputs', () => {
+    const long = (i: number) => ({ command: `curl -si http://app:3000/try/${i}`, exitCode: 0, stdout: `${i}`.repeat(RUN_PLAN_LIMITS.stdoutChars), stderr: 'e'.repeat(RUN_PLAN_LIMITS.stderrChars) });
+    const cut = (text: string, chars: number) => `${text.slice(0, chars - '\n[cut to fit the round]'.length)}\n[cut to fit the round]`;
+
+    it('re-sends 5 full outputs unchanged', () => {
+        const five = [0, 1, 2, 3, 4].map(long);
+        expect(observedOutputs(five)).toBe(five.map((o) => `$ ${o.command}\nexit 0\n${o.stdout}\n[stderr]\n${o.stderr}`).join('\n\n'));
+    });
+
+    it('shares among 8 long outputs what 5 full ones took', () => {
+        const eight = [0, 1, 2, 3, 4, 5, 6, 7].map(long);
+        // 5 × 4,000 stdout chars and 5 × 1,000 stderr chars, split evenly between the 8.
+        const [out, err] = [(RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars) / 8, (RESENT_OUTPUTS * RUN_PLAN_LIMITS.stderrChars) / 8];
+        expect([out, err]).toEqual([2_500, 625]);
+        expect(observedOutputs(eight)).toBe(eight.map((o) => `$ ${o.command}\nexit 0\n${cut(o.stdout, out)}\n[stderr]\n${cut(o.stderr, err)}`).join('\n\n'));
+    });
+
+    it('keeps short outputs whole and cuts only the long ones', () => {
+        const short = { command: 'ls', exitCode: 0, stdout: 'bin\nconf' };
+        const text = observedOutputs([short, ...[0, 1, 2, 3, 4, 5, 6].map(long)]);
+        expect(text.startsWith('$ ls\nexit 0\nbin\nconf\n\n')).toBe(true);
+        expect(text.match(/\[cut to fit the round\]/g)).toHaveLength(14);
+        expect(RESENT_OUTPUTS).toBe(5);
     });
 });

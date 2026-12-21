@@ -22,9 +22,8 @@ export const RUN_PLAN_LIMITS = {
     /**
      * Shell commands on the base machine, over all rounds of one plan. 5 left a planner that tried one wrong request per
      * candidate route (method, prefix, credential) with nothing to try the route that runs the change. Their output goes
-     * into the later rounds (laterRoundTokens, test-planner.agent.ts): 8 commands at stdoutChars + stderrChars is about
-     * 11k tokens, resent on every step, so a round after 8 long outputs may have room only to submit (the stop policy
-     * narrows it, never past the budget); most outputs are far shorter. The product validates a request against this,
+     * into the later rounds (laterRoundTokens, test-planner.agent.ts), resent on every step: the planner shares what 5 full
+     * outputs took between them (RESENT_OUTPUTS), so 8 long outputs leave a later round the room 5 did. The product validates a request against this,
      * so it ships before the runtime-worker, and a product rollback goes with the runtime-worker's.
      */
     maxExplore: 8,

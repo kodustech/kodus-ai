@@ -245,6 +245,31 @@ export default [
         }
     });
 
+    it('keeps no graph the deadline cut, so the next round resolves the aliases it missed', async () => {
+        let now = 1_000_000;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const files: Record<string, string> = {
+                'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}',
+                'lib/money.ts': 'export const price = 1;',
+                'src/server.ts': "import { price } from '@lib/money';\napp.get('/price', price);",
+            };
+            const cache = new ImportGraphCache();
+            const base = treeOf(files);
+            const paths = base.paths!;
+            // Round 0: the tree listing ends past the call's deadline, so no config is read.
+            base.paths = async () => ((now += 101_000), paths());
+            expect(await routesReaching({ base, cacheKey: 'repo@sha', cache, deadline: now + 100_000 }, ['lib/money.ts'])).toEqual({});
+            // Round 1: a fast reader and a fresh deadline build the graph again, aliases included.
+            base.paths = paths;
+            expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({
+                'lib/money.ts': [{ route: 'GET /price', file: 'src/server.ts', hops: 1 }],
+            });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     /** A target, 700 files that rank before its importer, and the importer that declares the route. */
     const farImporter = () => {
         const files: Record<string, string> = { 'src/a/target.ts': 'export const t = 1;' };
