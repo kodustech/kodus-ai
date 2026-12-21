@@ -15,17 +15,19 @@ const KINDS=new Set(['goto','click','fill','select','press','waitFor']);
 const selectorProblem=value=>/^\s*@e[0-9]+\s*$/.test(value)||value.includes('>>')||/^(?:internal:|[A-Za-z_][A-Za-z0-9_-]*\s*=|\/\/|\.\/\/|\(\s*\/\/)/i.test(value.trim());
 const stop=status=>{const error=new Error('browser exploration '+status);error.status=status;throw error};
 // The page mask covers what paints, not what the page holds: the text the CLI reads back carries the account's values,
-// masked here as in a replay's result (and again by the cell). A candidate whose selector holds an email is dropped:
-// changing it would point at another element.
-function hideValues(result,privacyMask){
-    const values=checkPrivacyMask(privacyMask);if(!values?.length)return;
-    const emails=values.filter(v=>v.includes('@'));const mask=maskerOf(undefined,emails,values.filter(v=>!v.includes('@')));
-    result.snapshot=mask(result.snapshot);
-    if(result.content)result.content={...result.content,text:mask(result.content.text)};
-    const lower=emails.map(e=>e.toLowerCase());
-    const kept=result.candidates.filter(c=>!lower.some(e=>c.selector.toLowerCase().includes(e)||c.selector.toLowerCase().includes(encodeURIComponent(e))));
+// masked here as in a replay's result (and again by the cell). Each text is masked before it is cut to its bound, so a
+// cut never splits a value the mask would no longer match, and the longer marker never pushes it past the bound.
+function maskOf(privacyMask){
+    const values=checkPrivacyMask(privacyMask);if(!values?.length)return {mask:s=>s,emails:[]};
+    const emails=values.filter(v=>v.includes('@'));
+    return {mask:maskerOf(undefined,emails,values.filter(v=>!v.includes('@'))),emails:emails.map(e=>e.toLowerCase())};
+}
+// A candidate whose selector holds an email is dropped: changing it would point at another element.
+function dropEmailSelectors(result,emails){
+    if(!emails.length)return;
+    const kept=result.candidates.filter(c=>!emails.some(e=>c.selector.toLowerCase().includes(e)||c.selector.toLowerCase().includes(encodeURIComponent(e))));
     if(kept.length!==result.candidates.length)result.truncated=true;
-    result.candidates=kept.map(c=>({...c,...(typeof c.name==='string'?{name:mask(c.name)}:{})}));
+    result.candidates=kept;
 }
 export function checkExploreRequest(raw){
     if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!=='steps,timeoutMs,viewport')throw new JobError('invalid exploration request');
@@ -48,6 +50,7 @@ async function scope(browser){const session=await browser.newBrowserCDPSession()
 async function boundedCleanup(action){let timer;try{await Promise.race([Promise.resolve().then(action).catch(()=>{}),new Promise(resolve=>{timer=setTimeout(resolve,1000);timer.unref?.();})]);}finally{clearTimeout(timer);}}
 export async function runExplore(raw,{origin,network:given,chromium,storageState,privacyMask,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
     const request=checkExploreRequest(raw);
+    const {mask,emails}=maskOf(privacyMask);
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.hostname!=='app.kody.internal'||app.username||app.password||app.pathname!=='/'||app.search||app.hash)throw new JobError('invalid exploration origin');
     const network=checkNetwork(given);
@@ -84,15 +87,15 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         for(const step of request.steps){await cli(command(step,app.origin));result.actionsCompleted++;}
         const observed=await cli(['snapshot','-i']);
         if(typeof observed.snapshot!=='string'||!observed.refs||typeof observed.refs!=='object'||Array.isArray(observed.refs))stop('failed');
-        result.snapshot=observed.snapshot.slice(0,8000);result.truncated=observed.snapshot.length>8000;
+        const snapshot=mask(observed.snapshot);result.snapshot=snapshot.slice(0,8000);result.truncated=snapshot.length>8000;
         // The interactive part lists only controls, so the outcome of the steps
         // (a status text, a new row) needs the non-interactive tree. It is an
         // optional observation: without time for it, or when the CLI cannot
         // return it within its bound, it is flagged as cut, never silently lost.
         if(remaining()<2000||result.cliCalls>=190)result.content.truncated=true;
         else{
-            try{const shown=await cli(['snapshot','-c'],{maxBytes:CONTENT_BYTES});
-                result.content=typeof shown.snapshot==='string'?{text:shown.snapshot.slice(0,CONTENT_CHARS),truncated:shown.snapshot.length>CONTENT_CHARS}:{text:'',truncated:true};}
+            try{const shown=await cli(['snapshot','-c'],{maxBytes:CONTENT_BYTES});const text=typeof shown.snapshot==='string'?mask(shown.snapshot):undefined;
+                result.content=text!==undefined?{text:text.slice(0,CONTENT_CHARS),truncated:text.length>CONTENT_CHARS}:{text:'',truncated:true};}
             catch(error){if(denied||error?.status!=='failed')throw error;result.content={text:'',truncated:true};}
             active();
         }
@@ -110,7 +113,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
                     const selector='['+attribute+'="'+cssString(value)+'"]';if(selector.length>1024)continue;
                     if(remaining()<2000||result.cliCalls>=190){result.truncated=true;break optional;}
                     const counted=await cli(['get','count',selector]);
-                    if(counted.count===1){result.candidates.push({ref,selector,...(typeof metadata.role==='string'?{role:metadata.role.slice(0,64)}:{}),...(typeof metadata.name==='string'?{name:metadata.name.slice(0,256)}:{})});break;}
+                    if(counted.count===1){result.candidates.push({ref,selector,...(typeof metadata.role==='string'?{role:metadata.role.slice(0,64)}:{}),...(typeof metadata.name==='string'?{name:mask(metadata.name).slice(0,256)}:{})});break;}
                 }
             }
         }
@@ -126,7 +129,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         if(work)await rm(work,{recursive:true,force:true}).catch(()=>{});
         try{await networkGuard?.finish();}catch{denied=true;}
         if(denied){result.status='blocked';result.snapshot='';result.candidates=[];result.content={text:'',truncated:false};}
-        hideValues(result,privacyMask);
+        dropEmailSelectors(result,emails);
         result.durationMs=Math.min(120000,Math.max(0,Math.round(now()-started)));
     }
     return result;
