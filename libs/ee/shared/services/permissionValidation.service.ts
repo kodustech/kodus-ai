@@ -361,6 +361,7 @@ export class PermissionValidationService {
                     organizationAndTeamData,
                     userGitId,
                     contextName,
+                    gatedTask,
                 );
             }
 
@@ -734,11 +735,15 @@ export class PermissionValidationService {
      * Self-hosted permission validation:
      * - No license (Community Edition): allow everything
      * - With license: enforce seat limits and allow auto-assign
+     * An allowed run carries the org's BYOK slot for `task`, as on cloud, so
+     * callers that read `byokConfig` (Kody Issues) run on the org's model
+     * instead of the env default.
      */
     private async validateSelfHostedPermissions(
         organizationAndTeamData: OrganizationAndTeamData,
-        userGitId?: string,
-        contextName?: string,
+        userGitId: string | undefined,
+        contextName: string | undefined,
+        task: LlmTask,
     ): Promise<ValidationResult> {
         const validation =
             await this.licenseService.validateOrganizationLicense(
@@ -747,12 +752,20 @@ export class PermissionValidationService {
 
         // No license or invalid → Community Edition, allow everything
         if (!validation?.valid) {
-            return { allowed: true };
+            return this.allowedWithSelfHostedSlot(
+                organizationAndTeamData,
+                task,
+                contextName,
+            );
         }
 
         // Licensed self-hosted: enforce seat validation
         if (!userGitId) {
-            return { allowed: true };
+            return this.allowedWithSelfHostedSlot(
+                organizationAndTeamData,
+                task,
+                contextName,
+            );
         }
 
         const users = await this.licenseService.getAllUsersWithLicense(
@@ -778,7 +791,41 @@ export class PermissionValidationService {
             };
         }
 
-        return { allowed: true };
+        return this.allowedWithSelfHostedSlot(
+            organizationAndTeamData,
+            task,
+            contextName,
+        );
+    }
+
+    /** A failed BYOK read keeps the run going on the env model. */
+    private async allowedWithSelfHostedSlot(
+        organizationAndTeamData: OrganizationAndTeamData,
+        task: LlmTask,
+        contextName?: string,
+    ): Promise<ValidationResult> {
+        try {
+            const byokConfig = await this.resolveTaskSlot(
+                organizationAndTeamData,
+                task,
+            );
+            return byokConfig
+                ? { allowed: true, byokConfig }
+                : { allowed: true };
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Self-hosted: could not read the BYOK config; using the env model',
+                context: contextName || PermissionValidationService.name,
+                error: error as Error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    task,
+                },
+            });
+            return { allowed: true };
+        }
     }
 
     /**

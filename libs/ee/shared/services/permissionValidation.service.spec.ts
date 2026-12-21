@@ -277,3 +277,106 @@ describe('PermissionValidationService — plan-type gating (pure decisions)', ()
         });
     });
 });
+
+// Self-hosted callers that read `byokConfig` (Kody Issues) used to get none and
+// ran on the env model even when the org had its own key.
+describe('PermissionValidationService — self-hosted returns the org BYOK slot', () => {
+    const orgTeam = {
+        organizationId: '0a1b2c3d-0000-4000-8000-00000000c0de',
+        teamId: 'team-1',
+    } as any;
+    const ownKey = {
+        version: 2,
+        credentials: [{ id: 'c1', provider: 'anthropic', apiKey: 'enc' }],
+        models: [{ id: 'm1', credentialId: 'c1', model: 'claude-sonnet-5' }],
+        routing: { mode: 'manual', defaultModelId: 'm1', taskOverrides: {} },
+    };
+
+    const makeService = (
+        license: { valid: boolean },
+        findByKey: jest.Mock,
+        seats: Array<{ git_id: string }> = [],
+    ) =>
+        new PermissionValidationService(
+            {
+                validateOrganizationLicense: jest
+                    .fn()
+                    .mockResolvedValue(license),
+                getAllUsersWithLicense: jest.fn().mockResolvedValue(seats),
+            } as any,
+            { findByKey } as any,
+        );
+
+    it.each([
+        ['Community Edition', { valid: false }, undefined, []],
+        ['licensed, system-triggered', { valid: true }, undefined, []],
+        [
+            'licensed, author has a seat',
+            { valid: true },
+            'u1',
+            [{ git_id: 'u1' }],
+        ],
+    ])('%s → allowed with the org model', async (_, license, user, seats) => {
+        const svc = makeService(
+            license,
+            jest.fn().mockResolvedValue({ configValue: ownKey }),
+            seats,
+        );
+
+        const res = await svc.validateExecutionPermissions(
+            orgTeam,
+            user,
+            'KodyIssuesManagementService',
+        );
+
+        expect(res.allowed).toBe(true);
+        expect(res.byokConfig).toMatchObject({
+            provider: 'anthropic',
+            model: 'claude-sonnet-5',
+        });
+    });
+
+    it('no BYOK configured → allowed, no slot (env model)', async () => {
+        const svc = makeService(
+            { valid: false },
+            jest.fn().mockResolvedValue(null),
+        );
+
+        const res = await svc.validateExecutionPermissions(orgTeam, 'u1');
+
+        expect(res).toEqual({ allowed: true });
+    });
+
+    it('a failed BYOK read does not block the run', async () => {
+        const findByKey = jest
+            .fn()
+            // The BYOK integrity probe reads first and fails open on its own.
+            .mockRejectedValue(new Error('db down'));
+        const svc = makeService({ valid: false }, findByKey);
+
+        const res = await svc.validateExecutionPermissions(
+            orgTeam,
+            'u1',
+            'KodyIssuesManagementService',
+        );
+
+        expect(res).toEqual({ allowed: true });
+    });
+
+    it('author without a seat → still denied, no slot read', async () => {
+        const findByKey = jest.fn().mockResolvedValue({ configValue: ownKey });
+        const svc = makeService({ valid: true }, findByKey, [
+            { git_id: 'someone-else' },
+        ]);
+
+        const res = await svc.validateExecutionPermissions(
+            orgTeam,
+            'u1',
+            'KodyIssuesManagementService',
+        );
+
+        expect(res.allowed).toBe(false);
+        expect(res.errorType).toBe(ValidationErrorType.USER_NOT_LICENSED);
+        expect(res.byokConfig).toBeUndefined();
+    });
+});
