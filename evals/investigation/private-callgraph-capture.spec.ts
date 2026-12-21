@@ -281,8 +281,16 @@ describe('private call graph capture', () => {
     it('takes the call graph from the observation rows, root first', () => {
         const callGraph =
             '<CallGraph><ChangedFunction name="save" file="src/service.ts" /></CallGraph>';
+        // A child row listed first, with a different graph of its own: only
+        // the root-first order picks the root's.
+        const childGraph =
+            '<CallGraph><ChangedFunction name="other" file="src/other.ts" /></CallGraph>';
         const trace = traceFromObservations('private-case-a', [
-            { id: 'child', parentObservationId: 'root', input: '{"x":1}' },
+            {
+                id: 'child',
+                parentObservationId: 'root',
+                input: JSON.stringify({ step: { callGraph: childGraph } }),
+            },
             {
                 id: 'root',
                 parentObservationId: null,
