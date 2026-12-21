@@ -1,7 +1,12 @@
 import { BROWSER_REFUSAL_WORDS } from "@libs/runtime/run/browser-refusal-words";
 
 import type { ProbeVerdict, RuntimeRun, RunUncovered } from "../contracts";
-import { blockerKindLabel, RUN_PATH_OUTCOME_META, type Tone } from "../labels";
+import {
+    blockerKindLabel,
+    isUnreachableOnly,
+    RUN_PATH_OUTCOME_META,
+    type Tone,
+} from "../labels";
 import { baseVersionLabel } from "./base-version";
 import { code, codeList, type RichText } from "./rich-text";
 import type { RunPath, RunPaths } from "./run-paths";
@@ -73,8 +78,9 @@ const DECLINED_CAUSE_REASON: Record<
     no_request_reaches: "No test for this file: Kody judged that no request can reach it.",
     could_not_trace: "No test for this file: Kody could not find the request that reaches it.",
     needs_login:
-        "No test for this file: the request that reaches it needs a login and Kody had no test account it could use for it. Add or check one under Test Accounts & Auth on the environment page.",
-    port_not_target: "No test for this file: it is served on a port no target covers.",
+        "No test for this file: the request that reaches it needs a login and Kody had no Header / Token test account it could use for it. Add or check one under Test Accounts & Auth on the environment page (email and password accounts sign in Flows, not probes).",
+    port_not_target:
+        "No test for this file: it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
     other: "No test for this file: Kody could not test it.",
 };
 
@@ -276,12 +282,29 @@ export const coverageRows = (
     runPaths: Pick<RunPaths, "paths" | "untested">,
     run: Pick<
         RuntimeRun,
-        "environmentId" | "uncovered" | "probes" | "findings" | "baseBranch"
+        | "environmentId"
+        | "uncovered"
+        | "probes"
+        | "findings"
+        | "baseBranch"
+        | "state"
+        | "check"
     >,
 ): CoverageRow[] => {
     const recordedBaseLabel = baseVersionLabel(run);
+    // A "Review as code" Run stored before reports carried the planner's cause: every file it declined is one no
+    // request reaches (the worker sets that check only then), so its rows say so, as the chip and headline do.
+    const unreachableOnly = isUnreachableOnly(run);
     const uncoveredBy = new Map(
-        (run.uncovered ?? []).map((u) => [u.entryPoint, u]),
+        (run.uncovered ?? []).map((u) => [
+            u.entryPoint,
+            unreachableOnly &&
+            u.reason === "no_probe" &&
+            u.noProbeCause === "planner_declined" &&
+            !u.declinedCause
+                ? { ...u, declinedCause: "no_request_reaches" as const }
+                : u,
+        ]),
     );
     const verdictOf = new Map(
         [...(run.findings ?? []), ...(run.probes ?? [])].map((p) => [

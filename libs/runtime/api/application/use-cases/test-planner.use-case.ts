@@ -262,11 +262,16 @@ export class RuntimeTestPlannerUseCase {
 }
 
 /**
- * The fixed part of each refusal the plan check writes (libs/runtime/contracts/run-plan.ts `checkPlanSubmission`), in the
+ * The fixed part of each refusal the plan check writes (libs/runtime/contracts/run-plan.ts `checkPlanSubmission`, `planProblems`), in the
  * order tried. A refusal quotes the plan (probe ids, routes, roles, services, schema messages), so the log keeps only the
  * kind: a closed word, never a value.
  */
 const REJECTED_KINDS: ReadonlyArray<readonly [kind: string, test: RegExp]> = [
+    // The planner's own header over a round whose every submission was refused (test-planner.agent.ts), and the plan
+    // problems (run-plan.ts planProblems): not refusals of the schema, so never counted as one.
+    ['refused_submissions', /^plan: the checks refused \d+ submission\(s\)/],
+    ['not_probed_or_declined', /: no probe tests it and it is not in cannotProve/],
+    ['entry_not_in_diff', /^probe [^:]*: its entryPoint is not one of the diff; /],
     ['too_many_probes', /^probes: only the first /],
     ['bad_assertions', /: assertions must be closed HTTP expectations/],
     ['body_without_content_type', /: a nonempty HTTP body requires one explicit/],

@@ -395,7 +395,7 @@ const NO_PROBE_FIX: Record<NoProbeCause, string> = {
 /** What would make an entry the planner declined testable, for the causes whose fix is not the generic one. */
 const DECLINED_FIX: Partial<Record<CannotProveCause, string>> = {
     needs_login: "Add or check the Header / Token test account for the route, then run again",
-    port_not_target: "Add a target for that port to the environment's recipe, then run again",
+    port_not_target: "Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again",
 };
 
 /** What would make an entry testable, per group; absent when its why already says it. */
@@ -617,9 +617,19 @@ export const regressionNotProven = (report: RuntimeRunReport): boolean =>
 /** What a not proven regression's check adds to "Partly tested" (or "Nothing tested", when it compared none of the PR's entry points). */
 const NOT_PROVEN_SUFFIX = ' - regression not proven';
 
-/** The report as it reads once an unproven regression is partly tested. */
-const provenView = (report: RuntimeRunReport): RuntimeRunReport =>
-    regressionNotProven(report) ? { ...report, ...(report.state === 'regression' ? { state: 'partly_tested' as const } : {}), verdictState: 'partly_tested' as const } : report;
+/**
+ * The report as it reads once an unproven regression is partly tested. A report the worker flagged `unreachableOnly`
+ * without the planner's closed causes (a runtime-worker older than the publisher, during a deploy) has only causes
+ * `no_request_reaches` (the worker sets the flag only then), so its declined entries say that, as its title does.
+ */
+const provenView = (report: RuntimeRunReport): RuntimeRunReport => {
+    const view = regressionNotProven(report) ? { ...report, ...(report.state === 'regression' ? { state: 'partly_tested' as const } : {}), verdictState: 'partly_tested' as const } : report;
+    if (!unreachableOnlyOf(view) || !view.uncovered.some((u) => u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && !u.declinedCause)) return view;
+    return {
+        ...view,
+        uncovered: view.uncovered.map((u) => (u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && !u.declinedCause ? { ...u, declinedCause: 'no_request_reaches' as const } : u)),
+    };
+};
 
 /** The check of the §3 table, computed by the product from the structured fields. */
 export function checkOf(original: RuntimeRunReport): CheckOutcome {
@@ -1244,16 +1254,21 @@ function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
 /**
  * The entry points of a group without a probe, split by the words of their cause (target_not_exposed has its own
  * sentence): planner_declined entries share a line only when the planner gave them the same closed cause, and an entry
- * point with no cause, or with more than one, is under `undefined`.
+ * point with no cause, or with more than one, is under `undefined`. Each line carries the fix of the planner's cause
+ * when it has one (DECLINED_FIX): the same words always come from the same cause.
  */
-function byNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): [string | undefined, string[]][] {
-    const by = new Map<string | undefined, string[]>();
+function byNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): { words?: string; fix?: string; entryPoints: string[] }[] {
+    const by = new Map<string | undefined, { words?: string; fix?: string; entryPoints: string[] }>();
     for (const entryPoint of entryPoints) {
-        const words = new Set(report.uncovered.filter((u) => u.entryPoint === entryPoint && u.reason === 'no_probe').map((u) => (u.noProbeCause && u.noProbeCause !== 'target_not_exposed' ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause }) : undefined)));
+        const mine = report.uncovered.filter((u) => u.entryPoint === entryPoint && u.reason === 'no_probe');
+        const words = new Set(mine.map((u) => (u.noProbeCause && u.noProbeCause !== 'target_not_exposed' ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause }) : undefined)));
         const key = words.size === 1 ? [...words][0] : undefined;
-        by.set(key, [...(by.get(key) ?? []), entryPoint]);
+        const declined = key ? mine.find((u) => u.noProbeCause === 'planner_declined' && u.declinedCause)?.declinedCause : undefined;
+        const group = by.get(key) ?? { words: key, fix: declined ? DECLINED_FIX[declined] : undefined, entryPoints: [] };
+        group.entryPoints.push(entryPoint);
+        by.set(key, group);
     }
-    return [...by];
+    return [...by.values()];
 }
 
 /**
@@ -1277,11 +1292,13 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
         const entryPoints = groups.get(g)!;
         if (g !== 'no_probe' && g !== 'unmapped_file') return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];
         // One sentence per cause (the planner's own, a closed set), so a mix of causes hides none of them.
-        return byNoProbeCause(report, entryPoints).map(([cause, eps]) => {
+        return byNoProbeCause(report, entryPoints).map(({ words, fix, entryPoints: eps }) => {
             const many = eps.length > 1;
-            if (!cause) return GROUP_REASON[g](listOf(eps), many, links);
-            const unknown = `${listOf(eps)}: ${cause}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
-            return g === 'unmapped_file' ? `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.` : unknown;
+            if (!words) return GROUP_REASON[g](listOf(eps), many, links);
+            const unknown = `${listOf(eps)}: ${words}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
+            if (g !== 'unmapped_file') return unknown;
+            // A cause with its own fix (a login, a port) says it: "nothing to do" would send the developer the wrong way.
+            return fix ? `${unknown} ${fix}.` : `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`;
         });
     });
     const shortfall = exercisedShortfallOf(report);
@@ -1302,7 +1319,8 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     pre_existing: (n) => `${n} with an existing failure on both versions`,
     unmapped_file: (n) => `${plural(n, 'file')} Kody cannot map to a route, job or command`,
     diff_truncated: () => 'the diff was too large to test whole',
-    no_probe: (n) => `${n} not reached by any request`,
+    // Neutral: the group holds every cause (a missing login, a port, a request not found), which the comment says per line.
+    no_probe: (n) => `${n} with no probe`,
     inconclusive: (n) => `${n} inconclusive`,
     not_authenticated: (n) => `${n} not authenticated`,
     browser_not_played: (n) => `${n} browser ${n === 1 ? 'probe' : 'probes'} could not play`,
