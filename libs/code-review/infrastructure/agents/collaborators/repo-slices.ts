@@ -272,7 +272,10 @@ interface HunkLine {
     kind: '+' | '-' | ' ';
     /** Indentation width, without the diff marker. */
     indent: number;
-    /** Blank, or brackets only (an Allman `{`): it opens no scope. */
+    /**
+     * Opens no scope: blank, brackets only (an Allman `{`), or a comment or
+     * directive, which may sit at column 0 inside a body (`#if DEBUG`, `//`).
+     */
     bare: boolean;
     /** New-file line number; a removed line carries its successor's. */
     line: number;
@@ -293,7 +296,11 @@ const UNTOUCHED = 2;
 const indentOf = (text: string): number =>
     /^[ \t]*/.exec(text)?.[0].length ?? 0;
 
-const BARE_LINE = /^[\s{}()[\];,]*$/;
+const BRACKETS_ONLY = /^[\s{}()[\];,]*$/;
+const COMMENT_OR_DIRECTIVE = /^\s*(?:\/\/|\/\*|\*|#|--|<!--)/;
+
+const isBare = (text: string, name: string): boolean =>
+    !name && (BRACKETS_ONLY.test(text) || COMMENT_OR_DIRECTIVE.test(text));
 
 /**
  * The definitions a hunk's changed lines sit in, added definitions included.
@@ -378,7 +385,7 @@ function readHunks(
             hunk.lines.push({
                 kind: '-',
                 indent: indentOf(text),
-                bare: BARE_LINE.test(text),
+                bare: isBare(text, ''),
                 line: currentLine + 1,
                 name: '',
             });
@@ -401,7 +408,7 @@ function readHunks(
         hunk.lines.push({
             kind: added ? '+' : ' ',
             indent: indentOf(text),
-            bare: BARE_LINE.test(text),
+            bare: isBare(text, name),
             line: currentLine,
             name: searchable ? name : '',
         });

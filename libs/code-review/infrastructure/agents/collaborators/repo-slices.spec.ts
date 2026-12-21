@@ -493,6 +493,44 @@ describe('extractModifiedFunctionNames', () => {
             ).toEqual(['Renew', 'Subscription', 'RenewsOn']);
         });
 
+        it.each([
+            ['a preprocessor directive', ' #if DEBUG', ' #endif'],
+            ['a comment divider', ' // ---- totals ----', ' // ----'],
+        ])(
+            'keeps the method a change sits in when %s sits at column 0 inside it',
+            (_label, open, close) => {
+                expect(
+                    orderOf('Billing/Billing.cs', [
+                        '@@ -10,10 +10,10 @@ public class Billing',
+                        '     public decimal Total { get; set; }',
+                        '     public decimal Taxes { get; set; }',
+                        '     public void RenewPlan(int days)',
+                        '     {',
+                        open,
+                        '         log();',
+                        close,
+                        '-        x = 1;',
+                        '+        x = 2;',
+                        '     }',
+                    ]),
+                ).toEqual(['RenewPlan', 'Billing', 'Total', 'Taxes']);
+            },
+        );
+
+        it('keeps the method a change sits in when a comment sits at column 0 inside it, in an indented language', () => {
+            expect(
+                orderOf('app/billing.py', [
+                    '@@ -1,6 +1,6 @@ class Billing:',
+                    '     def total_amount(self):',
+                    '         return 1',
+                    '     def renew_plan(self, days):',
+                    ' # TODO: prorate',
+                    '-        x = 1',
+                    '+        x = 2',
+                ]),
+            ).toEqual(['renew_plan', 'Billing', 'total_amount']);
+        });
+
         it('marks the function an added nested definition sits in as touched', () => {
             expect(
                 orderOf('src/invoices.ts', [
