@@ -19,6 +19,21 @@ export class InMemoryEnvironmentSetupStore implements EnvironmentSetupStore {
         this.saved.push(copy);
     }
 
+    async running(limit: number) {
+        return [...this.byId.values()]
+            .filter((r) => r.state === 'setting_up')
+            .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
+            .slice(0, limit)
+            .map((r) => JSON.parse(JSON.stringify(r)) as EnvironmentSetupRecord);
+    }
+
+    async endRunning(record: EnvironmentSetupRecord) {
+        const r = this.byId.get(record.environmentId);
+        if (!r || r.key !== record.key || r.state !== 'setting_up') return false;
+        await this.save(record);
+        return true;
+    }
+
     async saveProgress(environmentId: string, key: string, progress: EnvironmentSetupProgress) {
         const r = this.byId.get(environmentId);
         if (r && r.key === key && r.state === 'setting_up') r.progress = JSON.parse(JSON.stringify(progress));

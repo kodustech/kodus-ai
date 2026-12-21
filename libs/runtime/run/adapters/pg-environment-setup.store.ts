@@ -84,6 +84,37 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
         );
     }
 
+    /** The setups still running, oldest update first (the worker's setup sweep). */
+    async running(limit: number): Promise<EnvironmentSetupRecord[]> {
+        const res = await this.db.query(
+            `SELECT ${SETUP_COLUMNS.selectList} FROM ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} WHERE state = 'setting_up' ORDER BY updated_at ASC NULLS FIRST LIMIT $1`,
+            [limit],
+        );
+        return res.rows.map((r) => SETUP_COLUMNS.read(r));
+    }
+
+    /**
+     * Ends a setup whose workflow no longer runs: the whole record, only while the row still holds that setup (key)
+     * running, so it never writes over one its workflow ended meanwhile or a newer setup. Never `active`: a record
+     * ended this way is never a serving revision. True when it wrote.
+     */
+    async endRunning(record: EnvironmentSetupRecord): Promise<boolean> {
+        if (record.state === 'setting_up' || record.state === 'active') throw new Error('endRunning writes a setup that ended blocked');
+        const split = SETUP_COLUMNS.split({ ...record } as Record<string, unknown>);
+        const values = SETUP_FIELDS.map((c) => {
+            const i = split.columns.indexOf(c);
+            return i < 0 ? null : split.values[i];
+        });
+        const at = (c: string) => `$${SETUP_FIELDS.indexOf(c) + 1}`;
+        const set = SETUP_FIELDS.filter((c) => c !== 'environment_id' && c !== 'setup_key');
+        const res = await this.db.query(
+            `UPDATE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} SET ${set.map((c) => `${c} = ${at(c)}`).join(', ')}, record = $${SETUP_FIELDS.length + 1}::jsonb
+             WHERE environment_id = ${at('environment_id')} AND setup_key = ${at('setup_key')} AND state = 'setting_up'`,
+            [...values, jsonb(split.rest)],
+        );
+        return (res.rowCount ?? 0) > 0;
+    }
+
     /** Only the setup still running: a late poll never writes over a finished one. */
     async saveProgress(environmentId: string, key: string, progress: EnvironmentSetupProgress): Promise<void> {
         await this.db.query(
