@@ -73,8 +73,9 @@ sequenceDiagram
    signed-in selector shows: a guest token sent at submit gives way to the session's, never `Basic` client credentials
    nor an empty or `null` token) in the claim's memory until release. That context follows a top-level redirect to the
    app's own origin (a POST-redirect-GET sign-in) as a new navigation the guard routes again, its cookies kept; a
-   redirect anywhere else (another host or port, a loopback name, a subresource or a streamed request) stops the sign-in
-   at its step with that step's code, and a probe's context still refuses every redirect. The reply is `ok` or a closed
+   subresource answered with a redirect (an avatar behind a blob redirect) is aborted, never followed, and the sign-in
+   goes on; any other redirect (a top-level one to another host or port, a loopback name, or a streamed request) stops
+   the sign-in at its step with that step's code, and a probe's context still refuses every redirect. The reply is `ok` or a closed
    failure code with the step index. The session's token-like values join the redactor too (cookies, token keys and
    JWTs in local storage and IndexedDB, never a stored profile). A browser probe of the role is refused when a browser
    restored from the session would be signed out: no browser state at all, or, for a session that sent an

@@ -292,13 +292,21 @@ for(const [name,location,options,denied,nav=true]of[
  ['a sign-in redirect to the page\'s own machine','http://localhost:3000/',{followRedirects:true},true],
  ['a sign-in redirect to a loopback address','http://127.0.0.1:3000/',{followRedirects:true},true],
  ['a sign-in redirect with credentials in the URL','http://u:p@app.kody.internal:3000/',{followRedirects:true},true],
- ['a sign-in redirect of a fetch (not the page)','/settings',{followRedirects:true},true,false],
+
  ['a probe redirect to the app itself','/settings',{},true],
 ])test(`${name} is ${denied?'denied':'followed'}`,async()=>{
  const f=await fixture({status:()=>302,headers:()=>location?{location}:{}},options);
  await f.handle({navigation:nav});
  if(denied){assert.throws(()=>f.guard.check());assert.ok(!f.calls.includes('fulfill'));}
  else{f.guard.check();assert.equal(f.denials(),0);assert.ok(f.calls.includes('fulfill'));}
+});
+// A subresource of the sign-in page answered with a redirect (to the app or elsewhere) is aborted and counted, never
+// followed and never a denial: the sign-in context records nothing. A probe's context still denies it.
+for(const [name,location,type]of[['a fetch redirected to the app','/settings','fetch'],['an image redirected to another host','http://evil.example/a.png','image'],['an xhr redirected to /login','/login','xhr']])test(`in the sign-in context ${name} is aborted, never a denial`,async()=>{
+ const f=await fixture({status:()=>302,headers:()=>({location})},{followRedirects:true});
+ await f.handle({type});f.guard.check();assert.equal(f.denials(),0);
+ assert.ok(f.calls.includes('abort'));assert.ok(!f.calls.includes('fulfill'));assert.deepEqual(f.guard.subresources(),{failed:{[type]:1}});
+ const p=await fixture({status:()=>302,headers:()=>({location})});await p.handle({type});assert.throws(()=>p.guard.check());
 });
 test('a streamed request redirected in the sign-in context is still denied: the browser would follow it unrouted',async()=>{
  const f=await fixture({},{followRedirects:true});
