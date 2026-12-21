@@ -74,9 +74,7 @@ describe('cloudOrder and compareCloudGroups', () => {
                 severity: 'critical',
                 count: 77,
             }),
-            group(
-                'EC2 subnets should not automatically assign public IP addresses',
-            ),
+            group('EC2 instances should not have a public IPv4 address'),
             group('Root user has no MFA', {
                 origin: 'IAM',
                 severity: 'critical',
@@ -102,10 +100,7 @@ describe('cloudOrder and compareCloudGroups', () => {
             ['UnauthorizedAccess:EC2/SSHBruteForce', 0],
             ['Bucket is public', 1],
             ['Root user has no MFA', 2],
-            [
-                'EC2 subnets should not automatically assign public IP addresses',
-                3,
-            ],
+            ['EC2 instances should not have a public IPv4 address', 3],
             ['CVE-2026-1 - zlib', 4],
             ['Versioning is off', 4],
         ]);
@@ -133,10 +128,29 @@ describe('cloudOrder and compareCloudGroups', () => {
             'Security Hub reports it may be open to the internet. Kodus did not confirm it',
         );
         expect(
-            cloudOrder(
-                group('Hardware MFA should be enabled for the root user'),
-            ).tier,
+            cloudOrder(group('MFA should be enabled for the root user')).tier,
         ).toBe(2);
+        // A virtual MFA app fails the hardware control: the root user has
+        // MFA, so it is not ordered as an account takeover.
+        expect(
+            cloudOrder(
+                group('Hardware MFA should be enabled for the root user', {
+                    severity: 'critical',
+                }),
+            ),
+        ).toEqual({ tier: 4, reason: 'Rated critical by Security Hub' });
+        // A guardrail that is off says nothing is public today.
+        for (const title of [
+            'Block public access settings should be enabled for Amazon EBS snapshots',
+            'EC2 VPC Block Public Access settings should block internet gateway traffic',
+            'EC2 subnets should not automatically assign public IP addresses',
+        ])
+            expect(cloudOrder(group(title)).tier).toBe(4);
+        expect(
+            cloudOrder(
+                group('EC2 instances should not have a public IPv4 address'),
+            ).tier,
+        ).toBe(3);
         expect(
             cloudOrder(group('IAM root user access key should not exist'))
                 .reason,

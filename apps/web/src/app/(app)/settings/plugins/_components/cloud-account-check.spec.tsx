@@ -802,4 +802,21 @@ describe("grouped cloud findings", () => {
         expect(await screen.findByText(/Failed: Security alerts/)).toBeTruthy();
         expect(screen.queryByText(/No known vulnerabilities/)).toBeNull();
     });
+
+    it("says an accepted place of a CVE row covers every advisory of its package", async () => {
+        renderPanel();
+        const packages = await screen.findByRole("region", {
+            name: "Vulnerable packages",
+        });
+        fireEvent.click(
+            within(packages).getAllByRole("button", {
+                name: "Accept this place",
+            })[0],
+        );
+        expect(
+            within(packages).getByText(
+                /for every advisory of zlib, not only CVE-2026-1: accepted places are kept per package/,
+            ),
+        ).toBeTruthy();
+    });
 });

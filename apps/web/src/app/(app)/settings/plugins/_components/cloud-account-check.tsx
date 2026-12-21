@@ -1191,7 +1191,9 @@ export function IssueRow({
                                 </p>
                                 <p className="text-text-secondary">
                                     {placeKeys.length
-                                        ? "Only this place is hidden until the review date. A new place with the same problem still shows up."
+                                        ? issue.advisory && issue.package
+                                            ? `Hidden until the review date on ${target.length > 1 ? "these places" : "this place"}, for every advisory of ${issue.package}, not only ${issue.advisory}: accepted places are kept per package. A new place still shows up.`
+                                            : "Only this place is hidden until the review date. A new place with the same problem still shows up."
                                         : "Hidden until the review date."}
                                 </p>
                             </div>

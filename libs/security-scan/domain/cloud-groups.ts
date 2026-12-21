@@ -140,12 +140,25 @@ type OrderInput = {
     floor?: boolean;
 };
 
-const ROOT_MFA = /^Root user has no MFA$|\bMFA\b.*\broot user\b/i;
+/**
+ * The root user has no MFA at all: Kodus's own read, or the Security Hub
+ * control that asks for any MFA. The hardware-key control is not this: a
+ * root user with a virtual MFA app fails it.
+ */
+const ROOT_MFA =
+    /^Root user has no MFA$|^MFA should be enabled for the root user$/i;
+const ROOT_HARDWARE_MFA = /^Hardware MFA should be enabled for the root user$/i;
 const ROOT_KEY =
     /^Root user has an access key$|\broot user access key\b|\broot user\b.*\baccess key/i;
 /** A control title that names access from the internet or anyone. */
 const PUBLIC_WORDS =
     /\bpublic(?:ly)?\b|\bunrestricted\b|0\.0\.0\.0\/0|::\/0|\banyone\b|\beveryone\b/i;
+/**
+ * Account or network defaults that guard against public access: one that
+ * is off says nothing is public today, so it is not ordered as if it were.
+ */
+const PUBLIC_GUARDRAIL =
+    /\bBlock Public Access settings\b|automatically assign public IP/i;
 
 export function cloudOrder(g: OrderInput): CloudOrder {
     if (g.kind === 'threat')
@@ -166,7 +179,7 @@ export function cloudOrder(g: OrderInput): CloudOrder {
                 tier: 2,
                 reason: 'Root user access key: no policy can limit it',
             };
-        if (PUBLIC_WORDS.test(g.title))
+        if (PUBLIC_WORDS.test(g.title) && !PUBLIC_GUARDRAIL.test(g.title))
             return {
                 tier: 3,
                 reason:
@@ -284,6 +297,12 @@ const CATALOG: Entry[] = [
         meaning: () =>
             'Anyone with the root password controls the whole account, billing included.',
         step: 'Sign in as the root user and add an MFA device, preferably a hardware key.',
+    },
+    {
+        match: ROOT_HARDWARE_MFA,
+        meaning: () =>
+            'Security Hub reports the root user does not sign in with a hardware MFA key. A virtual MFA app counts as MFA, but not as a hardware key.',
+        step: 'Add a hardware MFA key to the root user, and keep the root user for the few tasks that need it.',
     },
     {
         match: ROOT_KEY,
@@ -404,6 +423,18 @@ const CATALOG: Entry[] = [
         meaning: () =>
             'The operating system or runtime in these images, functions or hosts no longer gets security fixes.',
         step: 'Move them to a supported version of the base image or platform, then rebuild and redeploy.',
+    },
+    {
+        match: /\bBlock Public Access settings\b/i,
+        meaning: () =>
+            'An account-wide guard against public sharing or internet access is off. It does not say anything is public today.',
+        step: 'Check whether anything in the account must be shared publicly or reached from the internet directly. If nothing must, turn on the Block Public Access setting the control names.',
+    },
+    {
+        match: /automatically assign public IP/i,
+        meaning: () =>
+            'New instances started in these subnets get a public IP address by default.',
+        step: 'If these subnets are meant to be private, turn off automatic public IP assignment on them.',
     },
     {
         match: /^Lambda function policies should prohibit public access$/i,

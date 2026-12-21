@@ -1,6 +1,7 @@
 import { findUnconditionalOrders } from "@libs/security-scan/domain/advice-guard";
 import { placeKey } from "@libs/security-scan/domain/repository-checks";
 
+import { acceptedView } from "./accepted-view";
 import { fixFirst, groupIssues } from "./cloud-issues";
 
 it("groups findings of a check made before kinds were kept", () => {
@@ -213,6 +214,24 @@ describe("one row per check", () => {
         expect(issues[0].step).toBe(
             "Upgrade zlib to 1.3.2 or later in the image or function, then rebuild and redeploy.",
         );
+    });
+
+    it("hides a place accepted on one advisory row on every advisory row of that package, as it did when the package was one row", () => {
+        const issues = groupIssues([
+            zlib("CVE-2026-1", "img-a"),
+            zlib("CVE-2026-1", "img-b"),
+            zlib("CVE-2026-2", "img-a"),
+        ]);
+        const mark = {
+            key: issues[0].resources[0].key!,
+            reason: "rebuilt next sprint",
+            at: "2026-01-01T00:00:00.000Z",
+        };
+        const view = acceptedView(issues, [mark]);
+        expect(
+            view.issues.map((i) => [i.title, i.resources.map((r) => r.id)]),
+        ).toEqual([["CVE-2026-1 - zlib", ["img-b"]]]);
+        expect(view.hidden).toBe(2);
     });
 
     it("never lowers the severity Security Hub gave: the group shows its worst", () => {
