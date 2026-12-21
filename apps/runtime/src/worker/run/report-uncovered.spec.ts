@@ -257,6 +257,14 @@ describe('blocker causes', () => {
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
     });
 
+    it('a dependency-only PR that could not boot keeps the boot failure: with no uncovered path, the kind comes from the boot', () => {
+        const boot = { side: 'base' as const, kind: 'toolchain' as const, signature: 'compose_up', title: 't', logTail: [], at: '2026-11-06T12:00:00.000Z' };
+        const report = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: [], uncoveredDetail: [], bootFailure: boot });
+        expect(report.bootFailure).toEqual({ failsOnBase: true, kind: 'toolchain' });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        expect(renderReportComment(report, {})).toContain('the toolchain does not match');
+    });
+
     it('keeps a valid suggestion id on its path and drops one the schema would refuse', () => {
         const probes = [
             { ...probe('GET /a', 'finding'), suggestionId: 'sugg_1' },
