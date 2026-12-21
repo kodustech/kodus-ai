@@ -9,6 +9,7 @@ function useCase(states: Record<string, unknown> | 'throws') {
     uc.setups = { get: async () => undefined };
     uc.shared = { list: async () => [] };
     uc.logins = { states: async () => { if (states === 'throws') throw new Error('db down'); return states; } };
+    uc.logger = { warn: jest.fn() };
     return uc as EnvironmentConfigurationUseCase;
 }
 const caller = { organizationId: 'o', environmentId: 'e', credentials: true } as never;
@@ -27,6 +28,21 @@ describe('environment configuration view: learned login state', () => {
     it('shows not_learned when the read answered with no row', async () => {
         const view = await useCase({}).view(caller);
         expect(view.accounts.find((a) => a.role === 'admin')!.login).toEqual({ state: 'not_learned' });
+    });
+    it('reads a state recorded before the account was last saved as not_learned: it says nothing about the account as it is now', async () => {
+        // account() was saved on 2026-01-01.
+        const view = await useCase({
+            admin: { state: 'failed', code: 'credential_unavailable', checkedAt: '2025-12-31T23:00:00.000Z' },
+            viewer: { state: 'learned', at: '2025-12-01T00:00:00.000Z', checkedAt: '2026-01-02T00:00:00.000Z' },
+        }).view(caller);
+        const by = Object.fromEntries(view.accounts.map((a) => [a.role, a]));
+        expect(by.admin.login).toEqual({ state: 'not_learned' });
+        expect(by.viewer.login).toEqual({ state: 'learned', at: '2025-12-01T00:00:00.000Z' });
+    });
+    it('logs a login state read that failed, so the unavailable chip is never silent', async () => {
+        const uc = useCase('throws') as any;
+        await uc.view(caller);
+        expect(uc.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ message: 'Runtime login states not read', metadata: { organizationId: 'o', environmentId: 'e' } }));
     });
     it('shows unavailable, never not_learned, when the read fails or has no reader (and no error on the screen)', async () => {
         const noReader = useCase({}) as any;

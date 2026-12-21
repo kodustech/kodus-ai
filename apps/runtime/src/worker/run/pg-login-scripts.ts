@@ -23,7 +23,10 @@ export interface LoginScripts {
     saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript, since?: Date): Promise<void>;
     /** The cell could not read the account's credential (an account saved before its email moved to the vault): the script is fine, the account must be saved again. The screen shows it; the script stays in use. */
     markUnavailable(scope: LoginScope, recipeDigest: string): Promise<void>;
-    /** A session opened: an earlier credential_unavailable note is over. */
+    /**
+     * A session opened with the stored script on both sides: any failure note on the learned row is over (an unreadable
+     * credential, or a failure under another recipe digest), and the script counts as used (retention keeps a used script).
+     */
     clearUnavailable(scope: LoginScope): Promise<void>;
     /** A learning that gave up, or a replay that failed on base: the next Run learns again. */
     markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }, since?: Date): Promise<void>;
@@ -76,9 +79,11 @@ export class PgLoginScripts implements LoginScripts {
     }
 
     async clearUnavailable(scope: LoginScope): Promise<void> {
+        // updated_at moves on every session that opened: retention counts a year from the last use, and the screen compares an
+        // account's last save with it (a session that opened after the save is evidence for the account as it is now).
         await this.pool.query(
-            `UPDATE runtime.runtime_login_scripts SET failure_code = NULL, updated_at = now()
-             WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND failure_code = 'credential_unavailable' AND state = 'learned'`,
+            `UPDATE runtime.runtime_login_scripts SET failure_code = NULL, failure_step = NULL, updated_at = now()
+             WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND state = 'learned'`,
             [scope.organizationId, scope.environmentId, scope.role],
         );
     }
@@ -86,16 +91,19 @@ export class PgLoginScripts implements LoginScripts {
     async markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }, since?: Date): Promise<void> {
         if (!SESSION_FAILURE_CODES.includes(failure.code)) throw new Error('unknown login failure code');
         // The failed script stays out of get(): its state is 'failed'. The last good verified_at is kept. A failure under another
-        // digest than the learned row's leaves that row alone (the last verified script wins until a newer one is verified), so
-        // two recipe digests alternating on one role never erase each other's working script. `since` (databaseTime, taken before
+        // digest than the learned row's keeps that row's script, digest and state (the last verified script wins until a newer
+        // one is verified), so two recipe digests alternating on one role never erase each other's working script; the failure
+        // is still noted on the row, so the screen says the sign-in failed instead of "Signed in" while no Run of the current
+        // recipe can sign in. A session that opens later clears the note (clearUnavailable). `since` (databaseTime, taken before
         // the attempt began): a script verified after it is newer than the attempt that failed, and stays.
         await this.pool.query(
-            `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, state, failure_code, failure_step, updated_at)
+            `INSERT INTO runtime.runtime_login_scripts AS s (organization_id, environment_id, role, recipe_digest, state, failure_code, failure_step, updated_at)
              VALUES ($1, $2, $3, $4, 'failed', $5, $6, now())
              ON CONFLICT (organization_id, environment_id, role) DO UPDATE
-             SET recipe_digest = EXCLUDED.recipe_digest, state = 'failed', failure_code = EXCLUDED.failure_code, failure_step = EXCLUDED.failure_step, updated_at = now()
-             WHERE (runtime.runtime_login_scripts.state <> 'learned' OR runtime.runtime_login_scripts.recipe_digest = EXCLUDED.recipe_digest)
-               AND ($7::timestamptz IS NULL OR runtime.runtime_login_scripts.verified_at IS NULL OR runtime.runtime_login_scripts.verified_at <= $7::timestamptz)`,
+             SET recipe_digest = CASE WHEN s.state = 'learned' AND s.recipe_digest <> EXCLUDED.recipe_digest THEN s.recipe_digest ELSE EXCLUDED.recipe_digest END,
+                 state = CASE WHEN s.state = 'learned' AND s.recipe_digest <> EXCLUDED.recipe_digest THEN 'learned' ELSE 'failed' END,
+                 failure_code = EXCLUDED.failure_code, failure_step = EXCLUDED.failure_step, updated_at = now()
+             WHERE $7::timestamptz IS NULL OR s.verified_at IS NULL OR s.verified_at <= $7::timestamptz`,
             [scope.organizationId, scope.environmentId, scope.role, recipeDigest, failure.code, failure.step ?? null, since ?? null],
         );
     }

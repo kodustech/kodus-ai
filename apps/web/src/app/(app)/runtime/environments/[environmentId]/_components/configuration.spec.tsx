@@ -295,6 +295,9 @@ it("shows the learned-login state and consumers on email & password rows", () =>
             login: { state: "failed", code: "credential_unavailable" },
         }),
         emailRow("g", "unread", { login: { state: "unavailable" } }),
+        emailRow("h", "first", {
+            login: { state: "failed", code: "field_missing", step: 0 },
+        }),
     ]);
     render(<EnvironmentConfigurationPanels id="env" canEdit />);
     const row = (role: string) => screen.getByText(role).closest("tr")!;
@@ -306,16 +309,22 @@ it("shows the learned-login state and consumers on email & password rows", () =>
     );
     expect(within(row("learned")).getByText("Probes")).toBeVisible();
 
-    expect(within(row("fresh")).getByText("Learns on next Run")).toBeVisible();
-    expect(within(row("absent")).getByText("Learns on next Run")).toBeVisible();
+    expect(within(row("fresh")).getByText("Not learned yet")).toBeVisible();
+    expect(
+        within(row("fresh")).getByText("Not learned yet").closest("[title]"),
+    ).toHaveAttribute(
+        "title",
+        "Kody learns the sign-in on the base side of the first Run whose tests use this role (never on a fork's or a bot's pull request)",
+    );
+    expect(within(row("absent")).getByText("Not learned yet")).toBeVisible();
     expect(within(row("absent")).queryByText("Saved")).toBeNull();
     expect(within(row("unread")).getByText("Status unavailable")).toBeVisible();
-    expect(within(row("unread")).queryByText("Learns on next Run")).toBeNull();
+    expect(within(row("unread")).queryByText("Not learned yet")).toBeNull();
 
     const broken = within(row("broken"));
     expect(broken.getByText("Sign-in failed").closest("[title]")).toHaveAttribute(
         "title",
-        "Failed at step 3: the signed-in element never showed.",
+        "Failed at step 4: the signed-in element never showed.",
     );
     expect(broken.getByText("Probes, Flows")).toBeVisible();
     expect(broken.getByText("Flows ready")).toBeVisible();
@@ -324,8 +333,12 @@ it("shows the learned-login state and consumers on email & password rows", () =>
         within(row("nopw")).getByText("Sign-in failed").closest("[title]"),
     ).toHaveAttribute(
         "title",
-        "Failed at step 2: the password went to a field that is not a password field.",
+        "Failed at step 3: the password went to a field that is not a password field.",
     );
+    // The cell counts steps from 0: its first step is the person's step 1, never "the sign-in".
+    expect(
+        within(row("first")).getByText("Sign-in failed").closest("[title]"),
+    ).toHaveAttribute("title", "Failed at step 1: a sign-in field was not found.");
     expect(
         within(row("cred")).getByText("Sign-in failed").closest("[title]"),
     ).toHaveAttribute(
@@ -343,6 +356,31 @@ it("renders an existing login command row as not used by Runs and offers no logi
     expect(within(row).getByText("Not used by Runs")).toBeVisible();
     expect(within(row).queryByText("Recorded")).toBeNull();
     expect(within(row).getByRole("button", { name: /delete/i })).toBeVisible();
+    // It can only be deleted: the API refuses to save a login command again.
+    expect(within(row).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(
+        within(row).getByText("Not used by Runs").closest("[title]"),
+    ).toHaveAttribute(
+        "title",
+        "Delete it and add an Email & Password account: Kody learns how to sign in",
+    );
+});
+
+it("refuses to paste over a login command row, and says to delete it and add it as Email & Password", () => {
+    accountsView([
+        { id: "x", role: "sso", method: "login_command", loginCommand: "npm run login" },
+    ]);
+    render(<EnvironmentConfigurationPanels id="env" canEdit />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit accounts" }));
+    fireEvent.change(screen.getByLabelText("Accounts block"), {
+        target: { value: "SSO_EMAIL=qa@x.com\nSSO_PASSWORD=pass1234" },
+    });
+    expect(
+        screen.getByText(
+            "sso uses a login command: delete it first, then add it as Email & Password",
+        ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save 1 account" })).toBeDisabled();
 });
 
 it("offers only email & password and header / token in the account form, with the new helper text", () => {
@@ -356,7 +394,7 @@ it("offers only email & password and header / token in the account form, with th
     ]);
     expect(
         screen.getByText(
-            "Kody signs in with this account on each Run, inside the isolated machine. The password never leaves it.",
+            "Kody signs in with this account when a Run's tests use this role, inside the isolated machine. The password never leaves it.",
         ),
     ).toBeVisible();
 });

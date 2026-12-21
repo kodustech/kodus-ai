@@ -54,7 +54,9 @@ const LOGIN_FAILURE_REASON: Record<LoginCode, string> = {
 };
 
 function loginFailureText(login: AccountLogin): string {
-    const where = login.step ? `step ${login.step}` : "the sign-in";
+    // The cell counts the script's steps from 0; a person counts from 1.
+    const where =
+        login.step !== undefined ? `step ${login.step + 1}` : "the sign-in";
     const reason = login.code
         ? LOGIN_FAILURE_REASON[login.code]
         : "the sign-in did not work";
@@ -96,8 +98,8 @@ function loginChip(login: AccountLogin | undefined): ReactNode {
         );
     }
     return (
-        <span title="Kody learns the sign-in on the base side of the next Run">
-            <StatusChip tone="neutral">Learns on next Run</StatusChip>
+        <span title="Kody learns the sign-in on the base side of the first Run whose tests use this role (never on a fork's or a bot's pull request)">
+            <StatusChip tone="neutral">Not learned yet</StatusChip>
         </span>
     );
 }
@@ -467,8 +469,10 @@ export function EnvironmentConfigurationPanels({
     ) => {
         if (!canEdit || ((secret || collection === "accounts") && !owner))
             return null;
+        // A login command row is kept only to be read and deleted: nothing runs it and the API refuses to save it.
+        const legacy = "method" in row && row.method === "login_command";
         const ops = [
-            "edit",
+            ...(legacy ? [] : (["edit"] as const)),
             ...(row.id && secret ? (["rotate"] as const) : []),
             ...(row.id ? (["delete"] as const) : []),
         ] as const;
@@ -767,9 +771,11 @@ export function EnvironmentConfigurationPanels({
                                             </StatusChip>
                                         )}
                                         {row.method === "login_command" && (
-                                            <StatusChip tone="neutral">
-                                                Not used by Runs
-                                            </StatusChip>
+                                            <span title="Delete it and add an Email & Password account: Kody learns how to sign in">
+                                                <StatusChip tone="neutral">
+                                                    Not used by Runs
+                                                </StatusChip>
+                                            </span>
                                         )}
                                         {row.method === "email_password" &&
                                             loginChip("login" in row ? row.login : undefined)}
@@ -1041,7 +1047,7 @@ function BindingDialog({
                 : `${scopeNames[scope]} · takes effect on ${applies(scope, kind).toLowerCase()}.`
             : method === "header_token"
               ? "Probes and mapped Flows use this identity."
-              : "Kody signs in with this account on each Run, inside the isolated machine. The password never leaves it.";
+              : "Kody signs in with this account when a Run's tests use this role, inside the isolated machine. The password never leaves it.";
 
     return (
         <Dialog
@@ -1542,10 +1548,15 @@ function BulkAccountsDialog({
     const byRole = new Map(existing.map((a) => [a.role, a]));
     const updates = parsed.entries.filter((e) => byRole.has(e.role));
     const additions = parsed.entries.length - updates.length;
+    // A login command row cannot be saved again (nothing runs it): it is deleted and added back as Email & Password.
+    const legacy = updates
+        .filter((e) => byRole.get(e.role)?.method === "login_command")
+        .map((e) => e.role);
     const canSubmit =
         !saving &&
         parsed.entries.length > 0 &&
-        parsed.invalidLines.length === 0;
+        parsed.invalidLines.length === 0 &&
+        legacy.length === 0;
 
     const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -1645,6 +1656,17 @@ function BulkAccountsDialog({
                                 ))}
                             </div>
                         </div>
+                    )}
+
+                    {legacy.length > 0 && (
+                        <span className="text-danger text-xs font-medium">
+                            {legacy.join(", ")}{" "}
+                            {legacy.length === 1 ? "uses" : "use"} a login
+                            command: delete{" "}
+                            {legacy.length === 1 ? "it" : "them"} first, then
+                            add {legacy.length === 1 ? "it" : "them"} as Email
+                            &amp; Password
+                        </span>
                     )}
 
                     {parsed.invalidLines.length > 0 && (

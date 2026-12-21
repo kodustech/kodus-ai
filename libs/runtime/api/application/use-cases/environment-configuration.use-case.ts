@@ -111,7 +111,15 @@ export class EnvironmentConfigurationUseCase {
             this.setups.get(organizationId, environmentId),
             caller.credentials ? this.shared.list(organizationId) : [],
             // A read the product cannot make shows 'unavailable' (not 'not learned', which is a read answer), never an error on the configuration screen.
-            this.logins?.states(organizationId, environmentId).catch(() => undefined) ?? Promise.resolve(undefined),
+            this.logins?.states(organizationId, environmentId).catch((error: unknown) => {
+                this.logger.warn({
+                    message: 'Runtime login states not read',
+                    context: EnvironmentConfigurationUseCase.name,
+                    error: error instanceof Error ? error : undefined,
+                    metadata: { organizationId, environmentId },
+                });
+                return undefined;
+            }) ?? Promise.resolve(undefined),
         ]);
         const recipe = setup?.recipe?.content ? setup.recipe : (setup?.serving?.recipe ?? setup?.recipe);
         const parsed = parseRecipe(
@@ -132,7 +140,10 @@ export class EnvironmentConfigurationUseCase {
             accounts: bindings.accounts.map((a) => {
                 if (a.method !== 'email_password') return metadata(a);
                 if (!loginStates) return { ...metadata(a), login: { state: 'unavailable' } satisfies AccountLoginState };
-                const s = loginStates[a.role];
+                // A state recorded before the account's last save (an edit, or a deleted account recreated under the same role) says
+                // nothing about the account as it is now: the next Run that uses the role tells.
+                const recorded = loginStates[a.role];
+                const s = recorded && !(recorded.checkedAt && a.updatedAt && Date.parse(a.updatedAt) > Date.parse(recorded.checkedAt)) ? recorded : undefined;
                 const login: AccountLoginState = s
                     ? { state: s.state, ...(s.at ? { at: s.at } : {}), ...(s.code ? { code: s.code as SessionFailureCode } : {}), ...(s.step !== undefined ? { step: s.step } : {}) }
                     : { state: 'not_learned' };
@@ -234,11 +245,16 @@ export class EnvironmentConfigurationUseCase {
                               ? (current?.secretVersion ?? null)
                               : null,
                     };
-                    // A random entry per write: a retry after a failed change, or a concurrent change, never meets a name already taken.
-                    const emailSecretRef =
-                        collection === 'accounts' && 'method' in fields && fields.method === 'email_password' && fields.email
-                            ? randomUUID()
-                            : null;
+                    // The email's vault entry: kept when the email did not change (a Run pinned to it still reads it), else a random
+                    // entry per write, so a retry after a failed change, or a concurrent change, never meets a name already taken. An
+                    // account saved before the column existed has no entry and gets one.
+                    const emailOwner =
+                        collection === 'accounts' && 'method' in fields && fields.method === 'email_password' && fields.email ? fields.email : undefined;
+                    const keptEmailRef =
+                        emailOwner && current && 'method' in current && current.method === 'email_password' && current.email === emailOwner
+                            ? (current.emailSecretRef ?? undefined)
+                            : undefined;
+                    const emailSecretRef = keptEmailRef ?? (emailOwner ? randomUUID() : null);
                     if (collection === 'accounts') (row as AccountRecord).emailSecretRef = emailSecretRef;
                     const bindings = { ...tx.bindings };
                     if (collection === 'variables')
@@ -247,11 +263,11 @@ export class EnvironmentConfigurationUseCase {
                     validateDestinations(bindings, tx.sharedNames);
                     variables = bindings.variables;
                     await tx.save(collection, row);
-                    if (collection === 'accounts' && 'method' in fields && fields.method === 'email_password' && fields.email) {
+                    if (emailOwner && !keptEmailRef) {
                         // The email sits in the vault beside the password: the cell reads it there, so it never travels in a Run.
                         if (!this.vault.writeEnvironment) throw new RuntimeSecretVaultUnavailableError();
                         const entry = { secretRef: emailSecretRef!, secretVersion: 1 };
-                        await this.vault.writeEnvironment(caller.organizationId, caller.environmentId, entry.secretRef, entry.secretVersion, fields.email);
+                        await this.vault.writeEnvironment(caller.organizationId, caller.environmentId, entry.secretRef, entry.secretVersion, emailOwner);
                         written.push({ ref: entry.secretRef, version: entry.secretVersion });
                         if (current && 'method' in current && current.method === 'email_password') retired.push(emailOf(current));
                     }

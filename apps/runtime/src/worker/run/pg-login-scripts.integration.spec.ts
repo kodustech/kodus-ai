@@ -2,7 +2,9 @@ import { Pool } from 'pg';
 
 import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
 
-import { ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
+import { PgLoginScriptsReader } from '@libs/runtime/api/infrastructure/pg-login-scripts.reader';
+
+import { applyRetention, ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
 import { isolatedDatabase } from '../../testing/isolated-database';
 import { PgLoginScripts } from './pg-login-scripts';
 
@@ -85,6 +87,31 @@ const scriptFor = (role: string, path = '/login') => ({
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         await store.markFailed(scope, 'd2', { code: 'not_signed_in', step: 3 });
         expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+    });
+    it('a failure under another digest is noted for the screen while that script stays in use, and a session that opens clears it', async () => {
+        const reader = new PgLoginScriptsReader(pool);
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd2', { code: 'not_signed_in', step: 3 });
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect(await store.get(scope, 'd2')).toBeUndefined();
+        expect((await pool.query('SELECT recipe_digest, state, failure_code, failure_step FROM runtime.runtime_login_scripts')).rows).toEqual([
+            { recipe_digest: 'd1', state: 'learned', failure_code: 'not_signed_in', failure_step: 3 },
+        ]);
+        // The screen no longer says "Signed in" while no Run of the current recipe can sign in.
+        expect((await reader.states(scope.organizationId, scope.environmentId)).admin).toMatchObject({ state: 'failed', code: 'not_signed_in', step: 3 });
+        await store.clearUnavailable(scope);
+        const after = (await reader.states(scope.organizationId, scope.environmentId)).admin;
+        expect(after).toMatchObject({ state: 'learned' });
+        expect(after).not.toHaveProperty('code');
+    });
+    it('a script a session keeps opening with is kept by retention past a year without a relearn', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.saveLearned({ ...scope, role: 'unused' }, 'd1', scriptFor('unused') as never);
+        await pool.query(`UPDATE runtime.runtime_login_scripts SET updated_at = now() - interval '366 days'`);
+        await store.clearUnavailable(scope);
+        await applyRetention(pool);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect(await store.get({ ...scope, role: 'unused' }, 'd1')).toBeUndefined();
     });
     it('a failure under the same digest takes the script out of use and keeps the code', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);

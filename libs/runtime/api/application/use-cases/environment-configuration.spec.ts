@@ -200,6 +200,28 @@ describe('a test account keeps its email in the vault beside its password', () =
         expect(bindings.accounts[0].emailSecretRef).toBe(retried);
         expect(before).not.toBe(retried);
     });
+    it('an edit or a rotation that keeps the email keeps its vault entry, so a Run pinned to it still reads it', async () => {
+        const { useCase, caller, writeEnvironment, deleteEnvironment, bindings } = rig();
+        const created = await useCase.change(caller, 'accounts', 'create', undefined, body);
+        const email = bindings.accounts[0].emailSecretRef!;
+        const password = { ref: bindings.accounts[0].secretRef!, version: bindings.accounts[0].secretVersion! };
+        writeEnvironment.mockClear();
+        await useCase.change(caller, 'accounts', 'edit', created.id, { version: 1, loginUrl: '/sign-in' });
+        await useCase.change(caller, 'accounts', 'rotate', created.id, { version: 2, value: 'other-password' });
+        expect(bindings.accounts[0].emailSecretRef).toBe(email);
+        expect(writeEnvironment.mock.calls.map((c) => c[4])).toEqual(['other-password']);
+        expect(deleteEnvironment.mock.calls).toEqual([['org', 'env', password.ref, password.version]]);
+    });
+    it('an account saved before its email had an entry gets one on its next save, even with the same email', async () => {
+        const { useCase, caller, writeEnvironment, bindings } = rig();
+        const created = await useCase.change(caller, 'accounts', 'create', undefined, body);
+        bindings.accounts[0] = { ...bindings.accounts[0], emailSecretRef: null };
+        writeEnvironment.mockClear();
+        await useCase.change(caller, 'accounts', 'edit', created.id, { version: 1, loginUrl: '/sign-in' });
+        const ref = bindings.accounts[0].emailSecretRef!;
+        expect(ref).toMatch(/^[0-9a-f-]{36}$/);
+        expect(writeEnvironment).toHaveBeenCalledWith('org', 'env', ref, 1, 'qa@example.test');
+    });
     it('refuses to change an account to another method, and neither writes nor destroys a vault entry for it', async () => {
         const { useCase, caller, writeEnvironment, deleteEnvironment, bindings } = rig();
         const created = await useCase.change(caller, 'accounts', 'create', undefined, body);
