@@ -39,6 +39,7 @@ import {
     fixCheckSummary,
     formatOwner,
     formatSymbolLines,
+    issueReadiness,
     OLD_CLOSURE_NOTE,
     OWNER_ORIGIN_NOTE,
     READER_CHECK_LABEL,
@@ -163,8 +164,10 @@ export const IssueSecurityEvidence = ({
     const attackPath = evidence?.attackPath ?? [];
     const reproduction = evidence?.reproduction;
     const assumption = evidence?.assumption?.trim();
+    // A blocked finding shows no text of its own report: where, not what.
+    const blocked = issueReadiness(issue).tier === "blocked";
     // Line one: what the finding needs, else where it starts. Never invented.
-    const needs = findingNeeds(evidence);
+    const needs = blocked ? undefined : findingNeeds(evidence);
     const touches = findingTouches(evidence);
     const owner = issue.owner ? formatOwner(issue.owner) : undefined;
     const occurrences = issue.security?.occurrences ?? [];
@@ -262,7 +265,9 @@ export const IssueSecurityEvidence = ({
                                     {place.endLine !== place.startLine &&
                                         `-${place.endLine}`}
                                 </code>
-                                {place.title && <> — {place.title}</>}
+                                {place.title && !blocked && (
+                                    <> — {place.title}</>
+                                )}
                                 {place.severity &&
                                     place.severity.toLowerCase() !==
                                         issue.severity?.toLowerCase() && (
@@ -317,7 +322,7 @@ export const IssueSecurityEvidence = ({
                                         (approximate line)
                                     </span>
                                 )}
-                                {step.note && <> — {step.note}</>}
+                                {step.note && !blocked && <> — {step.note}</>}
                             </li>
                         ))}
                     </ol>

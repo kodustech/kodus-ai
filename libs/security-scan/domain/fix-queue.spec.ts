@@ -5,7 +5,12 @@ import {
     findingTouches,
     fixedSince,
     fixQueue,
+    findingFixText,
+    findingReadiness,
+    guardFindingDescription,
+    refutedReopenWhen,
 } from './fix-queue';
+import { findUnconditionalOrders } from './advice-guard';
 
 it('puts every area in one order: severity, then how sure, then area', () => {
     const queue = fixQueue({
@@ -283,11 +288,15 @@ it('gives every item its fix text, where to look and, for code, the finding id',
         ],
     });
     const by = (t: string) => queue.find((i) => i.title === t)!;
-    expect(by('IDOR')).toMatchObject({
+    // Not checked by the independent read: it shows its open question.
+    const idor = queue.find((i) => i.key === 'code:u1')!;
+    expect(idor).toMatchObject({
         issueId: 'u1',
         link: { view: 'findings', peek: 'u1' },
+        readiness: { tier: 'blocked' },
     });
-    expect(by('IDOR').fix).toBeUndefined();
+    expect(idor.title).not.toContain('IDOR');
+    expect(idor.fix).toBeUndefined();
     expect(by('Credential')).toMatchObject({
         fix: 'Revoke it at the provider.',
         link: { view: 'infrastructure' },
@@ -554,4 +563,195 @@ it('gives a check row the owner of its first place', () => {
         ],
     });
     expect(none).not.toHaveProperty('owner');
+});
+
+describe('readiness of a code finding', () => {
+    const place = {
+        vulnerabilityClass: 'injection',
+        filePath: 'src/orders.ts',
+        startLine: 42,
+    };
+
+    it('is proven only from evidence the scan checked itself', () => {
+        expect(findingReadiness({ verified: true }, place)).toEqual({
+            tier: 'proven',
+        });
+        expect(
+            findingReadiness(
+                {
+                    verified: false,
+                    reproduction: { executed: true, reproduced: true },
+                },
+                place,
+            ).tier,
+        ).toBe('proven');
+        // A test that ran without reproducing proves nothing.
+        expect(
+            findingReadiness(
+                { reproduction: { executed: true, reproduced: false } },
+                place,
+            ).tier,
+        ).toBe('blocked');
+    });
+
+    it('assumes when the check kept it under one stated assumption, and shows it', () => {
+        expect(
+            findingReadiness(
+                {
+                    verified: true,
+                    assumption: '  The route is public in production. ',
+                },
+                place,
+            ),
+        ).toEqual({
+            tier: 'assumes',
+            assumption: 'The route is public in production.',
+        });
+    });
+
+    it('is blocked when the evidence is missing, and says only the open question', () => {
+        const failed = findingReadiness({ verified: false }, place);
+        expect(failed).toEqual({
+            tier: 'blocked',
+            question:
+                'Open question: is there a real injection issue at src/orders.ts:42? The independent check could not judge it.',
+        });
+        // Stored before the check was recorded: never proven.
+        expect(findingReadiness(undefined, place).tier).toBe('blocked');
+        expect(findingReadiness({ assumption: 'x' }, place).tier).toBe(
+            'blocked',
+        );
+        expect(findingReadiness({}, {}).question).toBe(
+            'Open question: is there a real security issue at this place? The scan holds no independent check of it.',
+        );
+    });
+
+    it('queues a blocked finding under its open question, without its claim or entry note', () => {
+        const [row] = fixQueue({
+            findings: [
+                {
+                    uuid: 'u1',
+                    title: 'SQL injection in order search',
+                    severity: 'high',
+                    status: 'open',
+                    filePath: 'src/orders.ts',
+                    vulnerabilityClass: 'injection',
+                    startLine: 42,
+                    evidence: {
+                        verified: false,
+                        attackPath: [
+                            {
+                                file: 'src/orders.ts',
+                                line: 42,
+                                note: 'query string reaches raw SQL',
+                            },
+                        ],
+                    },
+                },
+            ],
+        });
+        expect(row.readiness?.tier).toBe('blocked');
+        expect(row.title).toBe(
+            'Open question: is there a real injection issue at src/orders.ts:42? The independent check could not judge it.',
+        );
+        expect(row.needs).toBeUndefined();
+        expect(JSON.stringify(row)).not.toMatch(/SQL injection|raw SQL/);
+    });
+
+    it('keeps the title and the assumption of a finding that holds under one', () => {
+        const [row] = fixQueue({
+            findings: [
+                {
+                    uuid: 'u2',
+                    title: 'Order export skips the owner check',
+                    severity: 'high',
+                    status: 'open',
+                    evidence: { verified: true, assumption: 'Exports are on.' },
+                },
+            ],
+        });
+        expect(row.title).toBe('Order export skips the owner check');
+        expect(row.readiness).toEqual({
+            tier: 'assumes',
+            assumption: 'Exports are on.',
+        });
+    });
+});
+
+describe('fix text of a code finding: do no harm', () => {
+    const at = { filePath: 'src/keys.ts', startLine: 7 };
+    const destructive =
+        'Rotate the signing key and delete the old one from the repository.';
+
+    it('keeps a destructive step only for a proven finding', () => {
+        expect(findingFixText(destructive, { tier: 'proven' }, at)).toBe(
+            destructive,
+        );
+    });
+
+    it('gives the safe check-first step instead for any other tier', () => {
+        const assumes = findingFixText(
+            destructive,
+            { tier: 'assumes', assumption: 'The key is used in production.' },
+            at,
+        );
+        expect(assumes).toBe(
+            'Check first that this holds: The key is used in production. Then change the code at src/keys.ts:7. Leave every step that cannot be undone until it is confirmed.',
+        );
+        const blocked = findingFixText(
+            destructive,
+            { tier: 'blocked', question: 'q' },
+            at,
+        );
+        expect(blocked).toMatch(
+            /^Check first: read the code at src\/keys.ts:7/,
+        );
+        for (const text of [assumes, blocked])
+            expect(findUnconditionalOrders(text)).toEqual([]);
+    });
+
+    it('leaves a fix that orders nothing irreversible as written', () => {
+        const fix = 'Use a parameterized query for the search.';
+        expect(findingFixText(fix, { tier: 'assumes' }, at)).toBe(fix);
+    });
+
+    it('guards only the Fix section of a stored description, and keeps its CWE line', () => {
+        const stored =
+            'The key is committed.\n\n**Fix**\n' +
+            destructive +
+            '\n\nCWE-798 · found at 0123456789ab';
+        const out = guardFindingDescription(
+            stored,
+            { tier: 'blocked', question: 'q' },
+            at,
+        );
+        expect(
+            out.startsWith('The key is committed.\n\n**Fix**\nCheck first:'),
+        ).toBe(true);
+        expect(out.endsWith('\n\nCWE-798 · found at 0123456789ab')).toBe(true);
+        expect(findUnconditionalOrders(out)).toEqual([]);
+        expect(guardFindingDescription(stored, { tier: 'proven' }, at)).toBe(
+            stored,
+        );
+        expect(
+            guardFindingDescription('No fix here.', { tier: 'blocked' }),
+        ).toBe('No fix here.');
+    });
+});
+
+describe('when a refuted finding is worth reading again', () => {
+    it('names the place and the evidence that would reopen it, per class', () => {
+        expect(
+            refutedReopenWhen({
+                vulnerabilityClass: 'authz',
+                filePath: 'src/admin.ts',
+                startLine: 3,
+            }),
+        ).toBe(
+            'Reopen when the code at src/admin.ts:3 changes, or when new evidence shows a caller reaches it without the access check the verifier found.',
+        );
+        expect(refutedReopenWhen({ vulnerabilityClass: 'other' })).toBe(
+            'Reopen when the code at this place changes, or when new evidence shows the path the verifier ruled out.',
+        );
+    });
 });

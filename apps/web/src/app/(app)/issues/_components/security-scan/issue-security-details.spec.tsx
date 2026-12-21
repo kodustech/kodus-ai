@@ -368,7 +368,13 @@ describe("what a finding needs on line one", () => {
                 issue={{
                     language: "typescript",
                     ...(owner ? { owner: owner as never } : {}),
-                    security: { evidence: { attackPath: path, ...evidence } },
+                    security: {
+                        evidence: {
+                            attackPath: path,
+                            verified: true,
+                            ...evidence,
+                        },
+                    },
                 }}
             />,
         );
@@ -413,5 +419,35 @@ describe("what a finding needs on line one", () => {
         );
         expect(screen.queryByTestId("finding-needs")).toBeNull();
         expect(document.body.textContent).not.toMatch(/Needs:|Entry:|unknown/i);
+    });
+});
+
+describe("a finding whose evidence is missing", () => {
+    it("shows where its attack path runs, never what the report claims", () => {
+        render(
+            <IssueSecurityEvidence
+                issue={{
+                    language: "typescript",
+                    security: {
+                        evidence: {
+                            verified: false,
+                            foothold: "a signed-in user",
+                            attackPath: [
+                                {
+                                    file: "src/a.ts",
+                                    line: 3,
+                                    note: "the id goes to the query unchecked",
+                                },
+                            ],
+                        },
+                    },
+                }}
+            />,
+        );
+        expect(document.body.textContent).toContain("src/a.ts:3");
+        expect(document.body.textContent).not.toMatch(
+            /unchecked|signed-in user/,
+        );
+        expect(screen.queryByTestId("finding-needs")).toBeNull();
     });
 });

@@ -156,8 +156,13 @@ export class IssuesRepository implements IIssuesRepository {
                 'source': 1,
                 'cwe': 1,
                 'owner': 1,
-                // Only what the list's confidence label reads, not the proof.
+                // The place and class of a deep scan finding's open question.
+                'vulnerabilityClass': 1,
+                'startLine': 1,
+                // Only what the list's readiness tier reads, not the proof.
                 'evidence.verified': 1,
+                'evidence.reproduction.executed': 1,
+                'evidence.reproduction.reproduced': 1,
                 'evidence.assumption': 1,
                 // The precondition line of a code finding's row.
                 'evidence.foothold': 1,

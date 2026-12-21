@@ -171,9 +171,13 @@ export type IssueListItem = {
     source?: IssueSource;
     cwe?: string;
     owner?: IssueOwner;
+    /** Deep scan findings: the class and line of its open question. */
+    vulnerabilityClass?: SecurityVulnerabilityClass;
+    startLine?: number;
     /** Deep scan findings: whether a second read judged it, and what it assumed. */
     evidence?: {
         verified?: boolean;
+        reproduction?: { executed?: boolean; reproduced?: boolean };
         assumption?: string;
         foothold?: string;
         attackPath?: { file: string; line: number; note: string }[];

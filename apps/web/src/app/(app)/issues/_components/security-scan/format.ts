@@ -1,5 +1,11 @@
+import {
+    findingReadiness,
+    type FindingReadiness,
+} from "@libs/security-scan/domain/fix-queue";
 import type {
     IssueFixCheck,
+    IssueItem,
+    IssueListItem,
     IssueOwner,
     IssueReaderCheck,
     IssueSecurityDetails,
@@ -450,3 +456,31 @@ export const fixCheckSummary = (
             };
     }
 };
+
+/** The readiness tier of a deep scan finding as the list carries it. */
+export const listItemReadiness = (
+    item: Pick<
+        IssueListItem,
+        "evidence" | "vulnerabilityClass" | "filePath" | "startLine"
+    >,
+): FindingReadiness =>
+    findingReadiness(item.evidence, {
+        vulnerabilityClass: item.vulnerabilityClass,
+        filePath: item.filePath,
+        startLine: item.startLine,
+    });
+
+/** The place of a deep scan issue in the sheet: its class, file and line. */
+export const issuePlace = (
+    issue: Pick<IssueItem, "security"> & Partial<Pick<IssueItem, "fileLink">>,
+) => ({
+    vulnerabilityClass: issue.security?.vulnerabilityClass,
+    filePath: issue.fileLink?.label,
+    startLine: issue.security?.startLine,
+});
+
+/** The readiness tier of a deep scan issue in the sheet. */
+export const issueReadiness = (
+    issue: Pick<IssueItem, "security"> & Partial<Pick<IssueItem, "fileLink">>,
+): FindingReadiness =>
+    findingReadiness(issue.security?.evidence, issuePlace(issue));

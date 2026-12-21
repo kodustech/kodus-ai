@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { refutedReopenWhen } from "@libs/security-scan/domain/fix-queue";
 import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
@@ -53,6 +54,12 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
                                     {r.cwe ? ` · ${r.cwe}` : ""}
                                 </p>
                                 {r.rationale && <p>{r.rationale}</p>}
+                                {/* Display only: it never hides or filters a finding. */}
+                                <p
+                                    className="text-text-tertiary text-xs"
+                                    data-testid="refuted-reopen-when">
+                                    {refutedReopenWhen(r)}
+                                </p>
                             </li>
                         ))}
                     </ul>

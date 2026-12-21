@@ -40,6 +40,7 @@ jest.mock("@services/issues/hooks", () => ({
             severity: "high",
             filePath: "src/app.ts",
             createdAt: "2026-01-01",
+            evidence: { verified: true },
         })),
     }),
 }));

@@ -1,4 +1,4 @@
-import { adviceText } from './advice-guard';
+import { adviceText, findUnconditionalOrders } from './advice-guard';
 /**
  * One list of what to fix, across what a deep scan found: confirmed code
  * findings, repository checks, dependency alerts and cloud priorities, in
@@ -46,6 +46,8 @@ export type QueueItem = {
     needs?: string;
     /** Code only: distinct files the attack path touches (see findingTouches). */
     touches?: number;
+    /** Code only: how ready it is to act on (see findingReadiness). */
+    readiness?: FindingReadiness;
 };
 
 /** The longest precondition shown on a finding. */
@@ -77,6 +79,160 @@ export function findingNeeds(
     if (entry && note)
         return `Entry: ${note} (${clean(entry.file ?? '', 300)}:${entry.line})`;
     return undefined;
+}
+
+/**
+ * How ready a code finding is to act on, from what the scan stored, never
+ * from the model's own words:
+ * - proven: the scan holds evidence it checked itself (the reproduction test
+ *   ran and reproduced it, or the independent check kept it without
+ *   depending on anything outside the code);
+ * - assumes: the independent check kept it under one stated assumption;
+ * - blocked: the evidence is missing (the check failed, or was not
+ *   recorded): only the open question is shown, never the finding's text.
+ * Missing data never reads as proven.
+ */
+export type FindingTier = 'proven' | 'assumes' | 'blocked';
+
+export type FindingReadinessEvidence = FindingNeedsEvidence & {
+    verified?: boolean;
+    reproduction?: { executed?: boolean; reproduced?: boolean };
+};
+
+export type FindingReadiness = {
+    tier: FindingTier;
+    /** assumes: the one assumption it holds under. */
+    assumption?: string;
+    /** blocked: the open question, the only text shown for it. */
+    question?: string;
+};
+
+/** The place and class of a finding, for its open question. */
+export type FindingPlace = {
+    vulnerabilityClass?: string;
+    filePath?: string;
+    startLine?: number;
+};
+
+const CLASS_WORDS: Record<string, string> = {
+    authz: 'authorization',
+    injection: 'injection',
+    ssrf: 'SSRF',
+    data_exposure: 'data exposure',
+    secret_identity: 'secret or identity',
+    misconfiguration: 'misconfiguration',
+    resource_exhaustion: 'resource exhaustion',
+    llm: 'AI feature',
+};
+
+/** "src/a.ts:12", the file alone, or "this place" when nothing is known. */
+export const findingPlaceText = (place: FindingPlace) =>
+    place.filePath
+        ? clean(place.filePath, 300) +
+          (place.startLine ? ':' + place.startLine : '')
+        : 'this place';
+
+export function findingReadiness(
+    evidence: FindingReadinessEvidence | undefined,
+    place: FindingPlace = {},
+): FindingReadiness {
+    const reproduced =
+        evidence?.reproduction?.executed === true &&
+        evidence.reproduction.reproduced === true;
+    if (reproduced) return { tier: 'proven' };
+    if (evidence?.verified === true) {
+        const assumption = clean(evidence.assumption ?? '', FOOTHOLD_MAX);
+        return assumption
+            ? { tier: 'assumes', assumption }
+            : { tier: 'proven' };
+    }
+    const what = CLASS_WORDS[place.vulnerabilityClass ?? ''] ?? 'security';
+    const why =
+        evidence?.verified === false
+            ? 'The independent check could not judge it.'
+            : 'The scan holds no independent check of it.';
+    return {
+        tier: 'blocked',
+        question: `Open question: is there a real ${what} issue at ${findingPlaceText(place)}? ${why}`,
+    };
+}
+
+/** What a tier badge says. */
+export const TIER_LABEL: Record<FindingTier, string> = {
+    proven: 'Proven',
+    assumes: 'Holds if',
+    blocked: 'Open question',
+};
+
+/**
+ * The fix of a code finding as it may be shown: as written for a proven
+ * finding, or when it orders nothing that cannot be undone. Otherwise the
+ * step that is safe first: check what the finding holds under, then decide.
+ */
+export function findingFixText(
+    fix: string,
+    readiness: FindingReadiness,
+    place: FindingPlace = {},
+): string {
+    if (readiness.tier === 'proven')
+        return adviceText({
+            text: fix,
+            evidence: { kind: 'stored', ref: 'proven finding' },
+        });
+    if (!findUnconditionalOrders(fix).length) return fix;
+    const at = findingPlaceText(place);
+    return readiness.tier === 'assumes' && readiness.assumption
+        ? `Check first that this holds: ${readiness.assumption} Then change the code at ${at}. Leave every step that cannot be undone until it is confirmed.`
+        : `Check first: read the code at ${at} and confirm the report. Leave every step that cannot be undone until it is confirmed.`;
+}
+
+/**
+ * A stored deep scan description with its Fix section passed through
+ * findingFixText. The section is the paragraph run after "**Fix**" up to the
+ * closing CWE or "found at" line, as buildIssueDescription writes it.
+ */
+export function guardFindingDescription(
+    description: string,
+    readiness: FindingReadiness,
+    place: FindingPlace = {},
+): string {
+    const mark = '**Fix**\n';
+    const at = description.indexOf(mark);
+    if (at < 0) return description;
+    const head = description.slice(0, at + mark.length);
+    const rest = description.slice(at + mark.length);
+    const tail = /\n\n((?:CWE-\d+)?(?: · )?(?:found at [0-9a-f]+)?)$/.exec(
+        rest,
+    );
+    const meta = tail && tail[1] ? tail[0] : '';
+    const fix = meta ? rest.slice(0, rest.length - meta.length) : rest;
+    return head + findingFixText(fix, readiness, place) + meta;
+}
+
+/**
+ * When a finding the independent check refuted is worth reading again:
+ * shown beside it, never used to suppress or filter anything.
+ */
+export function refutedReopenWhen(record: {
+    vulnerabilityClass?: string;
+    filePath?: string;
+    startLine?: number;
+}): string {
+    const at = findingPlaceText(record);
+    const what: Record<string, string> = {
+        authz: 'a caller reaches it without the access check the verifier found',
+        injection:
+            'input a user controls reaches it without the escaping or validation the verifier found',
+        ssrf: 'an address a user controls reaches the request it makes',
+        data_exposure:
+            'what it returns reaches a caller that should not see it',
+        secret_identity: 'the value turns out to be a working credential',
+        misconfiguration: 'the setting is used outside development',
+        resource_exhaustion:
+            'a caller can reach it without the limit the verifier found',
+        llm: 'outside text reaches the model or the tools it can call',
+    };
+    return `Reopen when the code at ${at} changes, or when new evidence shows ${what[record.vulnerabilityClass ?? ''] ?? 'the path the verifier ruled out'}.`;
 }
 
 /** Distinct files an attack path runs through; none when it names no file. */
@@ -212,7 +368,10 @@ export function fixQueue(input: {
         filePath?: string;
         owner?: string;
         /** Code: a second read judged it (true), or it stands as reported. */
-        evidence?: { verified?: boolean } & FindingNeedsEvidence;
+        evidence?: FindingReadinessEvidence;
+        /** Code: for the open question of a blocked finding. */
+        vulnerabilityClass?: string;
+        startLine?: number;
     }[];
     checks?: {
         key: string;
@@ -250,25 +409,34 @@ export function fixQueue(input: {
     const items: QueueItem[] = [
         ...(input.findings ?? [])
             .filter((f) => f.status === 'open')
-            .map((f): QueueItem => ({
-                key: 'code:' + f.uuid,
-                area: 'code',
-                severity: severityOf(f.severity),
-                title: f.title,
-                ...(f.filePath ? { where: f.filePath } : {}),
-                ...(f.owner ? { owner: f.owner } : {}),
-                ...(findingNeeds(f.evidence)
-                    ? { needs: findingNeeds(f.evidence) }
-                    : {}),
-                ...(findingTouches(f.evidence)
-                    ? { touches: findingTouches(f.evidence) }
-                    : {}),
-                // Confirmed only when the second read judged it: a failed or
-                // missing verdict is a report, not a confirmation.
-                sure: f.evidence?.verified === true ? 'confirmed' : 'reported',
-                issueId: f.uuid,
-                link: { view: 'findings', peek: f.uuid },
-            })),
+            .map((f): QueueItem => {
+                const readiness = findingReadiness(f.evidence, f);
+                return {
+                    key: 'code:' + f.uuid,
+                    area: 'code',
+                    severity: severityOf(f.severity),
+                    // A blocked finding shows its open question, never its claim.
+                    title: readiness.question ?? f.title,
+                    readiness,
+                    ...(f.filePath ? { where: f.filePath } : {}),
+                    ...(f.owner ? { owner: f.owner } : {}),
+                    // Its precondition or entry note is the finding's own text.
+                    ...(readiness.tier !== 'blocked' && findingNeeds(f.evidence)
+                        ? { needs: findingNeeds(f.evidence) }
+                        : {}),
+                    ...(findingTouches(f.evidence)
+                        ? { touches: findingTouches(f.evidence) }
+                        : {}),
+                    // Confirmed only when the second read judged it: a failed or
+                    // missing verdict is a report, not a confirmation.
+                    sure:
+                        f.evidence?.verified === true
+                            ? 'confirmed'
+                            : 'reported',
+                    issueId: f.uuid,
+                    link: { view: 'findings', peek: f.uuid },
+                };
+            }),
         ...(input.checks ?? [])
             .filter((c) => c.group !== 'dev' && c.group !== 'context')
             .map((c): QueueItem => ({

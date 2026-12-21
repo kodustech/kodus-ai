@@ -9,7 +9,11 @@ import { SeverityLevel } from "src/core/types";
 import { cn } from "src/core/utils/components";
 
 import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-button";
-import { formatOwner } from "../../issues/_components/security-scan/format";
+import { FindingTierBadge } from "../../issues/_components/security-scan/finding-tier-badge";
+import {
+    formatOwner,
+    listItemReadiness,
+} from "../../issues/_components/security-scan/format";
 import { StatusBadge } from "../../issues/_components/status-badge";
 import { repositoryKey } from "./repository-filter";
 
@@ -185,6 +189,8 @@ const FindingRow = ({
 }) => {
     const where = [finding.filePath, finding.cwe].filter(Boolean).join(" · ");
     const owner = finding.owner && formatOwner(finding.owner);
+    // A blocked finding shows its open question, never its own claim.
+    const readiness = listItemReadiness(finding);
 
     return (
         <li data-peek={active ? "" : undefined}>
@@ -198,12 +204,24 @@ const FindingRow = ({
                 <IssueSeverityLevelBadge severity={finding.severity} />
 
                 <span className="flex min-w-0 flex-col gap-0.5">
-                    <span className="text-text-primary truncate text-sm font-medium">
-                        {finding.title}
+                    <span className="flex min-w-0 items-center gap-2">
+                        <FindingTierBadge readiness={readiness} />
+                        <span
+                            className="text-text-primary truncate text-sm font-medium"
+                            data-testid="finding-title">
+                            {readiness.question ?? finding.title}
+                        </span>
                     </span>
                     <span className="text-text-tertiary truncate font-mono text-xs">
                         {finding.repository.name} · {where}
                     </span>
+                    {readiness.assumption && (
+                        <span
+                            className="text-text-secondary truncate text-xs"
+                            data-testid="finding-assumption">
+                            If: {readiness.assumption}
+                        </span>
+                    )}
                 </span>
 
                 <span className="text-text-secondary hidden truncate text-xs md:block">

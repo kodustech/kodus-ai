@@ -29,6 +29,7 @@ import { useQueryState } from "nuqs";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
 import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-button";
+import { FindingTierBadge } from "../../issues/_components/security-scan/finding-tier-badge";
 import { formatOwner } from "../../issues/_components/security-scan/format";
 import { cloudOf, itemUrl } from "./item-link";
 import { reportPresent } from "./security-overview";
@@ -397,6 +398,10 @@ export function FixQueue({
             severity: f.severity,
             status: f.status,
             filePath: f.filePath,
+            ...(f.vulnerabilityClass
+                ? { vulnerabilityClass: f.vulnerabilityClass }
+                : {}),
+            ...(f.startLine ? { startLine: f.startLine } : {}),
             ...(f.owner ? { owner: formatOwner(f.owner) } : {}),
             ...(f.evidence ? { evidence: f.evidence } : {}),
         })),
@@ -465,6 +470,9 @@ export function FixQueue({
                             {item.title}
                         </span>
                         <Badge variant="helper">{areaCopy[item.area]}</Badge>
+                        {item.readiness && (
+                            <FindingTierBadge readiness={item.readiness} />
+                        )}
                         <span className="text-text-secondary text-xs">
                             {item.area === "code" && item.sure === "reported"
                                 ? "Reported, not re-checked"
@@ -476,6 +484,13 @@ export function FixQueue({
                         {openKeys.has(item.key) && (
                             <span className="text-text-secondary text-xs">
                                 Still open since {date}
+                            </span>
+                        )}
+                        {item.readiness?.assumption && (
+                            <span
+                                className="text-text-secondary w-full pl-8 text-xs break-words"
+                                data-testid="queue-assumption">
+                                If: {item.readiness.assumption}
                             </span>
                         )}
                         {item.needs && (

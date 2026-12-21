@@ -77,3 +77,62 @@ describe("FindingsList fix prompt", () => {
         expect(screen.getByText("Copy 1,2")).toBeTruthy();
     });
 });
+
+describe("FindingsList readiness tier", () => {
+    const tierOf = () =>
+        document.querySelector("[data-tier]")!.getAttribute("data-tier");
+
+    it("shows a proven finding under its title", () => {
+        renderList([{ ...finding("1", "r1"), evidence: { verified: true } }]);
+
+        expect(tierOf()).toBe("proven");
+        expect(screen.getByText("Proven")).toBeTruthy();
+        expect(screen.getByTestId("finding-title").textContent).toBe(
+            "Finding 1",
+        );
+    });
+
+    it("shows the one assumption a finding holds under", () => {
+        renderList([
+            {
+                ...finding("1", "r1"),
+                evidence: {
+                    verified: true,
+                    assumption: "The export route is public.",
+                },
+            },
+        ]);
+
+        expect(tierOf()).toBe("assumes");
+        expect(screen.getByText("Holds if")).toBeTruthy();
+        expect(screen.getByTestId("finding-assumption").textContent).toBe(
+            "If: The export route is public.",
+        );
+    });
+
+    it("shows only the open question of a finding with no evidence, never its title", () => {
+        renderList([
+            {
+                ...finding("1", "r1"),
+                title: "SQL injection in order search",
+                vulnerabilityClass: "injection",
+                startLine: 42,
+                evidence: { verified: false },
+            },
+            // Stored before the check was recorded: never proven.
+            { ...finding("2", "r1"), title: "Old report" },
+        ]);
+
+        const titles = screen
+            .getAllByTestId("finding-title")
+            .map((t) => t.textContent);
+        expect(titles).toEqual([
+            "Open question: is there a real injection issue at src/a.ts:42? The independent check could not judge it.",
+            "Open question: is there a real security issue at src/a.ts? The scan holds no independent check of it.",
+        ]);
+        expect(document.body.textContent).not.toMatch(
+            /SQL injection|Old report/,
+        );
+        expect(screen.getAllByText("Open question")).toHaveLength(2);
+    });
+});

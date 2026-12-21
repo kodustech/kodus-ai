@@ -90,8 +90,20 @@ it("lists code, repository and earlier-scan fixes in one queue", async () => {
 
 it("opens the lower priority items and closes them again", () => {
     const findings = [
-        { uuid: "h", title: "High one", severity: "high", status: "open" },
-        { uuid: "m", title: "Medium one", severity: "medium", status: "open" },
+        {
+            uuid: "h",
+            title: "High one",
+            severity: "high",
+            status: "open",
+            evidence: { verified: true },
+        },
+        {
+            uuid: "m",
+            title: "Medium one",
+            severity: "medium",
+            status: "open",
+            evidence: { verified: true },
+        },
     ] as IssueListItem[];
     render(<FixQueue scans={[]} findings={findings} />);
     expect(screen.queryByText("Medium one")).toBeNull();
@@ -416,7 +428,13 @@ it("lists code findings only when the report could not be loaded", async () => {
         .mockReset()
         .mockResolvedValue({} as never);
     const findings = [
-        { uuid: "u", title: "IDOR", severity: "high", status: "open" },
+        {
+            uuid: "u",
+            title: "IDOR",
+            severity: "high",
+            status: "open",
+            evidence: { verified: true },
+        },
     ] as IssueListItem[];
     render(<FixQueue scans={[stopped]} findings={findings} />);
     expect(await screen.findByText(/could not be loaded/)).toBeTruthy();
@@ -542,4 +560,38 @@ it("shows a credential-file row with its full fix, every place, the owner, a lin
     const prompt = copy.mock.calls.at(-1)![0] as string;
     expect(prompt).toContain("- infra/env11/prod.tfstate");
     expect(prompt.match(/^- infra\//gm)).toHaveLength(12);
+});
+
+it("gives each code row its readiness tier, the assumption it holds under, and the open question of one with no evidence", () => {
+    const findings = [
+        {
+            uuid: "a",
+            title: "Export skips the owner check",
+            severity: "high",
+            status: "open",
+            evidence: { verified: true, assumption: "Exports are on." },
+        },
+        {
+            uuid: "b",
+            title: "Raw SQL in search",
+            severity: "high",
+            status: "open",
+            filePath: "src/search.ts",
+            vulnerabilityClass: "injection",
+            startLine: 5,
+            evidence: { verified: false },
+        },
+    ] as IssueListItem[];
+    render(<FixQueue scans={[]} findings={findings} />);
+    expect(screen.getByText("Holds if")).toBeTruthy();
+    expect(screen.getByTestId("queue-assumption").textContent).toBe(
+        "If: Exports are on.",
+    );
+    expect(screen.getByText("Open question")).toBeTruthy();
+    expect(
+        screen.getByText(
+            "Open question: is there a real injection issue at src/search.ts:5? The independent check could not judge it.",
+        ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Raw SQL in search")).toBeNull();
 });

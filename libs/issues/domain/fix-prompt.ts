@@ -1,6 +1,10 @@
 import { fenced } from '@libs/common/utils/markdown-fence';
+import {
+    findingReadiness,
+    guardFindingDescription,
+} from '@libs/security-scan/domain/fix-queue';
 
-import type { IIssue } from './interfaces/issues.interface';
+import { IssueSource, type IIssue } from './interfaces/issues.interface';
 import { isPlaceholderTest } from './reproduction';
 import { readerCheckForReader } from './reader-check';
 
@@ -21,6 +25,7 @@ export type FixPromptIssue = Pick<
     | 'repository'
     | 'source'
     | 'cwe'
+    | 'vulnerabilityClass'
     | 'symbol'
     | 'startLine'
     | 'endLine'
@@ -157,6 +162,30 @@ function section(issue: FixPromptIssue, n: number): string {
             : issue.startLine
               ? `:${issue.startLine}`
               : '';
+    // A deep scan finding is handed over only as far as its evidence goes:
+    // a blocked one as its open question, and a step that cannot be undone
+    // only when it is proven.
+    const readiness =
+        issue.source === IssueSource.SECURITY_SCAN
+            ? findingReadiness(issue.evidence, {
+                  vulnerabilityClass: issue.vulnerabilityClass,
+                  filePath: issue.filePath,
+                  startLine: issue.startLine,
+              })
+            : undefined;
+    if (readiness?.tier === 'blocked')
+        return [
+            `## ${n ? `${n}. ` : ''}Open question`,
+            data(readiness.question),
+            `Location:\n${data(`${issue.filePath}${lines}`)}`,
+            'Read the code at this location and answer the question first. Change nothing unless you confirm the problem in the code, and take no step that cannot be undone (delete, rotate, revoke, force-push, drop) without asking.',
+        ].join('\n\n');
+    const description = readiness
+        ? guardFindingDescription(issue.description ?? '', readiness, {
+              filePath: issue.filePath,
+              startLine: issue.startLine,
+          })
+        : issue.description;
     const where = [
         `${issue.filePath}${lines}`,
         issue.symbol ? `in ${issue.symbol}` : '',
@@ -179,9 +208,7 @@ function section(issue: FixPromptIssue, n: number): string {
                 .join(' · '),
         ),
         `Location:\n${data(where)}`,
-        issue.description?.trim()
-            ? `Description:\n${data(issue.description.trim())}`
-            : '',
+        description?.trim() ? `Description:\n${data(description.trim())}` : '',
     ];
 
     if (issue.evidence?.verified === false) {
