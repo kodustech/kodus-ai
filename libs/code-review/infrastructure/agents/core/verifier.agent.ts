@@ -23,6 +23,7 @@ import type {
 } from '@libs/agent-harness/domain/contracts/verifier.contract';
 import { BudgetPolicy } from '@libs/agent-harness/infrastructure/policies/budget.policy';
 import { ForceTextFinalizePolicy } from '@libs/agent-harness/infrastructure/policies/force-text-finalize.policy';
+import { requiresAppendOnlyHistory } from '@libs/llm/providers/anthropic/traits';
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 
 import {
@@ -172,6 +173,11 @@ export function buildVerifierAgentSpec(
             ...(params.compression ? [params.compression] : []),
         ],
         maxSteps: params.maxSteps ?? 6,
+        // Preserved thinking: the last step keeps its tools (see AgentSpec);
+        // the force-text note still asks for the verdict.
+        appendOnlyHistory:
+            requiresAppendOnlyHistory(params.modelId) ||
+            requiresAppendOnlyHistory(params.fallbackModelId),
         // CAPTURE: the runner materializes submitVerdict's payload into
         // RunState.artifacts — extractVerdict reads that, never re-scans steps.
         resultToolName: VERIFY_DONE_TOOL,
