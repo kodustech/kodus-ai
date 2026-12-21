@@ -80,7 +80,13 @@ export function guardSignInReview(
         const drop =
             SUPPLY_CREDENTIALS.test(sentence) ||
             (failed && SIGN_IN_CLAIM.test(sentence)) ||
-            (!failed && !read && SIGN_IN_ONLY.test(sentence));
+            // A sentence that names no account is about the failed one
+            // when every account failed; otherwise only sign-in words count.
+            (!failed &&
+                !read &&
+                (accounts.read.length ? SIGN_IN_ONLY : SIGN_IN_CLAIM).test(
+                    sentence,
+                ));
         if (drop) {
             replaced = true;
             continue;
