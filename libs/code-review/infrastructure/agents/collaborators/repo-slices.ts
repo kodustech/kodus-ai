@@ -270,8 +270,10 @@ function isInModifiedRange(
 /** A hunk line: `name` is the definition it carries, '' when none. */
 interface HunkLine {
     kind: '+' | '-' | ' ';
-    /** The line without its diff marker. */
-    text: string;
+    /** Indentation width, without the diff marker. */
+    indent: number;
+    /** Blank, or brackets only (an Allman `{`): it opens no scope. */
+    bare: boolean;
     /** New-file line number; a removed line carries its successor's. */
     line: number;
     name: string;
@@ -279,7 +281,7 @@ interface HunkLine {
 
 interface Hunk {
     start: number;
-    header: { text: string; name: string };
+    header: { indent: number; name: string };
     lines: HunkLine[];
 }
 
@@ -291,22 +293,53 @@ const UNTOUCHED = 2;
 const indentOf = (text: string): number =>
     /^[ \t]*/.exec(text)?.[0].length ?? 0;
 
+const BARE_LINE = /^[\s{}()[\];,]*$/;
+
 /**
- * The definition a changed line sits in: the nearest line above it in the hunk
- * that is indented less and names a definition, else the hunk header when the
- * header is indented less. A line at top level sits in nothing. Indentation is
- * what opens a body in every language, so no per-language table is needed.
+ * The definitions a hunk's changed lines sit in, added definitions included.
+ *
+ * A line sits in the nearest line above it indented less. When that line names
+ * nothing (an `if`, a loop), the search goes on from it, so a sibling closed
+ * before it is never taken for the holder; a bracket-only line (an Allman `{`)
+ * is skipped. Past the hunk's first line, the header holds what is indented
+ * deeper than it, and a line at top level sits in nothing. Indentation opens a
+ * body in every language, so no per-language table is needed.
+ *
+ * One pass: the lines still open are kept as a stack of strictly growing
+ * indentation, so a lookup walks one entry per indentation level, never the
+ * hunk. A hunk is repository text of any size.
  */
-function holderOf(hunk: Hunk, index: number): string {
-    const depth = indentOf(hunk.lines[index].text);
-    for (let i = index - 1; i >= 0; i--) {
-        const above = hunk.lines[i];
-        if (above.kind === '-' || !above.name) continue;
-        if (indentOf(above.text) < depth) return above.name;
+function holdersOf(hunk: Hunk): Set<string> {
+    const holders = new Set<string>();
+    const open: HunkLine[] = [];
+    for (const line of hunk.lines) {
+        if (line.bare) continue;
+        if (line.kind !== ' ') {
+            const holder = holderAt(open, line.indent, hunk.header);
+            if (holder) holders.add(holder);
+        }
+        if (line.kind === '-') continue;
+        while (open.length && open[open.length - 1].indent >= line.indent) {
+            open.pop();
+        }
+        open.push(line);
     }
-    return hunk.header.name && indentOf(hunk.header.text) < depth
-        ? hunk.header.name
-        : '';
+    return holders;
+}
+
+function holderAt(
+    open: HunkLine[],
+    depth: number,
+    header: Hunk['header'],
+): string {
+    let limit = depth;
+    for (let i = open.length - 1; i >= 0; i--) {
+        const enclosing = open[i];
+        if (enclosing.indent >= limit) continue;
+        if (enclosing.name) return enclosing.name;
+        limit = enclosing.indent;
+    }
+    return header.name && header.indent < limit ? header.name : '';
 }
 
 function readHunks(
@@ -330,7 +363,7 @@ function readHunks(
             hunk = {
                 start: currentLine + 1,
                 header: {
-                    text: hunkContext.replace(/^ /, ''),
+                    indent: indentOf(hunkContext.replace(/^ /, '')),
                     name: headerName.length >= 2 ? headerName : '',
                 },
                 lines: [],
@@ -340,10 +373,12 @@ function readHunks(
         }
         if (!hunk || rawLine.startsWith('\\')) continue;
 
+        const text = rawLine.substring(1);
         if (rawLine.startsWith('-')) {
             hunk.lines.push({
                 kind: '-',
-                text: rawLine.substring(1),
+                indent: indentOf(text),
+                bare: BARE_LINE.test(text),
                 line: currentLine + 1,
                 name: '',
             });
@@ -365,7 +400,8 @@ function readHunks(
 
         hunk.lines.push({
             kind: added ? '+' : ' ',
-            text: rawLine.substring(1),
+            indent: indentOf(text),
+            bare: BARE_LINE.test(text),
             line: currentLine,
             name: searchable ? name : '',
         });
@@ -377,8 +413,8 @@ function readHunks(
 /**
  * The definitions a patch names, in the order the change touches them: those
  * defined on an added line (a new or re-signed definition), then those holding
- * a changed line (a body edit), then the untouched neighbours the hunk's
- * context happens to show. Line order inside each rank, files in input order,
+ * a changed line (a body edit, or a definition added inside them), then the
+ * untouched neighbours the hunk's context happens to show. Line order inside each rank, files in input order,
  * first occurrence of a name wins.
  *
  * The order is the point: the Kody Rules retriever searches only the first few
@@ -403,13 +439,7 @@ export function extractModifiedFunctionNames(
 
         const ranked: Array<{ name: string; line: number; rank: number }> = [];
         for (const hunk of readHunks(patch, modifiedRanges)) {
-            const holders = new Set<string>();
-            hunk.lines.forEach((line, index) => {
-                if (line.kind === ' ' || !line.text.trim()) return;
-                if (line.kind === '+' && line.name) return;
-                const holder = holderOf(hunk, index);
-                if (holder) holders.add(holder);
-            });
+            const holders = holdersOf(hunk);
             const rankOf = (name: string) =>
                 holders.has(name) ? HOLDS_A_CHANGED_LINE : UNTOUCHED;
 

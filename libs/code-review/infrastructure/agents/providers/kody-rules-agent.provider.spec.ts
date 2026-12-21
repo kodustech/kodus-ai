@@ -2648,13 +2648,11 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
         const done = log.mock.calls
             .map((c: any[]) => c[0])
             .find((e: any) => /\(sharded\) done/.test(e.message));
-        expect(done.metadata).toMatchObject({
-            symbolsSearched: {
-                'src/a.ts': ['renderInvoice'],
-                'src/b.ts': ['chargeCustomer', 'refundCustomer', 'voidInvoice'],
-            },
-            symbolReferencesOverCap: 1,
+        expect(done.metadata.symbolsSearched).toEqual({
+            'src/a.ts': ['renderInvoice'],
+            'src/b.ts': ['chargeCustomer', 'refundCustomer', 'voidInvoice'],
         });
+        expect(done.metadata.symbolReferencesOverCap).toBe(1);
     });
 
     it('reports a rule not evaluated on some files though judged on others, with the file count (#2947)', async () => {
