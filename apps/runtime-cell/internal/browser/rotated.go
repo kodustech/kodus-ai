@@ -13,16 +13,17 @@ const MinSessionValue = 8
 
 var (
 	// tokenLeaf is a JSON key that names a session token. It is read on the leaf's own key only: a parent's name
-	// ("sessions", "teamAccess", "author") says nothing about a device, a path or a name below it.
-	tokenLeaf = regexp.MustCompile(`(?i)token|jwt|session|secret|bearer|csrf|xsrf|api[_-]?key|apikey|credential|^(sid|auth|authorization|access|refresh)$`)
-	// genericLeaf is a key that holds a token only when its parent names one ({"session":{"id":"..."}}).
-	genericLeaf = regexp.MustCompile(`(?i)^(id|value|key|code)$`)
+	// ("sessions", "teamAccess", "author") says nothing about a device, a path or a name below it. A key that ends in an
+	// auth or access key or code (auth_key, accessKey, authCode) is one; "author" and "accessLevel" are not.
+	tokenLeaf = regexp.MustCompile(`(?i)token|jwt|session|secret|bearer|csrf|xsrf|api[_-]?key|apikey|credential|(auth|access)[_-]?(key|code)$|^(sid|auth|authorization|access|refresh)$`)
+	// genericLeaf is a key that holds a token only when its parent names one ({"session":{"id":"..."}}, {"token":{"hash":"..."}}).
+	genericLeaf = regexp.MustCompile(`(?i)^(id|value|key|code|hash|cookie)$`)
 	// jwtLike is a JSON Web Token, whatever key holds it.
 	jwtLike = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$`)
 	// tokenHeader is a response header that carries one (X-Auth-Token, X-Csrf, X-Api-Key ...).
 	tokenHeader = regexp.MustCompile(`(?i)token|auth|session|csrf|xsrf|api[_-]?key|apikey|jwt|secret|credential`)
 	// tokenField is a token field read as text when a truncated body no longer parses.
-	tokenField = regexp.MustCompile(`(?i)"((?:[a-z_]*(?:token|jwt|session|secret|bearer|csrf|xsrf|api_?key)[a-z_]*)|access|refresh|auth|sid)"\s*:\s*"([^"\\]+)"`)
+	tokenField = regexp.MustCompile(`(?i)"((?:[a-z_]*(?:token|jwt|session|secret|bearer|csrf|xsrf|api_?key)[a-z_]*)|[a-z_]*(?:auth|access)_?(?:key|code)|access|refresh|auth|sid)"\s*:\s*"([^"\\]+)"`)
 	// setCookieJoin: a Set-Cookie header the HTTP client joined splits at ", name=" (an Expires date's comma is followed by a digit and a space).
 	setCookieJoin = regexp.MustCompile(`,\s*[^;,=\s]+=`)
 )

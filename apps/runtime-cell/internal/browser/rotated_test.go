@@ -61,3 +61,33 @@ func TestStorageStateTokensSkipTheProfileAFrontendPersists(t *testing.T) {
 		}
 	}
 }
+
+// A credential key that names its kind beside auth or access (auth_key, accessKey, authCode) is learned, also below a
+// token key (token.hash, session.cookie) and from a cut body; an author, an access level or a path stays readable.
+func TestBodyTokensLearnAuthAndAccessKeys(t *testing.T) {
+	body := `{"user":{"id":42,"auth_key":"synthetic-authkey-0001","authKey":"synthetic-authkey-0002","accessKey":"synthetic-accesskey-0001",` +
+		`"access_key":"synthetic-accesskey-0002","authCode":"synthetic-authcode-0001","auth_code":"synthetic-authcode-0002",` +
+		`"token":{"hash":"synthetic-token-hash-0001"},"session":{"cookie":"synthetic-session-cookie-0001"},` +
+		`"author":"Maria Silva","accessLevel":"ADMINISTRATOR","teamAccess":[{"path":"/settings/git"}],"device":"Chrome on macOS"}}`
+	got := BodyTokens(body)
+	for _, want := range []string{"synthetic-authkey-0001", "synthetic-authkey-0002", "synthetic-accesskey-0001", "synthetic-accesskey-0002",
+		"synthetic-authcode-0001", "synthetic-authcode-0002", "synthetic-token-hash-0001", "synthetic-session-cookie-0001"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("%q not learned: %v", want, got)
+		}
+	}
+	for _, plain := range []string{"Maria Silva", "ADMINISTRATOR", "/settings/git", "Chrome on macOS"} {
+		if slices.Contains(got, plain) {
+			t.Fatalf("%q learned as a token: %v", plain, got)
+		}
+	}
+	cut := BodyTokens(`{"id":42,"auth_key":"synthetic-authkey-cut-0001","accessKey":"synthetic-accesskey-cut-0001","author":"Maria Silva","na`)
+	for _, want := range []string{"synthetic-authkey-cut-0001", "synthetic-accesskey-cut-0001"} {
+		if !slices.Contains(cut, want) {
+			t.Fatalf("%q not learned from a cut body: %v", want, cut)
+		}
+	}
+	if slices.Contains(cut, "Maria Silva") {
+		t.Fatalf("an author learned from a cut body: %v", cut)
+	}
+}
