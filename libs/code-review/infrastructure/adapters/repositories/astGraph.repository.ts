@@ -100,6 +100,8 @@ export interface GraphEdgeJson {
     file_path: string;
     line: number;
     confidence?: number;
+    /** Set by kodus-graph on guessed edges (event emitter → listener). */
+    provenance?: 'heuristic';
 }
 
 // ---------------------------------------------------------------------------
@@ -281,11 +283,16 @@ export class AstGraphRepository {
                     params,
                 );
             }
-            for (let i = 0; i < edges.length; i += EDGE_CHUNK_SIZE) {
+            // ast_edges has no provenance column: a stored heuristic edge
+            // would come back as a plain call, so it is not stored.
+            const storedEdges = edges.filter(
+                (e) => e.provenance !== 'heuristic',
+            );
+            for (let i = 0; i < storedEdges.length; i += EDGE_CHUNK_SIZE) {
                 signal?.throwIfAborted();
                 const { sql, params } = this.buildEdgeInsertSQL(
                     repoId,
-                    edges.slice(i, i + EDGE_CHUNK_SIZE),
+                    storedEdges.slice(i, i + EDGE_CHUNK_SIZE),
                     true,
                 );
                 delta.insertedEdges += await this.affectedRows(
