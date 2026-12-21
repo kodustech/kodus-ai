@@ -392,6 +392,14 @@ export interface IPullRequestUserMapping {
 export type UpdateSuggestionOptions = {
     /** Writes the suggestion only while its stored status is none of these. */
     implementationStatusNotIn?: ImplementationStatus[];
+    /**
+     * Writes the suggestion only while it stores this many
+     * `implementationCheck.implementedLocations` (0 also matches none stored),
+     * the state the write was decided from.
+     */
+    implementedLocationsSize?: number;
+    /** Writes the suggestion only while its `implementationCheck` is null or not stored. */
+    implementationCheckIsNull?: boolean;
     /** false: return only whether a suggestion was written, not the PR document. */
     returnDocument?: boolean;
     /** Values added, each once, to array fields of the suggestion (dotted paths), in the same write. */

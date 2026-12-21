@@ -384,5 +384,121 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
                 outcome: 'unmeasured',
             });
         });
+
+        it('writes a grouped record one by one only while the locations it was decided from are what is stored', async () => {
+            const org = { organizationId: ORG, teamId: 'team-1' };
+            const id = await seed(7);
+            // Another check stores a location of s-1 after this one read one.
+            await repository.updateSuggestion('s-1', {}, org, {
+                pullRequestId: id,
+                addToSet: { [LOCATIONS]: ['c.rb:3-4'] },
+            });
+            const record = {
+                'implementationCheck.checkedAt': AT,
+                'implementationCheck.outcome': 'decided',
+                'implementationCheck.verdict': ImplementationStatus.IMPLEMENTED,
+            } as any;
+            const options = {
+                pullRequestId: id,
+                returnDocument: false,
+                implementedLocationsSize: 1,
+            };
+
+            const kept = await repository.updateSuggestion(
+                's-0',
+                record,
+                org,
+                options,
+            );
+            const stale = await repository.updateSuggestion(
+                's-1',
+                {
+                    ...record,
+                    implementationStatus: ImplementationStatus.IMPLEMENTED,
+                    updatedAt: AT,
+                },
+                org,
+                {
+                    ...options,
+                    implementationStatusNotIn: [
+                        ImplementationStatus.IMPLEMENTED,
+                    ],
+                },
+            );
+
+            expect(kept?.uuid).toBe(id);
+            expect(stale).toBeNull();
+            const after = await suggestionsOf(7);
+            expect(after[0].implementationCheck).toEqual({
+                reason: 'omitted',
+                implementedLocations: ['a.rb:1-2'],
+                checkedAt: AT,
+                outcome: 'decided',
+                verdict: ImplementationStatus.IMPLEMENTED,
+            });
+            expect(after[1].implementationStatus).toBe(
+                ImplementationStatus.NOT_IMPLEMENTED,
+            );
+            expect(after[1].implementationCheck).toEqual({
+                reason: 'omitted',
+                implementedLocations: ['a.rb:1-2', 'c.rb:3-4'],
+            });
+        });
+
+        it('replaces a record stored as null only while it is still null', async () => {
+            const org = { organizationId: ORG, teamId: 'team-1' };
+            const id = await seed(8);
+            await model.collection.updateOne(
+                { organizationId: ORG, number: 8 },
+                {
+                    $set: {
+                        'files.$[f].suggestions.$[s].implementationCheck': null,
+                    },
+                },
+                {
+                    arrayFilters: [
+                        { 'f.suggestions.id': { $in: ['s-0', 's-1'] } },
+                        { 's.id': { $in: ['s-0', 's-1'] } },
+                    ],
+                },
+            );
+            // Another check writes a verdict on s-1 after this one found null.
+            await repository.updateSuggestion(
+                's-1',
+                {
+                    implementationCheck: {
+                        outcome: 'decided',
+                        verdict: ImplementationStatus.IMPLEMENTED,
+                    },
+                } as any,
+                org,
+                { pullRequestId: id },
+            );
+            const unmeasured = {
+                implementationCheck: {
+                    checkedAt: AT,
+                    version: 1,
+                    outcome: 'unmeasured',
+                    reason: 'llm_error',
+                },
+            } as any;
+            const options = {
+                pullRequestId: id,
+                returnDocument: false,
+                implementationCheckIsNull: true,
+            };
+
+            await repository.updateSuggestion('s-0', unmeasured, org, options);
+            await repository.updateSuggestion('s-1', unmeasured, org, options);
+
+            const after = await suggestionsOf(8);
+            expect(after[0].implementationCheck).toEqual(
+                unmeasured.implementationCheck,
+            );
+            expect(after[1].implementationCheck).toEqual({
+                outcome: 'decided',
+                verdict: ImplementationStatus.IMPLEMENTED,
+            });
+        });
     },
 );
