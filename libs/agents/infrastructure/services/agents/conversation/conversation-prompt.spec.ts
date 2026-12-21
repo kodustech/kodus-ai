@@ -51,17 +51,44 @@ describe('buildSystemPrompt', () => {
         expect(prompt).toContain('LANGUAGE REQUIREMENTS (NON-NEGOTIABLE)');
     });
 
-    it('tells the agent that reviews resolve implemented threads and when to mention Kody', () => {
+    it('says the review resolves implemented threads silently after a push', () => {
         const prompt = buildSystemPrompt('en-US');
 
         expect(prompt).toContain(
-            'the review resolves the threads of suggestions it verifies as implemented',
+            'After a push, the review silently resolves the threads of suggestions it verifies as implemented: it posts no reply.',
         );
         expect(prompt).toContain(
-            "In Kody's own thread, mention Kody unless implicit replies are on and the thread is under its reply cap",
+            'It leaves the other threads open, also without a reply.',
         );
-        expect(prompt).toContain('on Forgejo, always mention Kody');
+        expect(prompt).toContain(
+            'Never promise a reply or an explanation after a push',
+        );
+    });
+
+    it("ties the mention rule to the developer's own replies", () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toContain(
+            "For Kody to answer a developer's reply in its own thread, the developer mentions Kody, unless implicit replies are on and the thread is under its reply cap.",
+        );
+        expect(prompt).toContain(
+            'On Forgejo, the developer always mentions Kody to get a reply.',
+        );
         expect(prompt).not.toContain('does not need to mention Kody');
+    });
+
+    it('says a push changes nothing in a Forgejo thread', () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toContain(
+            'On Forgejo, a push changes nothing in the thread: Kody neither resolves it nor replies in it.',
+        );
+        expect(prompt).toContain(
+            'To have a fix checked, the developer mentions Kody in the thread; the developer resolves the thread.',
+        );
+        expect(prompt).toContain(
+            'Never promise a resolution, a reply or a re-check after a push on Forgejo.',
+        );
     });
 
     it('requires reading the current code before confirming a fix', () => {

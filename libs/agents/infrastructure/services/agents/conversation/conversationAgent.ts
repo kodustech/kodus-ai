@@ -423,6 +423,7 @@ export class ConversationAgentProvider {
                     prompt,
                     ctx,
                     answerTokens,
+                    prepareContext?.platformType,
                 );
             }
 
@@ -480,8 +481,14 @@ export class ConversationAgentProvider {
         prompt: string,
         ctx: ToolContext,
         answerTokens: number,
+        platformType?: string,
     ): Promise<string | null> {
         try {
+            // The system prompt carries per-host rules (Forgejo); without
+            // the host the retry could state the wrong one.
+            const host = platformType
+                ? `\n\nThis thread is on ${platformType}.`
+                : '';
             const spec: AgentSpec = {
                 id: 'conversation-retry',
                 agentName: 'ConversationalAgent',
@@ -498,7 +505,7 @@ export class ConversationAgentProvider {
             const state = await runner.run(
                 spec,
                 {
-                    prompt: `Reply to the user's message below. Write your reply in ${userLanguage} — do NOT switch to the language the user wrote in:\n\n${prompt}`,
+                    prompt: `Reply to the user's message below. Write your reply in ${userLanguage} — do NOT switch to the language the user wrote in:${host}\n\n${prompt}`,
                 },
                 ctx,
             );
