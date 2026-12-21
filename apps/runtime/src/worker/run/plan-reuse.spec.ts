@@ -97,4 +97,15 @@ describe('StepPastPlans', () => {
         expect(await new StepPastPlans({ list }, async (id) => steps[id]).find(q)).toEqual({ runId: 'declared', plan: steps.declared[0].output });
         expect(await new StepPastPlans({ list: async () => [run('other', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'no_probe' }] })] }, async (id) => steps[id]).find(q)).toBeUndefined();
     });
+
+    it('never a plan that declined an entry point for want of a login: a test account added since reaches the next plan', async () => {
+        const uncovered = [{ entryPoint: 'POST /a', reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, declinedCause: 'needs_login' as const }];
+        const steps: Record<string, Array<{ name: string; output: unknown }>> = {
+            login: [{ name: 'agent:plan', output: accepted({ probes: [], cannotProve: ['POST /a: needs a logged-in user'], declinedCauses: [{ entryPoint: 'POST /a', cause: 'needs_login' }] }) }],
+            traced: [{ name: 'agent:plan', output: accepted({ probes: [], cannotProve: ['POST /a: no route found'], declinedCauses: [{ entryPoint: 'POST /a', cause: 'could_not_trace' }] }) }],
+        };
+        const find = (id: string) => new StepPastPlans({ list: async () => [run(id, { verdictState: 'partly_tested', uncovered })] }, async (r) => steps[r]).find(q);
+        expect(await find('login')).toBeUndefined();
+        expect(await find('traced')).toEqual({ runId: 'traced', plan: steps.traced[0].output });
+    });
 });
