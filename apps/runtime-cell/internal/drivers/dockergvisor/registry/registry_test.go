@@ -3,14 +3,19 @@
 package registry
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
 // testDirs owns the host directories as a cell that runs as the test's
@@ -35,7 +40,7 @@ func testRegistries(t *testing.T) *Registries {
 	t.Helper()
 	return New(Config{
 		CellID: "cell-1", Image: "registry@sha256:abc", Root: t.TempDir(), KeepBytes: 40 << 30, EnvKey: envKey,
-		Dirs: testDirs{}, Log: func() *slog.Logger { return slog.New(slog.DiscardHandler) },
+		Dirs: testDirs{}, Now: time.Now, Log: func() *slog.Logger { return slog.New(slog.DiscardHandler) },
 	})
 }
 
@@ -186,8 +191,8 @@ func TestASetupStartsTheSeedOverAndItsServicesShareIt(t *testing.T) {
 		t.Fatalf("the same setup's next service wiped its first one: %v", err)
 	}
 
-	// A build of another claim (a pull request linking the seed) holds it.
-	held := s.hold(key, seed, "claim-pr")
+	// A seeding build of another claim holds it.
+	held := s.hold(key, seed, "claim-other")
 	release = s.hold(key, seed, "claim-next")
 	s.renewSeed(key, seed, "claim-next")
 	release()
@@ -238,5 +243,103 @@ func TestASetupStartsTheSeedOverAndItsServicesShareIt(t *testing.T) {
 	b()
 	if _, err := os.Stat(bFirst); err != nil {
 		t.Fatalf("a setup's next service wiped its first one's seed after another setup overlapped: %v", err)
+	}
+}
+
+// prRef is a pull request build's machine on the environment of seedDir.
+func prRef(claim string) driver.MachineRef {
+	return driver.MachineRef{MachineID: "m-" + claim, Tags: map[string]string{driver.TagOrg: "org-a", driver.TagEnv: "env-1", driver.TagClaim: claim}}
+}
+
+var errStopHere = errors.New("stop the start here")
+
+// A pull request build reads the seed only while it links its sealed blobs
+// into its own storage (hard links, which outlive the seed): it does not hold
+// the seed for the rest of its build, so a build that ends meanwhile still
+// wipes a seed past its bound, and the next one starts from the first hold.
+func TestAPullRequestBuildHoldsTheSeedOnlyWhileItLinksIt(t *testing.T) {
+	s := testRegistries(t)
+	key := envKey("org-a", "env-1")
+	seed := seedDir(s)
+	writeBlob(t, seed, strings.Repeat("a", 64), 0o444)
+	heldAfterLink := -1
+	s.cfg.Network = func(context.Context) (string, error) {
+		s.mu.Lock()
+		heldAfterLink = s.holds[key]
+		s.mu.Unlock()
+		return "", errStopHere
+	}
+	if _, err := s.Start(context.Background(), prRef("claim-pr"), "api", "net-claim", netip.MustParseAddr("10.0.0.2"), false); !errors.Is(err, errStopHere) {
+		t.Fatalf("start: %v", err)
+	}
+	if heldAfterLink != 0 {
+		t.Fatalf("the pull request build still held the seed after linking it: %d holds", heldAfterLink)
+	}
+}
+
+// A pull request build that is linking the seed never keeps a setup from
+// starting the seed over: what it linked is its own (hard links), and a blob
+// it had not linked yet is left out.
+func TestASetupRenewsTheSeedWhileAPullRequestLinksIt(t *testing.T) {
+	s := testRegistries(t)
+	key := envKey("org-a", "env-1")
+	seed := seedDir(s)
+	old := writeBlob(t, seed, strings.Repeat("a", 64), 0o444)
+	s.cfg.Network = func(context.Context) (string, error) { return "", errStopHere }
+	var renewed bool
+	s.hooks.seedLinking = func(string) {
+		s.hooks.seedLinking = nil
+		release := s.hold(key, seed, "claim-setup")
+		defer release()
+		s.renewSeed(key, seed, "claim-setup")
+		_, err := os.Stat(old)
+		renewed = errors.Is(err, fs.ErrNotExist)
+	}
+	_, _ = s.Start(context.Background(), prRef("claim-pr"), "api", "net-claim", netip.MustParseAddr("10.0.0.2"), false)
+	if !renewed {
+		t.Fatal("a pull request linking the seed kept the setup from starting it over")
+	}
+}
+
+// A setup that finds the seed held by another setup's build writes on top of
+// it without renewing it: it does not take the seed over. The setup that
+// renewed it keeps it, and its next service (once its first one ended) does
+// not wipe what its first one wrote.
+func TestASetupThatDidNotRenewTheSeedDoesNotTakeItOver(t *testing.T) {
+	s := testRegistries(t)
+	key := envKey("org-a", "env-1")
+	seed := seedDir(s)
+	writeBlob(t, seed, strings.Repeat("a", 64), 0o444)
+
+	a := s.hold(key, seed, "claim-a")
+	s.renewSeed(key, seed, "claim-a")
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	aFirst := writeBlob(t, seed, strings.Repeat("b", 64), 0o444)
+	b := s.hold(key, seed, "claim-b")
+	s.renewSeed(key, seed, "claim-b")
+	bFirst := writeBlob(t, seed, strings.Repeat("c", 64), 0o444)
+	a()
+	b()
+
+	aNext := s.hold(key, seed, "claim-a")
+	s.renewSeed(key, seed, "claim-a")
+	aNext()
+	if _, err := os.Stat(aFirst); err != nil {
+		t.Fatalf("the setup that renewed the seed wiped its own first service's blob: %v", err)
+	}
+	bNext := s.hold(key, seed, "claim-b")
+	s.renewSeed(key, seed, "claim-b")
+	bNext()
+	if _, err := os.Stat(bFirst); err != nil {
+		t.Fatalf("the setup that wrote on top of the seed wiped its own first service's blob: %v", err)
+	}
+
+	next := s.hold(key, seed, "claim-next")
+	s.renewSeed(key, seed, "claim-next")
+	next()
+	if _, err := os.Stat(aFirst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the next setup kept the previous generation: %v", err)
 	}
 }
