@@ -141,6 +141,9 @@ type Registries struct {
 	// another claim's).
 	holds      map[string]int
 	claimHolds map[string]map[string]int
+	// renewed is the claims that already passed renewSeed on each seed, for as
+	// long as they hold it: a claim decides once, whatever claim seeded last.
+	renewed map[string]map[string]bool
 	// seededBy is the claim whose seeding builds an environment's seed
 	// storage holds (renewSeed).
 	seededBy map[string]string
@@ -158,7 +161,7 @@ type hooks struct {
 
 // New is the registries of a cell on cfg.
 func New(cfg Config) *Registries {
-	return &Registries{cfg: cfg, holds: map[string]int{}, claimHolds: map[string]map[string]int{}, seededBy: map[string]string{}}
+	return &Registries{cfg: cfg, holds: map[string]int{}, claimHolds: map[string]map[string]int{}, renewed: map[string]map[string]bool{}, seededBy: map[string]string{}}
 }
 
 func (s *Registries) log() *slog.Logger { return s.cfg.Log() }
@@ -457,6 +460,10 @@ func (s *Registries) hold(key, seedDir, claim string) func() {
 			}
 			if s.claimHolds[key][claim]--; s.claimHolds[key][claim] <= 0 {
 				delete(s.claimHolds[key], claim)
+				delete(s.renewed[key], claim)
+			}
+			if len(s.renewed[key]) == 0 {
+				delete(s.renewed, key)
 			}
 			if len(s.claimHolds[key]) == 0 {
 				delete(s.claimHolds, key)
@@ -486,8 +493,14 @@ func (s *Registries) renewSeed(key, dir, claim string) {
 	// renews it (none serves it before its own renewal, so the first one's
 	// wipe takes nothing a sibling wrote). The decision and the move are one
 	// step under the lock, so no later claim's seed is taken by this one.
+	// A claim renews once while it holds the seed: another claim that seeded
+	// meanwhile does not make its later services wipe what its first wrote.
 	others := s.holds[key] - s.claimHolds[key][claim]
-	fresh := s.seededBy[key] != claim && others == 0
+	fresh := s.seededBy[key] != claim && !s.renewed[key][claim] && others == 0
+	if s.renewed[key] == nil {
+		s.renewed[key] = map[string]bool{}
+	}
+	s.renewed[key][claim] = true
 	// A claim that found the seed held by another writes on top of it, and
 	// its later services do not wipe what its first one wrote.
 	s.seededBy[key] = claim

@@ -217,4 +217,26 @@ func TestASetupStartsTheSeedOverAndItsServicesShareIt(t *testing.T) {
 	if _, err := os.Stat(web); err != nil {
 		t.Fatalf("the setup's second service wiped what its first wrote: %v", err)
 	}
+
+	// Two setups overlap: B's first service writes while A's later service
+	// seeds and A ends; B's next service must not wipe what B's first wrote.
+	a := s.hold(key, seed, "claim-a")
+	s.renewSeed(key, seed, "claim-a")
+	b := s.hold(key, seed, "claim-b")
+	s.renewSeed(key, seed, "claim-b")
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	bFirst := writeBlob(t, seed, strings.Repeat("d", 64), 0o444)
+	aLater := s.hold(key, seed, "claim-a")
+	s.renewSeed(key, seed, "claim-a")
+	aLater()
+	a()
+	bNext := s.hold(key, seed, "claim-b")
+	s.renewSeed(key, seed, "claim-b")
+	bNext()
+	b()
+	if _, err := os.Stat(bFirst); err != nil {
+		t.Fatalf("a setup's next service wiped its first one's seed after another setup overlapped: %v", err)
+	}
 }

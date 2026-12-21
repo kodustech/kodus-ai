@@ -596,6 +596,7 @@ describe('a sentence about the problem the PR fixes is never asserted', () => {
         '- **Problem:** `GET /till/current` returns 401 for an operator.',
         '- `GET /till/config` currently returns 500 for an empty store.',
         '- `GET /health` currently returns 200 and must continue to do so.',
+        '- `GET /till/close` currently still returns 500.',
         '- Seen in production: the export timed out; `GET /till/export` answers 200 with the CSV.',
     ].join('\n');
     const request = { method: 'GET', path: '/till/history' };
@@ -608,6 +609,7 @@ describe('a sentence about the problem the PR fixes is never asserted', () => {
             'Visto em produção em 19/12: `GET /till/history` responde 401 e o modal fica no erro.',
             '**Problem:** `GET /till/current` returns 401 for an operator.',
             '`GET /till/config` currently returns 500 for an empty store.',
+            '`GET /till/close` currently still returns 500.',
         ]) {
             const checked = run(quote, 401);
             expect(checked.probes).toEqual([]);

@@ -299,7 +299,7 @@ const OBSERVED_BEFORE =
     /\b(?:seen|observed|reproduced|reported|happens|happening)\s+(?:in|on)\s+(?:production|prod|staging)\b|\b(?:visto|vista|observad[oa]|reproduzid[oa]|reportad[oa])\s+em\s+(?:produ[çc][ãa]o|prod|staging)\b|\bbefore this (?:pr|pull request|change|fix)\b|\bantes (?:desta|dessa|deste|desse) (?:pr|pull request|mudan[çc]a|corre[çc][ãa]o)\b/i;
 /** "currently" alone says when, not that it is the bug: it reports the problem unless the sentence says the behavior stays. */
 const CURRENTLY = /\bcurrently\b|\batualmente\b/i;
-const STAYS = /\b(?:must|should|will|needs? to)\s+(?:continue|keep|still|remain|stay)\b|\b(?:still|unchanged|as before)\b|\bcontinu(?:e|es|ar|a|ará)\b|\bmant[eé]m\b|\bdeve (?:continuar|manter|seguir)\b|\bcomo antes\b/i;
+const STAYS = /\b(?:must|should|will|needs? to)\s+(?:continue|keep|still|remain|stay)\b|\b(?:unchanged|as before)\b|\bcontinu(?:e|es|ar|a|ará)\b|\bmant[eé]m\b|\bdeve (?:continuar|manter|seguir)\b|\bcomo antes\b/i;
 /** A markdown heading's text, or a line that is only a bold label ("**Problem:**"): the section the lines below it sit in. */
 const sectionOf = (line: string) => {
     const t = line.trim();
