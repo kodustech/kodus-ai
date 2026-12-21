@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"strings"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
@@ -111,9 +113,9 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 			a.sendStepResult(ctx, c, "probe.run", res)
 			return
 		}
-		// A session that holds only an Authorization header (an app that keeps its token in sessionStorage) gives the
-		// browser nothing: the round would play signed out on both sides and compare the login page with itself.
-		if !browserStateCarriesSession(s.StorageState) {
+		// A session whose Authorization header the browser cannot restore (an app that keeps its token in sessionStorage)
+		// would play signed out on both sides and compare the login page with itself.
+		if !browserStateCarriesSession(s.StorageState, s.Authorization) {
 			c.Log.Info("probe.refused", "step", b.StepID, "reason", "role_unavailable: the role's session holds no browser state")
 			a.refuseBrowser(res, protocol.StepResultBodyBrowserRefusalProbeRefused)
 			a.sendStepResult(ctx, c, "probe.run", res)
@@ -195,11 +197,24 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	a.sendStepResult(ctx, c, "probe.run", res)
 }
 
-// browserStateCarriesSession: a storage state with a cookie, a localStorage item or an IndexedDB database, the only
-// things a browser context restores from it.
-func browserStateCarriesSession(raw []byte) bool {
+// sessionCookieName is a cookie name that says it holds a session (sessionid, PHPSESSID, connect.sid, _app_session,
+// remember_token); csrfCookieName is a CSRF token's, which signs no one in.
+var (
+	sessionCookieName = regexp.MustCompile(`(?i)sess|sid|auth|token|jwt|remember|login`)
+	csrfCookieName    = regexp.MustCompile(`(?i)csrf|xsrf`)
+)
+
+// browserStateCarriesSession says whether a browser context restored from the storage state is signed in as the
+// session is. A cookie session (no Authorization) is any cookie, localStorage item or IndexedDB database, as before.
+// When the frontend sent an Authorization header, the state must hold what it is sent from: the token itself, a
+// stored token (a refresh token the app trades on load), or a session cookie (httpOnly, or named as one, never a CSRF
+// cookie). A language preference, a CSRF cookie or an offline cache alone is not a session.
+func browserStateCarriesSession(raw []byte, authorization string) bool {
 	var state struct {
-		Cookies []json.RawMessage `json:"cookies"`
+		Cookies []struct {
+			Name     string `json:"name"`
+			HTTPOnly bool   `json:"httpOnly"`
+		} `json:"cookies"`
 		Origins []struct {
 			LocalStorage []json.RawMessage `json:"localStorage"`
 			IndexedDB    []json.RawMessage `json:"indexedDB"`
@@ -208,11 +223,34 @@ func browserStateCarriesSession(raw []byte) bool {
 	if len(raw) == 0 || json.Unmarshal(raw, &state) != nil {
 		return false
 	}
-	if len(state.Cookies) > 0 {
+	if authorization == "" {
+		if len(state.Cookies) > 0 {
+			return true
+		}
+		for _, o := range state.Origins {
+			if len(o.LocalStorage) > 0 || len(o.IndexedDB) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	token := strings.TrimSpace(authorization)
+	if _, after, found := strings.Cut(token, " "); found {
+		token = strings.TrimSpace(after)
+	}
+	if len(token) >= browser.MinSessionValue && strings.Contains(string(raw), token) {
 		return true
 	}
-	for _, o := range state.Origins {
-		if len(o.LocalStorage) > 0 || len(o.IndexedDB) > 0 {
+	for _, ck := range state.Cookies {
+		if csrfCookieName.MatchString(ck.Name) {
+			continue
+		}
+		if ck.HTTPOnly || sessionCookieName.MatchString(ck.Name) {
+			return true
+		}
+	}
+	for _, v := range browser.StoredTokens(raw) {
+		if len(v) >= browser.MinSessionValue {
 			return true
 		}
 	}

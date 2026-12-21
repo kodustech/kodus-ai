@@ -93,7 +93,7 @@ type storageState struct {
 }
 
 // StorageStateTokens are the session values of a storage state: every cookie value, and the tokens of its localStorage
-// items and IndexedDB records (StorageTokens).
+// items and IndexedDB records (StoredTokens).
 func StorageStateTokens(raw json.RawMessage) []string {
 	var state storageState
 	if len(raw) == 0 || json.Unmarshal(raw, &state) != nil {
@@ -103,6 +103,21 @@ func StorageStateTokens(raw json.RawMessage) []string {
 	for _, ck := range state.Cookies {
 		out = append(out, ck.Value)
 	}
+	return append(out, state.storedTokens()...)
+}
+
+// StoredTokens are the tokens of a storage state's localStorage items and IndexedDB records (StorageTokens), its
+// cookies left out.
+func StoredTokens(raw json.RawMessage) []string {
+	var state storageState
+	if len(raw) == 0 || json.Unmarshal(raw, &state) != nil {
+		return nil
+	}
+	return state.storedTokens()
+}
+
+func (state storageState) storedTokens() []string {
+	var out []string
 	for _, o := range state.Origins {
 		for _, item := range o.LocalStorage {
 			out = append(out, StorageTokens(item.Name, item.Value)...)
