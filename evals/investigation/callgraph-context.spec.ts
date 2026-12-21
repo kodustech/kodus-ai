@@ -130,4 +130,12 @@ describe('call graph evaluation context', () => {
             }),
         ).toBe('required');
     });
+    it('runs --call-graph=off without a sandbox even when cases carry a graph', () => {
+        expect(
+            effectiveCallGraphVariant('off', {
+                sandbox: 'none',
+                capturedCases: 3,
+            }),
+        ).toBe('off');
+    });
 });

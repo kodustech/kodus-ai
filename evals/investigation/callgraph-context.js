@@ -73,9 +73,10 @@ function callGraphOverride(vars = {}) {
  * through a sandbox (`AgentReviewStage.buildCallGraph` returns none without
  * `sandboxHandle`), so with RECALL_SANDBOX=none every arm runs with no graph:
  * that run is labelled `off`, and one that asks for a graph is refused.
+ * `off` reads no graph, so it runs without a sandbox whatever the cases carry.
  */
 function effectiveCallGraphVariant(variant, { sandbox, capturedCases = 0 }) {
-    if (sandbox !== 'none') {
+    if (variant === 'off' || sandbox !== 'none') {
         return variant;
     }
     if (variant === 'required' || capturedCases > 0) {
