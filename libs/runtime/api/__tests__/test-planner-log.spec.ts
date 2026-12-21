@@ -25,6 +25,17 @@ describe('the planner round log line', () => {
         expect(rejectedKindCounts([])).toEqual({});
     });
 
+    it('counts the round header and the plan problems as their own kinds, never as schema refusals', () => {
+        expect(
+            rejectedKindCounts([
+                'plan: the checks refused 2 submission(s); the last one stands',
+                'unmapped:src/orders/service.ts: no probe tests it and it is not in cannotProve',
+                'GET /orders/:id: no probe tests it and it is not in cannotProve',
+                'probe p1: its entryPoint is not one of the diff; name one of entryPoints, or a route ("GET /path") with "via" set to one of unmappedFiles',
+            ]),
+        ).toEqual({ refused_submissions: 1, not_probed_or_declined: 2, entry_not_in_diff: 1 });
+    });
+
     it('never logs a value the plan carried', () => {
         const values = ['tenant-acme', '/internal/billing/export', 'billing-admin', 'svc-ledger:8443', 'p-secret-id'];
         const logged = JSON.stringify(

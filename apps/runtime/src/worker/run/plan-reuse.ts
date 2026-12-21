@@ -26,7 +26,10 @@ import type { AgentPlan } from '../agent/runtime-agent';
 // was used was taken again after the role existed, its two probes refused
 // again, and the reuse skipped the reconnaissance that would have named it.
 // The same holds for a probe answered 404 on every round (route_not_served): a
-// plan made against an app that did not serve the route is asked again.
+// plan made against an app that did not serve the route is asked again. And for
+// a plan that declined an entry point for want of a login (cause needs_login):
+// the PR comment asks for a test account, and the accounts the Run is given are
+// not in the key, so the next Run asks the planner again with what it has now.
 
 /** Earlier Runs of the same PR read for a plan, newest first. */
 export const PLAN_REUSE_RUNS = 3;
@@ -88,6 +91,11 @@ function refusedProbes(run: RuntimeRunProjection): boolean {
     return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && (u.inconclusiveCause === 'not_authenticated' || u.inconclusiveCause === 'route_not_served'));
 }
 
+/** A plan that declined an entry point because no test account could log in to it: its next Run asks again. */
+function declinedForLogin(plan: AgentPlan): boolean {
+    return (plan.declinedCauses ?? []).some((d) => d.cause === 'needs_login');
+}
+
 export class StepPastPlans implements PastPlans {
     constructor(
         private readonly projection: Pick<RunProjectionStore, 'list'>,
@@ -104,7 +112,7 @@ export class StepPastPlans implements PastPlans {
         for (const r of same) {
             const steps = await this.listSteps(r.runId);
             const plan = steps && planOf(steps);
-            if (reusable(plan, q.key) && declaresGaps(r, plan) && !refusedProbes(r)) return { runId: r.runId, plan };
+            if (reusable(plan, q.key) && declaresGaps(r, plan) && !refusedProbes(r) && !declinedForLogin(plan)) return { runId: r.runId, plan };
         }
         return undefined;
     }
