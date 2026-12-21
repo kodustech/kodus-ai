@@ -77,6 +77,10 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     type-only; fix-queue.ts reads proof-age.ts, which tells a proof made on
 #     code that has changed since, and imports nothing), so only the files
 #     are copied.
+#   - libs/security-scan/domain/cloud-groups.ts — the cloud account check
+#     groups findings by check, orders them and words each group with the
+#     same rules the scoreboard scores. Its one import is advice-guard.ts,
+#     copied above, so only the file is copied.
 #   - libs/security-scan/domain/plan-forecast.ts — the deep-scan dialog and
 #     banner say what a spending limit reaches with the rules the scan made the
 #     forecast with. It imports nothing.
@@ -117,6 +121,7 @@ COPY libs/security-scan/domain/dev-place.ts ./libs/security-scan/domain/dev-plac
 COPY libs/security-scan/domain/advice-guard.ts ./libs/security-scan/domain/advice-guard.ts
 COPY libs/security-scan/domain/read-gaps.ts ./libs/security-scan/domain/read-gaps.ts
 COPY libs/security-scan/domain/cloud-sign-in.ts ./libs/security-scan/domain/cloud-sign-in.ts
+COPY libs/security-scan/domain/cloud-groups.ts ./libs/security-scan/domain/cloud-groups.ts
 COPY libs/security-scan/domain/report-changes.ts ./libs/security-scan/domain/report-changes.ts
 COPY libs/security-scan/domain/plan-forecast.ts ./libs/security-scan/domain/plan-forecast.ts
 COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci-events.ts

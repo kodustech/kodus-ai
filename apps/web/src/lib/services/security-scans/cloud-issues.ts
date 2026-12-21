@@ -1,4 +1,12 @@
 import {
+    cloudGroupCopy,
+    cloudGroupKey,
+    cloudOrder,
+    compareCloudGroups,
+    countIsFloor,
+    type CloudCoverage,
+} from "@libs/security-scan/domain/cloud-groups";
+import {
     bucketVersioningCommands,
     placeKey,
     type UnpinnedActionTable,
@@ -68,6 +76,18 @@ export type Issue = {
     /** Table lines and a closing sentence for the copied prompt. */
     promptLines?: string[];
     promptHint?: string;
+    /** Cloud: why the group sits where it does in the order, in plain words. */
+    reason?: string;
+    /** Cloud: the order tier (see cloudOrder in cloud-groups.ts). */
+    tier?: number;
+    /** Cloud: what the check means, in one plain sentence. */
+    meaning?: string;
+    /** Cloud: the first thing to do, through the advice guard. */
+    step?: string;
+    /** Cloud: the read was cut, so the resource count is a floor. */
+    floor?: boolean;
+    /** Cloud vulnerability: the advisory id (CVE-…) the group is about. */
+    advisory?: string;
     /** Each affected resource, with its own fix command when there is one. */
     resources: {
         id: string;
@@ -109,10 +129,16 @@ const versioning = (title: string) =>
     title === "Versioning is off" || title === "Versioning is suspended";
 
 /**
- * One issue per problem, not per resource: the same CVE package or the same
- * bucket setting across 27 resources is one thing to decide and fix.
+ * One issue per check, not per finding: the same control on 70 secrets, or
+ * the same CVE of one package on 77 images, is one row with its resources
+ * inside. The order is what to act on first (cloud-groups.ts). `coverage`
+ * says which counts are a floor: a capped Security Hub read, or buckets left
+ * out.
  */
-export function groupIssues(findings: AccountFinding[]): Issue[] {
+export function groupIssues(
+    findings: AccountFinding[],
+    coverage: CloudCoverage = {},
+): Issue[] {
     const byKey = new Map<string, Issue>();
     for (const f of findings) {
         if (retired(f)) continue;
@@ -122,27 +148,33 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
             kind === "vulnerability"
                 ? (f.package ?? /^CVE-\S+ - (.+)$/.exec(f.title)?.[1])
                 : undefined;
-        const group = pkg ?? f.title;
-        const key = kind + ":" + group;
+        // The marks a team made per place stay keyed as before the groups
+        // split by advisory: one package, or one title.
+        const markGroup = kind + ":" + (pkg ?? f.title);
+        const group = cloudGroupKey(kind, f);
+        const key = group.key;
         let issue = byKey.get(key);
         if (!issue) {
             issue = {
                 key,
                 kind,
-                title: pkg ?? f.title,
+                title: f.title,
                 severity: f.severity,
                 source: f.detail || f.source,
                 origin: f.source,
                 detail: kind === "vulnerability" ? undefined : f.detail,
                 fix: f.fix,
-                package: pkg,
+                package: group.package ?? pkg,
                 fixedIn: f.fixedIn,
+                ...(group.advisory ? { advisory: group.advisory } : {}),
                 resources: [],
             };
             byKey.set(key, issue);
         }
+        // Never lower: the group shows the worst severity it holds.
         if (rank[f.severity] < rank[issue.severity])
             issue.severity = f.severity;
+        if (countIsFloor(f.module, coverage)) issue.floor = true;
         issue.fixedIn ||= f.fixedIn;
         if (!issue.fix?.text && f.fix?.text) issue.fix = f.fix;
         // A line the scan made for many buckets is read as one place per
@@ -166,7 +198,7 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
                 title: f.title,
                 // One mark per place, inside the connection's own list (one
                 // list per account).
-                key: placeKey("cloud", key, name),
+                key: placeKey("cloud", markGroup, name),
                 ...(f.fix?.command ? { command: f.fix.command } : {}),
                 ...(f.fix?.then ? { then: f.fix.then } : {}),
                 ...(own ?? {}),
@@ -174,35 +206,50 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
             });
         }
     }
-    return [...byKey.values()].sort(
-        (a, b) =>
-            kinds.indexOf(a.kind) - kinds.indexOf(b.kind) ||
-            rank[a.severity] - rank[b.severity] ||
-            b.resources.length - a.resources.length ||
-            a.title.localeCompare(b.title),
+    const issues = [...byKey.values()];
+    for (const issue of issues) {
+        const count = issue.resources.length;
+        const order = cloudOrder({ ...issue, count });
+        const copy = cloudGroupCopy({
+            kind: issue.kind,
+            title: issue.title,
+            origin: issue.origin,
+            detail: issue.detail,
+            fixText: issue.fix?.text,
+            advisory: issue.advisory,
+            package: issue.package,
+            fixedIn: issue.fixedIn,
+            count,
+            floor: issue.floor,
+        });
+        issue.tier = order.tier;
+        issue.reason = order.reason;
+        issue.meaning = copy.meaning;
+        issue.step = copy.step;
+    }
+    return issues.sort((a, b) =>
+        compareCloudGroups(
+            { ...a, count: a.resources.length },
+            { ...b, count: b.resources.length },
+        ),
     );
 }
 
 /**
- * What to do first: attacks and exposure of any severity, then critical or
- * high account controls; vulnerabilities only when nothing else is urgent.
+ * What to do first: the head of the order. Attacks, exposure, the root user
+ * and what Security Hub flags as public come first, then critical and high;
+ * only when none of those exists, the head of the rest.
  */
 export function fixFirst(issues: Issue[], limit = 5): Issue[] {
     const urgent = issues.filter(
         (i) =>
+            (i.tier !== undefined && i.tier < 4) ||
             i.kind === "threat" ||
             i.kind === "exposure" ||
-            (i.kind === "account" &&
-                (i.severity === "critical" || i.severity === "high")),
+            i.severity === "critical" ||
+            i.severity === "high",
     );
-    const pool = urgent.length
-        ? urgent
-        : issues.filter(
-              (i) =>
-                  i.kind === "vulnerability" &&
-                  (i.severity === "critical" || i.severity === "high"),
-          );
-    return pool.slice(0, limit);
+    return (urgent.length ? urgent : issues).slice(0, limit);
 }
 
 /** Distinct CVEs in a vulnerability issue, from the finding titles. */

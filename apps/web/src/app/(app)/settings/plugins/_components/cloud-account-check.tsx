@@ -4,6 +4,7 @@ import { useState, type CSSProperties } from "react";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
+import { countText } from "@libs/security-scan/domain/cloud-groups";
 import {
     acceptedView,
     MAX_GROUP,
@@ -182,11 +183,11 @@ export function coverageNotes(
     const t = report.threats;
     if (t?.capped && t.source === "Security Hub")
         notes.push(
-            `Read the first ${HUB_CAP} findings of this kind in region ${region}. More exist: open Security Hub to see them.`,
+            `Read the first ${HUB_CAP} findings of this kind in region ${region}. More exist: open Security Hub to see them. Counts of security alerts below are a floor: there are at least that many.`,
         );
     if (t?.incomplete)
         notes.push(
-            `Security Hub stopped answering in region ${region} before every page was read. The findings read so far are shown.`,
+            `Security Hub stopped answering in region ${region} before every page was read. The findings read so far are shown, and their counts are a floor.`,
         );
     if (t?.hub === "not-available" && t.source === "GuardDuty")
         notes.push(
@@ -206,6 +207,8 @@ const reviewDate = (days: number) =>
     new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 const plural = (n: number, one: string, many = one + "s") =>
     n + " " + (n === 1 ? one : many);
+/** The fix text came from the provider, not from Kodus: say whose it is. */
+const providerOwn = (origin?: string) => origin === "Security Hub";
 /** Provider links are kept only on AWS or NVD by the API; checked again here. */
 const safe = (url?: string) => (url?.startsWith("https://") ? url : undefined);
 const awsConsole = (url: string) => {
@@ -257,7 +260,9 @@ export function AccountCheckPanel({
     const marks = ((check && "ignored" in check && check.ignored) || []).filter(
         (i) => !i.key.startsWith("cost:"),
     );
-    const all = report ? groupIssues(report.findings) : [];
+    // Grouped and ordered here, from the findings the report already holds:
+    // the request carries nothing more for it.
+    const all = report ? groupIssues(report.findings, report) : [];
     // A place is hidden only by a mark of its own; past its review date it is
     // back in the list until decided again.
     const view = acceptedView(all, marks);
@@ -649,12 +654,23 @@ export function FixFirst({
                                     {issue.title}
                                 </span>
                                 <span className="text-text-secondary text-xs">
-                                    {plural(issue.resources.length, "resource")}
+                                    {countText(
+                                        issue.resources.length,
+                                        issue.floor,
+                                    )}
                                 </span>
                             </p>
-                            {issue.fix?.text && (
+                            {issue.reason && (
+                                <p className="text-xs leading-5">
+                                    <span className="font-medium">
+                                        Why first:{" "}
+                                    </span>
+                                    {issue.reason}.
+                                </p>
+                            )}
+                            {(issue.step ?? issue.fix?.text) && (
                                 <p className="text-text-secondary line-clamp-2 text-xs leading-5">
-                                    {issue.fix.text}
+                                    {issue.step ?? issue.fix?.text}
                                 </p>
                             )}
                         </div>
@@ -818,8 +834,8 @@ export function IssueRow({
                     </span>
                     <span className="text-text-secondary shrink-0 text-xs">
                         {[
-                            cves.length > 0 && plural(cves.length, "CVE"),
-                            plural(issue.resources.length, "resource"),
+                            cves.length > 1 && plural(cves.length, "CVE"),
+                            countText(issue.resources.length, issue.floor),
                         ]
                             .filter(Boolean)
                             .join(" · ")}
@@ -843,7 +859,18 @@ export function IssueRow({
                             })}
                         </p>
                     )}
+                    {issue.meaning && (
+                        <p>
+                            {issue.meaning}
+                            {issue.reason && (
+                                <span className="text-text-secondary block">
+                                    Order: {issue.reason}.
+                                </span>
+                            )}
+                        </p>
+                    )}
                     {issue.detail &&
+                        issue.detail !== issue.meaning &&
                         (issue.kind !== "account" ||
                             issue.origin === "IAM" ||
                             issue.origin === "Google Cloud") && (
@@ -863,11 +890,28 @@ export function IssueRow({
                         </p>
                     )}
                     <div className="space-y-1">
-                        <p className="font-medium">How to fix</p>
+                        <p className="font-medium">
+                            {issue.step ? "First step" : "How to fix"}
+                        </p>
                         <p>
-                            {issue.fix?.text ??
+                            {issue.step ??
+                                issue.fix?.text ??
                                 "AWS sent no recommendation for this one. Open it in the AWS console."}
                         </p>
+                        {issue.step &&
+                            issue.fix?.text &&
+                            issue.fix.text !== issue.step && (
+                                <details className="group/provider">
+                                    <summary className="text-text-secondary cursor-pointer">
+                                        {providerOwn(issue.origin)
+                                            ? `${issue.origin}’s own recommendation`
+                                            : "All the steps"}
+                                    </summary>
+                                    <p className="text-text-secondary pt-1">
+                                        {issue.fix.text}
+                                    </p>
+                                </details>
+                            )}
                         {issue.resources.some((r) => r.code) && (
                             <p className="text-text-secondary">
                                 Declared in Terraform: change it in the file

@@ -100,15 +100,19 @@ const renderPanel = (
 it("puts exposure first and groups one problem across resources into one issue", async () => {
     renderPanel();
     const first = await screen.findByRole("region", { name: "Fix first" });
-    expect(within(first).getByText("Bucket is public")).toBeTruthy();
-    expect(within(first).getByText("2 resources")).toBeTruthy();
-    // The zlib CVEs are one issue: 2 CVEs on 3 findings, with the fix version.
+    const rows = within(first).getAllByRole("listitem");
+    expect(within(rows[0]).getByText("Bucket is public")).toBeTruthy();
+    expect(within(rows[0]).getByText("2 resources")).toBeTruthy();
+    expect(
+        within(rows[0]).getByText(/Open to anyone on the internet/),
+    ).toBeTruthy();
+    // One issue per CVE of a package: CVE-2026-1 on 2 images, CVE-2026-2 on 1.
     const packages = screen.getByRole("region", {
         name: "Vulnerable packages",
     });
-    expect(within(packages).getByText("zlib")).toBeTruthy();
-    expect(within(packages).getByText(/2 CVEs · 3 resources/)).toBeTruthy();
-    expect(within(packages).getByText(/fixed in 1\.3\.2/)).toBeTruthy();
+    expect(within(packages).getByText("CVE-2026-1 - zlib")).toBeTruthy();
+    expect(within(packages).getByText("CVE-2026-2 - zlib")).toBeTruthy();
+    expect(within(packages).getAllByText(/fixed in 1\.3\.2/)).toHaveLength(2);
     // Sections with nothing say so, instead of disappearing.
     expect(
         screen.getByText(
@@ -120,7 +124,9 @@ it("puts exposure first and groups one problem across resources into one issue",
 it("opens how to fix from Fix first, with the console link and each resource's command", async () => {
     renderPanel();
     const first = await screen.findByRole("region", { name: "Fix first" });
-    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    fireEvent.click(
+        within(first).getAllByRole("button", { name: "How to fix" })[0],
+    );
     const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
     const link = within(exposed).getByRole("link", {
         name: /Open in the AWS console/,
@@ -146,7 +152,9 @@ it("labels a link as the AWS console only when its host is the console", async (
     }
     renderPanel();
     const first = await screen.findByRole("region", { name: "Fix first" });
-    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    fireEvent.click(
+        within(first).getAllByRole("button", { name: "How to fix" })[0],
+    );
     const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
     expect(
         within(exposed).queryByRole("link", {
@@ -180,7 +188,9 @@ it("shows where a resource is declared in Terraform and says to fix it there", a
         ),
     ).toBeTruthy();
     const first = screen.getByRole("region", { name: "Fix first" });
-    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    fireEvent.click(
+        within(first).getAllByRole("button", { name: "How to fix" })[0],
+    );
     const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
     expect(
         within(exposed).getByText(
@@ -616,7 +626,7 @@ describe("emptyText and coverageNotes", () => {
                 threats: { source: "Security Hub", capped: true },
             }),
         ).toEqual([
-            "Read the first 500 findings of this kind in region eu-west-1. More exist: open Security Hub to see them.",
+            "Read the first 500 findings of this kind in region eu-west-1. More exist: open Security Hub to see them. Counts of security alerts below are a floor: there are at least that many.",
         ]);
     });
 });
@@ -668,4 +678,128 @@ it("leads a refusal with 'tried to sign in' and a later failure with 'signed in'
         "Kodus signed in as https://a.example/i to arn:role. ",
     );
     expect(signedInLine(undefined, "token-rejected")).toBe("");
+});
+
+describe("grouped cloud findings", () => {
+    const control = (resource: string, over: object = {}) => ({
+        module: "threats",
+        severity: "medium",
+        title: "Secrets Manager secrets should have automatic rotation enabled",
+        resource,
+        source: "Security Hub",
+        detail: "Security Hub",
+        kind: "account",
+        fix: {
+            text: "To remediate, rotate the secret and remove the old version.",
+        },
+        ...over,
+    });
+
+    it("shows one row per check with its resource count, not one row per finding", async () => {
+        const data = report.report as Record<string, any>;
+        data.findings = Array.from({ length: 70 }, (_, n) =>
+            control("secret-" + n),
+        );
+        renderPanel();
+        const controls = await screen.findByRole("region", {
+            name: "Account security controls",
+        });
+        // The old view listed each finding: 70 rows of the same title.
+        expect(
+            within(controls).getAllByText(
+                "Secrets Manager secrets should have automatic rotation enabled",
+            ),
+        ).toHaveLength(1);
+        expect(within(controls).getByText("70 resources")).toBeTruthy();
+        expect(within(controls).getByText("1 issue")).toBeTruthy();
+        // The resources stay one click away, 20 at a time.
+        expect(within(controls).getAllByText(/^secret-\d+$/)).toHaveLength(20);
+        fireEvent.click(
+            within(controls).getByRole("button", { name: "Show all 70" }),
+        );
+        expect(within(controls).getAllByText(/^secret-\d+$/)).toHaveLength(70);
+    });
+
+    it("says a count from a capped read is a floor, words the first step, and keeps AWS's text apart", async () => {
+        const data = report.report as Record<string, any>;
+        data.threats = { source: "Security Hub", pages: 10, capped: true };
+        data.findings = [control("secret-a"), control("secret-b")];
+        renderPanel();
+        const controls = await screen.findByRole("region", {
+            name: "Account security controls",
+        });
+        expect(within(controls).getByText("at least 2 resources")).toBeTruthy();
+        expect(
+            within(controls).getByText(
+                /These secrets keep the same value until someone changes it by hand/,
+            ),
+        ).toBeTruthy();
+        expect(within(controls).getByText("First step")).toBeTruthy();
+        expect(
+            within(controls).getByText(
+                /Check which apps read each secret\. If they fetch it at run time, turn on automatic rotation/,
+            ),
+        ).toBeTruthy();
+        // Security Hub's own words stay, labelled as theirs.
+        expect(
+            within(controls).getByText("Security Hub’s own recommendation"),
+        ).toBeTruthy();
+        expect(
+            within(controls).getByText(
+                "To remediate, rotate the secret and remove the old version.",
+            ),
+        ).toBeTruthy();
+        expect(
+            screen.getByText(/Counts of security alerts below are a floor/),
+        ).toBeTruthy();
+    });
+
+    it("orders Fix first by exposure, then the root user, then severity and count, with the reason", async () => {
+        const data = report.report as Record<string, any>;
+        data.modules = { posture: "read", threats: "read", governance: "read" };
+        data.findings = [
+            cve(9, "img-a"),
+            control("sg-1", {
+                severity: "high",
+                title: "EC2 instances should not have a public IPv4 address",
+            }),
+            {
+                module: "governance",
+                severity: "critical",
+                title: "Root user has no MFA",
+                resource: "root",
+                source: "IAM",
+                kind: "account",
+            },
+            publicBucket("assets"),
+        ];
+        renderPanel(["posture", "threats", "governance"]);
+        const first = await screen.findByRole("region", { name: "Fix first" });
+        const rows = within(first).getAllByRole("listitem");
+        expect(
+            rows.map((r) => r.querySelector("span.font-medium")?.textContent),
+        ).toEqual([
+            "Bucket is public",
+            "Root user has no MFA",
+            "EC2 instances should not have a public IPv4 address",
+            "CVE-2026-9 - zlib",
+        ]);
+        expect(
+            within(rows[2]).getByText(
+                /Security Hub reports it may be open to the internet\. Kodus did not confirm it/,
+            ),
+        ).toBeTruthy();
+        expect(
+            within(rows[3]).getByText(/Rated critical by Security Hub/),
+        ).toBeTruthy();
+    });
+
+    it("keeps a module that was not read as not read, never clean", async () => {
+        const data = report.report as Record<string, any>;
+        data.modules = { posture: "read", threats: "failed" };
+        data.findings = [];
+        renderPanel();
+        expect(await screen.findByText(/Failed: Security alerts/)).toBeTruthy();
+        expect(screen.queryByText(/No known vulnerabilities/)).toBeNull();
+    });
 });
