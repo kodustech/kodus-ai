@@ -2,6 +2,8 @@ import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
 
 import { attachLoginSessions, precheckLogins } from './login-sessions';
 import type { LoginScripts } from './pg-login-scripts';
+import { playGiven } from './given';
+import { toGateStep } from './probe-fields';
 import { RunRoles, prepareRole } from './probe-roles';
 
 const script = {
@@ -124,6 +126,19 @@ describe('login sessions in a Run', () => {
         expect(s.roles.sessionFailureOf('admin')).toMatchObject({ code: 'not_signed_in' });
         // From then on the role is withheld on both sides.
         expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's3' })).toMatchObject({ failure: expect.stringContaining('on either side') });
+    });
+    it('a sign-in that fails on one side marks the round as withheld for the gate, never as given requests the PR broke', async () => {
+        const s = setup({ base: 'open', pr: 'fail' });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
+        const pr = await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' });
+        expect(pr).toMatchObject({ failure: expect.stringContaining('not_signed_in'), withheld: true });
+        const step = toGateStep({ probe, side: 'pr', round: 2, stepId: 'x', result: { code: 'transport_lost', stepId: 'x' }, given: { failure: (pr as { failure: string }).failure, imageId: 'img', withheld: true } });
+        expect(step).toMatchObject({ given: expect.stringContaining('admin'), signInWithheld: true });
+        // From then on the base side is withheld too, and says so.
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's2' })).toMatchObject({ withheld: true });
+        // A given request of the role says the same: the round is withheld, not given requests the PR broke.
+        const played = await playGiven({ env: s.env, claimId: 'pr', probe: { id: 'p2', spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/orders' } } as never, given: [{ method: 'GET', path: '/me', role: 'admin' }] as never, stepIdOf: (i, t) => `g${i}${t}`, sleep: async () => undefined, roles: s.roles });
+        expect(played).toMatchObject({ failure: expect.stringContaining('admin'), withheld: true });
     });
     it('a round opens the session on its own claim only, never on the other side, which may be resetting', async () => {
         const s = setup({ base: 'open', pr: 'open' });
