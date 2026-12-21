@@ -49,3 +49,54 @@ describe('IssuesRepository.find', () => {
         });
     });
 });
+
+describe('IssuesRepository.findNewScanFindingOwners', () => {
+    it('reads the open findings first reported since the scan started, with owner and readiness', async () => {
+        const exec = jest.fn(async () => [
+            {
+                uuid: 'i1',
+                filePath: 'src/a.ts',
+                vulnerabilityClass: 'authz',
+                startLine: 3,
+                owner: { gitId: '', username: 'alice', email: 'a@x.io' },
+                evidence: { verified: true },
+            },
+        ]);
+        const limit = jest.fn(() => ({ lean: () => ({ exec }) }));
+        const find = jest.fn(() => ({ limit }));
+        const repository = new IssuesRepository({ find } as any);
+
+        const rows = await repository.findNewScanFindingOwners({
+            organizationId: 'org',
+            repositoryPlatform: 'github' as any,
+            repositoryHost: 'github.com',
+            repositoryId: '1',
+            since: '2026-12-15T10:00:00.000Z',
+        });
+
+        const [filter, projection] = find.mock.calls[0] as unknown[] as [
+            Record<string, unknown>,
+            Record<string, unknown>,
+        ];
+        expect(filter).toMatchObject({
+            organizationId: 'org',
+            source: 'security_scan',
+            status: 'open',
+            duplicateOf: { $exists: false },
+        });
+        // Issues carry schema timestamps: a string would match nothing.
+        expect(filter.createdAt).toEqual({
+            $gte: new Date('2026-12-15T10:00:00.000Z'),
+        });
+        expect(projection).toMatchObject({
+            'owner': 1,
+            'evidence.verified': 1,
+        });
+        expect(rows).toEqual([
+            expect.objectContaining({
+                uuid: 'i1',
+                owner: expect.objectContaining({ email: 'a@x.io' }),
+            }),
+        ]);
+    });
+});

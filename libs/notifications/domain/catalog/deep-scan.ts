@@ -1,9 +1,69 @@
-import type { DeepScanPayload } from './events';
+import type { DeepScanOwnedPayload, DeepScanPayload } from './events';
+
+const n = (value: unknown) => Math.max(0, Math.floor(Number(value) || 0));
+const plural = (count: number, one: string, many: string) =>
+    `${count} ${count === 1 ? one : many}`;
+
+/** "@alice 2, bob 1": who owns the new findings, names only. */
+function ownersLine(owners: unknown): string {
+    if (!Array.isArray(owners) || !owners.length) return '';
+    const named = owners
+        .filter((o) => o && typeof o.name === 'string' && n(o.count) > 0)
+        .slice(0, 5)
+        .map((o) => `${String(o.name).slice(0, 80)} ${n(o.count)}`);
+    if (!named.length) return '';
+    return ` New findings by owner: ${named.join(', ')}${owners.length > 5 ? ', …' : ''}.`;
+}
+
+/**
+ * New findings in files one member owns. The email (guidance) carries the
+ * counts and the link only; the in-app body adds each finding's line.
+ */
+function ownedNotice(metadata: Record<string, unknown>) {
+    const { scanId, repoName, scheduled, owner, issueId } =
+        metadata as DeepScanOwnedPayload;
+    const total = n(metadata.total);
+    const tiers = (metadata.tiers ?? {}) as DeepScanOwnedPayload['tiers'];
+    const how = [
+        n(tiers.proven) && `${n(tiers.proven)} proven`,
+        n(tiers.assumes) && `${n(tiers.assumes)} holding under one assumption`,
+        n(tiers.questions) &&
+            plural(n(tiers.questions), 'open question', 'open questions'),
+    ].filter(Boolean);
+    const guidance =
+        `${plural(total, 'new finding', 'new findings')} in files that name you as owner (${String(owner ?? '').slice(0, 80)})` +
+        (how.length ? `: ${how.join(', ')}` : '') +
+        '. Open them in Kodus to see what can happen and the next step.';
+    const lines = Array.isArray(metadata.lines)
+        ? metadata.lines
+              .filter((l): l is string => typeof l === 'string')
+              .slice(0, 3)
+        : [];
+    return {
+        title: 'New Deep Scan findings in code you own',
+        repoName,
+        guidance,
+        scheduled,
+        label: 'Code you own',
+        body:
+            `${repoName} · ${guidance}` +
+            (lines.length ? ' ' + lines.join(' ') : '') +
+            (total > lines.length
+                ? ` ${plural(total - lines.length, 'more', 'more')} in Kodus.`
+                : ''),
+        ctaUrl:
+            '/deep-scan?view=findings' +
+            (issueId ? '&peek=' + encodeURIComponent(issueId) : '') +
+            '&scan=' +
+            encodeURIComponent(scanId),
+    };
+}
 
 export function scanNotice(
-    state: 'advisories' | 'completed' | 'failed' | 'budget_reached',
+    state: 'advisories' | 'completed' | 'failed' | 'budget_reached' | 'owned',
     metadata: Record<string, unknown>,
 ) {
+    if (state === 'owned') return ownedNotice(metadata);
     const { scanId, repoName, scheduled, partial } =
         metadata as DeepScanPayload;
     const wentUp = Number((metadata as DeepScanPayload).wentUp) || 0;
@@ -51,7 +111,8 @@ export function scanNotice(
         repoName,
         guidance,
         scheduled,
-        body: `${scheduled ? 'Scheduled scan' : 'Scan'} for ${repoName}. ${guidance}`,
+        // Names of owners in the app only; the email keeps the guidance.
+        body: `${scheduled ? 'Scheduled scan' : 'Scan'} for ${repoName}. ${guidance}${state === 'failed' ? '' : ownersLine((metadata as DeepScanPayload).owners)}`,
         ctaUrl: '/deep-scan?scan=' + encodeURIComponent(scanId),
     };
 }

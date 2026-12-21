@@ -10,6 +10,7 @@ import {
     FoldScanIssueParams,
     MarkScanFindingsSeenParams,
     OpenScanFinding,
+    NewScanFindingOwner,
     OpenScanFindingVerdict,
     OpenScanFindingArea,
     ResolveUnseenScanFindingsParams,
@@ -192,6 +193,12 @@ export class IssuesService implements IIssuesService {
         params: ScanRepositoryScope,
     ): Promise<OpenScanFinding[]> {
         return this.issuesRepository.findOpenScanFindings(params);
+    }
+
+    async findNewScanFindingOwners(
+        params: ScanRepositoryScope & { since: string },
+    ): Promise<NewScanFindingOwner[]> {
+        return this.issuesRepository.findNewScanFindingOwners(params);
     }
 
     async findOpenScanFindingVerdicts(

@@ -318,6 +318,16 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
             }),
         };
     },
+    [NotificationEvent.DEEP_SCAN_OWNED_FINDINGS]: (metadata, { webUrl }) => {
+        const notice = scanNotice('owned', metadata);
+        return {
+            ...deepScanEmailMeta(notice),
+            react: DeepScanEmail({
+                ...notice,
+                ctaUrl: webUrl.replace(/\/$/, '') + notice.ctaUrl,
+            }),
+        };
+    },
     [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: (metadata, { webUrl }) => {
         const notice = scanNotice('budget_reached', metadata);
         return {

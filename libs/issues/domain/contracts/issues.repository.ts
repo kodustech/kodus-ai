@@ -8,6 +8,7 @@ import {
     IIssue,
     IIssueDismissal,
     IIssueOccurrence,
+    IIssueOwner,
 } from '../interfaces/issues.interface';
 import { IContributingSuggestion } from '../interfaces/kodyIssuesManagement.interface';
 
@@ -49,6 +50,20 @@ export interface ScanRepositoryScope {
     repositoryPlatform: PlatformType;
     repositoryHost: string;
     repositoryId: string;
+}
+
+/** An open scan finding with its owner, for the owner's notice. */
+export interface NewScanFindingOwner {
+    uuid: string;
+    filePath: string;
+    vulnerabilityClass?: string;
+    startLine?: number;
+    owner?: IIssueOwner;
+    evidence?: {
+        verified?: boolean;
+        reproduction?: { executed?: boolean; reproduced?: boolean };
+        assumption?: string;
+    };
 }
 
 export interface MarkScanFindingsSeenParams extends ScanRepositoryScope {
@@ -229,6 +244,14 @@ export interface IIssuesRepository {
     findOpenScanFindings(
         params: ScanRepositoryScope,
     ): Promise<OpenScanFinding[]>;
+
+    /**
+     * The repository's open scan findings first reported since `since`, with
+     * their owner and what their readiness tier reads: who to tell, and how.
+     */
+    findNewScanFindingOwners(
+        params: ScanRepositoryScope & { since: string },
+    ): Promise<NewScanFindingOwner[]>;
 
     /** The repository's open scan findings, with whether each was verified. */
     findOpenScanFindingVerdicts(

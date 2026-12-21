@@ -13,6 +13,7 @@ import {
     IIssuesRepository,
     MarkScanFindingsSeenParams,
     OpenScanFinding,
+    NewScanFindingOwner,
     OpenScanFindingVerdict,
     OpenScanFindingArea,
     ResolveUnseenScanFindingsParams,
@@ -893,6 +894,51 @@ export class IssuesRepository implements IIssuesRepository {
                           },
                       ]
                     : [],
+        );
+    }
+
+    async findNewScanFindingOwners(
+        params: ScanRepositoryScope & { since: string },
+    ): Promise<NewScanFindingOwner[]> {
+        const docs = await this.issuesModel
+            .find(
+                {
+                    'organizationId': params.organizationId,
+                    'repository.platform': params.repositoryPlatform,
+                    'repository.host': params.repositoryHost,
+                    'repository.id': params.repositoryId,
+                    'source': IssueSource.SECURITY_SCAN,
+                    'status': IssueStatus.OPEN,
+                    // Stored as a Date (schema timestamps).
+                    'createdAt': { $gte: new Date(params.since) },
+                    'duplicateOf': { $exists: false },
+                },
+                {
+                    'uuid': 1,
+                    'filePath': 1,
+                    'vulnerabilityClass': 1,
+                    'startLine': 1,
+                    'owner': 1,
+                    'evidence.verified': 1,
+                    'evidence.reproduction.executed': 1,
+                    'evidence.reproduction.reproduced': 1,
+                    'evidence.assumption': 1,
+                },
+            )
+            .limit(500)
+            .lean()
+            .exec();
+        return (docs as Array<Partial<IIssue> & { _id?: unknown }>).map(
+            (d) => ({
+                uuid: d.uuid ?? String(d._id ?? ''),
+                filePath: d.filePath ?? '',
+                ...(d.vulnerabilityClass && {
+                    vulnerabilityClass: d.vulnerabilityClass,
+                }),
+                ...(d.startLine && { startLine: d.startLine }),
+                ...(d.owner && { owner: d.owner }),
+                ...(d.evidence && { evidence: d.evidence }),
+            }),
         );
     }
 

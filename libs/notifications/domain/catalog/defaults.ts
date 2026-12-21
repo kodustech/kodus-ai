@@ -216,6 +216,20 @@ export const EVENT_DEFAULTS: Readonly<
         defaultRoles: [Role.OWNER],
         directedReadersOnly: true,
     },
+    [NotificationEvent.DEEP_SCAN_OWNED_FINDINGS]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'deep_scan',
+        label: 'New findings in code you own',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        actionLabel: 'View findings',
+        // Only the owner it names, and only while they can read the
+        // repository: no role audience. Every role may switch it off.
+        directedReadersOnly: true,
+    },
     [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: {
         criticality: Criticality.TRANSACTIONAL,
         category: 'deep_scan',
