@@ -1364,3 +1364,153 @@ it('treats a self-edit grant in a docs or example folder as low', () => {
     expect(one('.claude/settings.json')[0]).toBe('medium');
     expect(one('packages/app/.claude/settings.json')[0]).toBe('medium');
 });
+
+describe('static cloud keys in deploy workflows (workflow-static-cloud-key)', () => {
+    const rule = 'workflow-static-cloud-key';
+    const only = (path: string, body: string, files?: Map<string, string>) =>
+        allAgentRisks(path, body, files).filter((r) => r.rule === rule);
+    const wf = (jobs: string) =>
+        ['on: push', 'permissions: {}', 'jobs:', jobs].join('\n');
+    const staticAws = wf(
+        [
+            '  deploy:',
+            '    runs-on: ubuntu-latest',
+            '    steps:',
+            '      - uses: aws-actions/configure-aws-credentials@' +
+                'a'.repeat(40),
+            '        with:',
+            '          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}',
+            '          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}',
+            '      - run: terraform apply',
+        ].join('\n'),
+    );
+    const keyless = wf(
+        [
+            '  deploy:',
+            '    runs-on: ubuntu-latest',
+            '    permissions:',
+            '      id-token: write',
+            '    steps:',
+            '      - uses: aws-actions/configure-aws-credentials@' +
+                'a'.repeat(40),
+            '        with:',
+            '          role-to-assume: arn:aws:iam::123456789012:role/x',
+            '      - run: terraform apply',
+        ].join('\n'),
+    );
+
+    it('reports a deploy job that passes an AWS key from secrets, at the key line', () => {
+        const [r] = only('.github/workflows/deploy.yml', staticAws);
+        expect(r).toMatchObject({
+            rule,
+            severity: 'high',
+            provider: 'aws',
+            keyName: 'aws-access-key-id',
+            line: 9,
+            jobs: ['deploy'],
+        });
+        expect(r.keylessExample).toBeUndefined();
+    });
+
+    it('stays quiet for the keyless sign-in', () => {
+        expect(only('.github/workflows/deploy.yml', keyless)).toEqual([]);
+    });
+
+    it('reports an env key in a publish job and not in a plain test job', () => {
+        const job = (name: string, extra: string) =>
+            wf(
+                [
+                    '  ' + name + ':',
+                    '    runs-on: ubuntu-latest',
+                    '    env:',
+                    '      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}',
+                    '    steps:',
+                    '      - run: ' + extra,
+                ].join('\n'),
+            );
+        const [r] = only('.github/workflows/ci.yml', job('publish', 'make x'));
+        expect(r).toMatchObject({ provider: 'aws', line: 7 });
+        expect(only('.github/workflows/ci.yml', job('test', 'make x'))).toEqual(
+            [],
+        );
+    });
+
+    it('leaves a literal value to agent-file-secret and never stores a value', () => {
+        const body = wf(
+            [
+                '  deploy:',
+                '    runs-on: ubuntu-latest',
+                '    steps:',
+                '      - uses: aws-actions/configure-aws-credentials@v4',
+                '        with:',
+                '          aws-access-key-id: AKIAFAKEFAKEFAKEFAKE',
+                '          aws-secret-access-key: not-a-secret-either',
+            ].join('\n'),
+        );
+        expect(only('.github/workflows/deploy.yml', body)).toEqual([]);
+        expect(
+            JSON.stringify(only('.github/workflows/deploy.yml', staticAws)),
+        ).not.toMatch(/AKIA|secrets\./);
+    });
+
+    it('reads GCP and Azure keys by name', () => {
+        const gcp = wf(
+            [
+                '  release:',
+                '    steps:',
+                '      - uses: google-github-actions/auth@v2',
+                '        with:',
+                '          credentials_json: ${{ secrets.GCP_SA_KEY }}',
+            ].join('\n'),
+        );
+        const azure = wf(
+            [
+                '  release:',
+                '    steps:',
+                '      - uses: azure/login@v2',
+                '        with:',
+                '          client-id: ${{ secrets.CID }}',
+                '          client-secret: ${{ secrets.AZ_SECRET }}',
+            ].join('\n'),
+        );
+        expect(only('.github/workflows/r.yml', gcp)[0]).toMatchObject({
+            provider: 'gcp',
+            keyName: 'credentials_json',
+        });
+        expect(only('.github/workflows/r.yml', azure)[0]).toMatchObject({
+            provider: 'azure',
+            keyName: 'client-secret',
+        });
+    });
+
+    it('points to a keyless workflow of the same repository, and to none when there is none', () => {
+        const path = '.github/workflows/deploy.yml';
+        const files = new Map([
+            [path, staticAws],
+            ['.github/workflows/other.yml', keyless],
+        ]);
+        expect(only(path, staticAws, files)[0].keylessExample).toEqual({
+            path: '.github/workflows/other.yml',
+            line: 11,
+        });
+        expect(
+            only(path, staticAws, new Map([[path, staticAws]]))[0]
+                .keylessExample,
+        ).toBeUndefined();
+    });
+
+    it('gives one row for a file and a provider, listing at most 5 jobs', () => {
+        const jobs = Array.from({ length: 60 }, (_, i) =>
+            [
+                '  deploy' + i + ':',
+                '    env:',
+                '      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}',
+                '    steps:',
+                '      - run: terraform apply',
+            ].join('\n'),
+        ).join('\n');
+        const rows = only('.github/workflows/deploy.yml', wf(jobs));
+        expect(rows).toHaveLength(1);
+        expect(rows[0].jobs).toHaveLength(5);
+    });
+});

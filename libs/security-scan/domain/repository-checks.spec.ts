@@ -1113,3 +1113,53 @@ describe('secret rows in tests and keys not checked live', () => {
         );
     });
 });
+
+describe('static cloud key rows', () => {
+    const row = {
+        rule: 'workflow-static-cloud-key',
+        severity: 'high' as const,
+        path: '.github/workflows/deploy.yml',
+        line: 9,
+        name: 'AWS',
+        provider: 'aws' as const,
+        keyName: 'aws-access-key-id',
+        jobs: ['deploy'],
+        facts: ['job deploy passes aws-access-key-id from secrets'],
+    };
+    const src = (extra: object = {}) =>
+        ({
+            repository: { fullName: 'o/r' },
+            resources: [],
+            agentRisks: [{ ...row, ...extra }],
+        }) as never;
+
+    it('orders the keyless sign-in first, one deploy, then the delete, and names the same-repository example', () => {
+        const [i] = agentIssues([
+            src({
+                keylessExample: {
+                    path: '.github/workflows/release.yml',
+                    line: 14,
+                },
+            }),
+        ]);
+        const t = i.fix.text;
+        expect(t).not.toMatch(/^Not checked/);
+        expect(t.indexOf('Run one deploy')).toBeGreaterThan(-1);
+        expect(t.indexOf('Run one deploy')).toBeLessThan(
+            t.indexOf('then delete'),
+        );
+        expect(t).toContain('role-to-assume');
+        expect(t).toContain(
+            'This repository already does it in .github/workflows/release.yml:14. Copy that sign-in.',
+        );
+        expect(t).toContain('Kodus reads names only, never the secret.');
+        expect(i.resources[0].id).toBe('.github/workflows/deploy.yml:9');
+    });
+
+    it('says no workflow does it yet when there is no example', () => {
+        const [i] = agentIssues([src()]);
+        expect(i.fix.text).toContain(
+            'No workflow in this repository signs in without a stored key yet.',
+        );
+    });
+});

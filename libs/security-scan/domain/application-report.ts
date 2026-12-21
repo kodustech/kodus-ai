@@ -3,7 +3,12 @@ import { parseToObject } from 'hcl2-parser';
 import { terraformRisks, type TerraformRisk } from './terraform-surface';
 import type { ContractRepository } from './service-contracts';
 import type { PackageReach } from './advisory-details';
-import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
+import {
+    agentRisks,
+    isAgentFile,
+    MAX_STATIC_KEY_ROWS,
+    type AgentRisk,
+} from './agent-surface';
 import {
     agentEntries,
     MAX_AGENT_ENTRIES,
@@ -452,7 +457,14 @@ export function inventory(
                 }
                 source.agents.push(entry);
             }
-            const risks = agentRisks(path, body, files);
+            let staticRows = (source.agentRisks ?? []).filter(
+                (r) => r.rule === 'workflow-static-cloud-key',
+            ).length;
+            const risks = agentRisks(path, body, files).filter(
+                (r) =>
+                    r.rule !== 'workflow-static-cloud-key' ||
+                    staticRows++ < MAX_STATIC_KEY_ROWS,
+            );
             if (risks.length) {
                 source.agentRisks ??= [];
                 source.agentRisks.push(

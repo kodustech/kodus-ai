@@ -1,4 +1,5 @@
 import * as yaml from 'js-yaml';
+import { isDevPlace } from './dev-place';
 import { firstCredential } from './credential-shapes';
 import { instructionDirectiveRisks } from './agent-directive';
 import {
@@ -22,6 +23,7 @@ export type AgentRule =
     | 'workflow-script-injection'
     | 'workflow-unpinned-action'
     | 'workflow-default-permissions'
+    | 'workflow-static-cloud-key'
     | 'hook-remote-script'
     | 'agent-unrestricted-shell'
     | 'mcp-unpinned'
@@ -74,7 +76,19 @@ export type AgentRisk = {
      * `untraced` names what was not read (at most 5).
      */
     idTokenJobs?: IdTokenJob[];
+    /**
+     * workflow-static-cloud-key only: which cloud, the name of the key the
+     * job passes (never its value), the deploy jobs that pass it (at most
+     * 5), and a workflow of the same repository that already signs in to
+     * that cloud without a stored key.
+     */
+    provider?: CloudProvider;
+    keyName?: string;
+    jobs?: string[];
+    keylessExample?: { path: string; line?: number };
 };
+
+export type CloudProvider = 'aws' | 'gcp' | 'azure';
 
 export const MCP =
     /(^|\/)(\.mcp\.json|\.cursor\/mcp\.json|\.vscode\/mcp\.json)$/;
@@ -805,6 +819,300 @@ function workflowSupplyRisks(
     return risks;
 }
 
+const AWS_KEY_NAMES = new Set([
+    'aws-access-key-id',
+    'aws-secret-access-key',
+    'aws_access_key_id',
+    'aws_secret_access_key',
+]);
+const GCP_KEY_NAMES = new Set([
+    'credentials_json',
+    'google_application_credentials',
+    'google_credentials',
+]);
+const AZURE_KEY_NAMES = new Set(['azure_client_secret', 'client-secret']);
+const GCP_SECRET_NAME = /GCP.*(?:SA|SERVICE.?ACCOUNT).*KEY|GOOGLE_CREDENTIALS/i;
+const AWS_SECRET_NAME = /AWS.*(?:ACCESS.?KEY|SECRET.?(?:ACCESS)?.?KEY)/i;
+const SECRET_REF = /\$\{\{\s*secrets\.([\w-]+)/;
+const MAX_STATIC_JOBS = 5;
+export const MAX_STATIC_KEY_ROWS = 20;
+
+/**
+ * The cloud a with: or env: entry signs in to with a stored key, from the
+ * entry's name and the NAME of the secret it reads. The value is never
+ * looked at beyond the secrets.NAME expression: a literal is not matched.
+ */
+function staticKeyProvider(
+    key: string,
+    value: unknown,
+    action: string,
+): CloudProvider | undefined {
+    if (typeof value !== 'string') return undefined;
+    const secret = SECRET_REF.exec(value)?.[1];
+    if (!secret) return undefined;
+    const k = key.toLowerCase();
+    if (AWS_KEY_NAMES.has(k) || AWS_SECRET_NAME.test(secret)) return 'aws';
+    if (GCP_KEY_NAMES.has(k) || GCP_SECRET_NAME.test(secret)) return 'gcp';
+    if (AZURE_KEY_NAMES.has(k) || (k === 'creds' && action === 'azure/login'))
+        return 'azure';
+    return undefined;
+}
+
+const actionOf = (u: unknown) => {
+    if (typeof u !== 'string') return '';
+    const t = u.trim();
+    const at = t.lastIndexOf('@');
+    return (at < 0 ? t : t.slice(0, at)).toLowerCase();
+};
+
+/** A deploy or publish job: by its file, its name, an action or a command. */
+function jobDeploys(path: string, jobKey: string, job: any): boolean {
+    if (
+        RELEASE_NAME.test(path.split('/').pop() ?? '') ||
+        RELEASE_NAME.test(jobKey) ||
+        (typeof job?.name === 'string' && RELEASE_NAME.test(job.name))
+    )
+        return true;
+    const steps: any[] = Array.isArray(job?.steps)
+        ? job.steps.slice(0, 100)
+        : [];
+    return (
+        useKind(job?.uses, job).release ||
+        steps.some(
+            (s) =>
+                useKind(s?.uses, s).release ||
+                (typeof s?.run === 'string' && RELEASE_RUN.test(s.run)),
+        )
+    );
+}
+
+type StaticKey = {
+    provider: CloudProvider;
+    keyName: string;
+    job: string;
+    line?: number;
+};
+
+/** Where the key's entry is written: after the job's own line, on a line that reads a secret. */
+function staticKeyLine(
+    body: string,
+    jobKey: string | undefined,
+    keyName: string,
+): number | undefined {
+    const rows = body.split('\n');
+    let from = 0;
+    if (jobKey) {
+        const job = new RegExp('^\\s*[\'"]?' + escape(jobKey) + '[\'"]?\\s*:');
+        const at = rows.findIndex((r, i) => i > 0 && job.test(r));
+        if (at >= 0) from = at;
+    }
+    const entry = new RegExp(
+        '^\\s*(?:-\\s+)?[\'"]?' + escape(keyName) + '[\'"]?\\s*:',
+        'i',
+    );
+    for (let i = from; i < rows.length; i++)
+        if (entry.test(rows[i]) && /secrets\./.test(rows[i])) return i + 1;
+    return from > 0 ? from + 1 : undefined;
+}
+
+/** Every key name a deploy job passes from secrets: names only, one entry per job and provider. */
+function staticKeysOf(path: string, body: string, doc: any): StaticKey[] {
+    const out: StaticKey[] = [];
+    const topEnv =
+        doc.env && typeof doc.env === 'object'
+            ? (doc.env as Record<string, unknown>)
+            : {};
+    for (const [jobKey, job] of Object.entries<any>(doc.jobs).slice(0, 50)) {
+        const job_ = named(jobKey);
+        if (!job_ || !jobDeploys(path, jobKey, job)) continue;
+        const steps: any[] = Array.isArray(job?.steps)
+            ? job.steps.slice(0, 100)
+            : [];
+        const blocks: [unknown, string, boolean][] = [
+            [topEnv, '', true],
+            [job?.env, '', false],
+            [job?.with, actionOf(job?.uses), false],
+            ...steps.flatMap((s): [unknown, string, boolean][] => [
+                [s?.env, '', false],
+                [s?.with, actionOf(s?.uses), false],
+            ]),
+        ];
+        const seen = new Set<CloudProvider>();
+        for (const [block, action, top] of blocks) {
+            if (!block || typeof block !== 'object') continue;
+            // `creds` belongs to the step's action, which is read from its own with: block.
+            for (const [k, v] of Object.entries(block as object)) {
+                const provider = staticKeyProvider(k, v, action);
+                const keyName = named(k);
+                if (!provider || !keyName || seen.has(provider)) continue;
+                seen.add(provider);
+                out.push({
+                    provider,
+                    keyName,
+                    job: job_,
+                    line: staticKeyLine(
+                        body,
+                        top ? undefined : jobKey,
+                        keyName,
+                    ),
+                });
+            }
+        }
+    }
+    return out;
+}
+
+/** A job that signs in to the cloud without a stored key, by provider. */
+function keylessProviders(doc: any, path: string): Map<CloudProvider, boolean> {
+    const found = new Map<CloudProvider, boolean>();
+    for (const [jobKey, job] of Object.entries<any>(doc?.jobs ?? {}).slice(
+        0,
+        50,
+    )) {
+        const idToken =
+            job?.permissions === undefined
+                ? writesIdToken(doc.permissions)
+                : writesIdToken(job.permissions);
+        const steps: any[] = Array.isArray(job?.steps)
+            ? job.steps.slice(0, 100)
+            : [];
+        const deploys = jobDeploys(path, jobKey, job);
+        for (const s of steps) {
+            const a = actionOf(s?.uses);
+            const w =
+                s?.with && typeof s.with === 'object'
+                    ? (s.with as Record<string, unknown>)
+                    : {};
+            let p: CloudProvider | undefined;
+            if (
+                a === 'aws-actions/configure-aws-credentials' &&
+                'role-to-assume' in w
+            )
+                p = 'aws';
+            else if (
+                a === 'google-github-actions/auth' &&
+                'workload_identity_provider' in w
+            )
+                p = 'gcp';
+            else if (
+                a === 'azure/login' &&
+                idToken &&
+                'client-id' in w &&
+                'tenant-id' in w &&
+                !('client-secret' in w) &&
+                !('creds' in w)
+            )
+                p = 'azure';
+            if (p) found.set(p, (found.get(p) ?? false) || deploys);
+        }
+    }
+    return found;
+}
+
+const KEYLESS_LINE: Record<CloudProvider, RegExp> = {
+    aws: /^\s*(?:-\s+)?role-to-assume\s*:/m,
+    gcp: /^\s*(?:-\s+)?workload_identity_provider\s*:/m,
+    azure: /^\s*(?:-\s+)?tenant-id\s*:/m,
+};
+
+const keylessCache = new WeakMap<
+    ReadFiles,
+    Map<string, Map<CloudProvider, boolean>>
+>();
+
+/** The first other workflow of the same repository that signs in without a stored key, one that also deploys first. */
+function keylessExample(
+    provider: CloudProvider,
+    path: string,
+    files?: ReadFiles,
+): { path: string; line?: number } | undefined {
+    if (!files) return undefined;
+    let cache = keylessCache.get(files);
+    if (!cache) keylessCache.set(files, (cache = new Map()));
+    let first: string | undefined;
+    for (const other of [...files.keys()]
+        .filter((f) => WORKFLOW.test(f))
+        .sort()) {
+        if (other === path) continue;
+        let found = cache.get(other);
+        if (!found) {
+            try {
+                found = keylessProviders(
+                    yaml.load(files.get(other)!, { json: true }),
+                    other,
+                );
+            } catch {
+                found = new Map();
+            }
+            cache.set(other, found);
+        }
+        if (!found.has(provider)) continue;
+        if (found.get(provider)) {
+            first = other;
+            break;
+        }
+        first ??= other;
+    }
+    if (!first) return undefined;
+    return {
+        path: first,
+        line: lineOf(files.get(first)!, KEYLESS_LINE[provider]),
+    };
+}
+
+const CLOUD_LABEL: Record<CloudProvider, string> = {
+    aws: 'AWS',
+    gcp: 'GCP',
+    azure: 'Azure',
+};
+
+/**
+ * Deploy or publish jobs that sign in to a cloud with a long-lived key kept
+ * in repository secrets. Names only: the rule sees the entry's name and the
+ * secrets.NAME expression and never a value. One row per file and provider.
+ */
+function staticCloudKeyRisks(
+    path: string,
+    body: string,
+    doc: any,
+    files?: ReadFiles,
+): AgentRisk[] {
+    const keys = staticKeysOf(path, body, doc);
+    const risks: AgentRisk[] = [];
+    for (const provider of ['aws', 'gcp', 'azure'] as const) {
+        const mine = keys.filter((k) => k.provider === provider);
+        if (!mine.length) continue;
+        const jobs = [...new Set(mine.map((k) => k.job))].slice(
+            0,
+            MAX_STATIC_JOBS,
+        );
+        const lines = mine
+            .map((k) => k.line)
+            .filter((n): n is number => typeof n === 'number');
+        const example = keylessExample(provider, path, files);
+        risks.push({
+            rule: 'workflow-static-cloud-key',
+            severity: isDevPlace(path) ? 'low' : 'high',
+            path,
+            ...(lines.length ? { line: Math.min(...lines) } : {}),
+            name: CLOUD_LABEL[provider],
+            provider,
+            keyName: mine[0].keyName,
+            jobs,
+            ...(example ? { keylessExample: example } : {}),
+            facts: [
+                (jobs.length === 1 ? 'job ' : 'jobs ') +
+                    jobs.join(', ') +
+                    (jobs.length === 1 ? ' passes ' : ' pass ') +
+                    mine[0].keyName +
+                    ' from secrets',
+                'Kodus reads names only, never the secret.',
+            ],
+        });
+    }
+    return risks;
+}
+
 function workflowRisks(
     path: string,
     body: string,
@@ -817,6 +1125,7 @@ function workflowRisks(
     const risks = [
         ...ciRisks(path, body, doc, on),
         ...workflowSupplyRisks(path, body, doc, files),
+        ...staticCloudKeyRisks(path, body, doc, files),
     ];
     if (!untrusted.length) return risks;
     for (const [id, job] of Object.entries<any>(doc.jobs).slice(0, 50)) {

@@ -15,6 +15,8 @@ This page says what a Deep Scan sends out, what Kodus keeps, and what its cloud 
 
 **Local actions and reusable workflows.** To say whether a job needs `id-token: write`, Deep Scan also reads the composite actions in `.github/actions/*/action.yml` (or `action.yaml`) and the reusable workflows a job calls with `uses: ./.github/workflows/...`, up to 60 action files. A job is called traced only when every step and every local action it calls was read, down to three levels, and every other action it uses is one that cannot sign in. Otherwise the report says "not traced through" and what was not read, and never suggests removing the permission. A file beyond the cap, or an action that runs code rather than steps, counts as not traced.
 
+**Stored cloud keys in deploy workflows.** A workflow job that deploys or publishes and passes an AWS access key, a Google Cloud service-account key or an Azure client secret from `secrets.*` is listed as a high agent risk. Deep Scan reads the names of the entries and of the secrets, never a secret value, and a literal value is left to the credential rule. The fix says to move to the keyless sign-in first (`role-to-assume` with `id-token: write`, workload identity federation, or a federated credential), run one deploy, and only then delete the stored key. When another workflow in the same repository already signs in that way, the row points to it.
+
 **Credential files that are listed.** A file such as `.npmrc` or a kubeconfig is listed by name and never opened. The report says so and tells you what to look for in that kind of file, and what to keep if it only holds settings.
 
 **Kodus storage.** Kodus keeps:

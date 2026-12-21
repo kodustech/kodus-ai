@@ -360,6 +360,11 @@ export type SecurityScan = {
                     tracedAll?: boolean;
                     untraced?: string[];
                 }[];
+                /** Static cloud key rows: the cloud, the key's name (never its value), the deploy jobs, a keyless workflow of the same repository. */
+                provider?: "aws" | "gcp" | "azure";
+                keyName?: string;
+                jobs?: string[];
+                keylessExample?: { path: string; line?: number };
             }[];
             /** The agents, skills and MCP servers the repository declares. */
             agents?: AgentEntry[];

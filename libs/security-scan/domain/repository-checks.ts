@@ -57,7 +57,12 @@ type Risk = Pick<
     AgentRisk | ContainerRisk | TerraformRisk,
     'severity' | 'path' | 'line' | 'name' | 'facts'
 > &
-    Partial<Pick<AgentRisk, 'uses' | 'reach' | 'idTokenJobs'>> & {
+    Partial<
+        Pick<
+            AgentRisk,
+            'uses' | 'reach' | 'idTokenJobs' | 'provider' | 'keylessExample'
+        >
+    > & {
         rule: string;
         /** The same row in other copies of a docs folder (secret sweep). */
         alsoIn?: string[];
@@ -112,6 +117,54 @@ const ACTIONS_DEPENDABOT_FIX =
 const ACTIONS_DEPENDABOT_SET =
     'Dependabot is set up for github-actions: pin the actions it does not update.';
 
+/** Move to the keyless sign-in first, verify one deploy, only then delete the stored key. */
+const STATIC_KEY_FIX = {
+    aws: "Sign in without a stored key. Use aws-actions/configure-aws-credentials with role-to-assume and give that job id-token: write; the role must trust GitHub's OIDC provider for this repository and branch. Run one deploy that way, then delete the stored access key in AWS and the repository secret.",
+    gcp: 'Sign in with workload identity federation (google-github-actions/auth with workload_identity_provider and service_account, job permission id-token: write) instead of a JSON key. Run one deploy that way, then delete the key and the repository secret.',
+    azure: 'Sign in with a federated credential (azure/login with client-id, tenant-id and subscription-id, job permission id-token: write) instead of a client secret. Run one deploy that way, then delete the client secret and the repository secret.',
+    generic:
+        'Sign in without a stored key: role-to-assume with id-token: write for AWS, workload identity federation for Google Cloud, a federated credential for Azure. Run one deploy that way, then delete the stored key and the repository secret.',
+};
+const STATIC_KEY_NONE =
+    'No workflow in this repository signs in without a stored key yet.';
+
+/** The fix of a static-key issue: the clouds seen, then a same-repository example or the line that says there is none. */
+function staticKeyFix(sources: CheckSource[], dev: boolean): string {
+    const rows = sources.flatMap((s) =>
+        (s.agentRisks ?? [])
+            .filter(
+                (r) =>
+                    r.rule === 'workflow-static-cloud-key' &&
+                    isDevPlace(r.path) === dev,
+            )
+            .map((r) => ({ r, repo: s.repository.fullName })),
+    );
+    const providers = [...new Set(rows.map((x) => x.r.provider))].filter(
+        (p): p is 'aws' | 'gcp' | 'azure' => !!p && p in STATIC_KEY_FIX,
+    );
+    const lines = providers.length
+        ? providers.map((p) => STATIC_KEY_FIX[p])
+        : [STATIC_KEY_FIX.generic];
+    const examples = rows
+        .filter((x) => x.r.keylessExample)
+        .slice(0, 3)
+        .map(
+            (x) =>
+                'This repository already does it in ' +
+                (sources.length > 1 && x.repo ? x.repo + '/' : '') +
+                x.r.keylessExample!.path +
+                (x.r.keylessExample!.line
+                    ? ':' + x.r.keylessExample!.line
+                    : '') +
+                '. Copy that sign-in.',
+        );
+    return [
+        ...lines,
+        ...(examples.length ? examples : [STATIC_KEY_NONE]),
+        'Kodus reads names only, never the secret.',
+    ].join('\n');
+}
+
 export const AGENT_RULES: RuleCopy = {
     'workflow-untrusted-input': {
         title: 'AI agent runs on text anyone can write',
@@ -137,6 +190,11 @@ export const AGENT_RULES: RuleCopy = {
         title: 'CI workflow does not limit its token permissions',
         source: "Jobs get the repository's default token permissions, which may include write access to code, packages and pull requests",
         fix: 'Add permissions: contents: read at the top of the workflow, and grant write scopes only to the job that needs them (for example pull-requests: write on the job that comments).',
+    },
+    'workflow-static-cloud-key': {
+        title: 'Deploy workflow signs in to the cloud with a stored key',
+        source: 'The workflow passes a long-lived cloud key from repository secrets. Anyone who can change the workflow on a branch that runs it, or read the secret, can use the key from anywhere until it is removed.',
+        fix: STATIC_KEY_FIX.generic,
     },
     'hook-remote-script': {
         title: 'Agent hook runs a script from the internet',
@@ -298,6 +356,7 @@ export const STANDARDS: Record<string, string[]> = {
     'workflow-script-injection': ['CWE-78'],
     'workflow-unpinned-action': ['CWE-829'],
     'workflow-default-permissions': ['CWE-250'],
+    'workflow-static-cloud-key': ['CWE-798'],
     'hook-remote-script': ['CWE-494', 'LLM03:2025'],
     'agent-unrestricted-shell': ['CWE-250', 'LLM06:2025'],
     'mcp-unpinned': ['CWE-829', 'LLM03:2025'],
@@ -551,6 +610,18 @@ const ACTIONS_SHA_HINT =
 export const agentIssues = (sources: CheckSource[]) =>
     ruleIssues(sources, (s) => s.agentRisks, AGENT_RULES, 'agent').map(
         (issue) => {
+            if (issue.key.startsWith('agent:workflow-static-cloud-key'))
+                return {
+                    ...issue,
+                    fix: {
+                        ...issue.fix,
+                        text: ruleAdvice(
+                            'agent',
+                            'workflow-static-cloud-key',
+                            staticKeyFix(sources, issue.group === 'dev'),
+                        ),
+                    },
+                };
             if (!issue.key.startsWith('agent:workflow-unpinned-action'))
                 return issue;
             // Dependabot already updates actions in every repository that has
