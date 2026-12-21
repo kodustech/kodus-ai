@@ -215,8 +215,13 @@ export const GeneralOrganizationSettingsPage = (props: {
                     props.organizationName !== undefined &&
                     name !== props.organizationName;
 
+                let nameSaved = false;
                 if (nameChanged) {
-                    promises.push(updateOrganizationName(name));
+                    promises.push(
+                        updateOrganizationName(name).then(() => {
+                            nameSaved = true;
+                        }),
+                    );
                 }
 
                 if (data.timezone !== props.timezone) {
@@ -257,13 +262,22 @@ export const GeneralOrganizationSettingsPage = (props: {
 
                 if (promises.length === 0) return;
 
-                await Promise.all(promises);
-                // Every page's layout reads the name into the organization
-                // context, so a rename refreshes them all.
-                await revalidateServerSidePath(
-                    nameChanged ? "/" : "/organization/general",
-                    nameChanged ? "layout" : undefined,
+                const results = await Promise.allSettled(promises);
+                const failed = results.find(
+                    (result): result is PromiseRejectedResult =>
+                        result.status === "rejected",
                 );
+                // Every page's layout reads the name into the organization
+                // context, so a rename refreshes them all, even when another
+                // setting failed to save.
+                await revalidateServerSidePath(
+                    nameSaved ? "/" : "/organization/general",
+                    nameSaved ? "layout" : undefined,
+                );
+                if (failed) {
+                    router.refresh();
+                    throw failed.reason;
+                }
                 // What was saved becomes the baseline; edits made while it
                 // was saving stay in the fields.
                 const current = form.getValues();

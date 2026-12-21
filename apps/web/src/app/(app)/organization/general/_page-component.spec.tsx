@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
+import { toast } from "@components/ui/toaster/use-toast";
 import { createOrUpdateOrganizationParameter } from "@services/organizationParameters/fetch";
 import {
     setFixedEgressIp,
@@ -309,6 +310,29 @@ describe("General settings — organization name", () => {
         expect(nameInput()).toHaveValue("R10 Labs");
         // Still unsaved against the new baseline: Save stays available.
         expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
+    });
+
+    it("refreshes every layout after a rename even when another setting fails", async () => {
+        (
+            createOrUpdateOrganizationParameter as jest.Mock
+        ).mockRejectedValueOnce(new Error("parameter save failed"));
+        renderPage({ heavyBlocked: true, ultraBlocked: false });
+        await typeName("R10");
+        fireEvent.click(
+            screen.getByRole("switch", {
+                name: "Allow Ultra review by command",
+            }),
+        );
+        await submit();
+
+        expect(updateOrganizationName).toHaveBeenCalledWith("R10");
+        expect(revalidateServerSidePath).toHaveBeenCalledWith("/", "layout");
+        expect(toast).toHaveBeenCalledWith(
+            expect.objectContaining({
+                description: "parameter save failed",
+                variant: "danger",
+            }),
+        );
     });
 
     it("does not send the name when only another setting changed", async () => {
