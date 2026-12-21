@@ -209,40 +209,44 @@ export const GeneralOrganizationSettingsPage = (props: {
     const [saveSettings, { loading: isLoadingSubmitButton }] = useAsyncAction(
         async (data: SettingsFormData) => {
             try {
-                const promises: Promise<any>[] = [];
                 const name = normalizeOrganizationName(data.name);
-                const nameChanged =
-                    props.organizationName !== undefined &&
-                    name !== props.organizationName;
+                const saved: SettingsFormData = { ...data, name };
+                const saves: Array<{
+                    field: keyof SettingsFormData;
+                    request: Promise<unknown>;
+                }> = [];
 
-                let nameSaved = false;
-                if (nameChanged) {
-                    promises.push(
-                        updateOrganizationName(name).then(() => {
-                            nameSaved = true;
-                        }),
-                    );
+                if (
+                    props.organizationName !== undefined &&
+                    name !== props.organizationName
+                ) {
+                    saves.push({
+                        field: "name",
+                        request: updateOrganizationName(name),
+                    });
                 }
 
                 if (data.timezone !== props.timezone) {
-                    promises.push(
-                        createOrUpdateOrganizationParameter(
+                    saves.push({
+                        field: "timezone",
+                        request: createOrUpdateOrganizationParameter(
                             OrganizationParametersConfigKey.TIMEZONE_CONFIG,
                             data.timezone,
                         ),
-                    );
+                    });
                 }
 
                 if (
                     JSON.stringify(data.autoJoinConfig) !==
                     JSON.stringify(props.autoJoinConfig)
                 ) {
-                    promises.push(
-                        createOrUpdateOrganizationParameter(
+                    saves.push({
+                        field: "autoJoinConfig",
+                        request: createOrUpdateOrganizationParameter(
                             OrganizationParametersConfigKey.AUTO_JOIN_CONFIG,
                             data.autoJoinConfig,
                         ),
-                    );
+                    });
                 }
 
                 if (
@@ -252,36 +256,47 @@ export const GeneralOrganizationSettingsPage = (props: {
                         data.reviewCommandModes.ultraBlocked !==
                             props.reviewCommandModes.ultraBlocked)
                 ) {
-                    promises.push(
-                        createOrUpdateOrganizationParameter(
+                    saves.push({
+                        field: "reviewCommandModes",
+                        request: createOrUpdateOrganizationParameter(
                             OrganizationParametersConfigKey.REVIEW_COMMAND_MODES_CONFIG,
                             data.reviewCommandModes,
                         ),
-                    );
+                    });
                 }
 
-                if (promises.length === 0) return;
+                if (saves.length === 0) return;
 
-                const results = await Promise.allSettled(promises);
+                const results = await Promise.allSettled(
+                    saves.map((save) => save.request),
+                );
+                const savedFields = saves
+                    .filter((_, i) => results[i].status === "fulfilled")
+                    .map((save) => save.field);
                 const failed = results.find(
                     (result): result is PromiseRejectedResult =>
                         result.status === "rejected",
                 );
+
                 // Every page's layout reads the name into the organization
                 // context, so a rename refreshes them all, even when another
                 // setting failed to save.
+                const nameSaved = savedFields.includes("name");
                 await revalidateServerSidePath(
                     nameSaved ? "/" : "/organization/general",
                     nameSaved ? "layout" : undefined,
                 );
-                if (failed) {
-                    router.refresh();
-                    throw failed.reason;
-                }
-                // What was saved becomes the baseline; edits made while it
-                // was saving stay in the fields.
+
+                // Each setting that saved becomes its baseline; a failed one
+                // stays unsaved, and edits made while saving stay in the
+                // fields.
                 const current = form.getValues();
-                form.reset({ ...data, name });
+                form.reset({
+                    ...form.formState.defaultValues,
+                    ...Object.fromEntries(
+                        savedFields.map((field) => [field, saved[field]]),
+                    ),
+                } as SettingsFormData);
                 form.reset(
                     {
                         ...current,
@@ -290,6 +305,8 @@ export const GeneralOrganizationSettingsPage = (props: {
                     { keepDefaultValues: true },
                 );
                 router.refresh();
+
+                if (failed) throw failed.reason;
 
                 toast({ description: "Settings saved", variant: "success" });
             } catch (error: any) {

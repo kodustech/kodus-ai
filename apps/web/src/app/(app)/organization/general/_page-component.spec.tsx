@@ -333,6 +333,18 @@ describe("General settings — organization name", () => {
                 variant: "danger",
             }),
         );
+
+        // The saved name is the new baseline: Reset keeps it and only undoes
+        // the setting that failed.
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+        });
+        expect(nameInput()).toHaveValue("R10");
+        expect(
+            screen.getByRole("switch", {
+                name: "Allow Ultra review by command",
+            }),
+        ).toBeChecked();
     });
 
     it("does not send the name when only another setting changed", async () => {
