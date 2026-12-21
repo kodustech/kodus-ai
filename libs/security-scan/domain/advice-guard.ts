@@ -53,8 +53,10 @@ const GERUND: { id: string; re: RegExp }[] = [
         'i',
     ),
 }));
-const NEGATED = /\b(?:not|never|no longer|without|n't)\s+(?:\w+\s+)?$/i;
-const ABILITY = /\b(?:can|could|may|might)\s+(?:\w+\s+)?$/i;
+const NEGATED =
+    /(?:\b(?:not|never|no longer|without|no need to)|n't)\s+(?:[\w-]+\s+){0,3}$/i;
+const ABILITY =
+    /\b(?:can|could|may|might|lets?\s+[\w-]+|allows?\s+[\w-]+\s+to)\s+(?:\w+\s+)?$/i;
 
 const HISTORY_TOOL = /\bfilter-(?:repo|branch)\b/i;
 

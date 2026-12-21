@@ -36,6 +36,10 @@ describe('findUnconditionalOrders', () => {
         'Removing it from the file does not remove it from Git history.',
         'Pin each action to a full commit SHA.',
         'Anyone with the key can delete objects in the bucket.',
+        "Don't remove it yet.",
+        'You do not need to remove anything.',
+        'The policy lets anyone delete objects.',
+        'The role allows anyone to delete the table.',
     ])('leaves %s', (text) => {
         expect(findUnconditionalOrders(text)).toEqual([]);
     });
