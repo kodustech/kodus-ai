@@ -61,10 +61,10 @@ ARG AST_GREP_VERSION=0.45.3
 ARG AST_GREP_SHA256_AMD64=f8ac830881339d1edee6b2652f54798c0f4da5a827f2db38a08ee31117783ce8
 ARG AST_GREP_SHA256_ARM64=b39cfbc58da4b869a88b8a4bc57bd5deb0d24541e704cf7c257da7b53ec81c8f
 # kodus-graph's npm tarball: the registry's dist.integrity
-# (sha512-NBp+BAW0/LIdqqhJezVK6i7L5wECxzifjFlISgBwmxHgJF4pYs0t2gT6qHYneM7qMK8tF3Vuh9DhXh8n66Yf1A==),
+# (sha512-k8zasuRTYdq29/aRqYHIBLeRfxP0+GDsj0bXajkl52eQVFhRKOibZnxOd/iTWvMKQ0o/D1FvjG6zTjLQankLMA==),
 # in hex.
-ARG KODUS_GRAPH_VERSION=0.3.0
-ARG KODUS_GRAPH_SHA512=341a7e0405b4fcb21daaa8497b354aea2ecbe70102c7389f8c59484a00709b11e0245e2962cd2dda04faa8762778ceea30af2d17756e87d0e15e1f27eba61fd4
+ARG KODUS_GRAPH_VERSION=0.3.3
+ARG KODUS_GRAPH_SHA512=93ccdab2e45361dab6f7f691a981c804b7917f13f4f860ec8f46d76a3925e7679054585128e89b667c4e77f8935af30a434a3f0f516f8c6eb34e32d06a790b30
 # The licences the image redistributes and that no download carries:
 # each project's own file at the tag of the version above, by sha256 (bump
 # them with the version). betterleaks ships its LICENSE in its tarball;
