@@ -1321,8 +1321,9 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     pre_existing: (n) => `${n} with an existing failure on both versions`,
     unmapped_file: (n) => `${plural(n, 'file')} Kody cannot map to a route, job or command`,
     diff_truncated: () => 'the diff was too large to test whole',
-    // Neutral: the group holds every cause (a missing login, a port, a request not found), which the comment says per line.
-    no_probe: (n) => `${n} with no probe`,
+    // Neutral: the group holds every cause (a missing login, a port, a request not found, probes both sides refused alike),
+    // which the comment says per line.
+    no_probe: (n) => `${n} not tested`,
     inconclusive: (n) => `${n} inconclusive`,
     not_authenticated: (n) => `${n} not authenticated`,
     browser_not_played: (n) => `${n} browser ${n === 1 ? 'probe' : 'probes'} could not play`,
