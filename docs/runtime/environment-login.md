@@ -76,8 +76,10 @@ sequenceDiagram
    redirect anywhere else (another host or port, a loopback name, a subresource or a streamed request) stops the sign-in
    at its step with that step's code, and a probe's context still refuses every redirect. The reply is `ok` or a closed
    failure code with the step index. The session's token-like values join the redactor too (cookies, token keys and
-   JWTs in local storage and IndexedDB, never a stored profile); a session with no browser state refuses a browser probe
-   of its role.
+   JWTs in local storage and IndexedDB, never a stored profile). A browser probe of the role is refused when a browser
+   restored from the session would be signed out: no browser state at all, or, for a session that sent an
+   `Authorization` header, a state that holds neither that token, nor a stored token, nor a session cookie (httpOnly or
+   named as one, never a CSRF cookie); a language preference or an offline cache alone is not a session.
 4. **Use.** A probe with `role` uses the session of that role on that claim:
    - Browser probe and exploration: the recorded context starts from the session's storage state. A browser probe sets `role` like an HTTP probe; the worker opens the session before it is sent, and a role with no open session is refused by the cell (`probe_refused`).
    - HTTP probe: the cell sets `Cookie` (cookies whose domain matches the app) and the captured `Authorization`, only for

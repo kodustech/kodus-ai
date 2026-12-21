@@ -134,33 +134,62 @@ func (r *countingRunner) Run(context.Context, browser.RunSpec, []byte, io.Writer
 	return errors.New("not expected")
 }
 
-// A role whose session carries only an Authorization header (the app keeps its token in sessionStorage) has nothing a
-// browser context restores: its browser probe is refused, never played signed out on both sides.
-func TestABrowserProbeOfASessionWithNoBrowserStateIsRefused(t *testing.T) {
-	runner := &countingRunner{}
-	h := newHarness(t, func(c *Config) {
-		c.Browser = runner
-		c.BrowserExplore = &fakeRunner{session: `{"ok":true,"authorization":"` + bearerValue + `","storageState":{"cookies":[],"origins":[]}}`}
-		c.BindingReader = func(_ context.Context, _, _, key, _ string) (string, error) {
-			if key == "email-pin-v1" {
-				return loginEmail, nil
+// A role whose session carries an Authorization header the browser cannot restore (the app keeps its token in
+// sessionStorage) has its browser probe refused, never played signed out on both sides, even when the state holds
+// something unrelated (a language preference, a CSRF cookie, a cache). The token in the state, a session cookie, or a
+// cookie session with no header plays.
+func TestABrowserProbeOfASessionTheBrowserCannotRestoreIsRefused(t *testing.T) {
+	const token = "synthetic-token-9911"
+	for _, tc := range []struct {
+		name          string
+		authorization string
+		state         string
+		plays         bool
+	}{
+		{"no browser state", bearerValue, `{"cookies":[],"origins":[]}`, false},
+		{"a language preference only", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"i18nextLng","value":"en-US"}]}]}`, false},
+		{"a CSRF cookie only", bearerValue, `{"cookies":[{"name":"csrftoken","value":"synthetic-csrf-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":false}],"origins":[]}`, false},
+		{"an offline cache only", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","indexedDB":[{"name":"workbox-expiration","version":1,"stores":[{"name":"cache-entries","records":[{"key":1,"value":{"url":"/app.js","timestamp":1}}]}]}]}]}`, false},
+		{"the token in localStorage", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"i18nextLng","value":"en-US"},{"name":"auth","value":"{\"jwt\":\"` + token + `\"}"}]}]}`, true},
+		{"a refresh token in localStorage", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"refresh_token","value":"synthetic-refresh-0001"}]}]}`, true},
+		{"an httpOnly session cookie", bearerValue, `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":true}],"origins":[]}`, true},
+		{"a cookie session with no header", "", `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":false}],"origins":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &countingRunner{}
+			auth := ""
+			if tc.authorization != "" {
+				auth = `"authorization":"` + tc.authorization + `",`
 			}
-			return loginPassword, nil
-		}
-	})
-	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowser, protocol.FeatureBrowserRefusal}})
-	h.ready("claim-1", withApp, withLoginBinding)
-	c, _ := h.a.claims.Get("claim-1")
-	if res := h.a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
-		t.Fatalf("session %+v", res)
-	}
-	body := browserProbeRun(&protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureBrowser}})
-	body.Probe.Spec.Browser.Role = ptr("admin")
-	if err := h.handle("claim-1", protocol.MessageTypeProbeRun, body); err != nil {
-		t.Fatal(err)
-	}
-	r := h.conn.next(t, isResult(step1)).(*protocol.StepResultBody)
-	if r.Probe != nil || r.BrowserRefusal == nil || *r.BrowserRefusal != protocol.StepResultBodyBrowserRefusalProbeRefused || runner.calls != 0 {
-		t.Fatalf("played: %+v refusal %v calls %d", r.Probe, r.BrowserRefusal, runner.calls)
+			h := newHarness(t, func(c *Config) {
+				c.Browser = runner
+				c.BrowserExplore = &fakeRunner{session: `{"ok":true,` + auth + `"storageState":` + tc.state + `}`}
+				c.BindingReader = func(_ context.Context, _, _, key, _ string) (string, error) {
+					if key == "email-pin-v1" {
+						return loginEmail, nil
+					}
+					return loginPassword, nil
+				}
+			})
+			h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowser, protocol.FeatureBrowserRefusal}})
+			h.ready("claim-1", withApp, withLoginBinding)
+			c, _ := h.a.claims.Get("claim-1")
+			if res := h.a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
+				t.Fatalf("session %+v", res)
+			}
+			body := browserProbeRun(&protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureBrowser}})
+			body.Probe.Spec.Browser.Role = ptr("admin")
+			if err := h.handle("claim-1", protocol.MessageTypeProbeRun, body); err != nil {
+				t.Fatal(err)
+			}
+			r := h.conn.next(t, isResult(step1)).(*protocol.StepResultBody)
+			refused := r.BrowserRefusal != nil && *r.BrowserRefusal == protocol.StepResultBodyBrowserRefusalProbeRefused && runner.calls == 0
+			if tc.plays && (refused || runner.calls != 1) {
+				t.Fatalf("refused a session the browser restores: refusal %v calls %d", r.BrowserRefusal, runner.calls)
+			}
+			if !tc.plays && (!refused || r.Probe != nil) {
+				t.Fatalf("played: %+v refusal %v calls %d", r.Probe, r.BrowserRefusal, runner.calls)
+			}
+		})
 	}
 }
