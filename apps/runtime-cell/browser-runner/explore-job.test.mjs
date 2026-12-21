@@ -166,6 +166,25 @@ test('exploration without a privacy mask installs no init script, and refuses a 
  const f=fake();assert.equal((await run(f)).status,'observed');assert.ok(!f.calls.some(x=>x[0]==='init'));
  const g=fake();assert.notEqual((await run(g,req(),{privacyMask:['a\nb']})).status,'observed');assert.ok(!g.calls.some(x=>x[0]==='page'));
 });
+// The text is masked before it is cut to its bound: a cut never splits an email the mask would no longer match, and the
+// longer marker never pushes a field past the bound the cell's schema holds it to.
+test('exploration masks before it cuts the snapshot, the content and a name to their bounds',async()=>{
+ const email='qa.synthetic@example.test',values=[email,'qa.synthetic'];
+ const near=(n)=>'x'.repeat(n)+' '+email+' tail';
+ const f=fake({content:near(8000-1-12)});
+ const original=f.client.command;
+ f.client.command=async tokens=>{
+  if(tokens[0]==='snapshot'&&tokens.includes('-i')){await original(tokens);return {snapshot:near(8000-1-12),refs:{e1:{role:'link',name:'y'.repeat(256-1-6)+' '+email}}};}
+  if(tokens[0]==='get'&&tokens[1]==='attr'){await original(tokens);return {value:tokens[3]==='data-testid'?'profile':null};}
+  return original(tokens);
+ };
+ const result=await run(f,req(),{privacyMask:values});
+ assert.equal(result.status,'observed');
+ assert.ok(!/qa\.s|qa\.synthetic|example\.t/i.test(JSON.stringify(result)),JSON.stringify(result).slice(-400));
+ assert.ok(result.snapshot.length<=8000&&result.content.text.length<=8000&&result.candidates[0].name.length<=256,
+  JSON.stringify([result.snapshot.length,result.content.text.length,result.candidates[0].name.length]));
+ assert.equal(result.truncated,true);assert.equal(result.content.truncated,true);
+});
 // The page mask covers what paints, not what the page holds: what the CLI reads back is masked before it leaves.
 test('exploration masks the account values in the text it reads back, and drops a candidate whose selector holds the email',async()=>{
  const values=['QA.Synthetic@Example.test','qa.synthetic@example.test','QA.SYNTHETIC@EXAMPLE.TEST','QA.Synthetic','qa.synthetic','QA.SYNTHETIC'];
