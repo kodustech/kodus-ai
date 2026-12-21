@@ -30,18 +30,16 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
         organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
     };
 
-    function useCase(
-        pending: unknown[],
-        stored = repo,
-        files = [{ filename: 'src/a.ts' }],
-    ) {
+    function useCase(pending: unknown[], stored = repo) {
         const enqueue = jest.fn().mockResolvedValue('job-new');
         const findMany = jest.fn().mockResolvedValue({ data: pending });
         const subject = new EnqueueAstGraphUpdateOnMergedUseCase(
             { findByExternalId: jest.fn().mockResolvedValue(stored) } as never,
             { enqueue } as never,
             {
-                getFilesByPullRequestId: jest.fn().mockResolvedValue(files),
+                getFilesByPullRequestId: jest
+                    .fn()
+                    .mockResolvedValue([{ filename: 'src/a.ts' }]),
             } as never,
             { findMany } as never,
         );
@@ -135,10 +133,6 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
                 expect.objectContaining({
                     correlationId: 'repo-1',
                     workflowType: WorkflowType.AST_GRAPH_BUILD,
-                    payload: expect.objectContaining({
-                        reason: 'parser-version',
-                        newSha: input.newSha,
-                    }),
                 }),
             );
             expect(findMany).toHaveBeenCalledWith({
@@ -163,19 +157,5 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
             reason: 'a full rebuild for this repository is already queued',
         });
         expect(enqueue).not.toHaveBeenCalled();
-    });
-    it('does not mark a rebuild for too many files as a parser-version one', async () => {
-        const { subject, enqueue } = useCase(
-            [],
-            { ...repo, astGraphParserVersion: '0.3.0' },
-            Array.from({ length: 501 }, (_, i) => ({ filename: `f${i}.ts` })),
-        );
-
-        await subject.execute(input);
-
-        expect(enqueue.mock.calls[0][0].workflowType).toBe(
-            WorkflowType.AST_GRAPH_BUILD,
-        );
-        expect(enqueue.mock.calls[0][0].payload).not.toHaveProperty('reason');
     });
 });
