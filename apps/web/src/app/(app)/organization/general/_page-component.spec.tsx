@@ -287,6 +287,10 @@ describe("General settings — organization name", () => {
 
         expect(updateOrganizationName).not.toHaveBeenCalled();
         expect(createOrUpdateOrganizationParameter).toHaveBeenCalledTimes(1);
+        expect(createOrUpdateOrganizationParameter).toHaveBeenCalledWith(
+            OrganizationParametersConfigKey.REVIEW_COMMAND_MODES_CONFIG,
+            { heavyBlocked: true, ultraBlocked: true },
+        );
     });
 
     it("keeps an edit made while the save was pending", async () => {
@@ -303,6 +307,8 @@ describe("General settings — organization name", () => {
         await act(async () => finish());
 
         expect(nameInput()).toHaveValue("R10 Labs");
+        // Still unsaved against the new baseline: Save stays available.
+        expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
     });
 
     it("does not send the name when only another setting changed", async () => {
@@ -339,5 +345,9 @@ describe("General settings — organization name", () => {
 
         expect(updateOrganizationName).not.toHaveBeenCalled();
         expect(createOrUpdateOrganizationParameter).toHaveBeenCalledTimes(1);
+        expect(createOrUpdateOrganizationParameter).toHaveBeenCalledWith(
+            OrganizationParametersConfigKey.REVIEW_COMMAND_MODES_CONFIG,
+            { heavyBlocked: true, ultraBlocked: false },
+        );
     });
 });

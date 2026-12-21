@@ -267,8 +267,14 @@ export const GeneralOrganizationSettingsPage = (props: {
                 // What was saved becomes the baseline; edits made while it
                 // was saving stay in the fields.
                 const current = form.getValues();
-                form.reset({ ...data, name }, { keepValues: true });
-                if (current.name === data.name) form.setValue("name", name);
+                form.reset({ ...data, name });
+                form.reset(
+                    {
+                        ...current,
+                        name: current.name === data.name ? name : current.name,
+                    },
+                    { keepDefaultValues: true },
+                );
                 router.refresh();
 
                 toast({ description: "Settings saved", variant: "success" });
