@@ -581,6 +581,334 @@ describe('extractModifiedFunctionNames', () => {
             ).toEqual(['Billing', 'renewPlan', 'cancelPlan']);
         });
 
+        it.each([
+            [
+                'a `)` alone, with the body brace on its own line',
+                'Billing/Billing.cs',
+                [
+                    '@@ -10,12 +10,12 @@ public class Billing',
+                    '     public decimal Total { get; set; }',
+                    '     public decimal Taxes { get; set; }',
+                    '     public void RenewPlan(',
+                    '         int days,',
+                    '         int months',
+                    '     )',
+                    '     {',
+                    '-        x = 1;',
+                    '+        x = 2;',
+                    '     }',
+                ],
+                ['RenewPlan', 'Billing', 'Total', 'Taxes'],
+            ],
+            [
+                'a `) -> None:` (Black)',
+                'app/billing.py',
+                [
+                    '@@ -1,8 +1,8 @@ class Billing:',
+                    '     def total_amount(self):',
+                    '         return 1',
+                    '     def renew_plan(',
+                    '         self, days: int',
+                    '     ) -> None:',
+                    '-        self.days = 1',
+                    '+        self.days = days',
+                ],
+                ['renew_plan', 'Billing', 'total_amount'],
+            ],
+        ])(
+            'keeps a definition open past the line closing its parameters: %s',
+            (_label, filename, patch, expected) => {
+                expect(orderOf(filename, patch)).toEqual(expected);
+            },
+        );
+
+        it.each([
+            [
+                'a return type after a multi-line parameter list',
+                'app/billing.py',
+                [
+                    '@@ -1,8 +1,8 @@ class Billing:',
+                    '     def total_amount(self):',
+                    '         return 1',
+                    '     def renew_plan(',
+                    '         self, days: int',
+                    '-    ) -> None:',
+                    '+    ) -> int:',
+                    '         return days',
+                ],
+                ['renew_plan', 'Billing', 'total_amount'],
+            ],
+            [
+                'a return type on the line opening the body',
+                'src/Billing.php',
+                [
+                    '@@ -1,10 +1,10 @@ class Billing',
+                    '     public function totalAmount(): int',
+                    '     {',
+                    '         return 1;',
+                    '     }',
+                    '     public function renewPlan(',
+                    '         int $days,',
+                    '-    ): void {',
+                    '+    ): int {',
+                    '         return $days;',
+                ],
+                ['renewPlan', 'Billing', 'totalAmount'],
+            ],
+            [
+                'the dependencies closing a callback',
+                'src/invoice-form.tsx',
+                [
+                    '@@ -1,8 +1,8 @@ export const InvoiceForm = () => {',
+                    '   const formatTotal = useCallback(() => {',
+                    '     return 1;',
+                    '   }, []);',
+                    '   const handleSubmit = useCallback(() => {',
+                    '     submit(values);',
+                    '-  }, []);',
+                    '+  }, [values]);',
+                ],
+                ['handleSubmit', 'InvoiceForm', 'formatTotal'],
+            ],
+        ])(
+            'marks the definition whose closing line changed: %s',
+            (_label, filename, patch, expected) => {
+                expect(orderOf(filename, patch)).toEqual(expected);
+            },
+        );
+
+        it('looks a removed line up among the lines of the old file', () => {
+            // The removed `def` held its removed body; the new file never had
+            // it, so the hunk header must not take its place.
+            expect(
+                orderOf('app/render.py', [
+                    '@@ -120,10 +120,11 @@ class DispatchingLoader(BaseLoader):',
+                    '         return list(result)',
+                    ' ',
+                    ' ',
+                    '-def render_old(app, template):',
+                    '-    app.update_context(template)',
+                    '+def render_page(ctx, template):',
+                    '+    ctx.app.update_context(template)',
+                    '+    return template',
+                    ' ',
+                    ' ',
+                    ' def stream_page(app):',
+                    '-    return app.stream()',
+                    '+    return app.stream(buffered=True)',
+                ]),
+            ).toEqual(['render_page', 'stream_page', 'DispatchingLoader']);
+        });
+
+        it.each([
+            [
+                'a one-line definition above it',
+                'src/credits.ts',
+                [
+                    '@@ -1,9 +1,9 @@',
+                    ' export const SETTLE_MS = 2000;',
+                    ' /**',
+                    '- * Old note.',
+                    '+ * New note.',
+                    '  */',
+                    ' export const OVERLAP_MS = 9000;',
+                    ' export function sweepCredits() {',
+                    '-  return 1;',
+                    '+  return 2;',
+                    ' }',
+                ],
+                ['sweepCredits', 'SETTLE_MS', 'OVERLAP_MS'],
+            ],
+            [
+                'the function the hunk header names',
+                'src/limits.ts',
+                [
+                    '@@ -87,9 +87,9 @@ function withoutNil(options) {',
+                    '  * Adds the default limits.',
+                    '- * Old note.',
+                    '+ * New note.',
+                    '  */',
+                    ' export function applyLimits(options) {',
+                    '-  return options;',
+                    '+  return { ...options };',
+                    ' }',
+                ],
+                ['applyLimits', 'withoutNil'],
+            ],
+        ])(
+            'does not take %s as the holder of a doc comment at top level',
+            (_label, filename, patch, expected) => {
+                expect(orderOf(filename, patch)).toEqual(expected);
+            },
+        );
+
+        it.each([
+            [
+                'an annotation added to a method',
+                'src/Billing.java',
+                [
+                    '@@ -1,9 +1,10 @@ public class Billing {',
+                    '     public int totalAmount() {',
+                    '         return 1;',
+                    '     }',
+                    '     @Override',
+                    '+    @Transactional',
+                    '     public void renewPlan(int days) {',
+                    '         x = days;',
+                    '     }',
+                ],
+                ['renewPlan', 'Billing', 'totalAmount'],
+            ],
+            [
+                'an attribute removed from a property',
+                'Billing/Checkout.cs',
+                [
+                    '@@ -1,8 +1,7 @@ public class Checkout',
+                    '     [Required]',
+                    '     public string? ZipCode { get; set; }',
+                    '-    [Required]',
+                    '     public string? CardNumber { get; set; }',
+                    '     public string? CardHolder { get; set; }',
+                ],
+                ['CardNumber', 'Checkout', 'ZipCode', 'CardHolder'],
+            ],
+            [
+                'the arguments of a decorator spanning lines',
+                'tests/test_billing.py',
+                [
+                    '@@ -1,10 +1,10 @@ class TestBilling:',
+                    '     def test_total_amount(self):',
+                    '         assert 1',
+                    '     @pytest.mark.parametrize(',
+                    '         "days",',
+                    '-        [1, 2],',
+                    '+        [1, 2, 3],',
+                    '     )',
+                    '     def test_renew_plan(self, days):',
+                    '         assert days',
+                ],
+                ['test_renew_plan', 'TestBilling', 'test_total_amount'],
+            ],
+            [
+                'the object of a class decorator',
+                'src/invoice-list.component.ts',
+                [
+                    '@@ -1,9 +1,9 @@',
+                    ' export const LIST_SIZE = 10;',
+                    ' @Component({',
+                    '-  selector: "app-old",',
+                    '+  selector: "app-new",',
+                    ' })',
+                    ' export class InvoiceList {',
+                    '   render() {}',
+                    ' }',
+                ],
+                ['InvoiceList', 'LIST_SIZE'],
+            ],
+            [
+                'a decorated property on one line, which is not an annotation of the method below',
+                'src/invoice-form.ts',
+                [
+                    '@@ -1,6 +1,6 @@ export class InvoiceForm {',
+                    '   @Input() invoiceId: string;',
+                    '-  @Input() customerName: string;',
+                    '+  @Input() customerName = "";',
+                    '   submitForm() {',
+                    '   }',
+                ],
+                ['InvoiceForm', 'submitForm'],
+            ],
+        ])(
+            'gives a changed annotation to the definition below it: %s',
+            (_label, filename, patch, expected) => {
+                expect(orderOf(filename, patch)).toEqual(expected);
+            },
+        );
+
+        it.each([
+            [
+                'a method-level `rescue`',
+                'app/billing.rb',
+                [
+                    '@@ -1,10 +1,10 @@ class Billing',
+                    '   def total_amount',
+                    '     1',
+                    '   end',
+                    '   def renew_plan(days)',
+                    '     charge(days)',
+                    '   rescue StandardError => e',
+                    '-    log(e)',
+                    '+    report(e)',
+                    '   end',
+                ],
+                ['renew_plan', 'Billing', 'total_amount'],
+            ],
+            [
+                'a `where` clause',
+                'src/billing.rs',
+                [
+                    '@@ -1,12 +1,12 @@ impl Billing {',
+                    '     fn total_amount(&self) -> u32 {',
+                    '         1',
+                    '     }',
+                    '     fn renew_plan<T>(&self, days: T) -> u32',
+                    '     where',
+                    '         T: Into<u32>,',
+                    '     {',
+                    '-        days.into()',
+                    '+        days.into() + 1',
+                    '     }',
+                ],
+                ['renew_plan', 'total_amount'],
+            ],
+            [
+                'a label at column 0',
+                'billing/plan.go',
+                [
+                    '@@ -1,12 +1,12 @@',
+                    ' func TotalAmount() int {',
+                    ' \treturn 1',
+                    ' }',
+                    ' func RenewPlan(days int) {',
+                    ' outer:',
+                    ' \tfor i := 0; i < days; i++ {',
+                    '-\t\tx = 1',
+                    '+\t\tx = 2',
+                    ' \t\tbreak outer',
+                    ' \t}',
+                    ' }',
+                ],
+                ['RenewPlan', 'TotalAmount'],
+            ],
+        ])(
+            'keeps a definition open past a line that continues its block: %s',
+            (_label, filename, patch, expected) => {
+                expect(orderOf(filename, patch)).toEqual(expected);
+            },
+        );
+
+        it('closes a definition at a `try:` at its indentation', () => {
+            expect(
+                orderOf('app/config.py', [
+                    '@@ -10,13 +10,13 @@',
+                    ' def load_config(path):',
+                    '     return read(path)',
+                    ' ',
+                    ' ',
+                    ' try:',
+                    '-    import yaml',
+                    '+    import ruamel.yaml as yaml',
+                    ' except ImportError:',
+                    '     yaml = None',
+                    ' ',
+                    ' ',
+                    ' def dump_config(data):',
+                    '-    return yaml.dump(data)',
+                    '+    return yaml.safe_dump(data)',
+                ]),
+            ).toEqual(['dump_config', 'load_config']);
+        });
+
         it('marks the function an added nested definition sits in as touched', () => {
             expect(
                 orderOf('src/invoices.ts', [
