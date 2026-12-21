@@ -106,9 +106,10 @@ export function serviceURL(url,app,network={services:{},loopback:{}}){
 /**
  * followRedirects (the sign-in context only, which records nothing): a top-level navigation answered with a 3xx whose
  * Location is the app's own origin becomes a page that refreshes to it, so the browser asks for it next through this
- * same guard (a fulfilled 3xx would be followed without the route). Any other
- * redirect (a subresource, a streamed request, another host, a loopback name, https) is denied as always; a probe's
- * context never follows one.
+ * same guard (a fulfilled 3xx would be followed without the route). A subresource answered with a redirect is aborted
+ * and counted as failed, never followed, without a denial (the sign-in context records nothing). Any other redirect (a
+ * top-level one to another host, a loopback name or https, a streamed request) is denied as always; a probe's context
+ * never follows one and denies a subresource's.
  */
 export async function installNetworkGuard(context,{origin,remaining,network:given,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout,followRedirects=false}){
     const app=new URL(origin);
@@ -162,6 +163,9 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
                     const to=new URL(headers.location,req.url()).href;const kept=Object.fromEntries(Object.entries(headers).filter(([k])=>!['location','content-length','content-type','content-encoding','transfer-encoding'].includes(k.toLowerCase())));
                     await route.fulfill({status:200,headers:{...kept,'content-type':'text/html; charset=utf-8','cache-control':'no-store'},body:`<!doctype html><meta http-equiv="refresh" content="0;url=${to.replace(/[&"<>]/g,c=>`&#${c.charCodeAt(0)};`)}">`});return;
                 }
+                // The sign-in context records nothing: a subresource answered with a redirect (an avatar behind a blob
+                // redirect) is aborted and counted, never followed, and the sign-in goes on. A probe's context denies it.
+                if(followRedirects&&admitted&&!denied){tolerate(req,'failed');await abort(route);return;}
                 deny(redirectsToLogin(req,headers,req.url())?'login_redirect':'redirect');await abort(route);return;
             }
             // APIRequestContext buffers before these checks. The container's

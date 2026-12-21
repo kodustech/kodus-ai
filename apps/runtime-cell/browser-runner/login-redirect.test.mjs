@@ -28,6 +28,15 @@ const PAGES = {
     'GET /away': [200, { 'content-type': 'text/html' }, '<form method=post action=/leave><input id=email type=email><input id=password type=password><button>go</button></form>'],
     'POST /leave': [302, { location: '/hop' }, ''],
     'GET /hop': [302, { location: 'http://127.0.0.1:OTHER/' }, ''],
+    // A signed-in page whose avatar answers with a redirect (ActiveStorage's /rails/active_storage/blobs/redirect/...),
+    // to the app itself and to another host; the signed-in element shows once both images settled.
+    'GET /login-avatar': [200, { 'content-type': 'text/html' }, `<form method=post action=/session-avatar><input id=email name=e type=email><input id=password name=p type=password><button>go</button></form>`],
+    'POST /session-avatar': [302, { location: '/home', 'set-cookie': 'sid=synthetic-sid-0002; Path=/; HttpOnly' }, ''],
+    'GET /home': [200, { 'content-type': 'text/html' }, `<img id=a src=/blobs/redirect/1><img id=b src=/blobs/redirect/2>
+<script>let n=0;const done=()=>{if(++n===2)document.body.insertAdjacentHTML('beforeend','<div id=menu>signed in</div>')};for(const i of document.images){if(i.complete)done();else{i.onload=done;i.onerror=done}}</script>`],
+    'GET /blobs/redirect/1': [302, { location: '/blobs/avatar.png' }, ''],
+    'GET /blobs/redirect/2': [302, { location: 'http://127.0.0.1:OTHER/avatar.png' }, ''],
+    'GET /blobs/avatar.png': [200, { 'content-type': 'image/png' }, ''],
 };
 // Every request the guard routed, by path: a followed hop must go through it again.
 const recording = (paths) => async (context, opts) => {
@@ -67,5 +76,13 @@ test('a sign-in that redirects within the app signs in, each hop through the gua
 
 test('a sign-in redirected off the app (another port of the same machine) stops at its step, and nothing reaches it', (t) => withServers(t, async ({ chromium, job, other }) => {
     await assert.rejects(runLogin(job('/away'), { chromium }), (e) => e instanceof SessionLoginError && e.step === 3 && ['step_failed', 'not_signed_in'].includes(e.code));
+    assert.equal(other.hits ?? 0, 0);
+}));
+
+// The sign-in context records nothing: a subresource that answers with a redirect (to the app or elsewhere) is aborted
+// without ending the sign-in, never followed, and the account signs in.
+test('a sign-in whose signed-in page loads a redirected subresource signs in, and the redirect is never followed', (t) => withServers(t, async ({ chromium, job, other }) => {
+    const out = await runLogin(job('/login-avatar'), { chromium });
+    assert.ok(out.storageState.cookies.some((c) => c.name === 'sid' && c.value === 'synthetic-sid-0002'));
     assert.equal(other.hits ?? 0, 0);
 }));
