@@ -58,7 +58,7 @@ import { RunPlanRequestRefusedError } from '../agent/http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
 import type { AgentPlan } from '../agent/runtime-agent';
 import { loginOfRecipe, rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
-import { Canary, canaryLeakSite, containsCanary, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
+import { Canary, canaryLeakSite, containsCanary, isCanaryLeak, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
 import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
 import { runPlannedTests, TestRun } from '../intent/test-runs';
@@ -2471,6 +2471,8 @@ async function learnOneLogin(run: RunScope, ready: ReadySides, role: string, rec
     const signals = [...(cancel ? [cancel] : []), ...(left !== undefined ? [AbortSignal.timeout(left)] : [])];
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId, role };
+    // The learner stops on a canary and settles as failed; the Run then halts on it, as on a canary anywhere else.
+    let leak: CanaryLeakError | undefined;
     try {
         if (await deps.loginScripts.get(scope, recipeDigest)) return false;
         const canaries = deps.canaries.forRun(req);
@@ -2491,14 +2493,16 @@ async function learnOneLogin(run: RunScope, ready: ReadySides, role: string, rec
             // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
             // What the worker adds is the canary check: a canary in the text stops the learning.
             guard: (text) => {
-                if (containsCanary(text, canaries)) throw new CanaryLeakError('llm_prompt');
+                if (containsCanary(text, canaries)) throw (leak = new CanaryLeakError('llm_prompt'));
                 return text;
             },
             ...(deps.log ? { log: deps.log } : {}),
         });
     } catch (e) {
+        if (isCanaryLeak(e)) throw e;
         // Learning never fails the Run: the role is simply not signed in (precheck withholds it).
         deps.log?.info({ msg: 'login.learn.error', runId: req.runId, role, error: e instanceof Error ? e.name : 'error' });
     }
+    if (leak) throw leak;
     return false;
 }

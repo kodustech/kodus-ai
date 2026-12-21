@@ -2061,7 +2061,9 @@ describe('a learned login that failed', () => {
     const uncovered = [{ entryPoint: 'GET /me', reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: words }] as Uncovered[];
     it('reaches the PR comment with the closed code and step, and no value', () => {
         const body = renderReportComment(report({ uncovered }), links);
-        expect(body).toContain('not_signed_in at step 3');
-        expect(body).toContain('GET /me');
+        // The entry point's own line, whole: the closed code and step, and nothing else of the account.
+        expect(body.split('\n').filter((l) => l.includes('GET /me'))).toEqual([
+            "- `GET /me`: the probe was not sent: `the login of role \"admin\" failed (not_signed_in at step 3): its probes were not sent on either side`. Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again.",
+        ]);
     });
 });

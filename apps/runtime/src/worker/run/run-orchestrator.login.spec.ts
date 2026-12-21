@@ -94,6 +94,9 @@ describe('learned login in a Run', () => {
         expect(out.store.has('admin')).toBe(false);
         // The model reads a fixed stop, never the canary nor the error: the SDK would hand a thrown error back to the model.
         expect(seen).toEqual(['Stopped: the login cannot go on.']);
+        // The Run halts on it as on a canary anywhere else: a security event, no probe after it.
+        expect(out.result).toMatchObject({ state: 'halted' });
+        expect(await out.h.projection.get(out.req.runId)).toMatchObject({ state: 'halted', securityEvent: { kind: 'canary', where: 'llm_prompt' } });
     });
     it('the learning runs under the Run\'s stop and deadline: its loop gets a signal, and a stopped Run learns nothing', async () => {
         const signals: Array<AbortSignal | undefined> = [];
