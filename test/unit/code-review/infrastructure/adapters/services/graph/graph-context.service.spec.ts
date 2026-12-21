@@ -318,9 +318,13 @@ describe('GraphContextService', () => {
 
         it('should return the legacy context when only the DB-baseline read fails', async () => {
             const legacySpy = jest.spyOn(service, 'generateContextLegacy');
-            mockSandbox.readFile
-                .mockRejectedValueOnce(new Error('read timed out'))
-                .mockResolvedValueOnce('legacy context');
+            // graph.json reads are the head parse's, not context.xml's.
+            let contextReads = 0;
+            mockSandbox.readFile.mockImplementation(async (path: string) => {
+                if (path.endsWith('/graph.json')) return '{}';
+                if (++contextReads === 1) throw new Error('read timed out');
+                return 'legacy context';
+            });
             const changedFiles = createChangedFiles(['src/handler.ts'], {
                 withPatch: true,
             });
@@ -340,7 +344,7 @@ describe('GraphContextService', () => {
                 changedFiles,
                 'main',
             );
-            expect(mockSandbox.readFile).toHaveBeenCalledTimes(2);
+            expect(contextReads).toBe(2);
         });
     });
 
@@ -503,6 +507,192 @@ describe('GraphContextService', () => {
             await expect(
                 service.readGraphJson(mockSandbox),
             ).resolves.toBeNull();
+        });
+    });
+
+    describe('the DB baseline kodus-graph reads', () => {
+        // Base: run() in src/a.ts calls helperA (src/b.ts) and other
+        // (src/util.ts). The PR adds calls to helperB and clamp, existing
+        // functions of those unchanged, already-imported files.
+        const dbNode = (
+            file: string,
+            name: string,
+            line: number,
+            params: string,
+        ) => ({
+            kind: 'Function',
+            name,
+            qualified_name: `${file}::${name}`,
+            file_path: file,
+            line_start: line,
+            line_end: line + 2,
+            language: 'TypeScript',
+            is_test: false,
+            params,
+            return_type: 'number',
+        });
+        const run = dbNode('src/a.ts', 'run', 3, '(x: number)');
+        const helperA = dbNode('src/b.ts', 'helperA', 0, '(x: number)');
+        const helperB = dbNode('src/b.ts', 'helperB', 4, '(x: number)');
+        const clamp = dbNode(
+            'src/util.ts',
+            'clamp',
+            0,
+            '(v: number, lo: number, hi: number)',
+        );
+        const other = dbNode('src/util.ts', 'other', 4, '()');
+        const subgraphEdges = [
+            {
+                kind: 'CALLS',
+                source_qualified: run.qualified_name,
+                target_qualified: helperA.qualified_name,
+                file_path: 'src/a.ts',
+                line: 4,
+                confidence: 0.9,
+            },
+            {
+                kind: 'CALLS',
+                source_qualified: run.qualified_name,
+                target_qualified: other.qualified_name,
+                file_path: 'src/a.ts',
+                line: 5,
+                confidence: 0.9,
+            },
+            {
+                kind: 'CONTAINS',
+                source_qualified: 'src/a.ts',
+                target_qualified: run.qualified_name,
+                file_path: 'src/a.ts',
+                line: 0,
+            },
+        ];
+        const headGraph = JSON.stringify({
+            nodes: [{ ...run, line_end: 7 }],
+            edges: [
+                {
+                    kind: 'IMPORTS',
+                    source_qualified: 'src/a.ts',
+                    target_qualified: 'src/util.ts',
+                    file_path: 'src/a.ts',
+                    line: 1,
+                },
+                {
+                    kind: 'IMPORTS',
+                    source_qualified: 'src/a.ts',
+                    target_qualified: 'src/b.ts',
+                    file_path: 'src/a.ts',
+                    line: 0,
+                },
+                {
+                    kind: 'IMPORTS',
+                    source_qualified: 'src/a.ts',
+                    target_qualified: 'src/a.ts',
+                    file_path: 'src/a.ts',
+                    line: 2,
+                },
+                {
+                    kind: 'CONTAINS',
+                    source_qualified: 'src/a.ts',
+                    target_qualified: run.qualified_name,
+                    file_path: 'src/a.ts',
+                    line: 0,
+                },
+            ],
+        });
+
+        function writtenBaseGraph() {
+            const call = mockSandbox.writeFile.mock.calls.find(([path]) =>
+                String(path).endsWith('/.kodus-graph/base-graph.json'),
+            );
+            return JSON.parse(String(call?.[1]));
+        }
+
+        beforeEach(() => {
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                path.endsWith('/graph.json') ? headGraph : promptContent,
+            );
+            mockAstGraphRepo.exportSubgraphJsonString.mockResolvedValue(
+                JSON.stringify({
+                    sha: 'sha-main',
+                    nodes: [run, helperA, other],
+                    edges: subgraphEdges,
+                }),
+            );
+            mockAstGraphRepo.exportFileNodesJsonString = jest
+                .fn()
+                .mockResolvedValue(
+                    JSON.stringify([helperA, helperB, clamp, other]),
+                );
+        });
+
+        it('holds the nodes of the files the head parse imports, so a new call into an unchanged file resolves', async () => {
+            await service.generateContext(
+                mockSandbox,
+                createChangedFiles(['src/a.ts'], { withPatch: true }),
+                REPO_ID,
+            );
+
+            expect(
+                mockAstGraphRepo.exportFileNodesJsonString,
+            ).toHaveBeenCalledWith(REPO_ID, ['src/b.ts', 'src/util.ts'], 2000);
+            const base = writtenBaseGraph();
+            const files = Object.fromEntries(
+                base.nodes.map((n: any) => [n.name, n.file_path]),
+            );
+            expect(files).toEqual({
+                run: 'src/a.ts',
+                helperA: 'src/b.ts',
+                other: 'src/util.ts',
+                helperB: 'src/b.ts',
+                clamp: 'src/util.ts',
+            });
+            // Nodes only: the edges stay the subgraph's.
+            expect(base.edges).toEqual(subgraphEdges);
+            expect(base.sha).toBe('sha-main');
+        });
+
+        it('caps the imported files it asks for', async () => {
+            const many = Array.from({ length: 60 }, (_, i) => ({
+                kind: 'IMPORTS',
+                source_qualified: 'src/a.ts',
+                target_qualified: `src/m${String(i).padStart(2, '0')}.ts`,
+                file_path: 'src/a.ts',
+                line: i,
+            }));
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                path.endsWith('/graph.json')
+                    ? JSON.stringify({ nodes: [run], edges: many })
+                    : promptContent,
+            );
+
+            await service.generateContext(
+                mockSandbox,
+                createChangedFiles(['src/a.ts'], { withPatch: true }),
+                REPO_ID,
+            );
+
+            const [, files] = (
+                mockAstGraphRepo.exportFileNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(files).toHaveLength(50);
+            expect(files[49]).toBe('src/m49.ts');
+        });
+
+        it('writes the subgraph as exported when the head parse imports nothing', async () => {
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                path.endsWith('/graph.json') ? '{}' : promptContent,
+            );
+
+            await service.generateContext(
+                mockSandbox,
+                createChangedFiles(['src/a.ts'], { withPatch: true }),
+                REPO_ID,
+            );
+
+            expect(
+                mockAstGraphRepo.exportFileNodesJsonString,
+            ).not.toHaveBeenCalled();
+            expect(writtenBaseGraph().nodes).toEqual([run, helperA, other]);
         });
     });
 

@@ -567,6 +567,46 @@ describe('AstGraphRepository — exportSubgraphJsonString', () => {
     });
 });
 
+describe('AstGraphRepository — exportFileNodesJsonString', () => {
+    it('does not query for no files or no budget', async () => {
+        const query = jest.fn();
+        const repo = makeRepo(query);
+
+        expect(await repo.exportFileNodesJsonString('REPO', [], 10)).toBe('[]');
+        expect(
+            await repo.exportFileNodesJsonString('REPO', ['src/b.ts'], 0),
+        ).toBe('[]');
+        expect(query).not.toHaveBeenCalled();
+    });
+
+    it('returns the nodes_json string, passes [repoId, files, limit] and limits the rows', async () => {
+        const query = jest
+            .fn()
+            .mockResolvedValue([{ nodes_json: '[{"name":"helperB"}]' }]);
+        const repo = makeRepo(query);
+
+        const out = await repo.exportFileNodesJsonString(
+            'REPO',
+            ['src/b.ts'],
+            2000,
+        );
+
+        expect(out).toBe('[{"name":"helperB"}]');
+        expect(query.mock.calls[0][1]).toEqual(['REPO', ['src/b.ts'], 2000]);
+        expect(query.mock.calls[0][0]).toContain('LIMIT $3');
+        expect(query.mock.calls[0][0]).not.toContain('ast_edges');
+    });
+
+    it('falls back to an empty array when nodes_json is null', async () => {
+        const repo = makeRepo(
+            jest.fn().mockResolvedValue([{ nodes_json: null }]),
+        );
+        expect(
+            await repo.exportFileNodesJsonString('REPO', ['src/b.ts'], 10),
+        ).toBe('[]');
+    });
+});
+
 describe('graphCounts', () => {
     const delta = {
         replacedAll: false,

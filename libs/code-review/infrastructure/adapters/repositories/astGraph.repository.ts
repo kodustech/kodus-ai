@@ -699,6 +699,46 @@ export class AstGraphRepository {
         return result[0]?.graph_json || '{"sha":"","nodes":[],"edges":[]}';
     }
 
+    /**
+     * The nodes (no edges) of the given files, as a JSON array in the same
+     * shape as the subgraph export, at most `limit` of them. Served by
+     * idx_ast_nodes_repo_file.
+     */
+    async exportFileNodesJsonString(
+        repoId: string,
+        filePaths: string[],
+        limit: number,
+    ): Promise<string> {
+        if (filePaths.length === 0 || limit <= 0) return '[]';
+
+        const result = await this.dataSource.query(
+            `SELECT COALESCE(json_agg(jsonb_strip_nulls(jsonb_build_object(
+                'kind', n.kind,
+                'name', n.name,
+                'qualified_name', n.qualified_name,
+                'file_path', n.file_path,
+                'line_start', COALESCE(n.line_start, 0),
+                'line_end', COALESCE(n.line_end, 0),
+                'language', COALESCE(n.language, ''),
+                'is_test', n.is_test,
+                'parent_name', n.parent_name,
+                'params', n.params,
+                'return_type', n.return_type,
+                'modifiers', n.modifiers
+            ))), '[]'::json)::text AS nodes_json
+            FROM (
+                SELECT *
+                FROM ast_nodes
+                WHERE repo_id = $1 AND file_path = ANY($2::text[])
+                ORDER BY file_path, line_start
+                LIMIT $3
+            ) n`,
+            [repoId, filePaths, limit],
+        );
+
+        return result[0]?.nodes_json || '[]';
+    }
+
     // -----------------------------------------------------------------------
     // Private SQL builders
     // -----------------------------------------------------------------------
