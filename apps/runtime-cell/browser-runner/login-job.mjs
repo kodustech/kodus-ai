@@ -49,7 +49,7 @@ export function checkLoginJob(raw) {
     return { mode: 'login', origin: raw.origin, network, script: { steps, signedIn }, secretFills: fills, viewport: v, timeoutMs: raw.timeoutMs };
 }
 
-/** The storage state's bound with IndexedDB: the cell reads a session.json of at most 1 MiB (browser/login.go). */
+/** The storage state's bound with IndexedDB, in UTF-8 bytes: the cell reads a session.json of at most 1 MiB (browser/login.go). */
 export const MAX_STATE_WITH_INDEXEDDB = 768 * 1024;
 
 /**
@@ -58,7 +58,7 @@ export const MAX_STATE_WITH_INDEXEDDB = 768 * 1024;
  */
 export async function sessionState(context) {
     const full = await context.storageState({ indexedDB: true });
-    return JSON.stringify(full).length <= MAX_STATE_WITH_INDEXEDDB ? full : context.storageState();
+    return Buffer.byteLength(JSON.stringify(full), 'utf8') <= MAX_STATE_WITH_INDEXEDDB ? full : context.storageState();
 }
 
 /** A session credential the frontend sent: a scheme and a token (or a bare token), never Basic, never an empty one. */
