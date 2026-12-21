@@ -1,4 +1,4 @@
-import { isSetupInFlight } from "@libs/runtime/api/domain/setup-in-flight";
+import { isSetupInFlight, SETUP_IN_FLIGHT_MAX_MS as API_SETUP_IN_FLIGHT_MAX_MS } from "@libs/runtime/api/domain/setup-in-flight";
 
 import type { EnvironmentSetup } from "../contracts";
 import {
@@ -13,6 +13,7 @@ import {
     environmentStatus,
     hasEnvironmentMetrics,
     isEnvironmentBusy,
+    SETUP_IN_FLIGHT_MAX_MS,
     recipeReauthorWords,
     isNotSetUp,
     lastBootStepIndex,
@@ -912,7 +913,8 @@ describe("isEnvironmentBusy: the API's rule for a setup on its way", () => {
         expect(isEnvironmentBusy({ state: "setup_requested", setupRequestedAt: ago(HOUR) }, now)).toBe(true);
     });
 
-    it("answers as the API's isSetupInFlight does", () => {
+    it("answers as the API's isSetupInFlight does (the web keeps its own copy of the rule)", () => {
+        expect(SETUP_IN_FLIGHT_MAX_MS).toBe(API_SETUP_IN_FLIGHT_MAX_MS);
         const cases = [
             { state: "setting_up" as const, setupRequestedAt: ago(HOUR), setup: setup({ state: "setting_up", requestedAt: ago(HOUR) }) },
             { state: "setup_requested" as const, setupRequestedAt: ago(HOUR), setup: setup({ state: "blocked", requestedAt: ago(5 * HOUR) }) },

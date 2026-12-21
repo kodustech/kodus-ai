@@ -5,7 +5,6 @@ import type {
     EnvironmentSetupStep,
     RuntimeEnvironment,
 } from "../contracts";
-import { isSetupInFlight } from "@libs/runtime/api/domain/setup-in-flight";
 import { hostFailureWordsOf } from "@libs/runtime/run/host-failure-words";
 import { runStateLabel, setupStepLabel, type Tone } from "../labels";
 import { CELLS_SECTION_ID, MACHINE_SIZE_SECTION_ID } from "./blockers";
@@ -114,10 +113,13 @@ export const managedEnvironmentOf = <E extends EnvironmentRef>(
             !isRunOnlyEnvironment(e),
     );
 
+/** The API's SETUP_IN_FLIGHT_MAX_MS (libs/runtime/api/domain/setup-in-flight.ts); environment.spec.ts pins the copy. */
+export const SETUP_IN_FLIGHT_MAX_MS = 3 * 60 * 60 * 1_000;
+
 /**
  * A setup is requested or running: the screens poll and the set-up action waits. As long as the API holds a new
- * request back (isSetupInFlight, the same rule): past SETUP_IN_FLIGHT_MAX_MS the API takes a new one, so the button
- * does too. An API that sends no request time keeps the state's word.
+ * request back (its isSetupInFlight, the same rule): past SETUP_IN_FLIGHT_MAX_MS the API takes a new one, so the
+ * button does too. An API that sends no request time keeps the state's word.
  */
 export const isEnvironmentBusy = (
     env:
@@ -136,11 +138,8 @@ export const isEnvironmentBusy = (
             ? env.setupRequestedAt
             : (env.setup?.requestedAt ?? env.setupRequestedAt);
     if (!requestedAt) return true;
-    return isSetupInFlight(
-        { state: env.state, setupRequestedAt: requestedAt },
-        null,
-        new Date(now),
-    );
+    const age = now - Date.parse(requestedAt);
+    return Number.isFinite(age) && age < SETUP_IN_FLIGHT_MAX_MS;
 };
 
 /** A product row that is "active" with no setup recorded was never set up. */
