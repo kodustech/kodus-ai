@@ -139,7 +139,7 @@ describe('a test account keeps its email in the vault beside its password', () =
         };
         // The vault creates an entry once (cas 0): a name already taken is refused.
         const entries = new Set<string>();
-        const writeEnvironment = jest.fn(async (_o: string, _e: string, ref: string, version: number) => {
+        const writeEnvironment = jest.fn(async (_o: string, _e: string, ref: string, version: number, _value: string) => {
             if (entries.has(ref + ':' + version)) throw new Error('entry exists');
             entries.add(ref + ':' + version);
         });
