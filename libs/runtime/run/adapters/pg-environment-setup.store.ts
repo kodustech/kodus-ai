@@ -96,7 +96,8 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
     /**
      * Ends a setup whose workflow no longer runs: the whole record, only while the row still holds that setup (key)
      * running, so it never writes over one its workflow ended meanwhile or a newer setup. Never `active`: a record
-     * ended this way is never a serving revision. True when it wrote.
+     * ended this way is never a serving revision. The progress is the row's own: one saved after the sweep read the
+     * record is kept. True when it wrote.
      */
     async endRunning(record: EnvironmentSetupRecord): Promise<boolean> {
         if (record.state === 'setting_up' || record.state === 'active') throw new Error('endRunning writes a setup that ended blocked');
@@ -108,7 +109,7 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
         const at = (c: string) => `$${SETUP_FIELDS.indexOf(c) + 1}`;
         const set = SETUP_FIELDS.filter((c) => c !== 'environment_id' && c !== 'setup_key');
         const res = await this.db.query(
-            `UPDATE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} SET ${set.map((c) => `${c} = ${at(c)}`).join(', ')}, record = $${SETUP_FIELDS.length + 1}::jsonb
+            `UPDATE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} SET ${set.map((c) => `${c} = ${at(c)}`).join(', ')}, record = CASE WHEN record ? 'progress' THEN jsonb_set($${SETUP_FIELDS.length + 1}::jsonb, '{progress}', record->'progress') ELSE $${SETUP_FIELDS.length + 1}::jsonb END
              WHERE environment_id = ${at('environment_id')} AND setup_key = ${at('setup_key')} AND state = 'setting_up'`,
             [...values, jsonb(split.rest)],
         );

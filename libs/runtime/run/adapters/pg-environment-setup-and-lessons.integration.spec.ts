@@ -73,7 +73,7 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await setups.save(stranded);
         await setups.save(setup({ state: 'active', updatedAt: '2026-11-12T08:00:00.000Z' }));
         const running = await setups.running(1_000);
-        expect(running.map((r) => r.key)).toContain(stranded.key);
+        expect(running.filter((r) => r.environmentId === stranded.environmentId)).toEqual([stranded]);
         expect(running.every((r) => r.state === 'setting_up')).toBe(true);
 
         const ended: EnvironmentSetupRecord = { ...stranded, state: 'blocked', finishedAt: '2026-11-12T11:00:00.000Z', updatedAt: '2026-11-12T11:00:00.000Z', blockers: [{ kind: 'platform', signature: 'setup:cancelled', message: 'cancelled', at: '2026-11-12T11:00:00.000Z' }] };
@@ -89,7 +89,18 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await setups.save(newer);
         expect(await setups.endRunning({ ...ended, updatedAt: '2026-11-12T13:00:00.000Z' })).toBe(false);
         expect(await setups.get(stranded.environmentId)).toEqual(newer);
-        await expect(setups.endRunning({ ...newer, state: 'active' })).rejects.toThrow();
+        await expect(setups.endRunning({ ...newer, state: 'active' })).rejects.toThrow('endRunning writes a setup that ended blocked');
+    });
+
+    it('keeps the progress saved after the sweep read the setup it ends', async () => {
+        const read = setup({ updatedAt: '2026-11-12T09:00:00.000Z' });
+        await setups.save(read);
+        const progress = { phases: [{ phase: 'boot', state: 'started' as const, at: '2026-11-12T10:30:00.000Z' }], lines: ['late line'], updatedAt: '2026-11-12T10:30:00.000Z' };
+        await setups.saveProgress(read.environmentId, read.key, progress);
+
+        const ended: EnvironmentSetupRecord = { ...read, state: 'blocked', finishedAt: '2026-11-12T11:00:00.000Z', updatedAt: '2026-11-12T11:00:00.000Z', blockers: [{ kind: 'platform', signature: 'setup:cancelled', message: 'cancelled', at: '2026-11-12T11:00:00.000Z' }] };
+        expect(await setups.endRunning(ended)).toBe(true);
+        expect(await setups.get(read.environmentId)).toEqual({ ...ended, progress });
     });
 
     it('drops the late save of a setup requested before the one the environment already holds', async () => {
