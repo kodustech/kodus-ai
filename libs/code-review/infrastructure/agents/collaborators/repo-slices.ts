@@ -267,6 +267,124 @@ function isInModifiedRange(
     );
 }
 
+/** A hunk line: `name` is the definition it carries, '' when none. */
+interface HunkLine {
+    kind: '+' | '-' | ' ';
+    /** The line without its diff marker. */
+    text: string;
+    /** New-file line number; a removed line carries its successor's. */
+    line: number;
+    name: string;
+}
+
+interface Hunk {
+    start: number;
+    header: { text: string; name: string };
+    lines: HunkLine[];
+}
+
+/** Where a name stands to the change. Lower ranks are searched first. */
+const DEFINED_ON_ADDED_LINE = 0;
+const HOLDS_A_CHANGED_LINE = 1;
+const UNTOUCHED = 2;
+
+const indentOf = (text: string): number =>
+    /^[ \t]*/.exec(text)?.[0].length ?? 0;
+
+/**
+ * The definition a changed line sits in: the nearest line above it in the hunk
+ * that is indented less and names a definition, else the hunk header when the
+ * header is indented less. A line at top level sits in nothing. Indentation is
+ * what opens a body in every language, so no per-language table is needed.
+ */
+function holderOf(hunk: Hunk, index: number): string {
+    const depth = indentOf(hunk.lines[index].text);
+    for (let i = index - 1; i >= 0; i--) {
+        const above = hunk.lines[i];
+        if (above.kind === '-' || !above.name) continue;
+        if (indentOf(above.text) < depth) return above.name;
+    }
+    return hunk.header.name && indentOf(hunk.header.text) < depth
+        ? hunk.header.name
+        : '';
+}
+
+function readHunks(
+    patch: string,
+    modifiedRanges: Array<[number, number]>,
+): Hunk[] {
+    const hunks: Hunk[] = [];
+    let hunk: Hunk | null = null;
+    let currentLine = 0;
+
+    for (const rawLine of patch.split('\n')) {
+        const hunkMatch = rawLine.match(
+            /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@(.*)/,
+        );
+        if (hunkMatch) {
+            currentLine = parseInt(hunkMatch[1], 10) - 1;
+            const hunkContext = hunkMatch[3] || '';
+            const headerName = hunkContext.trim()
+                ? definedNameOf(hunkContext, false)
+                : '';
+            hunk = {
+                start: currentLine + 1,
+                header: {
+                    text: hunkContext.replace(/^ /, ''),
+                    name: headerName.length >= 2 ? headerName : '',
+                },
+                lines: [],
+            };
+            hunks.push(hunk);
+            continue;
+        }
+        if (!hunk || rawLine.startsWith('\\')) continue;
+
+        if (rawLine.startsWith('-')) {
+            hunk.lines.push({
+                kind: '-',
+                text: rawLine.substring(1),
+                line: currentLine + 1,
+                name: '',
+            });
+            continue;
+        }
+
+        currentLine++;
+        const added = rawLine.startsWith('+');
+        // A context line is named with its leading marker space, as it always
+        // was: the set of names found must not move with the ranking.
+        const content = added ? rawLine.substring(1) : rawLine;
+        const name = isInModifiedRange(currentLine, modifiedRanges)
+            ? definedNameOf(content, true)
+            : '';
+        const searchable =
+            name.length >= 5 &&
+            !NOISE_NAMES.has(name) &&
+            !NOISE_NAMES.has(name.toLowerCase());
+
+        hunk.lines.push({
+            kind: added ? '+' : ' ',
+            text: rawLine.substring(1),
+            line: currentLine,
+            name: searchable ? name : '',
+        });
+    }
+
+    return hunks;
+}
+
+/**
+ * The definitions a patch names, in the order the change touches them: those
+ * defined on an added line (a new or re-signed definition), then those holding
+ * a changed line (a body edit), then the untouched neighbours the hunk's
+ * context happens to show. Line order inside each rank, files in input order,
+ * first occurrence of a name wins.
+ *
+ * The order is the point: the Kody Rules retriever searches only the first few
+ * names, and in line order two unchanged C# properties above a re-signed method
+ * took both slots and the method was never searched.
+ */
 export function extractModifiedFunctionNames(
     changedFiles: Array<{
         filename: string;
@@ -283,53 +401,41 @@ export function extractModifiedFunctionNames(
         const modifiedRanges = getModifiedRanges(patch);
         if (modifiedRanges.length === 0) continue;
 
-        const lines = patch.split('\n');
-        let currentLine = 0;
+        const ranked: Array<{ name: string; line: number; rank: number }> = [];
+        for (const hunk of readHunks(patch, modifiedRanges)) {
+            const holders = new Set<string>();
+            hunk.lines.forEach((line, index) => {
+                if (line.kind === ' ' || !line.text.trim()) return;
+                if (line.kind === '+' && line.name) return;
+                const holder = holderOf(hunk, index);
+                if (holder) holders.add(holder);
+            });
+            const rankOf = (name: string) =>
+                holders.has(name) ? HOLDS_A_CHANGED_LINE : UNTOUCHED;
 
-        for (const rawLine of lines) {
-            const hunkMatch = rawLine.match(
-                /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@(.*)/,
-            );
-            if (hunkMatch) {
-                currentLine = parseInt(hunkMatch[1], 10) - 1;
-                const hunkContext = hunkMatch[3] || '';
-                if (hunkContext.trim()) {
-                    const hunkName = definedNameOf(hunkContext, false);
-                    if (hunkName && hunkName.length >= 2) {
-                        results.push({
-                            name: hunkName,
-                            file: file.filename,
-                            line: currentLine + 1,
-                        });
-                    }
-                }
-                continue;
+            if (hunk.header.name) {
+                ranked.push({
+                    name: hunk.header.name,
+                    line: hunk.start,
+                    rank: rankOf(hunk.header.name),
+                });
             }
-
-            if (rawLine.startsWith('-')) continue;
-
-            if (rawLine.startsWith('+') || !rawLine.startsWith('\\')) {
-                currentLine++;
+            for (const line of hunk.lines) {
+                if (line.kind === '-' || !line.name) continue;
+                ranked.push({
+                    name: line.name,
+                    line: line.line,
+                    rank:
+                        line.kind === '+'
+                            ? DEFINED_ON_ADDED_LINE
+                            : rankOf(line.name),
+                });
             }
+        }
 
-            const content = rawLine.startsWith('+')
-                ? rawLine.substring(1)
-                : rawLine;
-
-            if (!isInModifiedRange(currentLine, modifiedRanges)) continue;
-
-            const name = definedNameOf(content, true);
-
-            if (
-                !name ||
-                name.length < 5 ||
-                NOISE_NAMES.has(name) ||
-                NOISE_NAMES.has(name.toLowerCase())
-            ) {
-                continue;
-            }
-
-            results.push({ name, file: file.filename, line: currentLine });
+        ranked.sort((a, b) => a.rank - b.rank || a.line - b.line);
+        for (const { name, line } of ranked) {
+            results.push({ name, file: file.filename, line });
         }
     }
 

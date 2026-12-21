@@ -345,6 +345,139 @@ describe('extractModifiedFunctionNames', () => {
             ]),
         ).toEqual([]);
     });
+
+    describe('order: what the change touches comes first', () => {
+        // The retriever searches only the first few names, so an unchanged
+        // neighbour named above the change must not take the changed
+        // definition's place.
+        const orderOf = (filename: string, patch: string[]) =>
+            extractModifiedFunctionNames([
+                { filename, patch: patch.join('\n') },
+            ]).map((r) => r.name);
+
+        it('puts a method whose signature changed before the properties above it', () => {
+            expect(
+                orderOf('Billing/Subscription.cs', [
+                    '@@ -7,8 +7,9 @@ public class Subscription',
+                    '     public string OwnerName { get; set; } = "";',
+                    '     public DateOnly RenewsOn { get; set; }',
+                    ' ',
+                    '-    public void Renew(int months)',
+                    '+    public void Renew(int months, decimal fee)',
+                    '     {',
+                    '+        if (fee < 0) throw new ArgumentOutOfRangeException(nameof(fee));',
+                    '         RenewsOn = RenewsOn.AddMonths(months);',
+                    '     }',
+                    ' }',
+                ]),
+            ).toEqual(['Renew', 'Subscription', 'OwnerName', 'RenewsOn']);
+        });
+
+        it('puts every definition on an added line before the untouched ones', () => {
+            expect(
+                orderOf('Billing/Invoice.cs', [
+                    '@@ -8,11 +8,13 @@ public class Invoice',
+                    '     public DateTime IssuedAt { get; set; }',
+                    '     public string Status { get; private set; } = "open";',
+                    ' ',
+                    '-    public void Cancel(string reason)',
+                    '+    public void Cancel(string reason, bool refund)',
+                    '     {',
+                    '         Status = "cancelled";',
+                    '         CancelReason = reason;',
+                    '+        RefundRequested = refund;',
+                    '     }',
+                    ' ',
+                    '     public string? CancelReason { get; private set; }',
+                    '+    public bool RefundRequested { get; private set; }',
+                    ' }',
+                ]),
+            ).toEqual([
+                'Cancel',
+                'RefundRequested',
+                'Invoice',
+                'IssuedAt',
+                'Status',
+                'CancelReason',
+            ]);
+        });
+
+        it('puts the method a body edit sits in before the properties above it', () => {
+            expect(
+                orderOf('Billing/Subscription.cs', [
+                    '@@ -7,8 +7,9 @@ public class Subscription',
+                    '     public string OwnerName { get; set; } = "";',
+                    '     public DateOnly RenewsOn { get; set; }',
+                    ' ',
+                    '     public void Renew(int months)',
+                    '     {',
+                    '+        if (months < 1) throw new ArgumentOutOfRangeException(nameof(months));',
+                    '         RenewsOn = RenewsOn.AddMonths(months);',
+                    '     }',
+                ]),
+            ).toEqual(['Renew', 'Subscription', 'OwnerName', 'RenewsOn']);
+        });
+
+        it('puts the function a body edit sits in before the one above it', () => {
+            expect(
+                orderOf('src/price.ts', [
+                    '@@ -1,6 +1,7 @@',
+                    ' export function parsePrice(raw: string) {',
+                    '   return Number(raw);',
+                    ' }',
+                    ' export function formatPrice(value: number) {',
+                    "+  if (!Number.isFinite(value)) return '';",
+                    '   return value.toFixed(2);',
+                    ' }',
+                ]),
+            ).toEqual(['formatPrice', 'parsePrice']);
+        });
+
+        it('puts the method a body edit sits in before the class, in an indented language', () => {
+            expect(
+                orderOf('app/store.py', [
+                    '@@ -1,6 +1,7 @@ class InvoiceStore:',
+                    '     def count_rows(self):',
+                    '         return len(self.rows)',
+                    ' ',
+                    '     def total_amount(self):',
+                    '+        self.refresh()',
+                    '         return sum(r.amount for r in self.rows)',
+                ]),
+            ).toEqual(['total_amount', 'InvoiceStore', 'count_rows']);
+        });
+
+        it('takes a change at top level as sitting in nothing above it', () => {
+            expect(
+                orderOf('src/price.ts', [
+                    '@@ -1,6 +1,7 @@',
+                    ' export function parsePrice(raw: string) {',
+                    '   return Number(raw);',
+                    ' }',
+                    ' export function formatPrice(value: number) {',
+                    '   return value.toFixed(2);',
+                    ' }',
+                    "+console.info('prices loaded');",
+                ]),
+            ).toEqual(['parsePrice', 'formatPrice']);
+        });
+
+        it('puts the function a later hunk header holds before an untouched one in an earlier hunk', () => {
+            expect(
+                orderOf('src/price.ts', [
+                    '@@ -1,3 +1,4 @@',
+                    "+import { round } from './round';",
+                    ' export function parsePrice(raw: string) {',
+                    '   return Number(raw);',
+                    ' }',
+                    '@@ -20,2 +21,3 @@ export function formatPrice(value: number) {',
+                    '   const rounded = round(value);',
+                    "+  if (!Number.isFinite(rounded)) return '';",
+                    '   return rounded.toFixed(2);',
+                ]),
+            ).toEqual(['formatPrice', 'parsePrice']);
+        });
+    });
 });
 
 describe('generateCallGraphGrep', () => {

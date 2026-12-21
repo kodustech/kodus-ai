@@ -378,6 +378,54 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
         });
     });
 
+    it('searches a re-signed method before the unchanged properties above it', async () => {
+        const grep = jest.fn(async (_pattern: string) => '');
+
+        const result = await retrieveForShard({
+            file: file({
+                filename: 'Billing/Subscription.cs',
+                patch: [
+                    '@@ -7,8 +7,9 @@ public class Subscription',
+                    '     public string OwnerName { get; set; } = "";',
+                    '     public DateOnly RenewsOn { get; set; }',
+                    ' ',
+                    '-    public void Renew(int months)',
+                    '+    public void Renew(int months, decimal fee)',
+                    '     {',
+                    '+        if (fee < 0) throw new ArgumentOutOfRangeException(nameof(fee));',
+                    '         RenewsOn = RenewsOn.AddMonths(months);',
+                    '     }',
+                    ' }',
+                ].join('\n'),
+            }),
+            rules: [rule('symbol-references')],
+            lookup: lookup({ grep }),
+        });
+
+        expect(grep.mock.calls.map(([pattern]) => pattern)).toEqual([
+            'Renew',
+            'Subscription',
+            'OwnerName',
+        ]);
+        expect(result.symbolsSearched).toEqual([
+            'Renew',
+            'Subscription',
+            'OwnerName',
+        ]);
+        expect(result.symbolsNamed).toBe(4);
+    });
+
+    it('reports the names it searched', async () => {
+        const result = await retrieveForShard({
+            file: symbolFile,
+            rules: [rule('symbol-references')],
+            lookup: lookup(),
+        });
+
+        expect(result.symbolsSearched).toEqual(['renderInvoice']);
+        expect(result.symbolsNamed).toBe(1);
+    });
+
     it('reports a search that answered with an error as a failed lookup, not as occurrences', async () => {
         const rules = [rule('symbol-references')];
 

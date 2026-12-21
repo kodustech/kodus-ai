@@ -2616,6 +2616,47 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
         ]);
     });
 
+    it('logs which names each file searched and how many files named more than it could search', async () => {
+        const provider = makeBoundaryProvider();
+        const log = jest.spyOn((provider as any).shardLogger, 'log');
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: [
+                            '@@ -1,1 +1,4 @@',
+                            '+export function chargeCustomer(order) {}',
+                            '+export function refundCustomer(order) {}',
+                            '+export function voidInvoice(order) {}',
+                            '+export function closeInvoice(order) {}',
+                        ].join('\n'),
+                    },
+                ],
+                repoLookup: workingLookup(),
+            }) as any,
+        );
+
+        const done = log.mock.calls
+            .map((c: any[]) => c[0])
+            .find((e: any) => /\(sharded\) done/.test(e.message));
+        expect(done.metadata).toMatchObject({
+            symbolsSearched: {
+                'src/a.ts': ['renderInvoice'],
+                'src/b.ts': ['chargeCustomer', 'refundCustomer', 'voidInvoice'],
+            },
+            symbolReferencesOverCap: 1,
+        });
+    });
+
     it('reports a rule not evaluated on some files though judged on others, with the file count (#2947)', async () => {
         const provider = makeBoundaryProvider();
         mockRunStructuredReviewCall.mockImplementation(async () => ({
