@@ -125,6 +125,38 @@ describe('worker login loop through the model-turn frames', () => {
         expect(st.failed).toEqual([]);
     });
 
+    it('a resumed learning sends new turn ids: the gateway\'s receipt for a turn id never meets a different body', async () => {
+        // The gateway keeps one receipt per turn id with the request's fingerprint and refuses the same id with another body (409).
+        const receipts = new Map<string, string>();
+        const turnIds: string[][] = [];
+        let durationMs = 0;
+        const explored = {
+            exploreBrowser: async () => ({ status: 'ok', snapshot: 'a sign-in form', candidates: [], actionsCompleted: 1, durationMs: ++durationMs, cliCalls: 1, truncated: false }),
+            openSession: async () => ({ status: 'open', carries: ['cookies'], durationMs: 5 }),
+        } as never;
+        for (let execution = 0; execution < 2; execution++) {
+            // A worker restart: the same Run and attempt, a new loop, and an exploration that answers with another duration.
+            const g = gateway([{ tool: 'explore', input: explore }, { tool: 'save_login', input: script }]);
+            const ids: string[] = [];
+            const complete = g.client.complete;
+            const client: WorkerModelTurnClient = {
+                complete: async (c) => {
+                    const fingerprint = JSON.stringify(c.request);
+                    const held = receipts.get(c.request.scope.turnId);
+                    if (held !== undefined && held !== fingerprint) throw new Error('model_turn_duplicate');
+                    receipts.set(c.request.scope.turnId, fingerprint);
+                    ids.push(c.request.scope.turnId);
+                    return complete(c);
+                },
+            };
+            const st = store();
+            const r = await learnLogin({ ...args(loopOf(client), st.s, (t) => t, []), env: explored });
+            expect(r).toEqual({ status: 'learned' });
+            turnIds.push(ids);
+        }
+        expect(turnIds[0].filter((id) => turnIds[1].includes(id))).toEqual([]);
+    });
+
     it('a stopped Run runs no tool and saves nothing', async () => {
         const g = gateway([{ tool: 'save_login', input: script }]);
         const st = store();
