@@ -22,6 +22,10 @@ describe('findUnconditionalOrders', () => {
         ['Tighten the role and then narrow the policy.', ['narrow', 'tighten']],
         ['Check the job, and disable the permission.', ['disable']],
         ['Drop the permission.', ['drop']],
+        ['You should remove the key.', ['remove']],
+        ['Please rotate it now.', ['rotate']],
+        ['Make sure to delete the bucket.', ['delete']],
+        ['We recommend revoking the token.', ['revoke']],
     ])('flags %s', (text, verbs) => {
         expect(findUnconditionalOrders(text).sort()).toEqual([...verbs].sort());
     });
@@ -31,6 +35,7 @@ describe('findUnconditionalOrders', () => {
         'Do not remove it before a test run.',
         'Removing it from the file does not remove it from Git history.',
         'Pin each action to a full commit SHA.',
+        'Anyone with the key can delete objects in the bucket.',
     ])('leaves %s', (text) => {
         expect(findUnconditionalOrders(text)).toEqual([]);
     });

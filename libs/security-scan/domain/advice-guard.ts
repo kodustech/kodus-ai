@@ -25,14 +25,36 @@ const DESTRUCTIVE_VERBS: { id: string; word: string }[] = [
 const CONDITION =
     /\bif\b|\bunless\b|\bdid not (?:open|check|trace|read)\b|\bnot (?:traced|checked)\b|\bonly after\b|\bwhen it holds\b/i;
 
-/** Verbs at the start of a sentence or clause, or after then / and / or / first. */
-const VERB_AT_CLAUSE = DESTRUCTIVE_VERBS.map(({ id, word }) => ({
+/**
+ * A destructive verb anywhere in a sentence is an order, unless a condition
+ * (above) or a negation stands before it, or it only says what someone can
+ * do ("an attacker can delete"). An -ing form is an order after recommend,
+ * suggest or consider ("we recommend revoking").
+ */
+const VERB_ANYWHERE = DESTRUCTIVE_VERBS.map(({ id, word }) => ({
+    id,
+    re: new RegExp('\\b(?:' + word + ')\\b', 'gi'),
+}));
+const GERUND: { id: string; re: RegExp }[] = [
+    { id: 'remove', re: /removing/ },
+    { id: 'delete', re: /deleting/ },
+    { id: 'drop', re: /dropping/ },
+    { id: 'rotate', re: /rotating/ },
+    { id: 'revoke', re: /revoking|deactivating/ },
+    { id: 'narrow', re: /narrowing/ },
+    { id: 'disable', re: /disabling/ },
+    { id: 'tighten', re: /tightening/ },
+].map(({ id, re }) => ({
     id,
     re: new RegExp(
-        '(?:^|[;:,]\\s*|\\b(?:then|and|or|first|next)\\s+)(?:' + word + ')\\b',
+        '\\b(?:recommend|recommends|suggest|suggests|consider)\\s+(?:\\w+\\s+)?(?:' +
+            re.source +
+            ')\\b',
         'i',
     ),
 }));
+const NEGATED = /\b(?:not|never|no longer|without|n't)\s+(?:\w+\s+)?$/i;
+const ABILITY = /\b(?:can|could|may|might)\s+(?:\w+\s+)?$/i;
 
 const HISTORY_TOOL = /\bfilter-(?:repo|branch)\b/i;
 
@@ -49,21 +71,18 @@ export function findUnconditionalOrders(text: string): string[] {
         if (CONDITION.test(sentence)) continue;
         // A history rewrite names its tool: it is an order wherever it stands.
         if (HISTORY_TOOL.test(sentence)) found.add('rewrite-history');
-        for (const { id, re } of VERB_AT_CLAUSE) {
-            const m = re.exec(sentence);
-            if (!m) continue;
-            // "do not remove" and "never delete" are not orders.
-            if (
-                /\b(?:not|never|no longer|without|n't)\s+(?:\w+\s+)?$/i.test(
-                    sentence.slice(
-                        0,
-                        m.index + m[0].length - m[0].trim().length,
-                    ),
-                )
-            )
-                continue;
-            found.add(id);
+        for (const { id, re } of VERB_ANYWHERE) {
+            re.lastIndex = 0;
+            for (let m = re.exec(sentence); m; m = re.exec(sentence)) {
+                const before = sentence.slice(0, m.index);
+                // "do not remove" and "never delete" are not orders, and
+                // "an attacker can delete" says what is possible.
+                if (NEGATED.test(before) || ABILITY.test(before)) continue;
+                found.add(id);
+                break;
+            }
         }
+        for (const { id, re } of GERUND) if (re.test(sentence)) found.add(id);
     }
     return [...found];
 }

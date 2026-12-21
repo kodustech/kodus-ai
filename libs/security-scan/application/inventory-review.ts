@@ -93,8 +93,10 @@ export function guardSignInReview(
         }
         kept.push(sentence);
     }
-    if (!replaced) return text;
-    return [...kept, ...unique].filter(Boolean).join(' ');
+    // The recorded text is ours; only the model's sentences are guarded.
+    const model = guardReviewOrders(kept.join(' '));
+    if (!replaced) return model;
+    return [model, ...unique].filter(Boolean).join(' ');
 }
 
 export type ChecksRun = {
@@ -444,11 +446,11 @@ export async function reviewInventory(
     // Deterministic guard: Deep Scan is keyless, so a line that asks for
     // credentials is replaced by the recorded cause's own sentence.
     const sentences = [...signInSentences(report).values()];
-    if (
+    const signInGuarded =
         'cloud' in review &&
         typeof review.cloud === 'string' &&
-        sentences.length
-    )
+        sentences.length > 0;
+    if (signInGuarded)
         review.cloud = guardSignInReview(
             review.cloud,
             sentences.map((s) => s.sentence),
@@ -459,6 +461,16 @@ export async function reviewInventory(
                     .map((a) => label(a.name)),
             },
         );
+    // Every section is model prose: an order with no evidence is replaced.
+    for (const key of fields) {
+        const r = review as Record<string, unknown>;
+        if (
+            key !== 'infrastructure' &&
+            !(key === 'cloud' && signInGuarded) &&
+            typeof r[key] === 'string'
+        )
+            r[key] = guardReviewOrders(r[key] as string);
+    }
     if ('infrastructure' in review && typeof review.infrastructure === 'string')
         review.infrastructure = guardReviewOrders(
             guardInfrastructureReview(

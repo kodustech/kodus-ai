@@ -11,7 +11,7 @@ import type {
 } from '../domain/security-scan.types';
 import { rankedSample } from './report-sample';
 import { policyEvidence, policyReviewSchema } from './policy-evidence';
-import { inventoryEvidence } from './inventory-review';
+import { guardReviewOrders, inventoryEvidence } from './inventory-review';
 
 export const instructionReviewSchema = z.object({
     summary: z.string().trim().min(1).max(800),
@@ -42,6 +42,28 @@ export function sampleForReport(
             ? reportSample(scan.customInstructions, findings)
             : [];
     return [...new Set(policies.flatMap((p) => reportSample(p, findings)))];
+}
+
+/** The model's prose of a policy review: an order with no evidence is replaced. */
+export function guardInstructionReview<
+    T extends {
+        summary: string;
+        limitations: string;
+        policies?: { summary: string; limitations: string }[];
+    },
+>(review: T): T {
+    return {
+        ...review,
+        summary: guardReviewOrders(review.summary),
+        limitations: guardReviewOrders(review.limitations),
+        ...(review.policies && {
+            policies: review.policies.map((p) => ({
+                ...p,
+                summary: guardReviewOrders(p.summary),
+                limitations: guardReviewOrders(p.limitations),
+            })),
+        }),
+    };
 }
 
 export async function reviewInstructions({
@@ -137,9 +159,11 @@ export async function reviewInstructions({
             },
         );
         signal?.throwIfAborted();
-        return evidence
-            ? evidence.resolve(answer)
-            : instructionReviewSchema.parse(answer);
+        return guardInstructionReview(
+            evidence
+                ? evidence.resolve(answer)
+                : instructionReviewSchema.parse(answer),
+        );
     } catch {
         signal?.throwIfAborted();
         return {

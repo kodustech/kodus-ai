@@ -405,6 +405,31 @@ describe('infrastructure review', () => {
         }
     });
 
+    it('replaces an order in the supply and cloud sections too', async () => {
+        const run = jest.spyOn(LLM, 'run').mockResolvedValue({
+            supply: 'You should remove the lodash package. It is old.',
+            cloud: 'We recommend revoking the access key.',
+        } as never);
+        try {
+            const review = await reviewInventory(
+                report(),
+                ['supply', 'cloud'],
+                {
+                    provider: BYOKProvider.OPENAI_COMPATIBLE,
+                    model: 'test',
+                    apiKey: 'fixture',
+                } as never,
+                'org',
+            );
+            expect(review.supply).toBe(
+                'Not checked: whether this step is needed. Look at: the rows listed under Fix first. It is old.',
+            );
+            expect(review.cloud).toMatch(/^Not checked: /);
+        } finally {
+            run.mockRestore();
+        }
+    });
+
     it('asks the model to say which checks ran', async () => {
         const run = jest.spyOn(LLM, 'run').mockResolvedValue({
             infrastructure: 'The list covers only images.',
