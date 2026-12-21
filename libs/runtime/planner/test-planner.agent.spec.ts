@@ -1072,8 +1072,10 @@ describe('browser target wording', () => {
 });
 
 describe('observedOutputs', () => {
-    const long = (i: number) => ({ command: `curl -si http://app:3000/try/${i}`, exitCode: 0, stdout: `${i}`.repeat(RUN_PLAN_LIMITS.stdoutChars), stderr: 'e'.repeat(RUN_PLAN_LIMITS.stderrChars) });
+    // The worker keeps the end of stderr (the error is in its last lines), so its last line is the error.
+    const long = (i: number) => ({ command: `curl -si http://app:3000/try/${i}`, exitCode: 0, stdout: `${i}`.repeat(RUN_PLAN_LIMITS.stdoutChars), stderr: `${'e'.repeat(RUN_PLAN_LIMITS.stderrChars - 20)}\ncurl: (7) refused ${i}` });
     const cut = (text: string, chars: number) => `${text.slice(0, chars - '\n[cut to fit the round]'.length)}\n[cut to fit the round]`;
+    const cutStart = (text: string, chars: number) => `[cut to fit the round]\n${text.slice(-(chars - '[cut to fit the round]\n'.length))}`;
 
     it('re-sends 5 full outputs unchanged', () => {
         const five = [0, 1, 2, 3, 4].map(long);
@@ -1085,7 +1087,16 @@ describe('observedOutputs', () => {
         // 5 × 4,000 stdout chars and 5 × 1,000 stderr chars, split evenly between the 8.
         const [out, err] = [(RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars) / 8, (RESENT_OUTPUTS * RUN_PLAN_LIMITS.stderrChars) / 8];
         expect([out, err]).toEqual([2_500, 625]);
-        expect(observedOutputs(eight)).toBe(eight.map((o) => `$ ${o.command}\nexit 0\n${cut(o.stdout, out)}\n[stderr]\n${cut(o.stderr, err)}`).join('\n\n'));
+        const text = observedOutputs(eight);
+        expect(text).toBe(eight.map((o) => `$ ${o.command}\nexit 0\n${cut(o.stdout, out)}\n[stderr]\n${cutStart(o.stderr, err)}`).join('\n\n'));
+        // Every command keeps the error its stderr ends with.
+        for (let i = 0; i < 8; i++) expect(text).toContain(`curl: (7) refused ${i}`);
+    });
+
+    it('never cuts a character in half', () => {
+        const emoji = (i: number) => ({ command: `c${i}`, exitCode: 1, stdout: '😀'.repeat(RUN_PLAN_LIMITS.stdoutChars / 2), stderr: '😀'.repeat(RUN_PLAN_LIMITS.stderrChars / 2) });
+        const text = observedOutputs([0, 1, 2, 3, 4, 5, 6].map(emoji));
+        expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
     });
 
     it('keeps short outputs whole and cuts only the long ones', () => {
