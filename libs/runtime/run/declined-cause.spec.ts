@@ -1,3 +1,4 @@
+import { OUT_OF_MEMORY_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
 import { CANNOT_PROVE_CAUSES } from '@libs/runtime/contracts/run-plan';
 
 import { allNeedLogin, diagnoseRun, type RunDiagnosisInput } from './run-diagnosis';
@@ -58,6 +59,14 @@ describe('diagnosis of a Run where nothing was tested because the planner declin
 
     it('two declined for a login and one for another cause keep the generic diagnosis: there is more than one fix', () => {
         expect(diagnoseRun(input([declined('needs_login'), declined('needs_login'), declined('could_not_trace')])).cause).toBe('partly_tested');
+    });
+
+    it('a PR that ran out of memory or was denied egress names that cause, not the login', () => {
+        const all = input([declined('needs_login'), declined('needs_login')]);
+        const oom = diagnoseRun({ ...all, bootFailure: { side: 'pr', signature: OUT_OF_MEMORY_SIGNATURE, title: 'The app ran out of memory' } });
+        expect(oom.cause).toBe('out_of_memory');
+        const egress = diagnoseRun({ ...all, prEgressDenied: { hosts: ['registry.example.test'] } });
+        expect(egress.cause).toBe('pr_egress_denied');
     });
 
     it('keeps the generic diagnosis when the causes are mixed, absent, or something was tested', () => {
