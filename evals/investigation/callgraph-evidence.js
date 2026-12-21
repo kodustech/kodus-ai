@@ -17,18 +17,41 @@ function xmlAttributes(source) {
     return attributes;
 }
 
-// Directory layouts, JS/TS `*.test.*`/`*.spec.*`, Go `*_test.go` and Python
-// `test_*.py`/`*_test.py`, as kodus-graph classifies test files.
+// The audit's own test classification, by path and name. kodus-graph does
+// not classify by path (it reads `is_test` from names, annotations and test
+// blocks), so these cover the common layouts: test directories, .NET
+// `X.Tests/` and Xcode `XTests/`, JS/TS `*.test.*`/`*.spec.*`, Go
+// `*_test.go`, Python `test_*.py`/`*_test.py` and Django's `tests.py`.
 const TEST_FILE_PATTERNS = [
     /(?:^|\/)(?:__tests__|test|tests|spec)(?:\/|$)/i,
+    /(?:^|\/)[^/]*Tests\//,
     /\.(?:test|spec)\.[^/]+$/i,
     /_test\.go$/,
     /(?:^|\/)test_[^/]*\.py$/,
     /_test\.py$/,
+    /(?:^|\/)tests\.py$/,
 ];
+
+// Test functions by name: Python `test_*`, Go `Test*` (`TestMain` too).
+function isTestName(file, name) {
+    const last = String(name || '')
+        .split(/[.:]/)
+        .pop();
+    if (/\.py$/.test(file)) {
+        return /^test_/.test(last);
+    }
+    if (/\.go$/.test(file)) {
+        return /^Test[A-Z_]/.test(last);
+    }
+    return false;
+}
 
 function isTestFile(file) {
     return TEST_FILE_PATTERNS.some((pattern) => pattern.test(file));
+}
+
+function isTestCaller(file, name) {
+    return isTestFile(file) || isTestName(file, name);
 }
 
 function numberAttribute(attributes, name) {
@@ -61,7 +84,7 @@ function relations(body, tag, includesLine) {
             relation.confidence = confidence;
         }
         if (includesLine) {
-            relation.isTest = isTestFile(attributes.file);
+            relation.isTest = isTestCaller(attributes.file, attributes.name);
         }
         items.push(relation);
     }

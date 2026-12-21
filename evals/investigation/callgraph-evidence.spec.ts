@@ -274,6 +274,10 @@ describe('call graph evidence audit', () => {
         ['integration/tests/flow.go', true],
         ['pkg/svc/svc.go', false],
         ['app/contest.py', false],
+        ['users/tests.py', true],
+        ['MyApp.Tests/SaveTests.cs', true],
+        ['MyAppTests/SaveTests.swift', true],
+        ['MyApp/Tester.cs', false],
     ])('labels %s as a test caller: %s', (file, isTest) => {
         const audit = auditCallGraphEvidence(`<CallGraph>
   <ChangedFunction name="Save" file="pkg/svc/svc.go" lines="1-9" tested="true" status="modified">
@@ -284,6 +288,42 @@ describe('call graph evidence audit', () => {
 </CallGraph>`);
 
         expect(audit.changedFunctions[0].callers[0].isTest).toBe(isTest);
+    });
+
+    it.each([
+        ['users/models.py', 'test_save_unit', true],
+        ['users/models.py', 'UserTests.test_save', true],
+        ['pkg/svc/helpers.go', 'TestSave', true],
+        ['users/models.py', 'contest_save', false],
+        ['pkg/svc/helpers.go', 'Testify', false],
+        ['src/save.ts', 'test_save', false],
+    ])(
+        'labels caller %s:%s as a test by its name: %s',
+        (file, name, isTest) => {
+            const audit = auditCallGraphEvidence(`<CallGraph>
+  <ChangedFunction name="save" file="users/models.py" lines="1-9" tested="true" status="modified">
+    <Callers count="1" untestedCount="0">
+      <Caller name="${name}" file="${file}" line="3" confidence="0.90" tier="same" />
+    </Callers>
+  </ChangedFunction>
+</CallGraph>`);
+
+            expect(audit.changedFunctions[0].callers[0].isTest).toBe(isTest);
+        },
+    );
+
+    it('reports no ordering violation when Django test callers rank last', () => {
+        const graph = `<CallGraph>
+  <ChangedFunction name="save" file="users/models.py">
+    <Callers count="3">
+      <Caller name="handle" file="users/views.py" line="4" />
+      <Caller name="test_save_integration" file="tests/test_api.py" line="7" />
+      <Caller name="test_save_unit" file="users/tests.py" line="9" />
+    </Callers>
+  </ChangedFunction>
+</CallGraph>`;
+
+        expect(auditCallGraphEvidence(graph).orderingViolations).toEqual([]);
     });
 
     it('matches a relation held by a later overload with the same name and file', () => {
