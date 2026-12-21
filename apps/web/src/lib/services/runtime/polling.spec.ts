@@ -1,3 +1,4 @@
+import { SETUP_IN_FLIGHT_MAX_MS } from "./model/environment";
 import {
     backoffMs,
     changedEnvironmentIds,
@@ -190,6 +191,27 @@ describe("environmentsRefetchInterval", () => {
         expect(
             environmentsRefetchInterval(
                 [{ state: "setting_up", updatedAt: ago(STUCK_SETUP_MS + 1) }],
+                { now },
+            ),
+        ).toBe(60_000);
+    });
+
+    it("keeps reading, once a minute, a setup still running past the in-flight deadline", () => {
+        expect(
+            environmentsRefetchInterval(
+                [
+                    {
+                        state: "setting_up",
+                        updatedAt: ago(1_000),
+                        setup: {
+                            state: "setting_up",
+                            steps: [],
+                            blockers: [],
+                            requestedAt: ago(SETUP_IN_FLIGHT_MAX_MS + 1),
+                            updatedAt: ago(1_000),
+                        },
+                    },
+                ],
                 { now },
             ),
         ).toBe(60_000);
