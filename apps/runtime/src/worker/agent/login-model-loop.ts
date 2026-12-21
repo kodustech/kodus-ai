@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+
 import { generateText, jsonSchema, stepCountIs, tool } from 'ai';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 
@@ -17,6 +19,9 @@ export const LOGIN_TURN_MAX_OUTPUT_TOKENS = 1_500;
  */
 export function workerLoginLoop(a: { client: WorkerModelTurnClient; runId: string; attempt: number; runToken: string; role: string; signal?: AbortSignal }): LoginModelLoop {
     return async (prompt, handle) => {
+        // This learning's own turn ids: the gateway keeps a receipt per turn id and refuses the id again with another body, so a
+        // resumed workflow (whose explorations answer differently) learns under new ids, and within one learning a turn keeps its id.
+        const learning = randomUUID();
         let turn = 0;
         const model: LanguageModelV4 = {
             specificationVersion: 'v4',
@@ -25,7 +30,7 @@ export function workerLoginLoop(a: { client: WorkerModelTurnClient; runId: strin
             supportedUrls: {},
             doGenerate: async (options) => {
                 const request = toModelTurnRequest(
-                    { runId: a.runId, attempt: a.attempt, turnId: stableStepId(a.runId, a.attempt, `login:${a.role}:model:${turn++}`) },
+                    { runId: a.runId, attempt: a.attempt, turnId: stableStepId(a.runId, a.attempt, `login:${a.role}:${learning}:model:${turn++}`) },
                     {
                         prompt: options.prompt,
                         tools: options.tools ?? [],
