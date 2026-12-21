@@ -72,6 +72,180 @@ describe('zeroContextPatch', () => {
         expect(newSpans(patch)).toEqual([[1, 1]]);
     });
 
+    // Each patch is the provider's (3 context lines) for a decorator-only
+    // change, and each range is the decorated function's `line_start`/
+    // `line_end` (0-based) that kodus-graph 0.3.3 parsed from the head. In TS
+    // and Python the range starts at the signature, below the decorators.
+    // kodus-graph marks a function changed when `line_start + 1`..`line_end
+    // + 1` overlaps a hunk's new span.
+    it.each([
+        [
+            'removing a NestJS decorator',
+            [
+                '@@ -7,7 +7,6 @@ export class UsersController {',
+                '     constructor(private readonly service: UsersService) {}',
+                ' ',
+                '     @Get()',
+                '-    @UseGuards(AuthGuard)',
+                '     list() {',
+                '         return this.service.findAll();',
+                '     }',
+            ],
+            [9, 11],
+        ],
+        [
+            'removing the upper of two stacked NestJS decorators',
+            [
+                '@@ -6,7 +6,6 @@ export class UsersController {',
+                ' ',
+                '     constructor(private readonly service: UsersService) {}',
+                ' ',
+                '-    @Get()',
+                '     @UseGuards(AuthGuard)',
+                '     list() {',
+                '         return this.service.findAll();',
+            ],
+            [9, 11],
+        ],
+        [
+            'adding a NestJS decorator',
+            [
+                '@@ -13,6 +13,7 @@ export class UsersController {',
+                '     }',
+                ' ',
+                "     @Get(':id')",
+                '+    @UseGuards(AuthGuard)',
+                '     show(id: string) {',
+                '         return this.service.findOne(id);',
+                '     }',
+            ],
+            [16, 18],
+        ],
+        [
+            'editing a NestJS decorator',
+            [
+                '@@ -7,7 +7,7 @@ export class UsersController {',
+                '     constructor(private readonly service: UsersService) {}',
+                ' ',
+                '     @Get()',
+                '-    @UseGuards(AuthGuard)',
+                '+    @UseGuards(AdminGuard)',
+                '     list() {',
+                '         return this.service.findAll();',
+                '     }',
+            ],
+            [10, 12],
+        ],
+        [
+            'removing a Django decorator',
+            [
+                '@@ -1,7 +1,6 @@',
+                ' from django.contrib.auth.decorators import login_required',
+                ' ',
+                ' ',
+                '-@login_required',
+                ' def profile(request):',
+                '     return render_profile(request)',
+                ' ',
+            ],
+            [3, 4],
+        ],
+        [
+            'adding a Django decorator',
+            [
+                '@@ -10,5 +10,6 @@ def render_profile(request):',
+                '     return request.user',
+                ' ',
+                ' ',
+                '+@login_required',
+                ' def other(request):',
+                '     return profile(request)',
+            ],
+            [13, 14],
+        ],
+        [
+            'editing a Django decorator',
+            [
+                '@@ -1,7 +1,7 @@',
+                ' from django.contrib.auth.decorators import login_required',
+                ' ',
+                ' ',
+                '-@login_required',
+                '+@login_required(login_url="/x")',
+                ' def profile(request):',
+                '     return render_profile(request)',
+                ' ',
+            ],
+            [4, 5],
+        ],
+        [
+            'removing a Java annotation',
+            [
+                '@@ -2,7 +2,6 @@ package app;',
+                ' ',
+                ' public class UserService {',
+                ' ',
+                '-    @Transactional',
+                '     public void save(User user) {',
+                '         repo.persist(user);',
+                '     }',
+            ],
+            [4, 6],
+        ],
+    ])(
+        'keeps %s on the function it decorates',
+        (_case, lines, [lineStart, lineEnd]) => {
+            const spans = newSpans(zeroContextPatch(lines.join('\n')));
+
+            expect(
+                spans.some(
+                    ([start, end]) =>
+                        lineStart + 1 <= end && lineEnd + 1 >= start,
+                ),
+            ).toBe(true);
+        },
+    );
+
+    it('stops a decorator run at the declaration, not the function after it', () => {
+        const patch = zeroContextPatch(
+            [
+                '@@ -13,6 +13,7 @@ export class UsersController {',
+                '     }',
+                ' ',
+                "     @Get(':id')",
+                '+    @UseGuards(AuthGuard)',
+                '     show(id: string) {',
+                '         return this.service.findOne(id);',
+                '     }',
+            ].join('\n'),
+        );
+
+        // `list` (11-13 in the head) is above; only show's signature joins.
+        expect(newSpans(patch)).toEqual([[16, 17]]);
+        expect(patch).toContain(
+            '+    @UseGuards(AuthGuard)\n     show(id: string) {\n',
+        );
+        expect(patch).not.toContain('findOne');
+    });
+
+    it('skips the lines of a multi-line decorator to reach the class', () => {
+        const patch = zeroContextPatch(
+            [
+                '@@ -1,4 +1,5 @@',
+                "-@Component({ selector: 'a' })",
+                '+@Component({',
+                "+    selector: 'b',",
+                ' })',
+                ' export class Foo {',
+                '     run() {}',
+            ].join('\n'),
+        );
+
+        expect(newSpans(patch)).toEqual([[1, 4]]);
+        expect(patch).toContain(' export class Foo {');
+        expect(patch).not.toContain('run()');
+    });
+
     it('returns a patch with no hunk header unchanged', () => {
         expect(zeroContextPatch('Binary files differ')).toBe(
             'Binary files differ',
