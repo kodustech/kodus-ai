@@ -1,3 +1,8 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+import { notBootedServiceOf } from '@libs/runtime/run/service-attribution';
+
 import { readComposeServices } from './compose-services.reader';
 
 const target = { organizationId: 'o', teamId: 't', repositoryId: 'r', repositoryName: 'acme/shop', sha: 'a'.repeat(40) };
@@ -20,5 +25,20 @@ describe('readComposeServices', () => {
         const unparsable = jest.fn();
         expect(await readComposeServices({ readFileAtCommit: async () => 'services: [unclosed' } as any, target, recipe('dc.yml'), unparsable)).toBeUndefined();
         expect(unparsable).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads this repository's own Runtime recipe, whose overlay uses compose's !override and !reset tags", async () => {
+        const root = join(__dirname, '../../../..');
+        const git = { readFileAtCommit: jest.fn(async ({ path }: { path: string }) => readFileSync(join(root, path), 'utf8')) };
+        const onError = jest.fn();
+        const services = await readComposeServices(git as any, target, readFileSync(join(root, '.kodus/workspace.runtime.yaml'), 'utf8'), onError);
+        expect(onError).not.toHaveBeenCalled();
+        expect(services?.map((s) => s.name)).toEqual(expect.arrayContaining(['kodus-api', 'worker', 'webhooks', 'web']));
+        const booted = ['kodus-api', 'worker', 'webhooks', 'rabbitmq', 'db_postgres', 'db_mongodb', 'preview-env'];
+        // The web app is switched off by the overlay: its files are the service's, not the planner's.
+        expect(notBootedServiceOf('apps/web/src/app/page.tsx', services!, booted)).toBe('web');
+        // web mounts ./libs in dev, but the booted API builds libs too: no claim.
+        expect(notBootedServiceOf('libs/runtime/run/run-report.ts', services!, booted)).toBeUndefined();
+        expect(notBootedServiceOf('docker/Dockerfile', services!, booted)).toBeUndefined();
     });
 });
