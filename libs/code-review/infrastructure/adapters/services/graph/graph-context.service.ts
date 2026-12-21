@@ -16,6 +16,15 @@ const CONTEXT_OUTPUT_PATH = `${GRAPH_DIR}/context.xml`;
 const BASE_GRAPH_PATH = `${GRAPH_DIR}/base-graph.json`;
 
 /**
+ * Bounds on the nodes of imported files added to the DB baseline (see
+ * writeBaseGraphToSandbox): the first 50 imported files, sorted, and 2000
+ * nodes across them, so a barrel or generated file cannot blow up the
+ * graph kodus-graph loads.
+ */
+const MAX_IMPORTED_BASELINE_FILES = 50;
+const MAX_IMPORTED_BASELINE_NODES = 2000;
+
+/**
  * Generates per-PR graph context for code review. Reads the indexed baseline
  * from the DB (or falls back to reconstructing it from git history), parses
  * the PR's changed files in the sandbox, and produces a prompt string that
@@ -417,11 +426,50 @@ export class GraphContextService {
     ): Promise<void> {
         // Filtered subgraph: only nodes in changed files + direct neighbors.
         // ~99% reduction vs full export (e.g. ~500 nodes instead of 50k+).
-        const jsonStr = await this.astGraphRepo.exportSubgraphJsonString(
+        let jsonStr = await this.astGraphRepo.exportSubgraphJsonString(
             repoId,
             changedFiles,
             sha,
         );
+
+        // The subgraph holds only nodes already linked to the changed files
+        // on base, so a call the PR adds to an existing function of an
+        // unchanged file resolves to nothing (missing callee, or file="").
+        // Add the nodes, not the edges, of the files the head parse imports.
+        const changed = new Set(changedFiles);
+        const importedFiles = [
+            ...new Set(
+                ((await this.readGraphJson(sandbox))?.edges ?? [])
+                    .filter((e) => e?.kind === 'IMPORTS')
+                    .map((e) => e.target_qualified)
+                    .filter(
+                        (f): f is string =>
+                            typeof f === 'string' && !!f && !changed.has(f),
+                    ),
+            ),
+        ]
+            .sort()
+            .slice(0, MAX_IMPORTED_BASELINE_FILES);
+        if (importedFiles.length > 0) {
+            const importedNodes: any[] = JSON.parse(
+                await this.astGraphRepo.exportFileNodesJsonString(
+                    repoId,
+                    importedFiles,
+                    MAX_IMPORTED_BASELINE_NODES,
+                ),
+            );
+            const graph = JSON.parse(jsonStr);
+            const known = new Set(
+                (graph.nodes ?? []).map((n: any) => n.qualified_name),
+            );
+            const added = importedNodes.filter(
+                (n) => !known.has(n.qualified_name),
+            );
+            if (added.length > 0) {
+                graph.nodes = [...(graph.nodes ?? []), ...added];
+                jsonStr = JSON.stringify(graph);
+            }
+        }
         const baseGraphPath = `${sandbox.repoDir}/${BASE_GRAPH_PATH}`;
 
         this.logger.log({
@@ -430,6 +478,7 @@ export class GraphContextService {
             metadata: {
                 repoId,
                 changedFiles,
+                importedFiles: importedFiles.length,
                 subgraphChars: jsonStr.length,
                 sha,
             },
