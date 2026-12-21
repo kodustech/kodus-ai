@@ -49,6 +49,17 @@ describe('a notice to the owner of new findings', () => {
         expect(notice.ctaUrl).toBe('/deep-scan?view=findings&scan=s%201');
     });
 
+    it('counts a finding proven before its code changed apart from proven and open questions', () => {
+        const notice = scanNotice('owned', {
+            ...owned,
+            total: 3,
+            tiers: { proven: 1, assumes: 0, questions: 1, recheck: 1 },
+        });
+        expect(notice.guidance).toBe(
+            '3 new findings in files you own or last changed (as alice): 1 proven, 1 to check again because the code changed after it was proven, 1 open question. Open them in Kodus to see what can happen and the next step.',
+        );
+    });
+
     it('shows each line in the app, and how many more are in Kodus', () => {
         const notice = scanNotice('owned', owned);
         expect(notice.body).toContain(owned.lines[0]);

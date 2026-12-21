@@ -27,6 +27,8 @@ function ownedNotice(metadata: Record<string, unknown>) {
     const how = [
         n(tiers.proven) && `${n(tiers.proven)} proven`,
         n(tiers.assumes) && `${n(tiers.assumes)} holding under one assumption`,
+        n(tiers.recheck) &&
+            `${n(tiers.recheck)} to check again because the code changed after it was proven`,
         n(tiers.questions) &&
             plural(n(tiers.questions), 'open question', 'open questions'),
     ].filter(Boolean);

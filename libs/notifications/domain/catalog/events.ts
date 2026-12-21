@@ -120,7 +120,13 @@ export type DeepScanPayload = {
 export type DeepScanOwnedPayload = DeepScanPayload & {
     owner: string;
     total: number;
-    tiers: { proven: number; assumes: number; questions: number };
+    tiers: {
+        proven: number;
+        assumes: number;
+        questions: number;
+        /** Proven on code that has changed since; absent on older events. */
+        recheck?: number;
+    };
     lines: string[];
     /** The finding the link opens when there is one. */
     issueId?: string;

@@ -89,6 +89,49 @@ describe('IssuesRepository — security-scan findings', () => {
         expect(out.map((o) => o.uuid)).toEqual(['open', 'lapsed']);
     });
 
+    it('gives the gate the code each proof was made on and last seen at', async () => {
+        const provenAt = {
+            commitSha: 'aaa',
+            files: [{ path: 'src/a.ts', blob: 'b1' }],
+        };
+        const seenAt = {
+            commitSha: 'bbb',
+            files: [{ path: 'src/a.ts', blob: 'b2' }],
+        };
+        const model = {
+            find: jest.fn(() => ({
+                lean: () =>
+                    exec([
+                        {
+                            _id: 'i1',
+                            title: 't',
+                            severity: 'high',
+                            status: IssueStatus.OPEN,
+                            evidence: { verified: true, provenAt, seenAt },
+                        },
+                    ]),
+            })),
+        };
+        const repository = new IssuesRepository(model as any);
+        const [out] = await repository.findOpenScanFindingVerdicts({
+            organizationId: 'org-1',
+            repositoryPlatform: PlatformType.GITHUB,
+            repositoryHost: 'github.com',
+            repositoryId: 'repo-1',
+        } as any);
+        expect(out).toEqual(expect.objectContaining({ provenAt, seenAt }));
+        const [, projection] = model.find.mock.calls[0] as unknown as [
+            any,
+            any,
+        ];
+        expect(projection).toEqual(
+            expect.objectContaining({
+                'evidence.provenAt': 1,
+                'evidence.seenAt': 1,
+            }),
+        );
+    });
+
     it('points a sighted issue at the commit the sighting scan read', async () => {
         const model = modelWith({
             _id: 'i-1',

@@ -848,6 +848,8 @@ export class IssuesRepository implements IIssuesRepository {
                     'evidence.attackPath.note': 1,
                     'evidence.reproduction.executed': 1,
                     'evidence.reproduction.reproduced': 1,
+                    'evidence.provenAt': 1,
+                    'evidence.seenAt': 1,
                 },
             )
             .lean()
@@ -895,6 +897,12 @@ export class IssuesRepository implements IIssuesRepository {
                                   : {}),
                               ...(d.owner?.username
                                   ? { owner: d.owner.username }
+                                  : {}),
+                              ...(d.evidence?.provenAt
+                                  ? { provenAt: d.evidence.provenAt }
+                                  : {}),
+                              ...(d.evidence?.seenAt
+                                  ? { seenAt: d.evidence.seenAt }
                                   : {}),
                           },
                       ]

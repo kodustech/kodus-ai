@@ -42,6 +42,7 @@ describe('releaseGate', () => {
             verified: { critical: 0, high: 1, medium: 1, low: 0 },
             reproduced: 0,
             notVerified: 2,
+            recheck: 0,
         });
     });
 
@@ -91,6 +92,62 @@ describe('releaseGate', () => {
         });
         expect(verdict.blocking.map((b) => b.uuid)).toEqual(['c', 'b', 'a']);
         expect(verdict.counts.reproduced).toBe(1);
+    });
+});
+
+describe('releaseGate on a proof made on code that has changed since', () => {
+    const provenAt = {
+        commitSha: 'aaa',
+        files: [{ path: 'src/search.ts', blob: 'b1' }],
+    };
+    const moved = {
+        commitSha: 'bbb',
+        files: [{ path: 'src/search.ts', blob: 'b2' }],
+    };
+
+    it('does not count it as verified or reproduced, and never passes on it', () => {
+        const verdict = releaseGate({
+            scan,
+            issues: [
+                issue({ reproduced: true, provenAt, seenAt: moved }),
+                issue({ uuid: 'i2', severity: 'low', provenAt, seenAt: moved }),
+            ],
+        });
+        expect(verdict.result).toBe('unknown');
+        expect(verdict.reason).toBe('report-not-clean');
+        expect(verdict.blocking).toEqual([]);
+        expect(verdict.counts).toEqual({
+            verified: { critical: 0, high: 0, medium: 0, low: 0 },
+            reproduced: 0,
+            notVerified: 0,
+            recheck: 2,
+        });
+        // Only the one at or above failOn holds the gate.
+        expect(verdict.concerns).toEqual([
+            expect.objectContaining({ code: 'findings-to-recheck', count: 1 }),
+        ]);
+    });
+
+    it('rides along on a fail from another, current proof', () => {
+        const verdict = releaseGate({
+            scan,
+            issues: [issue({ provenAt, seenAt: moved }), issue({ uuid: 'i2' })],
+        });
+        expect(verdict.result).toBe('fail');
+        expect(verdict.blocking.map((b) => b.uuid)).toEqual(['i2']);
+        expect(verdict.concerns.map((c) => c.code)).toEqual([
+            'findings-to-recheck',
+        ]);
+    });
+
+    it('still blocks when the files it was proven on did not change', () => {
+        const same = { commitSha: 'bbb', files: provenAt.files };
+        const verdict = releaseGate({
+            scan,
+            issues: [issue({ provenAt, seenAt: same })],
+        });
+        expect(verdict.result).toBe('fail');
+        expect(verdict.counts.recheck).toBe(0);
     });
 });
 

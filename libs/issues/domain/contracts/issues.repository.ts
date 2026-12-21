@@ -138,6 +138,9 @@ export interface OpenScanFindingVerdict {
     attackPath?: { file: string; line: number; note: string }[];
     /** The owner's name, from CODEOWNERS or the history. */
     owner?: string;
+    /** The code it was checked against, and as a later scan saw it. */
+    provenAt?: import('@libs/security-scan/domain/proof-age').CodeStamp;
+    seenAt?: import('@libs/security-scan/domain/proof-age').CodeStamp;
 }
 
 /** One more place of an issue's root cause, found by a scan. */

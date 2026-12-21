@@ -1,5 +1,11 @@
 import { observedAdvice } from './advice-guard';
-import { FOOTHOLD_MAX, findingNeeds, findingTouches } from './fix-queue';
+import {
+    FOOTHOLD_MAX,
+    findingNeeds,
+    findingReadiness,
+    findingTouches,
+} from './fix-queue';
+import type { CodeStamp } from './proof-age';
 import { type CodeCoverage, codeReadGap, readGaps } from './read-gaps';
 import { clean } from './repository-checks';
 
@@ -23,6 +29,10 @@ import { clean } from './repository-checks';
  * never turn anything into `fail`, and ride along on every answer. A pipeline
  * compares `scan.commitSha` with the commit it releases, and
  * `scan.finishedAt` or `scan.ageSeconds` with its own freshness limit.
+ * A verified issue whose proof was made on code that has changed since
+ * (readiness tier `recheck`) is not counted as verified or reproduced: it
+ * never fails the gate, and at or above failOn it raises the concern
+ * `findings-to-recheck`, so the gate cannot pass until it is checked again.
  * Pass covers verified code issues only. An unread credential search, unread
  * agent files and a partly read cloud account raise no concern (documented in
  * docs/en/how_to_use/security/release_gate.mdx).
@@ -46,6 +56,9 @@ export type GateIssue = {
     assumption?: string;
     attackPath?: { file: string; line: number; note: string }[];
     owner?: string;
+    /** The code it was checked against, and as a later scan saw it. */
+    provenAt?: CodeStamp;
+    seenAt?: CodeStamp;
 };
 
 export type GateScan = {
@@ -106,7 +119,8 @@ export type GateConcernCode =
     | 'agent-risk'
     | 'cloud-account-failed'
     | 'dependencies-unchecked'
-    | 'schedule-failing';
+    | 'schedule-failing'
+    | 'findings-to-recheck';
 
 /** Something the latest report knows of that the code verdict does not judge. */
 export type GateConcern = {
@@ -141,6 +155,8 @@ const CONCERN_NOTES: Record<GateConcernCode, string> = {
         'A connected cloud account was not read, so problems in it are not known: it is not clean. Open the Cloud tab for the cause and the fix.',
     'dependencies-unchecked':
         'Packages were not checked for known vulnerabilities, so an affected package would not show. Turn on Dependency alerts or run the scan again.',
+    'findings-to-recheck':
+        'Some issues were proven on an older version of the code, and that code has changed since, so Kodus cannot say whether they are still there. Open them in Deep Scan and check each one again, or run a deep scan.',
     'schedule-failing':
         'The scheduled deep scan did not start its last run. Open Schedules in Deep Scan.',
 };
@@ -254,6 +270,11 @@ export type GateVerdict = {
         reproduced: number;
         /** Open issues the check could not judge: never blocking. */
         notVerified: number;
+        /**
+         * Verified issues proven on code that has changed since: not counted
+         * as verified or reproduced, never blocking.
+         */
+        recheck: number;
     };
     /** Always `code`: the gate judges verified code issues only. */
     scope: 'code';
@@ -400,6 +421,21 @@ function preconditionOf(issue: GateIssue): string | undefined {
     );
 }
 
+const isRecheck = (issue: GateIssue) =>
+    findingReadiness(
+        {
+            verified: issue.verified,
+            reproduction: {
+                executed: issue.reproduced === true,
+                reproduced: issue.reproduced === true,
+            },
+            ...(issue.assumption ? { assumption: issue.assumption } : {}),
+            ...(issue.provenAt ? { provenAt: issue.provenAt } : {}),
+            ...(issue.seenAt ? { seenAt: issue.seenAt } : {}),
+        },
+        issue,
+    ).tier === 'recheck';
+
 export function releaseGate(input: {
     issues: GateIssue[];
     scan?: GateScan;
@@ -416,6 +452,8 @@ export function releaseGate(input: {
     };
     let notVerified = 0;
     let reproduced = 0;
+    let recheck = 0;
+    let recheckAtFailOn = 0;
     const blocking: GateVerdict['blocking'] = [];
     for (const issue of input.issues) {
         // Only true is verified: false and unset are both "not judged".
@@ -424,6 +462,12 @@ export function releaseGate(input: {
             continue;
         }
         const severity = gateSeverity(issue.severity) ?? 'low';
+        // Proven on code that has changed since: not proof any more.
+        if (isRecheck(issue)) {
+            recheck++;
+            if (rank[severity] <= rank[failOn]) recheckAtFailOn++;
+            continue;
+        }
         verified[severity]++;
         if (rank[severity] > rank[failOn]) continue;
         if (issue.reproduced === true) reproduced++;
@@ -449,8 +493,19 @@ export function releaseGate(input: {
             rank[a.severity] - rank[b.severity] ||
             Number(b.reproduced) - Number(a.reproduced),
     );
-    const counts = { verified, reproduced, notVerified };
-    const concerns = input.concerns ?? [];
+    const counts = { verified, reproduced, notVerified, recheck };
+    const concerns = [
+        ...(input.concerns ?? []),
+        ...(recheckAtFailOn
+            ? [
+                  {
+                      code: 'findings-to-recheck' as const,
+                      count: recheckAtFailOn,
+                      note: CONCERN_NOTES['findings-to-recheck'],
+                  },
+              ]
+            : []),
+    ];
     const base = {
         failOn,
         counts,
