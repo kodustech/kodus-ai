@@ -2,8 +2,11 @@ import type { Pool } from 'pg';
 
 import { LoginScriptSchema, SESSION_FAILURE_CODES, type LoginScript, type SessionFailureCode } from '@libs/runtime/contracts/login-session';
 
-/** A sign-in that began at $4 leaves a failure note written after it (by a newer attempt). */
-const KEEPS_NOTE = '($4::timestamptz IS NOT NULL AND failure_code IS NOT NULL AND updated_at > $4::timestamptz)';
+/**
+ * A sign-in that began at $4 leaves a failure note written after it (by a newer attempt). Compared in milliseconds: $4 comes
+ * back through a JS Date, so a note in the same millisecond as the start cannot be told apart from it and is cleared.
+ */
+const KEEPS_NOTE = "($4::timestamptz IS NOT NULL AND failure_code IS NOT NULL AND date_trunc('milliseconds', updated_at) > $4::timestamptz)";
 
 /**
  * runtime.runtime_login_scripts (docs/runtime/environment-login.md "Learned login"): one learned sign-in per
