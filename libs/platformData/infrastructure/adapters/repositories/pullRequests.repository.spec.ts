@@ -1424,4 +1424,155 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
             );
         });
     });
+
+    // Each write of a suggestion rewrites the whole PR document, so one that
+    // changes nothing must not be sent.
+    describe('updateSuggestion without a change', () => {
+        let findOne: jest.Mock;
+        beforeEach(() => {
+            findOne = jest.fn().mockReturnValue({
+                lean: () => ({ exec: async () => ({ _id: 'pr-1' }) }),
+            });
+            model.findOne = findOne;
+        });
+
+        it('reads instead of writing when the only addition is empty', async () => {
+            const found = await repo.updateSuggestion('s-1', {}, ORG, {
+                addToSet: { 'implementationCheck.implementedLocations': [] },
+                projection: ['files.suggestions.id'],
+            });
+
+            expect(findOneAndUpdate).not.toHaveBeenCalled();
+            expect(findOne).toHaveBeenCalledTimes(1);
+            expect(findOne.mock.calls[0][0].organizationId).toBe(ORG.organizationId);
+            expect(findOne.mock.calls[0][1]).toEqual({
+                'files.suggestions.id': 1,
+            });
+            expect(found).not.toBeNull();
+        });
+
+        it('drops an empty addition from a write that changes something', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { 'implementationCheck.checkedAt': 'now' } as any,
+                ORG,
+                {
+                    addToSet: {
+                        'implementationCheck.implementedLocations': [],
+                    },
+                },
+            );
+
+            expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+            const [, update] = findOneAndUpdate.mock.calls[0];
+            expect(update.$addToSet).toBeUndefined();
+            expect(update.$set).toEqual({
+                'files.$[file].suggestions.$[suggestion].implementationCheck.checkedAt':
+                    'now',
+            });
+        });
+    });
+
+    describe('updateSuggestionsOfPullRequest', () => {
+        const PR_ID = '64b7f0c2a1b2c3d4e5f60718';
+
+        it('changes K suggestions with one update', async () => {
+            const writes = Array.from({ length: 3 }, (_, i) => ({
+                id: `s-${i}`,
+                set: { implementationCheck: { outcome: 'decided' } },
+            }));
+
+            await repo.updateSuggestionsOfPullRequest(writes, ORG, {
+                pullRequestId: PR_ID,
+            });
+
+            expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+            const [filter, update, options] = findOneAndUpdate.mock.calls[0];
+            expect(filter).toEqual({
+                '_id': PR_ID,
+                'files.suggestions.id': { $in: ['s-0', 's-1', 's-2'] },
+                'organizationId': ORG.organizationId,
+            });
+            expect(update.$set).toEqual({
+                'files.$[file].suggestions.$[s0].implementationCheck': {
+                    outcome: 'decided',
+                },
+                'files.$[file].suggestions.$[s1].implementationCheck': {
+                    outcome: 'decided',
+                },
+                'files.$[file].suggestions.$[s2].implementationCheck': {
+                    outcome: 'decided',
+                },
+            });
+            expect(options.arrayFilters).toEqual([
+                { 'file.suggestions.id': { $in: ['s-0', 's-1', 's-2'] } },
+                { 's0.id': 's-0' },
+                { 's1.id': 's-1' },
+                { 's2.id': 's-2' },
+            ]);
+            expect(options.projection).toEqual({ _id: 1 });
+        });
+
+        it('guards a raise on its own identifier, apart from the record', async () => {
+            await repo.updateSuggestionsOfPullRequest(
+                [
+                    {
+                        id: 's-1',
+                        set: { 'implementationCheck.outcome': 'decided' },
+                        unset: ['implementationCheck.reason'],
+                        raise: {
+                            status: 'implemented' as any,
+                            notIn: ['implemented' as any],
+                            updatedAt: 't',
+                        },
+                    },
+                ],
+                ORG,
+                { pullRequestId: PR_ID },
+            );
+
+            const [, update, options] = findOneAndUpdate.mock.calls[0];
+            expect(update.$set).toEqual({
+                'files.$[file].suggestions.$[s0].implementationCheck.outcome':
+                    'decided',
+                'files.$[file].suggestions.$[r0].implementationStatus':
+                    'implemented',
+                'files.$[file].suggestions.$[r0].updatedAt': 't',
+            });
+            expect(update.$unset).toEqual({
+                'files.$[file].suggestions.$[s0].implementationCheck.reason':
+                    '',
+            });
+            expect(options.arrayFilters).toContainEqual({
+                'r0.id': 's-1',
+                'r0.implementationStatus': { $nin: ['implemented'] },
+            });
+        });
+
+        it('reads instead of writing when every addition is empty', async () => {
+            const findOne = jest.fn().mockReturnValue({
+                lean: () => ({ exec: async () => null }),
+            });
+            model.findOne = findOne;
+
+            await repo.updateSuggestionsOfPullRequest(
+                [
+                    {
+                        id: 's-1',
+                        addToSet: {
+                            'implementationCheck.implementedLocations': [],
+                        },
+                    },
+                ],
+                ORG,
+                {
+                    pullRequestId: PR_ID,
+                    projection: ['files.suggestions.id'],
+                },
+            );
+
+            expect(findOneAndUpdate).not.toHaveBeenCalled();
+            expect(findOne).toHaveBeenCalledTimes(1);
+        });
+    });
 });
