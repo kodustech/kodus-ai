@@ -40,6 +40,9 @@ export type RolePrepared =
     /** The machine or the link failed: the round ends as that error. */
     | { error: EnvError };
 
+/** The sign-in step that failed, as a person counts it: the cell numbers the script's steps from 0, the account screen and this text from 1. */
+const atStep = (step: number | undefined): string => (step !== undefined ? ` at step ${step + 1}` : '');
+
 const forms = (value: string): string[] => {
     const b64 = Buffer.from(value).toString('base64');
     return [value, b64, b64.replace(/=+$/, ''), Buffer.from(value).toString('base64url')];
@@ -251,7 +254,7 @@ export class RunRoles {
 
     private async prepareSessionRole(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }, name: string): Promise<RolePrepared> {
         const failed = this.sessionFailures.get(name);
-        if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${failed.step !== undefined ? ` at step ${failed.step}` : ''}): its probes were not sent on either side`, withheld: true };
+        if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${atStep(failed.step)}): its probes were not sent on either side`, withheld: true };
         // The cell applies the open session of this role to the request; the worker holds nothing. Each side opens the session on
         // its OWN claim only (after a machine.reset, or for a role first used by a kept check or an intent probe): the other side's
         // round runs beside this one and may be resetting its machine, so opening it from here would sign in against a machine
@@ -261,7 +264,7 @@ export class RunRoles {
         const opened = await this.ensureSession(env, args.claimId, name, args.stepId);
         if ('code' in opened) {
             this.withholdSession(name, opened);
-            return { failure: `the login of role "${name}" failed (${opened.code}${opened.step !== undefined ? ` at step ${opened.step}` : ''}): its probes were not sent`, withheld: true };
+            return { failure: `the login of role "${name}" failed (${opened.code}${atStep(opened.step)}): its probes were not sent`, withheld: true };
         }
         return { probe: args.probe };
     }

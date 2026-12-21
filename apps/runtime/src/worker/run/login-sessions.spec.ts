@@ -63,7 +63,8 @@ describe('login sessions in a Run', () => {
         expect(failures).toEqual([{ role: 'admin', code: 'not_signed_in', step: 3 }]);
         for (const claimId of ['base', 'pr']) {
             const r = await prepareRole(s.roles, { env: s.env, claimId, probe, stepId: 's' });
-            expect(r).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 3') });
+            // The cell's step 3 (from 0) is the fourth step: the text counts from 1, as the account screen does.
+            expect(r).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 4') });
         }
         expect(s.marked).toHaveLength(0);
     });
@@ -112,7 +113,7 @@ describe('login sessions in a Run', () => {
         const ok = setup({ base: 'open', pr: 'open' });
         expect(await prepareRole(ok.roles, { env: ok.env, claimId: 'base', probe: browser, stepId: 's' })).toEqual({ probe: browser });
         const bad = setup({ base: 'fail' });
-        expect(await prepareRole(bad.roles, { env: bad.env, claimId: 'base', probe: browser, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 3') });
+        expect(await prepareRole(bad.roles, { env: bad.env, claimId: 'base', probe: browser, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 4') });
     });
     it('a reopen that fails on one side after a machine.reset withholds the role on both sides', async () => {
         const results: Record<string, 'open' | 'fail'> = { base: 'open', pr: 'open' };
