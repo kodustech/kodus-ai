@@ -14,7 +14,7 @@ describe('the planner\'s declined cause in the report', () => {
             no_request_reaches: 'Kody judged that no request can reach it',
             could_not_trace: 'Kody could not find the request that reaches it',
             needs_login: 'the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
-            port_not_target: "it is served on a port the environment's recipe does not expose",
+            port_not_target: "Kody judged it is served on a port the environment's recipe does not expose",
             other: 'Kody could not test it',
         });
         expect(Object.keys(DECLINED_CAUSE_WORDS).sort()).toEqual([...CANNOT_PROVE_CAUSES].sort());
