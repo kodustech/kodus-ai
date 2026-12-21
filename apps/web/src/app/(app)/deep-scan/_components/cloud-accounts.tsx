@@ -7,12 +7,18 @@ import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
+import { formatDistanceToNow } from "date-fns";
 import { Cloud } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { AccountCheckPanel } from "../../settings/plugins/_components/cloud-account-check";
 import { CloudAccountRows } from "./cloud-account-rows";
 import { CloudPriorities } from "./cloud-priorities";
+
+const ENDED_AS: Partial<Record<SecurityScan["status"], string>> = {
+    stopped_by_budget: "stopped at its budget",
+    failed: "failed",
+};
 
 /**
  * The team's connected cloud accounts, as the last deep scan with Cloud
@@ -50,8 +56,22 @@ export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
                 </Link>
             </div>
         );
+    const readAt = scan?.finishedAt ?? scan?.startedAt ?? scan?.createdAt;
     return (
         <div className="space-y-4">
+            {scan && readAt && !Number.isNaN(Date.parse(readAt)) && (
+                <p className="text-text-secondary text-xs">
+                    From the deep scan of{" "}
+                    <time
+                        dateTime={readAt}
+                        title={new Date(readAt).toLocaleString()}>
+                        {formatDistanceToNow(new Date(readAt), {
+                            addSuffix: true,
+                        })}
+                    </time>
+                    {ENDED_AS[scan.status] ? ", " + ENDED_AS[scan.status] : ""}.
+                </p>
+            )}
             <CloudPriorities
                 priorities={priorities}
                 codeRead={codeRead}

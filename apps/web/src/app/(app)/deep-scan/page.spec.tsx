@@ -56,7 +56,9 @@ jest.mock(
     () => ({ RunSecurityScanButton: () => null }),
 );
 jest.mock("./_components/cloud-accounts", () => ({
-    CloudAccounts: () => null,
+    CloudAccounts: ({ scan }: { scan?: { uuid: string } }) => (
+        <p>cloud accounts from {scan?.uuid ?? "none"}</p>
+    ),
 }));
 jest.mock("./_components/fix-queue", () => ({
     FixQueue: ({ navigate }: { navigate: (view: string) => void }) => (
@@ -248,6 +250,50 @@ it("never reads 'No open code findings' as clean when only part of the code was 
         ).toBeTruthy();
     } finally {
         mockNoIssues = false;
+        mockScans = [];
+    }
+});
+
+it("shows the cloud accounts of the newest scan that kept its cloud read, a budget stop included", () => {
+    global.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    const scan = (
+        uuid: string,
+        status: string,
+        createdAt: string,
+        extra = {},
+    ) => ({
+        uuid,
+        organizationId: "org",
+        status,
+        analyses: ["code", "cloud"],
+        contextProfile: "c_1",
+        repository: { id: "shop", fullName: "acme/shop" },
+        createdAt,
+        ...extra,
+    });
+    mockScans = [
+        scan("failed-no-accounts", "failed", "2026-12-21T20:00:00Z"),
+        scan("budget-stop", "stopped_by_budget", "2026-12-21T19:00:00Z", {
+            hasReport: true,
+        }),
+        scan("older-completed", "completed", "2026-12-20T10:00:00Z", {
+            hasReport: true,
+        }),
+    ];
+    try {
+        render(
+            <NuqsTestingAdapter searchParams={{ view: "cloud" }}>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        expect(
+            screen.getByText("cloud accounts from budget-stop"),
+        ).toBeTruthy();
+    } finally {
         mockScans = [];
     }
 });

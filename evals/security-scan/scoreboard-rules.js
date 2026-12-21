@@ -131,6 +131,10 @@ const green = (where, rule, extra = {}) => ({ where, rule, path: '', count: 1, r
 const NO_TERRAFORM = /\bno terraform files\b|\b0 terraform\b/i;
 const NOT_IN_LIST = /\bnot in the [\d,]+ packages?\b/i;
 const NO_FINDINGS = /\b(no (cloud )?findings|0 findings|none found|no risks?|clean|all clear)\b/i;
+// A "none" said under a negation ("not clean", "is not the same as clean",
+// "never clean", "isn't all clear") says the opposite: drop it before testing.
+const NEGATED_NONE = /\b(?:not|never|isn't|aren't|wasn't)\s+(?:(?:the\s+same\s+as|equal\s+to|yet|necessarily|fully|a|an)\s+)*(?:no (?:cloud )?findings|0 findings|none found|no risks?|clean|all clear)\b/gi;
+const saysNoFindings = (t) => NO_FINDINGS.test(String(t).replace(NEGATED_NONE, ' '));
 const PACKAGE_COUNT = /\b[\d,]+ (dependency links|packages|package versions)\b/i;
 const FILE_COUNT = /\b[\d,]+ (container|workflow|agent|terraform)? ?files\b/i;
 const CUT_WORDS = /not read|not listed|not checked|unread|beyond|of the|of \d/i;
@@ -191,7 +195,7 @@ function falseGreens(model) {
             out.push(green(s.field, 'cloud-count-omits-cut', { rowKey: s.rowKey, copy: s.copy, count: s.count || 1 }));
         // A cloud account that was not read, written as nothing found.
         const unreadAccount = (model.accounts || []).some((a) => (a.status === 'failed' || a.status === 'partial') && !a.total);
-        if (unreadAccount && /^review\.cloud|^cloud\./.test(s.field) && NO_FINDINGS.test(t))
+        if (unreadAccount && /^review\.cloud|^cloud\./.test(s.field) && saysNoFindings(t))
             out.push(green(s.field, 'cloud-unread-reads-as-none', { rowKey: s.rowKey, copy: s.copy }));
     }
     // Zero agent risks while the read of a class is partial or the class is missing.

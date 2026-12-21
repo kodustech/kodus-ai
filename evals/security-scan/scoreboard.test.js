@@ -108,6 +108,14 @@ test('a failed account written as nothing found is a false green', () => {
     assert.deepEqual(greens({ strings, accounts }), ['cloud-unread-reads-as-none']);
     assert.deepEqual(greens({ strings: [{ ...strings[0], text: 'The prod account was not read.' }], accounts }), []);
 });
+test('a failed account said to be not clean is not a false green', () => {
+    const accounts = [{ name: 'prod', status: 'failed', total: 0 }];
+    const said = (text) => greens({ strings: [{ field: 'review.cloud', rowKey: 'c', copy: 'stored', text }], accounts });
+    assert.deepEqual(said('The prod account was not read, so its findings are unknown, not clean.'), []);
+    assert.deepEqual(said('An unread account is not the same as clean.'), []);
+    assert.deepEqual(said('A refused sign-in is never clean.'), []);
+    assert.deepEqual(said('Unknown, not clean. The staging account is clean.'), ['cloud-unread-reads-as-none']);
+});
 test('no changes beside areas that could not be compared is a false green', () => {
     assert.deepEqual(greens({ since: { changes: [], notComparable: [{ area: 'cloud' }] } }), ['no-changes-while-not-comparable']);
     assert.deepEqual(greens({ since: { changes: [], notComparable: [] } }), []);
