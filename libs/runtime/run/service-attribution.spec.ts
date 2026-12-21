@@ -72,6 +72,16 @@ services:
         expect(roots.find((s) => s.name === 'api')!.sourceRoots).toEqual(['services/api']);
     });
 
+    it('keeps a mount outside the build that another service builds, so a booted service that runs it blocks the claim', () => {
+        const text = 'services:\n  api:\n    build: ./apps/api\n    volumes: ["./libs:/app/libs", "./tools:/app/tools"]\n  libs:\n    build: ./libs\n';
+        const roots = composeServiceRoots([{ path: 'compose.yml', text }])!;
+        expect(roots).toEqual([
+            { name: 'api', sourceRoots: ['apps/api', 'libs'] },
+            { name: 'libs', sourceRoots: ['libs'] },
+        ]);
+        expect(notBootedServiceOf('libs/x.ts', roots, ['api'])).toBeUndefined();
+    });
+
     it('throws on a file it cannot parse (the reader logs it), and the output always passes the stored schema', () => {
         expect(() => composeServiceRoots([{ path: 'a.yml', text: 'services: [' }])).toThrow();
         expect(SetupServicesSchema.safeParse(composeServiceRoots([{ path: 'a.yml', text: compose }])).success).toBe(true);

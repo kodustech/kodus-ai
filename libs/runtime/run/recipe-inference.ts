@@ -312,13 +312,19 @@ function repoDirectory(raw: unknown, base = ''): string | undefined {
     return dir && /^[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/.test(dir) && dir.length <= SOURCE_ROOT_MAX_CHARS ? dir : undefined;
 }
 
+const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+
 /**
  * The mounts that say where a service's own code lives. A service built from a directory of the repository owns what it
  * builds: a bind of a directory outside its build (a dev mount of shared `libs`) is code other services build too, so
- * it is not this service's, and claiming it would blame a service that did not boot for a shared change.
+ * it is not this service's, and claiming it would blame a service that did not boot for a shared change. Such a mount
+ * stays when another service builds that directory: the service runs that code too, so a change there is not the other
+ * service's alone.
  */
-const ownMounts = (e: { build: Set<string>; mounts: Set<string> }): string[] =>
-    e.build.size ? [...e.mounts].filter((m) => [...e.build].some((b) => m === b || m.startsWith(`${b}/`))) : [...e.mounts];
+const ownMounts = (e: { build: Set<string>; mounts: Set<string> }, otherBuilds: readonly string[]): string[] =>
+    e.build.size
+        ? [...e.mounts].filter((m) => [...e.build].some((b) => m === b || m.startsWith(`${b}/`)) || otherBuilds.some((b) => overlaps(m, b)))
+        : [...e.mounts];
 
 /**
  * Every service of these compose files (merged by name, later files override a service's build) with the directories of the
@@ -356,9 +362,9 @@ export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: s
             }
         }
     }
-    return [...merged.entries()]
-        .slice(0, COMPOSE_SERVICES_MAX)
-        .map(([name, e]) => ({ name, sourceRoots: [...new Set([...e.build, ...ownMounts(e)])].sort().slice(0, SOURCE_ROOTS_MAX) }));
+    const entries = [...merged.entries()].slice(0, COMPOSE_SERVICES_MAX);
+    const otherBuilds = (name: string) => entries.flatMap(([other, e]) => (other === name ? [] : [...e.build]));
+    return entries.map(([name, e]) => ({ name, sourceRoots: [...new Set([...e.build, ...ownMounts(e, otherBuilds(name))])].sort().slice(0, SOURCE_ROOTS_MAX) }));
 }
 
 function fromCompose(file: InferenceComposeFile, text: string, dockerfile: DockerfileFacts | undefined): RecipeInference {
