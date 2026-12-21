@@ -9,6 +9,7 @@ import {
 import { AstGraphRepository } from '../../repositories/astGraph.repository';
 import { KodusGraphCli, KODUS_GRAPH_TIMEOUTS } from './kodus-graph-cli';
 import { shSingleQuote } from '../shell-quote';
+import { zeroContextPatch } from './zero-context-patch';
 
 const GRAPH_DIR = '.kodus-graph';
 const GRAPH_PATH = `${GRAPH_DIR}/graph.json`;
@@ -455,7 +456,9 @@ export class GraphContextService {
 
             let patchBody: string;
             if (file.patch) {
-                patchBody = file.patch;
+                // Only the changed lines: a context line next to an edit
+                // would mark its untouched function as modified.
+                patchBody = zeroContextPatch(file.patch);
             } else {
                 // patchWithLinesStr format: "## file: '...'" header + line-numbered content.
                 // Strip header and line-number prefix — parseDiffHunks only needs @@ headers.
