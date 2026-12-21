@@ -998,7 +998,7 @@ export const SENSITIVE_RULES: RuleCopy = {
 };
 
 /** Kinds that are often committed with only a registry URL or variable names. */
-const SENSITIVE_MAYBE = new Set([
+export const SENSITIVE_MAYBE = new Set([
     'Terraform variables',
     'Package registry token file',
     // Often a template, a schema, or a file that holds only settings.

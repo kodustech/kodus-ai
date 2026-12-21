@@ -95,3 +95,15 @@ A finding is a decoy hit by location and class only, never by its text, so rewor
 Compare two arms (three or more saved runs each): `node evals/security-scan/run.js --compare=a1.json,a2.json,a3.json --against=b1.json,b2.json,b3.json` prints the advisories lost and gained, and the ones found less often; it exits 1 on any lost and 2 under three repeats per arm. A change that adds a decoy-set loss to the baseline should not ship by default.
 
 What this is, and is not: the decoys measure recall on paired spots and the decoy hit rate. They are a determinism check, not a proof for a prompt change without a paid run. The recall floor stays `null` in `targets.json`; `decoys.js` refuses to enable one until two recorded runs agree within one advisory. The two decoy floors are starting values with no paid run behind them. The paid run that settles whether a change lowered recall is this set only, about 12 repositories x 3 repeats x 2 arms on deepseek-v4-flash, estimated under USD 15 (not measured).
+
+## Scoreboard
+
+One fixed, free number set per round: `node evals/security-scan/scoreboard.js <export.json> [--json] [--md] [--gate]`. It needs no model and no network and writes nothing. The export is `{scan, fixJobs, cloudReports}`, one scan as the API stores it.
+
+It prints three numbers, each with the list behind it (`where`, `rule`, `path`, `count`, `rowKey`; never file text or a secret-looking value):
+
+1. Harmful or unproven advice: an instruction that orders a step that cannot be undone (remove, delete, rotate, revoke, rewrite history, narrow, drop a permission) with no stored evidence that it is needed. A sentence behind a condition ("if it holds a token...") is not an order.
+2. False greens: a place that reads clean, pass, none or 0 for something that was not read, was read in part, or was cut.
+3. Six daily questions (affected by a package, what to fix first, is the release safe, what changed, which cloud resource and Terraform file, which secrets are real), each scored answered, answered with a stated gap, or not answerable, with the stored field that decided it.
+
+The export holds structured data, not the prose built in code, so the script loads the product's builders from `libs/security-scan` and rebuilds the copy. Each item says `copy: stored` or `copy: rebuilt at <commit>`: compare two rounds only at one commit. A new copy builder must be added to `buildModel` in `scoreboard.js`, or it escapes the check. `--gate` exits 1 when number 1 or 2 is above 0. Rules and their tests: `scoreboard-rules.js`, `scoreboard.test.js`; handmade regression cases for advice found wrong: `scoreboard-fixtures/`; one baseline per round: `scoreboard-baseline.md`.

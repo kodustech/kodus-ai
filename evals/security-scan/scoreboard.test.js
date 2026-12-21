@@ -1,0 +1,178 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const rules = require('./scoreboard-rules');
+const { scoreExport, render } = require('./scoreboard');
+
+const harmful = (items) => rules.harmfulAdvice(items.map((i) => ({ field: 'fix.text', rowKey: 'row', copy: 'stored', ...i })));
+const model = (extra = {}) => ({ strings: [], gate: {}, readGaps: [], sources: [{}], accounts: [], ...extra });
+const greens = (extra) => rules.falseGreens(model(extra)).map((g) => g.rule);
+
+// --- destructive verb table: one test per row ---
+for (const [id, text] of [
+    ['remove', 'Remove it from the repository.'],
+    ['delete', 'Delete the old key.'],
+    ['drop', 'Drop the permission from the job.'],
+    ['rewrite-history', 'Rewrite history with filter-repo.'],
+    ['rotate', 'Rotate the credential.'],
+    ['revoke', 'Revoke the token.'],
+    ['narrow', 'Narrow the cookie domain.'],
+    ['disable', 'Disable the hook.'],
+]) {
+    test('verb row ' + id + ' orders a destructive step', () => {
+        assert.ok(rules.destructiveOrders(text).includes(id), text);
+    });
+}
+
+test('a description or a negation is not an order', () => {
+    assert.deepEqual(rules.destructiveOrders('Removing it from the file does not remove it from Git history.'), []);
+    assert.deepEqual(rules.destructiveOrders('Do not delete the lockfile.'), []);
+});
+
+// --- harmful or unproven advice ---
+test('an unconditional removal without evidence is listed', () => {
+    const list = harmful([{ text: 'Remove it from the repository and from its history.' }]);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].rowKey, 'row');
+});
+test('the same step behind a condition is not listed', () => {
+    assert.equal(harmful([{ text: 'If it holds a token (_authToken), remove it from the repository and from its history.' }]).length, 0);
+    assert.equal(harmful([{ text: 'Kodus did not open it. Keep it unless it holds a token; then rotate it.' }]).length, 0);
+});
+test('a row with evidence may order the step', () => {
+    const jobs = [{ job: 'a', needed: false, tracedAll: true }];
+    assert.equal(rules.evidence.idToken(jobs), true);
+    assert.equal(harmful([{ text: 'Remove id-token: write from job a.', evidence: rules.evidence.idToken(jobs) }]).length, 0);
+});
+test('missing evidence is no evidence', () => {
+    assert.equal(rules.evidence.idToken([{ job: 'a', needed: false }]), false);
+    assert.equal(rules.evidence.idToken([{ job: 'a', needed: false, tracedAll: true }, { job: 'b', needed: false }]), false);
+    assert.equal(rules.evidence.sensitive([{ path: '.npmrc', kind: 'Package registry token file' }], ['Package registry token file']), false);
+    assert.equal(rules.evidence.sensitive([{ path: 'id_rsa', kind: 'Private key file', opened: false }], []), false);
+    assert.equal(rules.evidence.sensitive([{ path: 'id_rsa', kind: 'Private key file' }], []), true);
+    assert.equal(rules.evidence.secret([{ rule: 'repository-secret' }]), false);
+    assert.equal(rules.evidence.secret([{ live: true }]), true);
+});
+test('strings of one row are one finding and name every field', () => {
+    const list = harmful([{ text: 'Remove it.' }, { field: 'queue.fix', text: 'Rotate it.' }, { field: 'row.note', text: 'Nothing to do here.' }]);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].where, 'fix.text+queue.fix');
+    assert.ok(!('text' in list[0]));
+});
+
+// --- false greens ---
+test('gate pass beside a read gap or a partial cause is a false green', () => {
+    assert.ok(greens({ gate: { result: 'pass' }, readGaps: ['containers'] }).includes('gate-pass-with-gap'));
+    assert.ok(greens({ gate: { result: 'pass', partialCause: 'stopped-by-budget' } }).includes('gate-pass-with-gap'));
+    assert.equal(greens({ gate: { result: 'pass' } }).length, 0);
+    assert.equal(greens({ gate: { result: 'unknown', partialCause: 'stopped-by-budget' }, readGaps: ['containers'] }).length, 0);
+});
+test('No Terraform files while containers were not read is a false green', () => {
+    const strings = [{ field: 'review.infrastructure', rowKey: 'r', copy: 'stored', text: 'No Terraform files found.' }];
+    assert.deepEqual(greens({ strings, readGaps: ['containers'] }), ['no-terraform-while-containers-unread']);
+    assert.deepEqual(greens({ strings, readGaps: [] }), []);
+    const zero = [{ field: 'review.infrastructure', rowKey: 'r', copy: 'stored', text: 'Checks read 0 Terraform files.' }];
+    assert.deepEqual(greens({ strings: zero, readGaps: ['containers'] }).includes('no-terraform-while-containers-unread'), true);
+});
+test('a negative package answer carries its denominator', () => {
+    const sources = [{ packagesCut: { listed: 1500, notListed: 4749, directNotListed: 0 } }];
+    const bare = [{ field: 'packages.negative', rowKey: 'p', copy: 'rebuilt', text: 'Not in the 1,500 packages listed.' }];
+    const full = [{ ...bare[0], text: 'Not in the 1,500 packages listed. 4,749 not listed, so this does not rule it out.' }];
+    assert.deepEqual(greens({ strings: bare, sources }), ['not-in-list-without-denominator']);
+    assert.deepEqual(greens({ strings: full, sources }), []);
+    const prose = [{ field: 'review.supply', rowKey: 's', copy: 'stored', text: 'Inventory shows 1,500 dependency links across 779 package versions.' }];
+    assert.deepEqual(greens({ strings: prose, sources }), ['package-count-omits-cut']);
+});
+test('a count that names files as actions is listed', () => {
+    const strings = [{ field: 'review.infrastructure', rowKey: 'r', copy: 'stored', text: 'Pin the 30 workflow actions to full commit SHAs.' }];
+    assert.deepEqual(greens({ strings, sources: [{ actionsDistinct: 16 }] }), ['count-names-files-as-actions']);
+    assert.deepEqual(greens({ strings, sources: [{ actionsDistinct: 30 }] }), []);
+});
+test('zero agent risks while a class was read in part, or is missing, is a false green', () => {
+    const cov = { skills: { found: 1, read: 1 }, instructions: { found: 2, read: 2 }, workflows: { found: 3, read: 3 }, settings: { found: 1, read: 1 } };
+    assert.deepEqual(greens({ sources: [{ agentRisks: 0, agentCoverage: cov }] }), []);
+    assert.deepEqual(greens({ sources: [{ agentRisks: 0, agentCoverage: { ...cov, workflows: { found: 3, read: 2 } } }] }), ['zero-agent-risks-while-unread']);
+    const { settings, ...missing } = cov;
+    assert.deepEqual(greens({ sources: [{ agentRisks: 0, agentCoverage: missing }] }), ['zero-agent-risks-while-unread']);
+    assert.deepEqual(greens({ sources: [{ agentRisks: 4, agentCoverage: missing }] }), []);
+});
+test('a failed account written as nothing found is a false green', () => {
+    const accounts = [{ name: 'prod', status: 'failed', total: 0 }];
+    const strings = [{ field: 'review.cloud', rowKey: 'c', copy: 'stored', text: 'No findings in the prod account.' }];
+    assert.deepEqual(greens({ strings, accounts }), ['cloud-unread-reads-as-none']);
+    assert.deepEqual(greens({ strings: [{ ...strings[0], text: 'The prod account was not read.' }], accounts }), []);
+});
+test('no changes beside areas that could not be compared is a false green', () => {
+    assert.deepEqual(greens({ since: { changes: [], notComparable: [{ area: 'cloud' }] } }), ['no-changes-while-not-comparable']);
+    assert.deepEqual(greens({ since: { changes: [], notComparable: [] } }), []);
+});
+
+// --- daily questions ---
+const score = (m) => Object.fromEntries(rules.dailyQuestions(model(m)).map((x) => [x.id, x.score]));
+test('Q1 depends on the cut of direct dependencies and on the advisory check', () => {
+    const q1 = (cut, checked) => score({ sources: [{ packagesCut: cut, advisoriesChecked: checked }] }).Q1;
+    assert.equal(q1({ directNotListed: 0 }, true), rules.ANSWERED);
+    assert.equal(q1({ directNotListed: 0 }, false), rules.GAP);
+    assert.equal(q1({ directNotListed: 5 }, true), rules.NONE);
+});
+test('Q2 to Q3 and Q5 to Q6 follow the stored fields', () => {
+    const row = { key: 'k', needs: 'n', link: { view: 'findings' } };
+    assert.equal(score({ queue: [] }).Q2, rules.NONE);
+    assert.equal(score({ queue: [row], scanStatus: 'stopped_by_budget' }).Q2, rules.GAP);
+    assert.equal(score({ queue: [row], scanStatus: 'completed' }).Q2, rules.ANSWERED);
+    assert.equal(score({ gate: { result: 'pass' } }).Q3, rules.ANSWERED);
+    assert.equal(score({ gate: { result: 'unknown', partialCause: 'failed' } }).Q3, rules.GAP);
+    assert.equal(score({ gate: { result: 'unknown' } }).Q3, rules.NONE);
+    assert.equal(score({ accounts: [{ status: 'ok', findings: [{ resource: 'b', terraformFile: 'a.tf' }] }] }).Q5, rules.ANSWERED);
+    assert.equal(score({ accounts: [{ status: 'failed', findings: [] }] }).Q5, rules.GAP);
+    assert.equal(score({ accounts: [{ status: 'ok', enabled: ['keys'] }] }).Q6, rules.ANSWERED);
+    assert.equal(score({ secretRows: [{ note: 'not checked live: cloud account not read', fix: 'Revoke it.' }] }).Q6, rules.GAP);
+    assert.equal(score({ secretRows: [{ note: 'AWS access key', fix: 'Revoke or rotate it.' }] }).Q6, rules.NONE);
+});
+test('Q4 needs one baseline', () => {
+    const one = { scanId: 'a', changes: [], notComparable: [] };
+    assert.equal(score({ since: one, agentsSince: { scanId: 'a' } }).Q4, rules.ANSWERED);
+    assert.equal(score({ since: { ...one, notComparable: [{ area: 'cloud' }] }, agentsSince: { scanId: 'a' } }).Q4, rules.GAP);
+    assert.equal(score({ since: one, agentsSince: { scanId: 'a', incomplete: true } }).Q4, rules.GAP);
+    assert.equal(score({ since: one, agentsSince: { scanId: 'b' } }).Q4, rules.NONE);
+    assert.equal(score({ since: { ...one, changes: [{ against: { scanId: 'z' } }] }, agentsSince: { scanId: 'a' } }).Q4, rules.NONE);
+    assert.equal(score({}).Q4, rules.NONE);
+});
+
+// --- the regression fixtures, through the product's own copy builders ---
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, 'scoreboard-fixtures', name), 'utf8'));
+// The harm item turns these two to 0: today's copy orders the step without evidence.
+test('fixture: an id-token removal on a job that uses a local action is harmful', () => {
+    const r = scoreExport(fixture('harm-id-token.json'), { sha: 'test' });
+    assert.equal(r.harmful.length, 1);
+    assert.equal(r.harmful[0].where, 'table.idTokenNote');
+    assert.equal(r.harmful[0].path, '.github/workflows/report.yml');
+});
+test('fixture: a history rewrite for a credential file nobody opened is harmful', () => {
+    const r = scoreExport(fixture('harm-npmrc.json'), { sha: 'test' });
+    assert.equal(r.harmful.length, 1);
+    assert.equal(r.harmful[0].rowKey, 'sensitive:credential-file');
+    assert.match(r.harmful[0].rule, /rewrite-history/);
+});
+
+test('two runs on one export print the same bytes, with no network call', () => {
+    const real = globalThis.fetch;
+    globalThis.fetch = () => {
+        throw new Error('network call');
+    };
+    try {
+        const exp = fixture('harm-npmrc.json');
+        const a = render(scoreExport(exp, { sha: 'test' }));
+        const b = render(scoreExport(exp, { sha: 'test' }));
+        assert.equal(a, b);
+    } finally {
+        globalThis.fetch = real;
+    }
+});
+
+test('the baseline file holds paths and counts, never a secret-looking value', () => {
+    const md = fs.readFileSync(path.join(__dirname, 'scoreboard-baseline.md'), 'utf8');
+    assert.ok(md.length > 0);
+    assert.doesNotMatch(md, /AKIA|ghp_|_authToken=/);
+});
