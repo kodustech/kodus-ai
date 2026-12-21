@@ -335,7 +335,7 @@ function report(cases, errors, pickedCount, tokens) {
     if (problems.length) console.error(`result problems: ${problems.join('; ')}`);
     if (cases.some(c => c.decoys)) {
         console.log(`\n${DECOYS.formatTable(DECOYS.familyTable(cases))}`);
-        const verdict = DECOYS.gateDecision(cases, errors, TARGETS.decoys, DECOYS.pendingSecondReview(decoyCases));
+        const verdict = DECOYS.gateDecision(cases, errors, TARGETS.decoys, DECOYS.pendingSecondReview(DECOYS.loadCases()));
         for (const r of verdict.reasons) console.error(r);
         if (args.gate) process.exit(verdict.exit);
         process.exit(errors.length ? 2 : 0);
