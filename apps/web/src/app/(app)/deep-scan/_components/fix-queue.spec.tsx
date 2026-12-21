@@ -518,8 +518,11 @@ it("shows a credential-file row with its full fix, every place, the owner, a lin
         await screen.findByText("Credential file committed to the repository"),
     ).toBeTruthy();
     // The whole fix, no second click.
-    expect(screen.getByText(/Rotate what it holds first/)).toBeTruthy();
-    expect(screen.getByText(/and its history/)).toBeTruthy();
+    // Kodus never opens the file: the fix says so and when to keep it.
+    expect(
+        screen.getByText(/If the state holds real resource attributes/),
+    ).toBeTruthy();
+    expect(screen.getByText(/sample state, keep it/)).toBeTruthy();
     expect(screen.getByText(/Owner: @platform/)).toBeTruthy();
     // Five places, then the rest on one click.
     const places = () =>
