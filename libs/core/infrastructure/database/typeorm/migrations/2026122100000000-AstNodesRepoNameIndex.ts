@@ -10,6 +10,11 @@ export class AstNodesRepoNameIndex2026122100000000 implements MigrationInterface
     transaction = false;
 
     async up(queryRunner: QueryRunner): Promise<void> {
+        // A role-level statement_timeout would cancel the build while it waits
+        // behind an open graph write, leaving an invalid index and failing the
+        // deploy. Same session settings as the other concurrent index builds.
+        await queryRunner.query(`SET statement_timeout = 0`);
+        await queryRunner.query(`SET lock_timeout = '30s'`);
         // An interrupted concurrent build leaves an invalid index. Only inspect the
         // target table on this connection's search path, including in isolated schemas.
         const invalid = await queryRunner.query(`
@@ -25,6 +30,8 @@ export class AstNodesRepoNameIndex2026122100000000 implements MigrationInterface
     }
 
     async down(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(`SET statement_timeout = 0`);
+        await queryRunner.query(`SET lock_timeout = '30s'`);
         // TypeORM honors transaction=false on up, but undoLastMigration starts
         // a transaction in "each" mode. PostgreSQL forbids CONCURRENTLY there.
         await queryRunner.query(

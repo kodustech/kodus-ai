@@ -79,6 +79,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
             names: string[],
             excludeFiles: string[],
             limit: number,
+            preferFiles: string[] = [],
         ): Promise<Node[]> =>
             JSON.parse(
                 await repository.exportNamedNodesJsonString(
@@ -86,6 +87,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     names,
                     excludeFiles,
                     limit,
+                    preferFiles,
                 ),
             );
 
@@ -181,6 +183,24 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     true,
                 );
             }
+            // `execute` of five use cases that sort before the one a DI call
+            // in the PR resolves to (src/use-cases/foo.use-case.ts).
+            for (let i = 0; i < 5; i++) {
+                await insert(
+                    repoId,
+                    'Method',
+                    'execute',
+                    `src/a-other/u${i}.use-case.ts`,
+                    1,
+                );
+            }
+            await insert(
+                repoId,
+                'Method',
+                'execute',
+                'src/use-cases/foo.use-case.ts',
+                1,
+            );
             // A generated client that defines `request` 2500 times, sorting
             // before src/utils: with ORDER BY file_path it took the budget.
             await dataSource.query(
@@ -232,6 +252,21 @@ type Node = { name: string; qualified_name: string; file_path: string };
             );
         });
 
+        it("keeps a name's definitions in the preferred (imported) files when the budget cuts it", async () => {
+            if (!canRun) return;
+            const cut = await named(['execute'], [], 2);
+            expect(cut.map((n) => n.file_path)).not.toContain(
+                'src/use-cases/foo.use-case.ts',
+            );
+            const preferred = await named(['execute'], [], 2, [
+                'src/use-cases/foo.use-case.ts',
+            ]);
+            expect(preferred.map((n) => n.file_path)).toContain(
+                'src/use-cases/foo.use-case.ts',
+            );
+            expect(preferred).toHaveLength(2);
+        });
+
         it('reads idx_ast_nodes_repo_name', async () => {
             if (!canRun) return;
             executed.length = 0;
@@ -242,6 +277,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     ['clamp'],
                     [],
                     2000,
+                    [],
                 ])
             )
                 .map((row: Record<string, string>) => row['QUERY PLAN'])
