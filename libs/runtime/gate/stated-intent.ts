@@ -14,7 +14,7 @@ import { requestMatchesEntryPoint, routeShapeOf } from '@libs/runtime/entry-poin
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import type { FindingKind, GateStep, Verdict } from './gate';
-import { HTML_MARKUP_FIELD } from './html-fields';
+import { HTML_MARKUP_FIELD, HTML_TEXT_FIELD } from './html-fields';
 import { LATEST_IMAGE } from './gate';
 import { isPathUnder, type LeafChange, type LeafDescribedBy, type LeafChangeSet, leafChanges, LEAF_MENTIONS_MAX, leafPathOf } from '@libs/runtime/run/leaf-changes';
 
@@ -139,7 +139,7 @@ type AuthContext = {
     /** The probe carried a declared role or credential: a 401/403 is the app refusing it, never a missing credential. */
     credentialed: boolean;
     /**
-     * The PR answered an HTML page on every round to a request no entry point of the diff backs: the app's page server
+     * The PR answered main's HTML page on every round to a request no entry point of the diff backs: the app's page server
      * answered (a single-page app serves its index for any path), not the route the text names. Nothing is decided.
      */
     pageServed?: boolean;
@@ -471,7 +471,10 @@ export function decideStatedIntent<D extends VerdictLike>(
     // answered the page too: an HTML answer the PR alone gives (an error page where main answered JSON) still decides.
     const base = steps.filter((s) => s.executor === 'observer' && s.side === 'base');
     const html = (s: GateStep) => HTML_MARKUP_FIELD in s.fields;
-    const pageServed = opts.entryPoint === 'unmapped' && rounds.every(html) && base.length > 0 && base.every(html);
+    // The page server's answer is the same page on both sides (its markup digest sets the bundle's hash aside). A page
+    // the PR renders otherwise (a server-rendered view or template it changed, with no route change) reached the change: it decides.
+    const samePage = (s: GateStep) => s.fields[HTML_MARKUP_FIELD] === base[0].fields[HTML_MARKUP_FIELD] && s.fields[HTML_TEXT_FIELD] === base[0].fields[HTML_TEXT_FIELD];
+    const pageServed = opts.entryPoint === 'unmapped' && rounds.every(html) && base.length > 0 && base.every(html) && [...base, ...rounds].every(samePage);
     const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };
     // A lent rule that does not hold here is about its own example's value ("9 keyboards: total = subtotal",
     // kr-shop #16): it says nothing of this request, so it neither flags nor explains.

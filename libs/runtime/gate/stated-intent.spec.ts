@@ -989,4 +989,17 @@ describe('decideStatedIntent: an HTML page answered where the text names an API 
         const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'GET /till/history', mismatch: true, pinnedImageId: IMAGE });
         expect(out.decision.verdict).toBe('intent_mismatch');
     });
+
+    it('still decides on a server-rendered page whose view the PR changed: main answered another page', () => {
+        // A template change with no route change: the route is no entry point of the diff, both sides answer HTML,
+        // and the PR's page is not main's. The request reached the changed view, so its answer decides.
+        const view = (total: string) => `<!doctype html><html><head><title>Orders</title></head><body><main><h1>Orders</h1><p>Total ${total}</p></main></body></html>`;
+        const rendered = (side: 'base' | 'pr', r: number, total: string): GateStep => {
+            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 200, headers: { 'content-type': 'text/html' }, body: view(total) } } as unknown as ProbeResult;
+            return { stepId: `v${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+        };
+        const changed = { verdict: 'finding' as const, findingKind: 'behavior_change' as const, reason: 'the page differs', differingFields: ['html.text'] };
+        const out = decideStatedIntent(changed, [rendered('base', 1, '10'), rendered('base', 2, '10'), rendered('pr', 1, '12'), rendered('pr', 2, '12')], [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
 });
