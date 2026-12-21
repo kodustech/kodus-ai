@@ -100,6 +100,8 @@ describe('GET /runtime/environments/status', () => {
         expect(statuses[0]).toEqual({
             environmentId: env(0).environmentId,
             state: 'setting_up',
+            // The product row's request: the web waits for a setup only as long as the API does (isSetupInFlight).
+            setupRequestedAt: NOW.toISOString(),
             setup: { state: 'setting_up', requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString(), progress: { updatedAt: '2026-10-29T12:00:05.000Z' } },
             updatedAt: env(0).updatedAt,
         });

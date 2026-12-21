@@ -5,6 +5,7 @@ import type {
     EnvironmentSetupStep,
     RuntimeEnvironment,
 } from "../contracts";
+import { isSetupInFlight } from "@libs/runtime/api/domain/setup-in-flight";
 import { hostFailureWordsOf } from "@libs/runtime/run/host-failure-words";
 import { runStateLabel, setupStepLabel, type Tone } from "../labels";
 import { CELLS_SECTION_ID, MACHINE_SIZE_SECTION_ID } from "./blockers";
@@ -22,7 +23,9 @@ import { machineMinutesBlockerWords } from "./machine-minutes";
 export type EnvironmentStatus = { label: string; tone: Tone; detail?: string };
 
 type EnvironmentLike = Pick<RuntimeEnvironment, "state" | "setup" | "managed"> &
-    Partial<Pick<RuntimeEnvironment, "buildCache" | "template">>;
+    Partial<
+        Pick<RuntimeEnvironment, "buildCache" | "template" | "setupRequestedAt">
+    >;
 
 /** When the cell removed the build cache, as the screen says it (UTC day and minute). */
 const evictedAtWords = (at: string) => {
@@ -111,9 +114,34 @@ export const managedEnvironmentOf = <E extends EnvironmentRef>(
             !isRunOnlyEnvironment(e),
     );
 
-/** A setup is requested or running: the screens poll and the set-up action waits. */
-export const isEnvironmentBusy = (env: EnvironmentLike | undefined) =>
-    env?.state === "setup_requested" || env?.state === "setting_up";
+/**
+ * A setup is requested or running: the screens poll and the set-up action waits. As long as the API holds a new
+ * request back (isSetupInFlight, the same rule): past SETUP_IN_FLIGHT_MAX_MS the API takes a new one, so the button
+ * does too. An API that sends no request time keeps the state's word.
+ */
+export const isEnvironmentBusy = (
+    env:
+        | (Pick<EnvironmentLike, "state" | "setupRequestedAt"> & {
+              setup?: { requestedAt: string } | null;
+          })
+        | undefined,
+    now: number = Date.now(),
+) => {
+    if (env?.state !== "setup_requested" && env?.state !== "setting_up")
+        return false;
+    // The state is already the API's merged one: `setup_requested` is the product row's request (no record answers it
+    // yet), `setting_up` the record's own.
+    const requestedAt =
+        env.state === "setup_requested"
+            ? env.setupRequestedAt
+            : (env.setup?.requestedAt ?? env.setupRequestedAt);
+    if (!requestedAt) return true;
+    return isSetupInFlight(
+        { state: env.state, setupRequestedAt: requestedAt },
+        null,
+        new Date(now),
+    );
+};
 
 /** A product row that is "active" with no setup recorded was never set up. */
 const neverSetUp = (env: EnvironmentLike) =>

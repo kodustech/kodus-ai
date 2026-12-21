@@ -620,6 +620,7 @@ export type RuntimeEnvironment = Omit<
 export type RuntimeEnvironmentStatus = {
     environmentId: string;
     state?: RuntimeEnvironment["state"];
+    setupRequestedAt?: string;
     setup?: {
         state: NonNullable<RuntimeEnvironment["setup"]>["state"];
         requestedAt: string;
