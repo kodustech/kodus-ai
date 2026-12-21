@@ -273,8 +273,10 @@ interface HunkLine {
     /** Indentation width, without the diff marker. */
     indent: number;
     /**
-     * Opens no scope: blank, brackets only (an Allman `{`), or a comment or
-     * directive, which may sit at column 0 inside a body (`#if DEBUG`, `//`).
+     * Neither opens nor closes a scope: blank, an opening bracket alone (an
+     * Allman `{`), or a comment or directive, which may sit at column 0 inside
+     * a body (`#if DEBUG`, `//`). A closing bracket (`}`) is not bare: it ends
+     * what is open at its indentation.
      */
     bare: boolean;
     /** New-file line number; a removed line carries its successor's. */
@@ -296,21 +298,23 @@ const UNTOUCHED = 2;
 const indentOf = (text: string): number =>
     /^[ \t]*/.exec(text)?.[0].length ?? 0;
 
-const BRACKETS_ONLY = /^[\s{}()[\];,]*$/;
+const BLANK_OR_OPENING_BRACKET = /^\s*(?:[{([;,][\s{}()[\];,]*)?$/;
 const COMMENT_OR_DIRECTIVE = /^\s*(?:\/\/|\/\*|\*|#|--|<!--)/;
 
 const isBare = (text: string, name: string): boolean =>
-    !name && (BRACKETS_ONLY.test(text) || COMMENT_OR_DIRECTIVE.test(text));
+    !name &&
+    (BLANK_OR_OPENING_BRACKET.test(text) || COMMENT_OR_DIRECTIVE.test(text));
 
 /**
  * The definitions a hunk's changed lines sit in, added definitions included.
  *
  * A line sits in the nearest line above it indented less. When that line names
  * nothing (an `if`, a loop), the search goes on from it, so a sibling closed
- * before it is never taken for the holder; a bracket-only line (an Allman `{`)
- * is skipped. Past the hunk's first line, the header holds what is indented
- * deeper than it, and a line at top level sits in nothing. Indentation opens a
- * body in every language, so no per-language table is needed.
+ * before it is never taken for the holder. A bare line is never a holder, but
+ * a changed one still has one (an edited comment touches its method). Past the
+ * hunk's first line, the header holds what is indented deeper than it, and a
+ * line at top level sits in nothing. Indentation opens a body in every
+ * language, so no per-language table is needed.
  *
  * One pass: the lines still open are kept as a stack of strictly growing
  * indentation, so a lookup walks one entry per indentation level, never the
@@ -320,12 +324,11 @@ function holdersOf(hunk: Hunk): Set<string> {
     const holders = new Set<string>();
     const open: HunkLine[] = [];
     for (const line of hunk.lines) {
-        if (line.bare) continue;
         if (line.kind !== ' ') {
             const holder = holderAt(open, line.indent, hunk.header);
             if (holder) holders.add(holder);
         }
-        if (line.kind === '-') continue;
+        if (line.bare || line.kind === '-') continue;
         while (open.length && open[open.length - 1].indent >= line.indent) {
             open.pop();
         }

@@ -531,6 +531,56 @@ describe('extractModifiedFunctionNames', () => {
             ).toEqual(['renew_plan', 'Billing', 'total_amount']);
         });
 
+        it('marks the method an edited comment sits in as touched', () => {
+            expect(
+                orderOf('Billing/Billing.cs', [
+                    '@@ -10,8 +10,8 @@ public class Billing',
+                    '     public decimal Total { get; set; }',
+                    '     public decimal Taxes { get; set; }',
+                    '     public void RenewPlan(int days)',
+                    '     {',
+                    '-        // old note',
+                    '+        // new note',
+                    '         x = 1;',
+                    '     }',
+                ]),
+            ).toEqual(['RenewPlan', 'Billing', 'Total', 'Taxes']);
+        });
+
+        it('marks the function a changed line starting with a dereference sits in as touched', () => {
+            expect(
+                orderOf('src/counter.rs', [
+                    '@@ -1,6 +1,6 @@',
+                    ' fn reset_counter(count: &mut u32) {',
+                    '     *count = 0;',
+                    ' }',
+                    ' fn bump_counter(count: &mut u32) {',
+                    '-    *count += 1;',
+                    '+    *count += 2;',
+                    ' }',
+                ]),
+            ).toEqual(['bump_counter', 'reset_counter']);
+        });
+
+        it('does not take a method its closing bracket ended as the holder of a doc comment below it', () => {
+            expect(
+                orderOf('src/Billing.java', [
+                    '@@ -1,12 +1,12 @@ public class Billing',
+                    '     public void renewPlan() {',
+                    '         x = 1;',
+                    '     }',
+                    ' ',
+                    '     /**',
+                    '-     * Old doc.',
+                    '+     * New doc.',
+                    '      */',
+                    '     public void cancelPlan() {',
+                    '         y = 1;',
+                    '     }',
+                ]),
+            ).toEqual(['Billing', 'renewPlan', 'cancelPlan']);
+        });
+
         it('marks the function an added nested definition sits in as touched', () => {
             expect(
                 orderOf('src/invoices.ts', [
