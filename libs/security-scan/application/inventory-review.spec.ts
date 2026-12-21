@@ -3,6 +3,7 @@ import { BYOKProvider } from '@libs/llm/model-providers';
 import {
     checksRunOf,
     guardInfrastructureReview,
+    guardSignInReview,
     inventoryEvidence,
     reviewInventory,
 } from './inventory-review';
@@ -168,6 +169,23 @@ it('gives the cloud review what the account read found, bounded, worst first, wi
     expect(JSON.stringify(findings)).not.toContain('\u0007');
     // Only asked for under Cloud Environment.
     expect(inventoryEvidence(report, ['supply']).cloud).toBeUndefined();
+});
+
+it('replaces only the sign-in sentences of a failed account and keeps those about an account that was read', () => {
+    const fixed = 'Staging: the role does not trust the identity provider.';
+    const out = guardSignInReview(
+        'Prod has 4 IAM users without MFA and the root user has an access key. ' +
+            'Staging failed because the IAM role trusts the wrong stack. ' +
+            'The sign-in was refused, so supply credentials.',
+        [fixed],
+        { failed: ['Staging'], read: ['Prod'] },
+    );
+    expect(out).toContain(
+        'Prod has 4 IAM users without MFA and the root user has an access key.',
+    );
+    expect(out).not.toContain('wrong stack');
+    expect(out).not.toContain('supply credentials');
+    expect(out).toContain(fixed);
 });
 
 it('tells the review that Dependency alerts are off, and not when OSV failed', () => {

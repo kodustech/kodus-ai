@@ -54,21 +54,34 @@ const SUPPLY_CREDENTIALS = /(supply|provide|enter).{0,20}credential/i;
 /** A model sentence that explains a refused sign-in on its own. */
 const SIGN_IN_CLAIM =
     /sign-?in|identity provider|\bIAM\b|trust(s|ed)? (the|an|a|your)|Test connection|\bstack\b/i;
+/** The same, narrowed for a sentence that names no account: IAM and stack wording is about read accounts too. */
+const SIGN_IN_ONLY =
+    /sign-?in|identity provider|trust(s|ed)? (the|an|a|your)|Test connection/i;
+
+const names = (sentence: string, name: string) =>
+    !!name && sentence.toLowerCase().includes(name.toLowerCase());
 
 /**
  * The model's sentences about a refused sign-in are replaced by the recorded
- * text, verbatim, the same lines the account row shows. A cloud line that
- * says nothing about the sign-in is kept as it is.
+ * text, verbatim, the same lines the account row shows. A sentence about an
+ * account that was read is kept as it is, even when it says IAM or trust.
  */
-export function guardSignInReview(text: string, fixed: string[]): string {
+export function guardSignInReview(
+    text: string,
+    fixed: string[],
+    accounts: { failed: string[]; read: string[] } = { failed: [], read: [] },
+): string {
     const unique = [...new Set(fixed)];
     const kept: string[] = [];
     let replaced = false;
     for (const sentence of text.split(/(?<=[.!?])\s+/)) {
-        if (
+        const failed = accounts.failed.some((n) => names(sentence, n));
+        const read = accounts.read.some((n) => names(sentence, n));
+        const drop =
             SUPPLY_CREDENTIALS.test(sentence) ||
-            SIGN_IN_CLAIM.test(sentence)
-        ) {
+            (failed && SIGN_IN_CLAIM.test(sentence)) ||
+            (!failed && !read && SIGN_IN_ONLY.test(sentence));
+        if (drop) {
             replaced = true;
             continue;
         }
@@ -433,6 +446,12 @@ export async function reviewInventory(
         review.cloud = guardSignInReview(
             review.cloud,
             sentences.map((s) => s.sentence),
+            {
+                failed: [...signInSentences(report).keys()],
+                read: (report.accounts ?? [])
+                    .filter((a) => a.status !== 'failed')
+                    .map((a) => label(a.name)),
+            },
         );
     if ('infrastructure' in review && typeof review.infrastructure === 'string')
         review.infrastructure = guardReviewOrders(
