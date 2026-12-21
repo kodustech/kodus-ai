@@ -17,8 +17,15 @@ import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useAsyncAction } from "@hooks/use-async-action";
+import {
+    normalizeOrganizationName,
+    ORGANIZATION_NAME_MAX_LENGTH,
+    ORGANIZATION_NAME_MESSAGES,
+    organizationNameProblem,
+} from "@libs/organization/domain/organization/organization-name";
 import { createOrUpdateOrganizationParameter } from "@services/organizationParameters/fetch";
 import type { FixedEgressIp } from "@services/organizationParameters/fixedEgressIp";
+import { updateOrganizationName } from "@services/organizations/update-name";
 import {
     OrganizationParametersAutoJoinConfig,
     OrganizationParametersConfigKey,
@@ -41,9 +48,10 @@ const timezoneOptions = [
     { value: Timezone.SAO_PAULO, title: "São Paulo" },
 ] satisfies Array<{ value: Timezone; title: string }>;
 
-const createSettingsSchema = (userDomain: string) =>
+const createSettingsSchema = (userDomain: string, nameLoaded: boolean) =>
     z
         .object({
+            name: z.string(),
             timezone: z.nativeEnum(Timezone),
             autoJoinConfig: z.object({
                 enabled: z.boolean(),
@@ -55,6 +63,17 @@ const createSettingsSchema = (userDomain: string) =>
             }),
         })
         .superRefine((data, ctx) => {
+            const nameProblem = nameLoaded
+                ? organizationNameProblem(data.name)
+                : null;
+            if (nameProblem) {
+                ctx.addIssue({
+                    code: "custom",
+                    message: ORGANIZATION_NAME_MESSAGES[nameProblem],
+                    path: ["name"],
+                });
+            }
+
             if (data.autoJoinConfig.enabled) {
                 const { domains } = data.autoJoinConfig;
                 const validDomains = domains.filter((d) => d);
@@ -99,6 +118,8 @@ export const GeneralOrganizationSettingsPage = (props: {
     email: string;
     emailVerified?: boolean;
     emailVerificationRequired?: boolean;
+    /** Undefined when it could not be read: shown unknown, never saved. */
+    organizationName?: string;
     timezone: Timezone;
     autoJoinConfig: OrganizationParametersAutoJoinConfig;
     /** Undefined when they could not be read: shown unknown, never saved. */
@@ -153,8 +174,14 @@ export const GeneralOrganizationSettingsPage = (props: {
 
     const form = useForm<SettingsFormData>({
         mode: "onChange",
-        resolver: zodResolver(createSettingsSchema(userDomain)),
+        resolver: zodResolver(
+            createSettingsSchema(
+                userDomain,
+                props.organizationName !== undefined,
+            ),
+        ),
         defaultValues: {
+            name: props.organizationName ?? "",
             timezone: props.timezone,
             autoJoinConfig: props.autoJoinConfig,
             reviewCommandModes: props.reviewCommandModes ?? {
@@ -179,6 +206,14 @@ export const GeneralOrganizationSettingsPage = (props: {
         async (data: SettingsFormData) => {
             try {
                 const promises: Promise<any>[] = [];
+                const name = normalizeOrganizationName(data.name);
+                const nameChanged =
+                    props.organizationName !== undefined &&
+                    name !== props.organizationName;
+
+                if (nameChanged) {
+                    promises.push(updateOrganizationName(name));
+                }
 
                 if (data.timezone !== props.timezone) {
                     promises.push(
@@ -219,7 +254,13 @@ export const GeneralOrganizationSettingsPage = (props: {
                 if (promises.length === 0) return;
 
                 await Promise.all(promises);
-                await revalidateServerSidePath("/organization/general");
+                // Every page's layout reads the name into the organization
+                // context, so a rename refreshes them all.
+                await revalidateServerSidePath(
+                    nameChanged ? "/" : "/organization/general",
+                    nameChanged ? "layout" : undefined,
+                );
+                form.reset({ ...data, name });
                 router.refresh();
 
                 toast({ description: "Settings saved", variant: "success" });
@@ -261,6 +302,41 @@ export const GeneralOrganizationSettingsPage = (props: {
 
                 <Page.Content className="flex max-w-3xl flex-col gap-10">
                     <SettingsGroup title="Organization">
+                        <SettingsRow
+                            title="Name"
+                            description="How this organization is shown across Kodus."
+                            htmlFor="name">
+                            <Controller
+                                name="name"
+                                control={control}
+                                render={({ field, fieldState }) => (
+                                    <FormControl.Root>
+                                        <FormControl.Input>
+                                            <Input
+                                                {...field}
+                                                id="name"
+                                                type="text"
+                                                maxLength={
+                                                    ORGANIZATION_NAME_MAX_LENGTH
+                                                }
+                                                placeholder="Your organization's name"
+                                                error={fieldState.error}
+                                                disabled={
+                                                    props.organizationName ===
+                                                    undefined
+                                                }
+                                            />
+                                        </FormControl.Input>
+                                        <FormControl.Error>
+                                            {props.organizationName ===
+                                            undefined
+                                                ? "The name could not be loaded. Reload the page to try again."
+                                                : errors.name?.message}
+                                        </FormControl.Error>
+                                    </FormControl.Root>
+                                )}
+                            />
+                        </SettingsRow>
                         <SettingsRow
                             title="Timezone"
                             description="Dates and times for this organization follow it."

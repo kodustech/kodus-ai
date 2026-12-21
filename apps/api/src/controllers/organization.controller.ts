@@ -19,9 +19,11 @@ import {
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { UpdateInfoOrganizationAndPhoneDto } from '../dtos/updateInfoOrgAndPhone.dto';
+import { UpdateOrganizationNameDto } from '../dtos/update-organization-name.dto';
 import { DomainQueryDto } from '../dtos/auth-requests.dto';
 import { GetOrganizationNameUseCase } from '@libs/organization/application/use-cases/organization/get-organization-name';
 import { UpdateInfoOrganizationAndPhoneUseCase } from '@libs/organization/application/use-cases/organization/update-infos.use-case';
+import { UpdateOrganizationNameUseCase } from '@libs/organization/application/use-cases/organization/update-organization-name.use-case';
 import { GetOrganizationsByDomainUseCase } from '@libs/organization/application/use-cases/organization/get-organizations-domain.use-case';
 import { GetReleaseTrackUseCase } from '@libs/organization/application/use-cases/organization/get-release-track.use-case';
 import { GetOrganizationLanguageUseCase } from '@libs/platform/application/use-cases/organization/get-organization-language.use-case';
@@ -52,6 +54,7 @@ export class OrganizationController {
         private readonly getOrganizationNameUseCase: GetOrganizationNameUseCase,
         private readonly getOrganizationLanguageUseCase: GetOrganizationLanguageUseCase,
         private readonly updateInfoOrganizationAndPhoneUseCase: UpdateInfoOrganizationAndPhoneUseCase,
+        private readonly updateOrganizationNameUseCase: UpdateOrganizationNameUseCase,
         private readonly getOrganizationsByDomainUseCase: GetOrganizationsByDomainUseCase,
         private readonly getReleaseTrackUseCase: GetReleaseTrackUseCase,
         private readonly cacheService: CacheService,
@@ -67,6 +70,23 @@ export class OrganizationController {
     @ApiOkResponse({ type: ApiStringResponseDto })
     public getOrganizationName() {
         return this.getOrganizationNameUseCase.execute();
+    }
+
+    @Patch('/name')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Update,
+            resource: ResourceType.OrganizationSettings,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Rename organization',
+        description:
+            'Rename the authenticated user organization. The name is trimmed, has at most 100 characters and contains at least one letter.',
+    })
+    public updateOrganizationName(@Body() body: UpdateOrganizationNameDto) {
+        return this.updateOrganizationNameUseCase.execute(body);
     }
 
     @Get('/release-track')
