@@ -399,6 +399,11 @@ services:
             - node_modules_cache:/usr/src/app/node_modules:nocopy
             - pnpm_store:/usr/src/app/.pnpm-store
             - logs_data:/usr/src/app/logs
+            # Its own dist: this service runs the same `nest build worker
+            # --watch` as worker and worker-security-scan, and deleteOutDir
+            # would otherwise wipe the dist/apps/worker they run from (the
+            # security-scan slice children spawn dist/apps/worker/main.js).
+            - analytics_dist:/usr/src/app/dist
         ports:
             # See kodus-api comment on host-side port parametrization for
             # worktree coexistence. Container side is 8001 (same as the
@@ -411,14 +416,12 @@ services:
         deploy:
             resources:
                 limits:
-                    # Bumped from 1G after a smoke test on the heap-fixed
-                    # config showed steady-state RSS around 900MiB (~90%
-                    # of a 1G cap) — too tight for the cron-driven
-                    # analytics ingestion pipeline to absorb spikes.
-                    # Heap remains capped at 768M (see env block below);
-                    # the extra 0.5G is headroom for native modules,
-                    # thread stacks, and ingestion buffers.
-                    memory: 1.5G
+                    # The webpack watcher and the app it spawns are two
+                    # Node heaps, and `start:dev:worker` sets
+                    # --max-old-space-size=2048 for both (it overrides
+                    # NODE_OPTIONS below). At 1.5G the cgroup OOM-killed the
+                    # watcher at every boot and the container restart-looped.
+                    memory: 3G
                 reservations:
                     memory: 256M
         healthcheck:
@@ -440,9 +443,8 @@ services:
             # override the anchor's environment list, so it must be set here.
             - CI=true
             - API_CLOUD_MODE=${API_CLOUD_MODE:-false}
-            # V8 heap kept below the 1G container cap. 1536M heap on a
-            # 1G cgroup let V8 grow past the limit and triggered silent
-            # OOM kills — see worker service comment.
+            # Overridden by the cross-env NODE_OPTIONS in start:dev:worker
+            # (see the memory limit above).
             - NODE_OPTIONS=--max-old-space-size=768 --max-semi-space-size=64
             - DEBUG_PORT=9241
             - COMPONENT_TYPE=worker
@@ -1119,6 +1121,7 @@ volumes:
     mongodbdata:
     pyroscope-data:
     rabbitmq-data:
+    analytics_dist:
     runtime_streams:
     runtime_evidence:
     runtime_minio:
