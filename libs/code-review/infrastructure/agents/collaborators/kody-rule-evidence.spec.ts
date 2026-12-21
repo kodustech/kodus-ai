@@ -980,6 +980,22 @@ describe('Kody Rule evidence recovery', () => {
         ).toEqual(['src/grades/average.ts', 'src/config/env.schema.ts']);
     });
 
+    it('reads a one-file names-only grep the sandbox listed by line number', async () => {
+        grepOnly(keepTrue, '5', {
+            pattern: 'GRADE_CACHE_TTL',
+            path: 'src/config/env.schema.ts',
+            namesOnly: true,
+        });
+        const read = reader();
+        jest.spyOn(LLM, 'run').mockResolvedValue({
+            ...violation,
+            verdict: 'satisfied',
+        } as never);
+
+        await expect(verify(read)).resolves.toBe('satisfied');
+        expect(read).toHaveBeenCalledWith('src/config/env.schema.ts', 1, 25);
+    });
+
     it('withholds a names-only grep whose listed file no longer matches', async () => {
         grepOnly(keepTrue, 'src/config/env.schema.ts', {
             pattern: 'NOT_IN_REPO',

@@ -420,12 +420,19 @@ export function kodyRuleEvidenceVerifier(
             const lineCalls = await Promise.race([
                 Promise.all(
                     grepCalls.map(async (call) => {
-                        const { namesOnly, record } = grepArgs(call.args);
+                        const { namesOnly, record, path } = grepArgs(call.args);
                         const text = call.output.trim();
                         if (!namesOnly || GREP_FOUND_NOTHING.test(text))
                             return call;
+                        // The sandbox's own search lists a one-file grep
+                        // by its line numbers.
                         for (const name of text.split('\n')) {
-                            if (name.trim()) listed.push(normalizePath(name));
+                            if (name.trim())
+                                listed.push(
+                                    /^\d+$/.test(name.trim())
+                                        ? path
+                                        : normalizePath(name.trim()),
+                                );
                         }
                         const args = { ...record, namesOnly: false };
                         const result = await grep!.execute(args, ctx);
