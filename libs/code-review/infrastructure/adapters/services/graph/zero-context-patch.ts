@@ -1,9 +1,12 @@
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
-/** `@Get()`, `@login_required`, `@Transactional`: a decorator or annotation. */
-const DECORATOR = /^@[A-Za-z_$]/;
+/**
+ * `@Get()`, `@login_required`, `@Transactional`, Rust `#[must_use]`: a
+ * decorator, annotation or attribute.
+ */
+const DECORATOR = /^(?:@[A-Za-z_$]|#!?\[)/;
 /** A comment line that can sit between a decorator and its declaration. */
-const COMMENT = /^(?:\/\/|\/\*|\*|#(?!\[))/;
+const COMMENT = /^(?:\/\/|\/\*|\*|#(?!!?\[))/;
 
 interface Run {
     oldStart: number;
@@ -52,14 +55,16 @@ function bracketDelta(text: string): number {
  * edit, so an untouched function that starts or ends next to an edit would
  * reach the review as modified and take a slot of the context budget.
  *
- * A run that ends on a decorator or annotation, or on a line inside a
- * multi-line one, keeps the context lines after it down to the declaration
- * it decorates: in TS and Python kodus-graph's range starts at the
- * signature, below the decorators, so the changed lines alone overlap no
- * function. A run that goes on past a declaration (a whole decorated method
- * added or removed) already overlaps its own function and keeps none, so the
- * next method's decorators are not pulled in. The provider's 3 context lines
- * are all there is to read, so a declaration further down is not reached.
+ * A run that ends on a decorator, annotation or attribute, or on a line
+ * inside a multi-line one (opened in the run or in the context above it),
+ * keeps the context lines after it down to the declaration it decorates: in
+ * TS, Python and Rust kodus-graph's range starts at the signature, below the
+ * decorators, so the changed lines alone overlap no function. A run that
+ * goes on past a declaration (a whole decorated method added or removed)
+ * already overlaps its own function and keeps none, so the next method's
+ * decorators are not pulled in. The provider's 3 context lines are all there
+ * is to read, so a declaration further down, or a decorator opened further
+ * up, is not reached.
  *
  * Any other pure deletion becomes a one-line hunk on the line before it (the
  * line after it at the top of the file), so the function it was deleted from
@@ -74,6 +79,8 @@ export function zeroContextPatch(patch: string): string {
     let newLine = 0;
     let inHunk = false;
     let run: Run | undefined;
+    // Brackets left open by a decorator in the context lines above a run.
+    let openDecorator = 0;
     // The line in the new file just before the current run, and the line
     // right after it, to anchor a pure deletion.
     let previousContext: ContextLine | undefined;
@@ -120,6 +127,7 @@ export function zeroContextPatch(patch: string): string {
         flush();
         pendingDeletion = undefined;
         previousContext = undefined;
+        openDecorator = 0;
         inHunk = false;
     };
 
@@ -148,9 +156,9 @@ export function zeroContextPatch(patch: string): string {
                     added: 0,
                     removed: 0,
                     context: 0,
-                    decorator: false,
-                    depth: 0,
-                    oldDepth: 0,
+                    decorator: openDecorator > 0,
+                    depth: openDecorator,
+                    oldDepth: openDecorator,
                 };
             }
             run.lines.push(line);
@@ -191,6 +199,7 @@ export function zeroContextPatch(patch: string): string {
             oldLine += 1;
             newLine += 1;
             if (!continues) {
+                openDecorator = 0;
                 const context = {
                     text,
                     newLine: newLine - 1,
@@ -201,7 +210,12 @@ export function zeroContextPatch(patch: string): string {
             }
             continue;
         }
+        // A run that ended in code left no decorator open.
+        if (run) openDecorator = 0;
         flush();
+        const trimmed = text.trim();
+        if (openDecorator > 0 || DECORATOR.test(trimmed))
+            openDecorator = Math.max(0, openDecorator + bracketDelta(trimmed));
         const context = { text, newLine, oldLine };
         if (pendingDeletion) {
             emit(pendingDeletion, context, false);

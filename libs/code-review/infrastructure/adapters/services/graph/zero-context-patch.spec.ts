@@ -212,6 +212,98 @@ describe('zeroContextPatch', () => {
             ([start, end]) => lineStart + 1 <= end && lineEnd + 1 >= start,
         );
 
+    // Same as above: provider patches, and the head ranges kodus-graph
+    // 0.3.3 parsed (Rust ranges start at `pub fn`, below the attributes).
+    it.each([
+        [
+            'an edit inside a multi-line decorator',
+            [
+                '@@ -19,6 +19,7 @@ export class TeamsController {',
+                '     @ApiResponse({',
+                '         status: 200,',
+                "         description: 'The teams',",
+                '+        type: TeamDto,',
+                '     })',
+                '     list() {',
+                '         return this.service.findAll();',
+            ],
+            [23, 25],
+        ],
+        [
+            'a guard added to a multi-line decorator',
+            [
+                '@@ -27,6 +27,7 @@ export class TeamsController {',
+                "     @Delete(':id')",
+                '     @UseGuards(',
+                '         AuthGuard,',
+                '+        AdminGuard,',
+                '     )',
+                '     remove(id: string) {',
+                '         return this.service.remove(id);',
+            ],
+            [31, 33],
+        ],
+        [
+            'a guard removed from a multi-line decorator',
+            [
+                '@@ -28,7 +28,6 @@ export class TeamsController {',
+                ' ',
+                "     @Delete(':id')",
+                '     @UseGuards(',
+                '-        AuthGuard,',
+                '         AdminGuard,',
+                '     )',
+                '     remove(id: string) {',
+            ],
+            [32, 34],
+        ],
+        [
+            'adding a Rust attribute',
+            [
+                '@@ -7,6 +7,7 @@ impl A {',
+                '         A { v: 0 }',
+                '     }',
+                ' ',
+                '+    #[must_use]',
+                '     pub fn get(&self) -> u32 {',
+                '         self.v',
+                '     }',
+            ],
+            [10, 12],
+        ],
+        [
+            'removing a Rust attribute',
+            [
+                '@@ -11,7 +11,6 @@ impl A {',
+                '         self.v',
+                '     }',
+                ' ',
+                '-    #[inline]',
+                '     pub fn set(&mut self, v: u32) {',
+                '         self.v = v;',
+                '     }',
+            ],
+            [13, 15],
+        ],
+        [
+            'editing a Rust attribute',
+            [
+                '@@ -11,7 +11,7 @@ impl A {',
+                '         self.v',
+                '     }',
+                ' ',
+                '-    #[inline]',
+                '+    #[inline(always)]',
+                '     pub fn set(&mut self, v: u32) {',
+                '         self.v = v;',
+                '     }',
+            ],
+            [14, 16],
+        ],
+    ])('keeps %s on the function it decorates', (_case, lines, range) => {
+        expect(overlaps(zeroContextPatch(lines.join('\n')), range)).toBe(true);
+    });
+
     it.each([
         [
             'adding',
