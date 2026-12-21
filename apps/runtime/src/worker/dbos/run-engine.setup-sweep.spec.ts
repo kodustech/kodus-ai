@@ -74,4 +74,28 @@ describe('sweep: setups no workflow will end', () => {
         expect(ended.sort()).toEqual([['cancelled', 'cancelled'], ['orphan', 'orphaned'], ['queued-orphan', 'orphaned']]);
         expect(cancel.mock.calls.map(([id]) => id).sort()).toEqual([setupWorkflowId('orphan'), setupWorkflowId('queued-orphan')]);
     });
+
+    it('still ends the other setups when the workflow of one cannot be read, and never ends that one', async () => {
+        const records = [record('unreadable', ago(5 * MIN)), record('cancelled', ago(5 * MIN))];
+        jest.spyOn(DBOS, 'listWorkflows').mockResolvedValue([]);
+        jest.spyOn(DBOS, 'getWorkflowStatus').mockImplementation(async (id: string) => {
+            if (id === setupWorkflowId('unreadable')) throw new Error('status read failed');
+            return { workflowID: id, ...wf('CANCELLED') } as any;
+        });
+        const ended: Array<[string, string]> = [];
+        const setup = {
+            run: jest.fn(),
+            runningSetups: jest.fn(async () => records),
+            endStranded: jest.fn(async (r: EnvironmentSetupRecord, cause: string) => {
+                ended.push([r.key, cause]);
+                return true;
+            }),
+        };
+        const projection = { listLive: async () => [], get: async () => null };
+        const engine = new RunEngineService({ sweeper: false, releaseVersion: 'v2' } as any, {} as any, projection as any, {} as any, {} as any, {} as any, setup as any);
+
+        await engine.sweep(now);
+
+        expect(ended).toEqual([['cancelled', 'cancelled']]);
+    });
 });
