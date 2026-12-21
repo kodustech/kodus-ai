@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
 import { maskInit, maskValuesOf } from './privacy-mask.mjs';
 import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
+import { sessionState } from './login-job.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
@@ -191,7 +192,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
         networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
         active();
-        if (full && !signed) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
+        // A trace holds DOM snapshots the page mask does not cover: a round with a login or a mask never records one.
+        if (full && !signed && !hidden.length) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
         const page = await context.newPage(); active();networkGuard.bindPage(page);
         pageOpen = true;
         if (full) videoStartMs = now();
@@ -231,7 +233,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             for (const remove of listeners) remove();
             if (context && traceStarted) await stopTrace(context, join(work, 'trace.zip'), log);
             // The storage the signed-in context ends with: the cell reads it only to mask what the app rotated.
-            if (context && job.storageState) { try { sessionEnd = await context.storageState(); } catch { sessionEnd = undefined; } }
+            if (context && job.storageState) { try { sessionEnd = await sessionState(context); } catch { sessionEnd = undefined; } }
             try { if (context) await context.close(); } catch (e) { closeFailure ??= e; }
             try { if (browser) await browser.close(); } catch (e) { closeFailure ??= e; }
         }

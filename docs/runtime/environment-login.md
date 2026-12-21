@@ -68,9 +68,16 @@ sequenceDiagram
    A model that saves nothing leaves the account as it was: no sign-in was tried, so nothing is marked failed.
 3. **Session.** A new step, `session.open { role, script }`, on a runtime claim. The cell resolves the binding, registers
    the values in the claim's redactor before anything runs, swaps the placeholders, runs the runner in `login` mode on a
-   throwaway context, and keeps the resulting session (cookies, local storage, and the first `Authorization` header the
-   app's own frontend sends after sign-in) in the claim's memory until release. The reply is `ok` or a closed failure
-   code with the step index. The session's values join the redactor too.
+   throwaway context, and keeps the resulting session (cookies, local storage, IndexedDB when it fits the cell's 1 MiB
+   bound, and the last usable `Authorization` header the app's own frontend sent after the last fill by the time the
+   signed-in selector shows: a guest token sent at submit gives way to the session's, never `Basic` client credentials
+   nor an empty or `null` token) in the claim's memory until release. That context follows a top-level redirect to the
+   app's own origin (a POST-redirect-GET sign-in) as a new navigation the guard routes again, its cookies kept; a
+   redirect anywhere else (another host or port, a loopback name, a subresource or a streamed request) stops the sign-in
+   at its step with that step's code, and a probe's context still refuses every redirect. The reply is `ok` or a closed
+   failure code with the step index. The session's token-like values join the redactor too (cookies, token keys and
+   JWTs in local storage and IndexedDB, never a stored profile); a session with no browser state refuses a browser probe
+   of its role.
 4. **Use.** A probe with `role` uses the session of that role on that claim:
    - Browser probe and exploration: the recorded context starts from the session's storage state. A browser probe sets `role` like an HTTP probe; the worker opens the session before it is sent, and a role with no open session is refused by the cell (`probe_refused`).
    - HTTP probe: the cell sets `Cookie` (cookies whose domain matches the app) and the captured `Authorization`, only for
@@ -180,31 +187,36 @@ check (`checkPlanSubmission`) and by `prepareRole`, and neither message repeats 
 | Hub | Sees `spec.login` in the probe frame, as it sees a role's header (see probe-roles.md "Limits"). |
 | Runner result (console, step values, network URLs) | Masked by `maskerOf(login)` (raw, URL-encoded, base64 forms) as `[redacted:login]`. |
 | Cell | `Capture.Run` adds both values to the round's redactor (`withLogin`), so the console, step values, network URLs, HAR and trace are read through it as well as through the claim's redactor. |
-| Screenshots, video | A password field renders as dots. The email is masked in the page before it paints: the runner injects `privacy-mask.mjs` into every frame of the recorded context (`addInitScript`), on base and PR alike. The rules, by what the value is: |
+| Screenshots, video | A password field renders as dots. The email is covered in the page before it paints: the runner injects `privacy-mask.mjs` into every frame of the recorded context (`addInitScript`), on base and PR alike. The rules, by what the value is: |
 
 **Mask rules.** `job.privacyMask` holds, for each account the claim opened, its email as saved and its local part (the part before `@`, from 3 characters), each once; the runner reads them in any letter case and the list is capped at 32 values. An environment holds at most 8 accounts (`MAX_ENVIRONMENT_ACCOUNTS`; saving a ninth is refused), so a claim carries at most 8 login bindings: the schema in `libs/runtime/protocol/messages.ts` and the cell's `claim.acquire` check (`protocol.MaxLoginBindings`) refuse a claim with more, and 8 accounts x 2 values plus the recipe login's email stay under 32. A longer list still fails the round closed in `checkJob` and `runner-job`, it is never cut. Every opened account is in every round, whatever the round's role: a page may show any account's email. The list is never logged.
 
-- A value with an `@` (the email, also in its URL-encoded forms) is replaced with `••••••` everywhere it shows: text nodes, `document.title` and every attribute (the structural ones aside), in open shadow roots and in closed ones made by declarative shadow DOM (`<template shadowrootmode="closed">`, which never calls `attachShadow`).
-- A value with no `@` (the local part, which an app greets a user with) is replaced only as a whole token: not inside a longer word ("Administrator"), not next to `/` or `_` ("/admin/users", `admin_panel`), and only where a person reads it: text nodes, `title`, `alt`, `placeholder`, `label`, and the `aria-label`, `aria-description`, `aria-valuetext` and `aria-placeholder` attributes. `href`, `action`, `formaction`, `class`, `id`, `data-*`, `meta` and a button's `value` keep their value, so a link, a form or a script keeps working and the page does what it does on an unmasked run. The percent-encoded and form-decoded spellings of a local part with `+` or `%` are masked where the plain one is.
+- The mask hides what paints, never what the page holds. Text stays as the server and the app wrote it and each value in it is covered by a CSS highlight (`CSS.highlights`) that paints a solid grey box with no glyph, so a step reads the real text (`expectText`, `getAttribute`), a server-rendered page hydrates with no mismatch, and the round's result masks what the step read (`maskerOf`, then the cell). Attributes the app reads (`data-*`, framework state such as `data-page` or `wire:snapshot`, `href`, `title`, `aria-*`) keep their value; only `placeholder` and `alt`, which the browser paints, are rewritten to `••••••`. Generated content (`content: attr(data-who)`) of an element whose attribute holds an email is covered by a style rule on that attribute. A same-origin frame (about:blank, srcdoc, script-written) is covered the same way from its parent, also after `document.open`.
+- A value with an `@` (the email, also in its URL-encoded forms) is covered wherever it shows in text: in open shadow roots and in closed ones made by `attachShadow` or by declarative shadow DOM.
+- A value with no `@` (the local part, which an app greets a user with) is covered only as a whole token: not inside a longer word ("Administrator"), not next to `/` or `_` ("/admin/users", `admin_panel`). The percent-encoded and form-decoded spellings of a local part with `+` or `%` are covered where the plain one is.
+- A `<select>` with an option that holds a masked value paints no text (style); its options keep their labels, so a step picks one by label. SVG `<text>`, which a highlight does not cover, and a browser without the Highlight API fall back to replacing the text with `••••••`.
 - An input or textarea whose value holds a masked value (an email, or a local part that is the whole value) keeps its real value and is hidden by style (the dots of a password field), so a form that submits it still works. The style is re-applied if the page resets it (`removeAttribute`, `setAttribute`, `cssText`), so the field shows the same pixels as the masked one.
-- Values set by property are caught by the setters and a per-frame check; a `MutationObserver` runs before paint.
+- Values set by property are caught by the setters and a per-frame check; a `MutationObserver` runs before paint. The exploration pass reads the page back through the CLI, so it masks that text (snapshot, page content, candidate names) with `maskerOf` before it leaves the runner, and drops a candidate whose selector holds an email.
 - The cell's redactor holds the same values and masks every text that leaves the cell (command output, exploration snapshots, results, logs): the email in any letter case and its URL-encoded forms, and the local part as a whole token in any letter case (`Known.Token`), both as `[redacted:login]`. A local part with URL-reserved characters (`qa+kody`) is masked in the spellings a URL or a form body carries it as well (`qa%2Bkody`, `qa%2bkody`, and `qa kody` once a form is decoded), still as a whole token (`redact.TokenForms`; `tokenForms` in the runner). It reads the emails of every login binding at the start of each step (`registerLoginIdentities`), so an exploration or a command of the planner or the learner that comes before the first `session.open` is already masked.
 - The list covers browser probes and explorations alike. See "Residual risk" below.
 
 ### Residual risk
 
-- Masking is a test a page can run. The mask hides an account's email by replacing it, and it replaces only what is on its list; a page that holds a guess at an account's email (typed into its own script) can compare it with what it reads back and learn whether that account is one of the claim's. The list cannot be narrowed to fix this: leaving an opened account out of a round would leave its email readable in that round's recording, and hiding it is the stronger property. The value of learning "this email is an account of the environment" is low for a test account that is not a real person's, and the guess must be right.
-- A local part that is also an ordinary word ("admin", "test") is masked only as a whole token in text people read, so a page that writes it inside a longer word, a URL path or a data attribute shows it. That is the cost of leaving links and forms working.
+- Masking is a test a page can run. The mask covers only what is on its list; a page that holds a guess at an account's email (typed into its own script) can look for the mask's highlight or style over its own text and learn whether that account is one of the claim's. The list cannot be narrowed to fix this: leaving an opened account out of a round would leave its email readable in that round's recording, and hiding it is the stronger property. The value of learning "this email is an account of the environment" is low for a test account that is not a real person's, and the guess must be right.
+- A local part that is also an ordinary word ("admin", "test") is covered only as a whole token, so a page that paints it inside a longer word shows it.
 - A local part shorter than 3 characters is not masked on its own (it would blank ordinary words); its full email is.
 
 The mask works on the DOM. What it cannot see can still show the email in a recording:
 
 - Pixels the page draws itself: a `<canvas>`, an SVG `<text>` rendered from a font path, a WebGL view, a `<video>`.
 - Images and PDFs served by the app that print the email (an avatar with initials, a PDF viewer, a QR code).
-- Text the app builds from pieces the mask never sees whole (split across nodes, or letter by letter), and closed shadow roots.
+- Text the app builds from pieces the mask never sees whole (split across nodes, or letter by letter).
+- Text painted from an attribute other than by generated content: a `title` tooltip (outside the page, not in a recording), and generated content whose attribute holds only the local part.
+- `placeholder` and `alt` are rewritten in the DOM before the page's code runs, so a framework in development mode can log an attribute mismatch while it hydrates; it does so on base and PR alike, so the round's console comparison sees it on both.
+- The page's text itself: the highlight changes pixels, not the DOM, so a script of the page (or a trace snapshot) reads the real value. A round with a login or a mask records no trace for that reason, and every value a step reads is masked in the result.
 - Frames: the init script runs in every frame the browser reports, including cross-origin ones, but a page the app opens in a new window or a native browser dialog is outside it.
 - Server-rendered images, such as a screenshot the app takes of itself and shows back.
-- A screenshot's grey `mask` boxes are not used: replacing before paint leaves the layout the same on base and PR, and a box over the element that held the text would hide its siblings too.
+- A screenshot's grey `mask` boxes are not used: the highlight covers only the value's own glyphs and leaves the layout the same on base and PR, where a box over the element that held the text would hide its siblings too.
 
 A team that cannot accept this uses an environment test account whose email is not a real person's.
 

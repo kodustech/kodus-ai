@@ -1,11 +1,14 @@
-// The email mask in a real Chromium page: the header, a dropdown opened later and every attribute show no email.
+// The email mask in a real Chromium page: the header, a dropdown opened later and every painted attribute show no
+// email, in pixels; the page's own text and attributes stay as written, so a step reads them and the app hydrates.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { checkJob } from './steps.mjs';
+import { checkJob, playSteps } from './steps.mjs';
+import { maskerOf } from './login.mjs';
 import { checkPrivacyMask, installMask, maskInit, maskValuesOf, MASK_MAX_VALUES, MASK_TEXT } from './privacy-mask.mjs';
 
 const EMAIL = 'Jane.Tester@Example.test';
+const LOCAL = 'Jane.Tester';
 const PAGE = `<!doctype html><html><head><title>Account ${EMAIL}</title></head><body>
 <header id="h">Signed in as ${EMAIL}</header>
 <input id="i" value="${EMAIL}" placeholder="jane.tester">
@@ -24,16 +27,60 @@ async function chromiumOrSkip(t) {
     } catch (e) { t.skip(`no chromium: ${String(e?.message).slice(0, 60)}`); return undefined; }
 }
 
-// The markup without a form control's own value (kept intact, hidden by style: see the control tests).
-const SERIALIZE = `(root) => { const c = root.cloneNode(true); for (const el of c.querySelectorAll('input,textarea')) { el.removeAttribute('value'); if (el.nodeName === 'TEXTAREA') el.textContent = ''; } return c.outerHTML; }`;
-const dump = (page) => page.evaluate((ser) => {
-    const out = [eval(ser)(document.documentElement)];
-    out.push(document.title);
-    for (const el of document.querySelectorAll('div')) if (el.shadowRoot) out.push(el.shadowRoot.innerHTML);
-    return out.join('\n');
-}, SERIALIZE);
+const escape = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// What the mask must cover: the email in any case, and the local part as a whole token.
+const valuesSource = (email) => {
+    const local = email.split('@')[0];
+    return `${escape(email)}|(?<![\\p{L}\\p{N}_/])${escape(local)}(?![\\p{L}\\p{N}_/])`;
+};
+const SRC = valuesSource(EMAIL);
+// In the page: each painted occurrence of the values in the given roots' text, and whether a highlight range covers it.
+const OCCURRENCES = `(roots, src) => {
+    const re = new RegExp(src, 'giu');
+    const out = [];
+    for (const root of roots) {
+        const doc = root.ownerDocument ?? root;
+        const ranges = [...(doc.defaultView.CSS?.highlights?.values() ?? [])].flatMap((h) => [...h]);
+        const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if (['SCRIPT', 'STYLE', 'TITLE', 'TEXTAREA', 'OPTION'].includes(n.parentNode?.nodeName)) continue;
+            re.lastIndex = 0;
+            for (let m = re.exec(n.data); m; m = re.exec(n.data)) {
+                const covered = ranges.some((r) => r.startContainer === n && r.endContainer === n && r.startOffset <= m.index && r.endOffset >= m.index + m[0].length);
+                const box = new Range(); box.setStart(n, m.index); box.setEnd(n, m.index + m[0].length);
+                out.push({ text: m[0], covered, rects: [...box.getClientRects()].map((b) => ({ x: b.x, y: b.y, width: b.width, height: b.height })) });
+            }
+        }
+    }
+    return out;
+}`;
+const rootsOf = `(doc) => { const roots = [doc]; for (const el of doc.querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot); return roots; }`;
+const occurrences = (page, src = SRC) => page.evaluate(([occ, roots, s]) => (0, eval)(occ)((0, eval)(roots)(document), s), [OCCURRENCES, rootsOf, src]);
+// The colours a clip of the page paints, decoded in the page itself (no image library in the runner).
+const colours = async (page, clip) => {
+    const png = await page.screenshot({ clip });
+    return page.evaluate(async (b64) => {
+        const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode();
+        const c = new OffscreenCanvas(img.width, img.height); const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+        const d = g.getImageData(0, 0, img.width, img.height).data; const seen = new Set();
+        for (let i = 0; i < d.length; i += 4) seen.add(`${d[i]},${d[i + 1]},${d[i + 2]}`);
+        return [...seen];
+    }, png.toString('base64'));
+};
+// Every occurrence is covered by the mask, and paints one solid box (inside its edges): no glyph shows.
+async function assertPaintedSolid(page, found, what) {
+    assert.ok(found.length > 0, `${what}: nothing to check`);
+    for (const o of found) {
+        assert.ok(o.covered, `${what}: "${o.text}" is not covered`);
+        for (const r of o.rects) {
+            if (r.width < 6 || r.height < 6) continue;
+            const got = await colours(page, { x: r.x + 2, y: r.y + 2, width: r.width - 4, height: r.height - 4 });
+            assert.deepEqual(got, ['128,128,128'], `${what}: "${o.text}" paints ${got.length} colours`);
+        }
+    }
+}
 
-test('the email and its local part never show in text, attributes, inputs or shadow roots, before or after a click', async (t) => {
+test('the email and its local part never paint in text, inputs or shadow roots, before or after a click, and the text stays as written', async (t) => {
     const browser = await chromiumOrSkip(t);
     if (!browser) return;
     try {
@@ -42,23 +89,27 @@ test('the email and its local part never show in text, attributes, inputs or sha
         await context.addInitScript(init.script, init.arg);
         const page = await context.newPage();
         await page.route('http://app.test/**', (r) => r.fulfill({ contentType: 'text/html', body: PAGE }));
-        // Every frame of every navigation sees the page only through the mask: sample on each animation frame.
+        // Every frame of every navigation: each occurrence is covered before it paints.
         await page.addInitScript(`{
-            window.__seen = [];
-            const SER = ${JSON.stringify(SERIALIZE)};
-            const sample = () => { window.__seen.push(document.documentElement ? (0, eval)(SER)(document.documentElement) : ''); requestAnimationFrame(sample); };
+            window.__exposed = [];
+            const occ = (0, eval)(${JSON.stringify(OCCURRENCES)}); const roots = (0, eval)(${JSON.stringify(rootsOf)});
+            const sample = () => { if (document.documentElement) for (const o of occ(roots(document), ${JSON.stringify(SRC)})) if (!o.covered) window.__exposed.push(o.text); requestAnimationFrame(sample); };
             requestAnimationFrame(sample);
         }`);
         await page.goto('http://app.test/');
-        const leaked = (s) => /jane\.tester/i.test(s);
-        assert.ok(!leaked(await dump(page)), 'header, title, input, alt');
-        assert.match(await page.textContent('#h'), new RegExp(MASK_TEXT));
+        assert.equal(await page.textContent('#h'), `Signed in as ${EMAIL}`, 'the page text is the real text');
+        await assertPaintedSolid(page, await occurrences(page), 'header');
+        assert.equal(await page.getAttribute('#i', 'placeholder'), MASK_TEXT, 'a painted attribute is rewritten');
+        assert.equal(await page.getAttribute('#img', 'alt'), `avatar of ${MASK_TEXT}`);
+        assert.equal(await page.$eval('#i', (el) => getComputedStyle(el).webkitTextSecurity), 'disc');
         await page.click('#b');
         await page.waitForSelector('#menu');
-        const after = await dump(page);
-        assert.ok(!leaked(after), 'dropdown and shadow root');
-        assert.ok(!leaked(await page.evaluate(() => window.__seen.join('\n'))), 'no frame ever painted it');
-        assert.match(await page.textContent('#menu'), /Logged: •{6} \(•{6}\)/);
+        assert.equal(await page.textContent('#menu'), `Logged: jane.tester (${EMAIL.toUpperCase()})`);
+        const after = await occurrences(page);
+        assert.ok(after.some((o) => o.text === 'shadow' || /JANE\.TESTER@/.test(o.text)), JSON.stringify(after.map((o) => o.text)));
+        await assertPaintedSolid(page, after, 'dropdown and shadow root');
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.deepEqual(await page.evaluate(() => window.__exposed), [], 'no frame ever painted it');
     } finally { await browser.close(); }
 });
 
@@ -119,50 +170,64 @@ test('a closed shadow root is masked as well', async (t) => {
     if (!h) return;
     try {
         await h.page.goto('http://app.test/');
-        const shown = await h.page.evaluate((email) => {
+        const shown = await h.page.evaluate(([email, occ, src]) => {
             const sr = document.getElementById('host').attachShadow({ mode: 'closed' });
             sr.innerHTML = `<p id=p title="${email}">hi ${email}</p><input id=i>`;
             sr.getElementById('i').value = email;
-            return new Promise((r) => requestAnimationFrame(() => r({ html: sr.innerHTML, ok: sr.getElementById('i').value === email, sec: getComputedStyle(sr.getElementById('i')).webkitTextSecurity, mode: sr.mode })));
-        }, EMAIL);
-        assert.ok(!/jane\.tester/i.test(shown.html), shown.html);
+            return new Promise((r) => requestAnimationFrame(() => r({ found: (0, eval)(occ)([sr], src), title: sr.getElementById('p').title, ok: sr.getElementById('i').value === email, sec: getComputedStyle(sr.getElementById('i')).webkitTextSecurity, mode: sr.mode })));
+        }, [EMAIL, OCCURRENCES, SRC]);
+        await assertPaintedSolid(h.page, shown.found, 'closed root');
+        assert.equal(shown.title, EMAIL, 'an attribute nothing paints is left as written');
         assert.equal(shown.mode, 'closed', 'the page still gets a closed root');
         assert.equal(shown.ok, true);
         assert.equal(shown.sec, 'disc');
     } finally { await h.browser.close(); }
 });
 
-test('every attribute, document.title and URL-encoded forms are masked', async (t) => {
+// What the app reads (data-*, framework state, links, handlers) keeps its value; what a browser paints from an
+// attribute (generated content) is covered by a style rule, not by rewriting the attribute.
+test('attributes the app reads keep their value, generated content from one is covered, and the title is left alone', async (t) => {
     const enc = encodeURIComponent(EMAIL);
-    const h = await open(t, `<style>#c::before{content:attr(data-who)}</style><div id=c data-who="${EMAIL}" data-x="${EMAIL}" aria-description="${EMAIL}"></div>
+    const pageProps = JSON.stringify({ component: 'Account', props: { user: { email: EMAIL } } }).replaceAll('"', '&quot;');
+    const html = `<!doctype html><title>Account ${EMAIL}</title><style>body{margin:8px;font:16px sans-serif}#c{width:400px}#c::before{content:attr(data-who)}</style><div id=c data-who="${EMAIL}" data-x="${EMAIL}" aria-description="${EMAIL}"></div>
+<div id=app data-page="${pageProps}"></div><div id=lw wire:snapshot="{&quot;data&quot;:{&quot;email&quot;:&quot;${EMAIL}&quot;}}"></div>
 <a id=a href="/u?email=${enc}&e2=${EMAIL.replaceAll('@', '%40').toLowerCase()}">l</a><img id=m src="/p?e=${EMAIL.replaceAll('@', '%40')}"><svg><use id=u href="#x${EMAIL}"/></svg>
-<button id=b onclick="/* ${EMAIL} */">b</button>`);
+<button id=b onclick="/* ${EMAIL} */">b</button>`;
+    const h = await open(t, html);
+    const plain = await open(t, html, { withMask: false });
     if (!h) return;
     try {
-        await h.page.route('http://app.test/p**', (r) => r.fulfill({ contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAAAAACw=', 'base64') }));
-        await h.page.goto('http://app.test/');
-        const out = await h.page.evaluate(async (email) => {
-            const attrs = []; for (const el of document.querySelectorAll('body *')) for (const a of el.attributes) if (a.name !== 'onclick') attrs.push(a.value);
-            document.title = `Hi ${email}`;
-            await new Promise((r) => requestAnimationFrame(() => r()));
-            return { attrs: attrs.join('\n'), before: getComputedStyle(document.getElementById('c'), '::before').content, title: document.title, onclick: document.getElementById('b').getAttribute('onclick') };
-        }, EMAIL);
-        assert.ok(!/jane|tester|example\.test/i.test(out.attrs), out.attrs);
-        assert.ok(!/jane|tester/i.test(out.before), out.before);
-        assert.ok(!/jane|tester/i.test(out.title), out.title);
-        assert.ok(out.title.includes(MASK_TEXT));
-        assert.match(out.onclick, /Jane/, 'event handler code is left alone');
-    } finally { await h.browser.close(); }
+        for (const x of [h, plain]) await x.page.route('http://app.test/p**', (r) => r.fulfill({ contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAAAAACw=', 'base64') }));
+        await h.page.goto('http://app.test/'); await plain.page.goto('http://app.test/');
+        const read = (page) => page.evaluate(() => {
+            const attrs = {}; for (const el of document.querySelectorAll('body *')) for (const a of el.attributes) attrs[`${el.id}.${a.name}`] = a.value;
+            const before = getComputedStyle(document.getElementById('c'), '::before');
+            return { attrs, page: JSON.parse(document.getElementById('app').dataset.page).props.user.email, wire: JSON.parse(document.getElementById('lw').getAttribute('wire:snapshot')).data.email, color: before.color, title: document.title };
+        });
+        const masked = await read(h.page); const unmasked = await read(plain.page);
+        assert.deepEqual(masked.attrs, unmasked.attrs, 'no attribute the app reads changes');
+        assert.equal(masked.page, EMAIL, 'framework state (data-page) still parses to the real value');
+        assert.equal(masked.wire, EMAIL, 'framework state (wire:snapshot) still parses to the real value');
+        assert.equal(masked.title, `Account ${EMAIL}`, 'document.title is not painted in the page');
+        assert.equal(masked.color, 'rgba(0, 0, 0, 0)', 'the generated content paints no glyph');
+        // In pixels: the element that paints attr(data-who) shows no dark glyph, only the page and the mask's box.
+        const box = await h.page.$eval('#c', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; });
+        const shown = await colours(h.page, box);
+        assert.ok(shown.every((c) => c.split(',').every((v) => Number(v) >= 120)), shown.join(' '));
+        assert.ok((await colours(plain.page, box)).some((c) => c.split(',').every((v) => Number(v) < 80)), 'the unmasked page paints the glyphs (the check would fail)');
+    } finally { await h.browser.close(); await plain.browser.close(); }
 });
 
-test('an email with a plus is masked in its %2B, + and %40 forms', async (t) => {
+test('an email with a plus is masked in its %2B, + and %40 forms where it paints, and links keep it', async (t) => {
     const plus = 'jane+qa@example.test';
-    const h = await open(t, `<a id=a href="/x?e=jane%2Bqa%40example.test">1</a><a id=b href="/x?e=jane+qa%40example.test">2</a><a id=c href="/x?e=jane%2bqa%40EXAMPLE.test">3</a><a id=d href="mailto:jane+qa@example.test">4</a>`, { email: plus });
+    const h = await open(t, `<style>body{font:16px sans-serif}</style><p id=a>jane%2Bqa%40example.test</p><p id=b>jane+qa%40example.test</p><p id=c>jane%2bqa%40EXAMPLE.test</p><a id=d href="mailto:jane+qa@example.test">mail</a>`, { email: plus });
     if (!h) return;
     try {
         await h.page.goto('http://app.test/');
-        const hrefs = await h.page.$$eval('a', (as) => as.map((a) => a.getAttribute('href')));
-        for (const href of hrefs) assert.ok(!/jane|qa(%|@)|example/i.test(href), href);
+        const found = await occurrences(h.page, 'jane(\\+|%2B|%2b| )qa(@|%40)example\\.test');
+        assert.equal(found.length, 3);
+        await assertPaintedSolid(h.page, found, 'plus forms');
+        assert.equal(await h.page.getAttribute('#d', 'href'), 'mailto:jane+qa@example.test', 'a link a page follows is left alone');
     } finally { await h.browser.close(); }
 });
 
@@ -172,7 +237,7 @@ test('srcdoc, about:blank and script-written iframes are masked, including after
     try {
         await h.page.goto('http://app.test/');
         await h.page.waitForFunction(() => document.getElementById('s').contentDocument?.getElementById('p'));
-        const out = await h.page.evaluate(async (email) => {
+        const out = await h.page.evaluate(async ([email, occ, src]) => {
             const blank = document.getElementById('blank');
             const d = blank.contentDocument; d.open(); d.write(`<p id=w>written ${email}</p>`); d.close();
             const made = document.createElement('iframe'); document.body.append(made);
@@ -180,24 +245,31 @@ test('srcdoc, about:blank and script-written iframes are masked, including after
             const later = document.createElement('iframe'); later.srcdoc = `<p id=l>later ${email}</p>`; document.body.append(later);
             await new Promise((r) => later.addEventListener('load', r));
             await new Promise((r) => requestAnimationFrame(() => r()));
-            const text = (f) => { const c = f.contentDocument.body.cloneNode(true); for (const el of c.querySelectorAll('input')) el.removeAttribute('value'); return c.innerHTML; };
+            // Each frame either covers each occurrence with its own highlight or no longer holds the value.
+            const exposed = (f) => (0, eval)(occ)([f.contentDocument], src).filter((o) => !o.covered).map((o) => o.text);
             const input = document.getElementById('s').contentDocument.getElementById('i');
-            return { srcdoc: text(document.getElementById('s')), blank: text(blank), made: text(made), later: text(later), input: input.value, sec: getComputedStyle(input).webkitTextSecurity };
-        }, EMAIL);
-        for (const k of ['srcdoc', 'blank', 'made', 'later']) assert.ok(!/jane\.tester/i.test(out[k]), `${k}: ${out[k]}`);
+            // Where the written frame paints its value, in page coordinates.
+            const box = blank.getBoundingClientRect();
+            const painted = (0, eval)(occ)([blank.contentDocument], src).map((o) => ({ ...o, rects: o.rects.map((r) => ({ ...r, x: r.x + box.x + blank.clientLeft, y: r.y + box.y + blank.clientTop })) }));
+            return { painted, srcdoc: exposed(document.getElementById('s')), blank: exposed(blank), made: exposed(made), later: exposed(later), input: input.value, sec: getComputedStyle(input).webkitTextSecurity };
+        }, [EMAIL, OCCURRENCES, SRC]);
+        for (const k of ['srcdoc', 'blank', 'made', 'later']) assert.deepEqual(out[k], [], k);
+        await assertPaintedSolid(h.page, out.painted, 'a frame written with document.open');
         assert.equal(out.input, EMAIL);
         assert.equal(out.sec, 'disc');
     } finally { await h.browser.close(); }
 });
 
-test('without the init script the same page shows the email (the test would fail)', async (t) => {
+test('without the init script the same page paints the email (the test would fail)', async (t) => {
     const browser = await chromiumOrSkip(t);
     if (!browser) return;
     try {
         const page = await (await browser.newContext()).newPage();
         await page.route('http://app.test/**', (r) => r.fulfill({ contentType: 'text/html', body: PAGE }));
         await page.goto('http://app.test/');
-        assert.match(await dump(page), /jane\.tester/i);
+        const found = await occurrences(page);
+        assert.ok(found.length > 0 && found.every((o) => !o.covered));
+        await assert.rejects(assertPaintedSolid(page, found, 'unmasked'), /colours|not covered/);
     } finally { await browser.close(); }
 });
 
@@ -232,9 +304,9 @@ test('a job takes up to 32 mask values (8 accounts x email + local part + the re
 // The local part is a common word and a URL segment: masked as a whole token where a person reads it, never in what the page's
 // behavior reads (href, action, class, data-*, a button's value, meta content).
 const ADMIN = 'admin@acme.test';
-test('a local part that is a common word keeps links, classes and forms working; the text and the email are masked', async (t) => {
+test('a local part that is a common word keeps links, classes, forms and its text as written; where it paints, it is covered', async (t) => {
     const requests = [];
-    const h = await open(t, `<!doctype html><title>Administrator console</title><meta name=who content="admin">
+    const h = await open(t, `<!doctype html><title>Administrator console</title><meta name=who content="admin"><style>body{font:16px sans-serif}</style>
 <a id=a class="admin-link" data-role="admin" href="/admin/users" title="open admin" aria-label="admin menu">Hello admin</a>
 <p id=t>Administrator at ${ADMIN} (ADMIN@ACME.TEST), see /admin/users, latest, admin.</p>
 <form id=f method=post action="/admin/save"><input name=u value="plain"><button id=s name=who value="admin" formaction="/admin/save2" style="--k:admin">go admin</button></form>`, { email: ADMIN });
@@ -249,11 +321,11 @@ test('a local part that is a common word keeps links, classes and forms working;
                 aText: a.textContent, title: a.title, label: a.getAttribute('aria-label'), p: document.getElementById('t').textContent, docTitle: document.title };
         });
         assert.deepEqual([dom.href, dom.cls, dom.data, dom.meta, dom.action, dom.formaction, dom.bvalue, dom.style], ['/admin/users', 'admin-link', 'admin', 'admin', '/admin/save', '/admin/save2', 'admin', '--k:admin']);
-        assert.equal(dom.aText, `Hello ${MASK_TEXT}`);
-        assert.equal(dom.title, `open ${MASK_TEXT}`);
-        assert.equal(dom.label, `${MASK_TEXT} menu`);
-        assert.equal(dom.docTitle, 'Administrator console', 'a longer word is not touched');
-        assert.equal(dom.p, `Administrator at ${MASK_TEXT} (${MASK_TEXT}), see /admin/users, latest, ${MASK_TEXT}.`);
+        assert.deepEqual([dom.aText, dom.title, dom.label, dom.docTitle], ['Hello admin', 'open admin', 'admin menu', 'Administrator console'], 'text and attributes stay as written');
+        assert.equal(dom.p, `Administrator at ${ADMIN} (ADMIN@ACME.TEST), see /admin/users, latest, admin.`);
+        const found = await occurrences(h.page, valuesSource(ADMIN));
+        assert.deepEqual(found.map((o) => o.text), ['admin', ADMIN, 'ADMIN@ACME.TEST', 'admin', 'admin'], 'whole tokens only: not Administrator, not /admin/users');
+        await assertPaintedSolid(h.page, found, 'local part');
         await h.page.click('#a');
         await h.page.waitForSelector('#arrived');
         await h.page.goBack();
@@ -263,17 +335,19 @@ test('a local part that is a common word keeps links, classes and forms working;
     } finally { await h.browser.close(); }
 });
 
-test('a local part with a plus is masked in its %2B and form-decoded spellings, as a whole token', async (t) => {
-    const h = await open(t, `<p id=a>Hello qa+kody, qa%2Bkody, qa%2bkody and Qa Kody</p><p id=b>qa kodys, xqa%2Bkody</p><a id=c title="qa%2Bkody" href="/x?u=qa%2Bkody">go</a>`, { email: 'qa+kody@acme.test' });
+test('a local part with a plus is covered in its %2B and form-decoded spellings, as a whole token', async (t) => {
+    const h = await open(t, `<style>body{font:16px sans-serif}</style><p id=a>Hello qa+kody, qa%2Bkody, qa%2bkody and Qa Kody</p><p id=b>qa kodys, xqa%2Bkody</p><a id=c title="qa%2Bkody" href="/x?u=qa%2Bkody">go</a>`, { email: 'qa+kody@acme.test' });
     if (!h) return;
     try {
         await h.page.goto('http://app.test/');
         await h.page.waitForTimeout(100);
         const dom = await h.page.evaluate(() => ({ a: document.getElementById('a').textContent, b: document.getElementById('b').textContent, title: document.getElementById('c').title, href: document.getElementById('c').getAttribute('href') }));
-        assert.equal(dom.a, `Hello ${MASK_TEXT}, ${MASK_TEXT}, ${MASK_TEXT} and ${MASK_TEXT}`);
-        assert.equal(dom.b, 'qa kodys, xqa%2Bkody');
-        assert.equal(dom.title, MASK_TEXT);
+        assert.equal(dom.a, 'Hello qa+kody, qa%2Bkody, qa%2bkody and Qa Kody');
+        assert.equal(dom.title, 'qa%2Bkody');
         assert.equal(dom.href, '/x?u=qa%2Bkody', 'a URL a page reads is left alone');
+        const covered = await h.page.evaluate(() => [...CSS.highlights.values()].flatMap((hl) => [...hl]).map((r) => [r.startContainer.parentNode.id, r.toString()]));
+        assert.ok(covered.every(([id]) => id === 'a'), `nothing in #b is a whole token: ${JSON.stringify(covered)}`);
+        assert.deepEqual(covered.map((c) => c[1]).sort(), ['Qa Kody', 'qa%2Bkody', 'qa%2bkody', 'qa+kody'].sort());
     } finally { await h.browser.close(); }
 });
 
@@ -312,3 +386,59 @@ for (const [name, reset] of [
         } finally { await h.browser.close(); await plain.browser.close(); }
     });
 }
+
+// A step reads the page as the app wrote it; the value read is masked afterwards, in what the round returns.
+test('expectText and getAttribute read the real text through the mask, and the read value is masked in the result', async (t) => {
+    const h = await open(t, `<header id=h>Signed in as ${EMAIL}</header><a id=a data-who="${EMAIL}" href="/me">me</a>`);
+    if (!h) return;
+    try {
+        let clock = 0;
+        const out = await playSteps({
+            steps: [{ goto: '/' }, { expectText: ['#h', `Signed in as ${EMAIL}`] }, { expectText: ['#h', 'Signed in as'] }, { getAttribute: ['#a', 'data-who'] }],
+            origin: 'http://app.test', page: h.page, shoot: async () => undefined, now: () => (clock += 10), deadline: 60_000,
+        });
+        assert.deepEqual(out.map((s) => s.ok), [true, true, true, true], JSON.stringify(out));
+        assert.equal(out[3].value, EMAIL);
+        const masked = maskerOf(undefined, [EMAIL, EMAIL.toLowerCase(), EMAIL.toUpperCase()], [LOCAL])(out);
+        assert.ok(!/jane\.tester/i.test(JSON.stringify(masked)), JSON.stringify(masked));
+        await assertPaintedSolid(h.page, await occurrences(h.page), 'header');
+    } finally { await h.browser.close(); }
+});
+
+// A server-rendered page hydrates by comparing its markup with what its code renders: the mask changes neither, so
+// it causes no console error a round would compare.
+test('a server-rendered page hydrates with no console error from the mask', async (t) => {
+    const props = JSON.stringify({ user: { email: EMAIL } }).replaceAll('"', '&quot;');
+    const html = `<!doctype html><div id=root data-props="${props}"><p id=h>Signed in as ${EMAIL}</p><input id=i value="${EMAIL}"></div>
+<script>
+  const props = JSON.parse(document.getElementById('root').dataset.props);
+  const want = 'Signed in as ' + props.user.email;
+  if (document.getElementById('h').textContent !== want) console.error('Hydration failed: server text did not match the client');
+  if (document.getElementById('i').getAttribute('value') !== props.user.email) console.error('Hydration failed: attribute did not match');
+  queueMicrotask(() => { document.getElementById('h').textContent = want; });
+</script>`;
+    const h = await open(t, html);
+    if (!h) return;
+    try {
+        const errors = [];
+        h.page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()); });
+        h.page.on('pageerror', (e) => errors.push(String(e)));
+        await h.page.goto('http://app.test/');
+        await h.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.deepEqual(errors, []);
+        await assertPaintedSolid(h.page, await occurrences(h.page), 'hydrated text');
+    } finally { await h.browser.close(); }
+});
+
+test('a select whose option holds the value paints no text, and a step still picks the option by its label', async (t) => {
+    const h = await open(t, `<style>body{font:16px sans-serif}</style><select id=s><option value=1>${EMAIL}</option><option value=2>other</option></select><select id=o><option>plain</option></select>`);
+    if (!h) return;
+    try {
+        await h.page.goto('http://app.test/');
+        assert.equal(await h.page.$eval('#s', (el) => getComputedStyle(el).color), 'rgba(0, 0, 0, 0)');
+        assert.notEqual(await h.page.$eval('#o', (el) => getComputedStyle(el).color), 'rgba(0, 0, 0, 0)', 'other selects stay readable');
+        await h.page.selectOption('#s', { label: 'other' });
+        await h.page.selectOption('#s', { label: EMAIL });
+        assert.equal(await h.page.inputValue('#s'), '1');
+    } finally { await h.browser.close(); }
+});

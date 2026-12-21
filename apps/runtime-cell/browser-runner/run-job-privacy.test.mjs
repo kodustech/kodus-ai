@@ -64,3 +64,21 @@ test('the local part of a recipe login email is masked too', async () => {
         assert.deepEqual(f.inits[0].values, [EMAIL, LOCAL]);
     } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('an anonymous round on a claim with a test account records no trace it would have to drop', async () => {
+    const f = fake();
+    let started = 0;
+    const launch = f.chromium.launch;
+    f.chromium.launch = async (...a) => {
+        const browser = await launch(...a);
+        const newContext = browser.newContext;
+        browser.newContext = async (o) => { const c = await newContext(o); const start = c.tracing.start; c.tracing.start = async (...s) => { started++; return start(...s); }; return c; };
+        return browser;
+    };
+    const root = await mkdtemp(join(tmpdir(), 'runner-privacy-'));
+    try {
+        const { files } = await runJob({ evidence: 'full', steps: [{ goto: '/home' }], origin: ORIGIN, viewport: { width: 800, height: 600 }, timeoutMs: 30_000, privacyMask: MASK }, { chromium: f.chromium, workRoot: root });
+        assert.equal(started, 0, 'tracing never started');
+        assert.deepEqual(files.map(([name]) => name).sort(), ['har.json', 'video.webm']);
+    } finally { await rm(root, { recursive: true, force: true }); }
+});

@@ -280,3 +280,30 @@ test('a streamed GET answered 200 is no denial, and a response of a request the 
  const f=await fixture();await f.handle({url:origin+'/events',type:'eventsource',method:'GET'});streamedResponse(f,200);f.guard.check();
  await f.handle({url:origin+'/x'});streamedResponse(f,302);f.guard.check();assert.equal(f.denials(),0);
 });
+
+// The sign-in context (followRedirects) hands a redirect to the claim's own services to the browser, which asks for it
+// through the guard again; a redirect anywhere else is still denied, and a probe's context never follows one.
+for(const [name,location,options,denied,nav=true]of[
+ ['a sign-in redirect to the app itself','/settings',{followRedirects:true},false],
+ ['a sign-in redirect to the app by its absolute URL','http://app.kody.internal:3000/home',{followRedirects:true},false],
+ ['a sign-in redirect to another host','http://evil.example/x',{followRedirects:true},true],
+ ['a sign-in redirect to https','https://app.kody.internal:3000/',{followRedirects:true},true],
+ ['a sign-in redirect with no Location','',{followRedirects:true},true],
+ ['a sign-in redirect to the page\'s own machine','http://localhost:3000/',{followRedirects:true},true],
+ ['a sign-in redirect to a loopback address','http://127.0.0.1:3000/',{followRedirects:true},true],
+ ['a sign-in redirect with credentials in the URL','http://u:p@app.kody.internal:3000/',{followRedirects:true},true],
+ ['a sign-in redirect of a fetch (not the page)','/settings',{followRedirects:true},true,false],
+ ['a probe redirect to the app itself','/settings',{},true],
+])test(`${name} is ${denied?'denied':'followed'}`,async()=>{
+ const f=await fixture({status:()=>302,headers:()=>location?{location}:{}},options);
+ await f.handle({navigation:nav});
+ if(denied){assert.throws(()=>f.guard.check());assert.ok(!f.calls.includes('fulfill'));}
+ else{f.guard.check();assert.equal(f.denials(),0);assert.ok(f.calls.includes('fulfill'));}
+});
+test('a streamed request redirected in the sign-in context is still denied: the browser would follow it unrouted',async()=>{
+ const f=await fixture({},{followRedirects:true});
+ await f.handle({type:'eventsource',method:'GET'});assert.ok(f.calls.some(c=>Array.isArray(c)&&c[0]==='continue'),'streamed');
+ const req=f.requests.at(-1);
+ f.context.emit('response',{request:()=>req,status:()=>302,headers:()=>({location:'/settings'})});
+ assert.throws(()=>f.guard.check());
+});

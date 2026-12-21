@@ -7,12 +7,26 @@ import {AgentBrowserClient} from './agent-browser-client.mjs';
 import {installNetworkGuard} from './network-guard.mjs';
 import {checkNetwork} from './service-routes.mjs';
 import {checkPrivacyMask,maskInit} from './privacy-mask.mjs';
+import {maskerOf} from './login.mjs';
 // The content part (what the page displays after the steps) has its own
 // bound; the CLI may need a larger stdout bound to return it whole.
 const CONTENT_CHARS=8000,CONTENT_BYTES=1<<20;
 const KINDS=new Set(['goto','click','fill','select','press','waitFor']);
 const selectorProblem=value=>/^\s*@e[0-9]+\s*$/.test(value)||value.includes('>>')||/^(?:internal:|[A-Za-z_][A-Za-z0-9_-]*\s*=|\/\/|\.\/\/|\(\s*\/\/)/i.test(value.trim());
 const stop=status=>{const error=new Error('browser exploration '+status);error.status=status;throw error};
+// The page mask covers what paints, not what the page holds: the text the CLI reads back carries the account's values,
+// masked here as in a replay's result (and again by the cell). A candidate whose selector holds an email is dropped:
+// changing it would point at another element.
+function hideValues(result,privacyMask){
+    const values=checkPrivacyMask(privacyMask);if(!values?.length)return;
+    const emails=values.filter(v=>v.includes('@'));const mask=maskerOf(undefined,emails,values.filter(v=>!v.includes('@')));
+    result.snapshot=mask(result.snapshot);
+    if(result.content)result.content={...result.content,text:mask(result.content.text)};
+    const lower=emails.map(e=>e.toLowerCase());
+    const kept=result.candidates.filter(c=>!lower.some(e=>c.selector.toLowerCase().includes(e)||c.selector.toLowerCase().includes(encodeURIComponent(e))));
+    if(kept.length!==result.candidates.length)result.truncated=true;
+    result.candidates=kept.map(c=>({...c,...(typeof c.name==='string'?{name:mask(c.name)}:{})}));
+}
 export function checkExploreRequest(raw){
     if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!=='steps,timeoutMs,viewport')throw new JobError('invalid exploration request');
     if(!Array.isArray(raw.steps)||raw.steps.length<1||raw.steps.length>10||!Object.hasOwn(raw.steps[0]??{},'goto')||!Number.isInteger(raw.timeoutMs)||raw.timeoutMs<1000||raw.timeoutMs>30000)throw new JobError('invalid exploration bounds');
@@ -112,6 +126,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         if(work)await rm(work,{recursive:true,force:true}).catch(()=>{});
         try{await networkGuard?.finish();}catch{denied=true;}
         if(denied){result.status='blocked';result.snapshot='';result.candidates=[];result.content={text:'',truncated:false};}
+        hideValues(result,privacyMask);
         result.durationMs=Math.min(120000,Math.max(0,Math.round(now()-started)));
     }
     return result;

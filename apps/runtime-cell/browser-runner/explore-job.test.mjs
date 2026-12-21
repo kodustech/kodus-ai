@@ -166,3 +166,20 @@ test('exploration without a privacy mask installs no init script, and refuses a 
  const f=fake();assert.equal((await run(f)).status,'observed');assert.ok(!f.calls.some(x=>x[0]==='init'));
  const g=fake();assert.notEqual((await run(g,req(),{privacyMask:['a\nb']})).status,'observed');assert.ok(!g.calls.some(x=>x[0]==='page'));
 });
+// The page mask covers what paints, not what the page holds: what the CLI reads back is masked before it leaves.
+test('exploration masks the account values in the text it reads back, and drops a candidate whose selector holds the email',async()=>{
+ const values=['QA.Synthetic@Example.test','qa.synthetic@example.test','QA.SYNTHETIC@EXAMPLE.TEST','QA.Synthetic','qa.synthetic','QA.SYNTHETIC'];
+ const f=fake({content:'- main\n  - StaticText "Signed in as qa.synthetic@example.test"\n  - StaticText "Hello QA.Synthetic"'});
+ const original=f.client.command;
+ f.client.command=async tokens=>{
+  if(tokens[0]==='snapshot'&&tokens.includes('-i')){await original(tokens);return {snapshot:'- link "QA.Synthetic@Example.test" [ref=e1]\n- button "Hello QA.Synthetic" [ref=e2]',refs:{e1:{role:'link',name:'QA.Synthetic@Example.test'},e2:{role:'button',name:'Hello QA.Synthetic'}}};}
+  if(tokens[0]==='get'&&tokens[1]==='attr'){await original(tokens);return {value:tokens[3]==='data-testid'?(tokens[2]==='@e1'?'user-qa.synthetic@example.test':'greet'):null};}
+  return original(tokens);
+ };
+ const result=await run(f,req(),{privacyMask:values});
+ assert.equal(result.status,'observed');
+ assert.ok(!/qa\.synthetic/i.test(JSON.stringify(result)),JSON.stringify(result));
+ assert.deepEqual(result.candidates.map(c=>c.selector),['[data-testid="greet"]']);
+ assert.equal(result.candidates[0].name,'Hello [redacted:login]');
+ assert.equal(result.truncated,true);
+});

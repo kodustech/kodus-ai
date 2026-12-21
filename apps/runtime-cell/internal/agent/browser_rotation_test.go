@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"io"
@@ -122,5 +123,44 @@ func TestBrowserRoundOfASessionRoleMasksWhatTheAppRotated(t *testing.T) {
 	}
 	if !strings.Contains(string(frame), "plain-console-line") {
 		t.Fatal("a plain console line was masked")
+	}
+}
+
+// countingRunner fails every round it is given and counts them.
+type countingRunner struct{ calls int }
+
+func (r *countingRunner) Run(context.Context, browser.RunSpec, []byte, io.Writer) error {
+	r.calls++
+	return errors.New("not expected")
+}
+
+// A role whose session carries only an Authorization header (the app keeps its token in sessionStorage) has nothing a
+// browser context restores: its browser probe is refused, never played signed out on both sides.
+func TestABrowserProbeOfASessionWithNoBrowserStateIsRefused(t *testing.T) {
+	runner := &countingRunner{}
+	h := newHarness(t, func(c *Config) {
+		c.Browser = runner
+		c.BrowserExplore = &fakeRunner{session: `{"ok":true,"authorization":"` + bearerValue + `","storageState":{"cookies":[],"origins":[]}}`}
+		c.BindingReader = func(_ context.Context, _, _, key, _ string) (string, error) {
+			if key == "email-pin-v1" {
+				return loginEmail, nil
+			}
+			return loginPassword, nil
+		}
+	})
+	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowser, protocol.FeatureBrowserRefusal}})
+	h.ready("claim-1", withApp, withLoginBinding)
+	c, _ := h.a.claims.Get("claim-1")
+	if res := h.a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
+		t.Fatalf("session %+v", res)
+	}
+	body := browserProbeRun(&protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureBrowser}})
+	body.Probe.Spec.Browser.Role = ptr("admin")
+	if err := h.handle("claim-1", protocol.MessageTypeProbeRun, body); err != nil {
+		t.Fatal(err)
+	}
+	r := h.conn.next(t, isResult(step1)).(*protocol.StepResultBody)
+	if r.Probe != nil || r.BrowserRefusal == nil || *r.BrowserRefusal != protocol.StepResultBodyBrowserRefusalProbeRefused || runner.calls != 0 {
+		t.Fatalf("played: %+v refusal %v calls %d", r.Probe, r.BrowserRefusal, runner.calls)
 	}
 }
