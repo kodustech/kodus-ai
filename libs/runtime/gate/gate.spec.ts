@@ -1,4 +1,4 @@
-import { checkClaims, EMPTY_ON_BOTH_SIDES, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { checkClaims, EMPTY_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -651,6 +651,18 @@ describe('decideProbe with given requests (contracts/probe-given.ts)', () => {
         ]);
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', findingKind: 'behavior_change', differingFields: ['given'] });
         expect(d.kind === 'verdict' && d.reason).toContain('POST /api/products');
+    });
+
+    it('a sign-in the PR side could not make after main ran signed in is inconclusive, never a finding against the PR', () => {
+        const failed = 'the login of role "admin" failed (not_signed_in at step 3): its probes were not sent';
+        const withheld = { ...given(failed), signInWithheld: true };
+        const every = decide([step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, { given: failed }, withheld), step('pr', 2, { given: failed }, withheld)]);
+        expect(every).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
+        expect(every.kind === 'verdict' && every.reason).toContain(SIGN_IN_WITHHELD);
+        expect(every.kind === 'verdict' && every.findingKind).toBeFalsy();
+        // One PR round is enough: the role stays withheld for the rest of the Run, so another round cannot sign in either.
+        const one = decide([step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, { status: '200' }), step('pr', 2, { given: failed }, withheld)]);
+        expect(one).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
     });
 
     it('a given failure on one PR round asks for another round instead of deciding', () => {
