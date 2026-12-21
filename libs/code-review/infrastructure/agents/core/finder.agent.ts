@@ -71,6 +71,7 @@ import {
 // Domain helper relocated out of the legacy file (Zod validation of findings).
 import { sanitizeFindingsResult } from '@libs/code-review/infrastructure/agents/core/findings-schema';
 import { LLM } from '@libs/llm/llm';
+import { requiresAppendOnlyHistory } from '@libs/llm/providers/anthropic/traits';
 import { AGENT_TIMEOUT_MS, timeoutSignal } from '@libs/llm/llm-call';
 import { extractJsonFromText } from '@libs/llm/structured-output-repair';
 import { createLogger } from '@libs/core/log/logger';
@@ -302,6 +303,10 @@ export function buildFinderAgentSpec(params: BuildFinderSpecParams): AgentSpec {
         },
     ]);
 
+    // Preserved thinking: same tools on every step (see AgentSpec).
+    const appendOnly =
+        requiresAppendOnlyHistory(params.modelId) ||
+        requiresAppendOnlyHistory(params.fallbackModelId);
     const policies = [
         new BudgetPolicy(),
         ...(params.compressor
@@ -317,7 +322,10 @@ export function buildFinderAgentSpec(params: BuildFinderSpecParams): AgentSpec {
         // Ports the legacy "force-text": in the last steps, restrict to the done
         // tool so the agent finalizes instead of running out of steps with
         // nothing submitted (which would lose all findings).
-        new ForceFinalizePolicy({ doneToolName: FINDER_DONE_TOOL }),
+        new ForceFinalizePolicy({
+            doneToolName: FINDER_DONE_TOOL,
+            keepTools: appendOnly,
+        }),
     ];
 
     return {
@@ -331,6 +339,7 @@ export function buildFinderAgentSpec(params: BuildFinderSpecParams): AgentSpec {
         tools,
         policies,
         maxSteps: params.maxSteps ?? 20,
+        appendOnlyHistory: appendOnly,
         // CAPTURE concern: the runner materializes submitResult's payload into
         // RunState.artifacts. Stopping ON submitResult is the CompletionGatePolicy's
         // doneToolName concern — same tool, distinct roles.
