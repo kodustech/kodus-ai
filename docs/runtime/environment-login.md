@@ -55,10 +55,12 @@ sequenceDiagram
    (`environment-binding-inputs.service.ts`). The email itself is in no Run request. The worker turns the pointers into a
    claim binding `{ consumer: 'login', name: <role>, ref, version, emailRef }` for the runtime claims of both sides
    (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`), and the cell accepts them on a runtime claim of the base or PR side only, never on a suite, preview or setup claim (`agent/acquire.go`). The hub has no bot flag on a claim (`forkPullRequest` is set on the PR side for a fork or a bot); a bot's base claim gets no binding because the product pins logins for a trusted Run only.
-2. **Learning.** When an environment has an Email & Password account and no script for its current recipe digest, the
-   worker runs the login learner on the base claim before planning, with its own budget (it does not use the planner's
-   two exploration rounds). The learner is a model loop through the product's model-turn gateway (its own toolset,
-   `runtime-login-v1`: the gateway refuses a planner tool in it and these tools anywhere else) with two tools:
+2. **Learning.** When the plan's probes or given requests use an Email & Password account's role and no script is stored
+   for the current recipe digest, the worker runs the login learner on the base claim after planning and before the
+   replay, with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
+   not learned, and a fork's or a bot's Run learns nothing (`learnUsedLogins` in `run-orchestrator.ts`). The learner is
+   a model loop through the product's model-turn gateway (its own toolset, `runtime-login-v1`: the gateway refuses a
+   planner tool in it and these tools anywhere else) with two tools:
    `explore` (a browser exploration that runs signed out and only looks at the page: the worker and the cell both refuse a placeholder in it, because nothing is typed while exploring) and `save_login` (the only place placeholders go: the steps and a CSS
    selector visible only when signed in). The worker checks a saved script by opening a session with it on base; only a
    script that signs in is stored. A canary in what the model would read, the Run's stop or its deadline ends the
@@ -86,7 +88,7 @@ sequenceDiagram
 
 | What | Where |
 | --- | --- |
-| Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account under a random id kept in the row (`email_secret_ref`; an edit makes a new entry and retires the old one, a change that fails removes what it wrote). An account saved before that column has no entry: the cell answers `credential_unavailable`, the script stays in use, and the screen asks to save the account again. The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
+| Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account under a random id kept in the row (`email_secret_ref`; an edit that changes the email makes a new entry and retires the old one, an edit that keeps the email keeps its entry, a change that fails removes what it wrote). An account saved before that column has no entry: the cell answers `credential_unavailable`, the script stays in use, and the screen asks to save the account again. The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
 | Password | OpenBao, written by the API, read only by the cell with the claim's token (as today) |
 | Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began, and a failure of an attempt that began before a newer script was verified never takes that script out of use; "began" is read from the database's clock, `databaseTime()`, the clock `verified_at` is written with, never the worker's); the product reads it to show the account's status |
 | Session | the cell's memory, per claim and role, gone at release |
@@ -95,8 +97,11 @@ The security hardening branch also needs a migration number above 87; whichever 
 
 ### Product
 
-The account row shows the login state: learned (with the date), not learned yet, or failed (with the step). The
-`login_command` method leaves the form and the paste parser: nothing runs it.
+The account row shows the login state: learned (with the date), not learned yet, or failed (with the step, counted
+from 1). A state recorded before the account's last save, or for an earlier account with the same role, reads as not
+learned yet; a failure under the environment's current recipe shows as failed even while the script of an earlier
+recipe is kept. The `login_command` method leaves the form and the paste parser: nothing runs it. An existing
+`login_command` row can only be deleted (the form offers no edit, and the paste editor refuses it).
 
 ### Proof required
 

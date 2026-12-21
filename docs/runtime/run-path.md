@@ -40,7 +40,7 @@ Processes: product webhook/API, product worker (`apps/worker`), runtime-worker, 
 
 ### 1d. Testing: plan, replay, verdict
 
-Learned login (before the plan): for each `configuredLogins` role with no script for the recipe digest, `login-learner.ts` runs a model loop on the base claim (own budget: 4 explores, 2 saves per role); only a script whose `session.open` succeeds is stored in `runtime_login_scripts` (migration 88). Before replay, `login-sessions.ts` opens each used role on both claims; `machine.reset` drops a session, so `RunRoles.prepare` reopens it. Proof: `login-learner.spec.ts`, `login-sessions.spec.ts`.
+Learned login (after the plan, before the replay): for each role the plan's probes or given requests use that has an Email & Password account and no script for the recipe digest (never on a fork's or bot's Run), `login-learner.ts` runs a model loop on the base claim (own budget: 4 explores, 2 saves per role); only a script whose `session.open` succeeds is stored in `runtime_login_scripts` (migration 88). Before replay, `login-sessions.ts` opens each used role on both claims; `machine.reset` drops a session, so `RunRoles.prepare` reopens it. Proof: `login-learner.spec.ts`, `login-sessions.spec.ts`.
 
 | # | What happens | Process, code | Proof | How it fails | Knobs | Status |
 |---|---|---|---|---|---|---|
