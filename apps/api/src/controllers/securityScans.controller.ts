@@ -62,7 +62,10 @@ import {
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { StartSecurityScanUseCase } from '@libs/security-scan/application/start-security-scan.use-case';
-import { GetSecurityScansUseCase } from '@libs/security-scan/application/get-security-scans.use-case';
+import {
+    GetSecurityScansUseCase,
+    scanReadParts,
+} from '@libs/security-scan/application/get-security-scans.use-case';
 import { CancelSecurityScanUseCase } from '@libs/security-scan/application/cancel-security-scan.use-case';
 import {
     DEEP_SCAN_NOT_ENABLED_MESSAGE,
@@ -926,13 +929,18 @@ export class SecurityScansController {
     @Get(':id')
     @ApiOperation({
         summary: 'Get a security scan',
-        description: 'Status, spend, coverage and outcome of one scan.',
+        description:
+            'Status, spend, coverage and outcome of one scan. Send parts=report to leave out the per-unit work state and the data manifest.',
     })
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
-    async get(@Param('id') id: string) {
-        const scan = await this.getSecurityScans.get(
+    async get(@Param('id') id: string, @Query('parts') partsParam?: unknown) {
+        const read =
+            scanReadParts(partsParam) === 'report'
+                ? this.getSecurityScans.getReport.bind(this.getSecurityScans)
+                : this.getSecurityScans.get.bind(this.getSecurityScans);
+        const scan = await read(
             await this.organizationId(),
             id,
             (await this.visibleRepositories()) ?? undefined,

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { getSecurityScan } from "@services/security-scans/fetch";
+import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
 
@@ -16,8 +16,7 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
     const [open, setOpen] = useState(false);
     const count = scan.outcome?.refuted ?? 0;
     const detail = useQuery({
-        queryKey: ["security-scan", scan.uuid],
-        queryFn: () => getSecurityScan(scan.uuid),
+        ...securityScanReportQuery(scan.uuid),
         enabled: open && !scan.refutedFindings,
     });
     if (!count) return null;

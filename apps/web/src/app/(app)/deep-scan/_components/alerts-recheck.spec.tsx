@@ -4,9 +4,10 @@ import {
     getSecurityScan,
 } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 
 import { AlertsRecheck } from "./alerts-recheck";
+import { renderWithQuery as render } from "./testing/render-with-query";
 
 let mockManage = true;
 jest.mock("@services/permissions/hooks", () => ({
@@ -55,7 +56,7 @@ it("turns on alerts once and refreshes the monitoring list", async () => {
     ).toBeTruthy();
     expect(configureAdvisories).toHaveBeenCalledTimes(1);
     expect(configureAdvisories).toHaveBeenCalledWith("scan", true);
-    expect(getSecurityScan).toHaveBeenCalledWith("scan");
+    expect(getSecurityScan).toHaveBeenCalledWith("scan", { parts: "report" });
     expect(onEnabled).toHaveBeenCalledWith({ enabled: true, tracked: 4 });
 });
 

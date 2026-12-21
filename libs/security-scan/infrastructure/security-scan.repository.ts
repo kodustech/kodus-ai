@@ -87,9 +87,23 @@ const REPORT_COUNT_FIELDS = {
     'applicationReport.accounts.findings.resource': 1,
 };
 
+/** A fixed projection: no caller input ever reaches it. */
+export const REPORT_ONLY_EXCLUDED = Object.freeze({
+    units: 0,
+    progress: 0,
+    dataManifest: 0,
+} as const);
+
 export interface ISecurityScanRepository {
     create(scan: NewSecurityScan): Promise<SecurityScanRecord>;
-    findById(uuid: string): Promise<SecurityScanRecord | null>;
+    /**
+     * `reportOnly` leaves out the run's working state (units, progress) and
+     * the data manifest: the bulk of the document, read by no report view.
+     */
+    findById(
+        uuid: string,
+        options?: { reportOnly?: boolean },
+    ): Promise<SecurityScanRecord | null>;
     /**
      * `appendReported` is pushed onto `reported` in the same write. With a
      * `guard`, the write lands only while it holds (null otherwise): a status
@@ -454,8 +468,15 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         return toRecord(doc);
     }
 
-    async findById(uuid: string): Promise<SecurityScanRecord | null> {
-        const doc = await this.model.findById(uuid).exec();
+    async findById(
+        uuid: string,
+        { reportOnly = false }: { reportOnly?: boolean } = {},
+    ): Promise<SecurityScanRecord | null> {
+        const doc = await (
+            reportOnly
+                ? this.model.findById(uuid, { ...REPORT_ONLY_EXCLUDED })
+                : this.model.findById(uuid)
+        ).exec();
         return doc ? toRecord(doc) : null;
     }
 

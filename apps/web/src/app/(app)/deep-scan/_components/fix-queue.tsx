@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level-badge";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
@@ -20,9 +20,10 @@ import {
 import { repositoryChecks } from "@libs/security-scan/domain/repository-checks";
 import type { IssueListItem } from "@services/issues/types";
 import { signInText } from "@services/security-scans/cloud-sign-in";
-import { getSecurityScan } from "@services/security-scans/fetch";
 import { queueItemPrompt } from "@services/security-scans/queue-prompt";
+import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
+import { useQueries } from "@tanstack/react-query";
 import { Copy, Link2 } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
@@ -353,27 +354,13 @@ export function FixQueue({
                 s.contextProfile,
         )
         .slice(0, 2);
-    const [loaded, setLoaded] = useState<{
-        ids: string;
-        reports: (Report | undefined)[];
-    }>({ ids: "", reports: [] });
-    const ids = withReport.map((s) => s.uuid).join(",");
-    const reports = loaded.ids === ids ? loaded.reports : [];
-    useEffect(() => {
-        let live = true;
-        Promise.all(
-            withReport.map((s) =>
-                getSecurityScan(s.uuid)
-                    .then((d) => d.applicationReport)
-                    .catch(() => undefined),
-            ),
-        ).then((r) => live && setLoaded({ ids, reports: r }));
-        return () => {
-            live = false;
-        };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [ids]);
-    const [latest, earlier] = reports;
+    // The cache the overview reads too: one request per scan, whoever asks.
+    const reports = useQueries({
+        queries: withReport.map((s) => securityScanReportQuery(s.uuid)),
+    });
+    const [latest, earlier] = reports.map(
+        (r): Report | undefined => r.data?.applicationReport,
+    );
     const comparison =
         latest && earlier
             ? compareQueues(
@@ -395,7 +382,8 @@ export function FixQueue({
             : latestScan?.status === "failed"
               ? "which failed before it finished."
               : "";
-    const reportMissing = !!latestScan && loaded.ids === ids && !latest;
+    const reportMissing =
+        !!latestScan && reports.every((r) => !r.isPending) && !latest;
     const date = withReport[1]
         ? new Date(withReport[1].createdAt).toLocaleDateString(undefined, {
               month: "short",

@@ -156,6 +156,12 @@ export interface SecurityScanCoverage {
     lensTrace?: import('./lens-trace').ScanLensTrace;
 }
 
+/** A scan as the report views read it: no working state, no data manifest. */
+export type SecurityScanReportView = Omit<
+    SecurityScanRecord,
+    'units' | 'progress' | 'dataManifest'
+>;
+
 export interface SecurityScanRecord {
     uuid: string;
     organizationId: string;

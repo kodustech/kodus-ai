@@ -1,9 +1,10 @@
 /** @jest-environment jsdom */
 import { configureAdvisories } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 
 import { DependencyAdvisories } from "./dependency-advisories";
+import { renderWithQuery as render } from "./testing/render-with-query";
 
 jest.mock("@services/security-scans/fetch", () => ({
     configureAdvisories: jest.fn(),

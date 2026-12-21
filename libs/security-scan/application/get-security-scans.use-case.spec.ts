@@ -1,4 +1,7 @@
-import { GetSecurityScansUseCase } from './get-security-scans.use-case';
+import {
+    GetSecurityScansUseCase,
+    scanReadParts,
+} from './get-security-scans.use-case';
 
 const id = '507f1f77bcf86cd799439011';
 const repository = { id: '123', platform: 'GITHUB', host: 'github.com' };
@@ -830,4 +833,64 @@ it('marks a stored source that never recorded the advisory lookup as not checked
         (await useCase.get('org', id, undefined, null)).applicationReport
             ?.sources[0].advisoriesChecked,
     ).toBeUndefined();
+});
+
+describe('report-only read', () => {
+    const whole = () => ({
+        organizationId: 'org',
+        repository,
+        units: [{ id: 'u1' }],
+        progress: [{ unitId: 'u1' }],
+        dataManifest: { paths: [], refused: [] },
+        contextProfile: 'repository',
+        applicationReport: { sources: [] },
+        refutedFindings: [{ title: 'r' }],
+    });
+
+    it('leaves out the working state and the manifest, keeping the report', async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(whole() as any);
+        const scan = await useCase.getReport('org', id, ['123'], null);
+        expect(scans.findById).toHaveBeenCalledWith(id, { reportOnly: true });
+        expect(scan.applicationReport).toEqual({ sources: [] });
+        expect(scan).toHaveProperty('refutedFindings');
+        expect(scan).not.toHaveProperty('units');
+        expect(scan).not.toHaveProperty('progress');
+        expect(scan).not.toHaveProperty('dataManifest');
+    });
+
+    it('reads the whole scan without it, as before', async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(whole() as any);
+        const scan = await useCase.get('org', id, ['123'], null);
+        expect(scans.findById).toHaveBeenCalledWith(id);
+        expect(scan).toMatchObject({
+            units: [{ id: 'u1' }],
+            progress: [{ unitId: 'u1' }],
+            dataManifest: { paths: [], refused: [] },
+        });
+    });
+
+    it("still answers another organization's scan as not found", async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue({
+            ...whole(),
+            organizationId: 'other',
+        } as any);
+        await expect(useCase.getReport('org', id, undefined)).rejects.toThrow(
+            'Security scan not found.',
+        );
+    });
+
+    it.each([
+        'report',
+        'REPORT',
+        'units',
+        '{"units":1}',
+        ['report'],
+        { units: 1 },
+        undefined,
+    ])('reads parts=%p as report only when it is exactly "report"', (v) => {
+        expect(scanReadParts(v)).toBe(v === 'report' ? 'report' : undefined);
+    });
 });

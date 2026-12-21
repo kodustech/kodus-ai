@@ -2,10 +2,11 @@
 import type { IssueListItem } from "@services/issues/types";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
 import { FixQueue as Queue } from "./fix-queue";
+import { renderWithQuery as render } from "./testing/render-with-query";
 
 jest.mock("../../issues/_components/copy-fix-prompt-button", () => ({
     CopyFixPromptButton: ({ ids }: { ids: string[] }) => (

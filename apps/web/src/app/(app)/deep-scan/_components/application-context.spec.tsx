@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 
 import {
     ApplicationResults,
@@ -10,6 +10,7 @@ import {
     sharedPackages,
     useAnalysisSelection,
 } from "./application-context";
+import { renderWithQuery as render } from "./testing/render-with-query";
 
 jest.mock("@services/security-scans/cloud", () => ({
     providers: { aws: "AWS", azure: "Microsoft Azure", gcp: "Google Cloud" },

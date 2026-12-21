@@ -698,3 +698,34 @@ describe('SecurityScanRepository cloud progress', () => {
         ).toBeUndefined();
     });
 });
+
+describe('SecurityScanRepository.findById', () => {
+    const stored = {
+        _id: '6650a1b2c3d4e5f6a7b8c9d0',
+        organizationId: 'org-1',
+        applicationReport: { sources: [] },
+    };
+    const model = () => ({
+        findById: jest.fn(() => ({ exec: async () => ({ _doc: stored }) })),
+    });
+
+    it('leaves units, progress and the data manifest out of a report-only read', async () => {
+        const m = model();
+        const scan = await new SecurityScanRepository(m as any).findById(
+            stored._id,
+            { reportOnly: true },
+        );
+        expect(m.findById).toHaveBeenCalledWith(stored._id, {
+            units: 0,
+            progress: 0,
+            dataManifest: 0,
+        });
+        expect(scan?.applicationReport).toEqual({ sources: [] });
+    });
+
+    it('reads the whole document by default', async () => {
+        const m = model();
+        await new SecurityScanRepository(m as any).findById(stored._id);
+        expect(m.findById).toHaveBeenCalledWith(stored._id);
+    });
+});

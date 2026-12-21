@@ -12,6 +12,7 @@ import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import {
     SecurityScanStatus,
     type SecurityScanRecord,
+    type SecurityScanReportView,
 } from '../domain/security-scan.types';
 import {
     advisoryDetails,
@@ -79,7 +80,7 @@ export class AdvisoryMonitor {
         private readonly git?: CodeManagementService,
     ) {}
 
-    async status(scan: SecurityScanRecord) {
+    async status(scan: SecurityScanReportView) {
         const monitor = await this.monitors.findById(keyOf(scan)).lean().exec();
         if (!monitor) return { enabled: false };
         // A historical report must not expose packages from a different checkout.

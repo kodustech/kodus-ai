@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
-import { getSecurityScan } from "@services/security-scans/fetch";
+import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
 import { Cloud } from "lucide-react";
@@ -27,8 +27,7 @@ export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
     );
     // The AI ranking lives on the scan; the API sends it to plugin managers only.
     const detail = useQuery({
-        queryKey: ["security-scan", scan?.uuid],
-        queryFn: () => getSecurityScan(scan!.uuid),
+        ...securityScanReportQuery(scan?.uuid ?? ""),
         enabled: manage && !!scan,
     });
     const priorities = detail.data?.applicationReport?.cloudPriorities ?? [];

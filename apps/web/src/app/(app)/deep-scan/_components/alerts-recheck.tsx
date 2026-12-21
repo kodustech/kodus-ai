@@ -4,14 +4,13 @@ import { useState } from "react";
 import { Button } from "@components/ui/button";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import {
-    configureAdvisories,
-    getSecurityScan,
-} from "@services/security-scans/fetch";
+import { configureAdvisories } from "@services/security-scans/fetch";
+import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type {
     AdvisoryMonitoring,
     SecurityScan,
 } from "@services/security-scans/types";
+import { useQueryClient } from "@tanstack/react-query";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 
@@ -48,6 +47,7 @@ function AlertsRecheckView({
         ResourceType.SecurityScan,
         scan.repository.id,
     );
+    const queryClient = useQueryClient();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(false);
     const [done, setDone] = useState(false);
@@ -63,8 +63,13 @@ function AlertsRecheckView({
         setError(false);
         try {
             const monitoring = await configureAdvisories(scan.uuid, true);
-            const fresh = (await getSecurityScan(scan.uuid)).applicationReport
-                ?.monitoring;
+            // Fresh, into the cache every report view reads.
+            const fresh = (
+                await queryClient.fetchQuery({
+                    ...securityScanReportQuery(scan.uuid),
+                    staleTime: 0,
+                })
+            ).applicationReport?.monitoring;
             onEnabled?.(fresh ?? monitoring);
             setDone(true);
         } catch {

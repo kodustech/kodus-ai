@@ -11,14 +11,13 @@ import type {
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import {
-    configureAdvisories,
-    getSecurityScan,
-} from "@services/security-scans/fetch";
+import { configureAdvisories } from "@services/security-scans/fetch";
+import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type {
     AdvisoryMonitoring,
     SecurityScan,
 } from "@services/security-scans/types";
+import { useQueryClient } from "@tanstack/react-query";
 import { Copy } from "lucide-react";
 import { IssueSeverityLevelBadge } from "src/core/components/system/issue-severity-level-badge";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
@@ -35,6 +34,7 @@ export function DependencyAdvisories({
         ResourceType.SecurityScan,
         scan.repository.id,
     );
+    const queryClient = useQueryClient();
     const [state, setState] = useState(initial);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(false);
@@ -44,8 +44,13 @@ export function DependencyAdvisories({
         try {
             const next =
                 enabled === undefined
-                    ? (await getSecurityScan(scan.uuid)).applicationReport
-                          ?.monitoring
+                    ? // Fresh, into the cache every report view reads.
+                      (
+                          await queryClient.fetchQuery({
+                              ...securityScanReportQuery(scan.uuid),
+                              staleTime: 0,
+                          })
+                      ).applicationReport?.monitoring
                     : await configureAdvisories(scan.uuid, enabled);
             if (!next) throw new Error();
             setState(next);

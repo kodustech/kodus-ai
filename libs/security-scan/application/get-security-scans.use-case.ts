@@ -23,6 +23,7 @@ import {
 } from '../domain/repository-checks';
 import {
     SecurityScanRecord,
+    SecurityScanReportView,
     SecurityScanStatus,
 } from '../domain/security-scan.types';
 import {
@@ -55,6 +56,14 @@ export type RepositoryChecks = {
     /** Empty when there is nothing to fix. */
     prompt: string;
 };
+
+/**
+ * The `parts` a read of one scan asks for. Exact and opt-in: any other value,
+ * a repeated one or none reads the whole scan, as before.
+ */
+export function scanReadParts(value: unknown): 'report' | undefined {
+    return value === 'report' ? 'report' : undefined;
+}
 
 @Injectable()
 export class GetSecurityScansUseCase {
@@ -171,9 +180,56 @@ export class GetSecurityScansUseCase {
         issueRepositoryIds: string[] | null = [],
         { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
     ): Promise<SecurityScanRecord> {
+        return this.load(
+            organizationId,
+            scanId,
+            repositoryIds,
+            issueRepositoryIds,
+            cloudAccounts,
+            false,
+        );
+    }
+
+    /**
+     * `get` without the run's working state and the data manifest: what the
+     * report views read, read under the same rules.
+     */
+    async getReport(
+        organizationId: string,
+        scanId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null = [],
+        { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
+    ): Promise<SecurityScanReportView> {
+        const {
+            units: _units,
+            progress: _progress,
+            dataManifest: _manifest,
+            ...report
+        } = await this.load(
+            organizationId,
+            scanId,
+            repositoryIds,
+            issueRepositoryIds,
+            cloudAccounts,
+            true,
+        );
+        return report;
+    }
+
+    private async load(
+        organizationId: string,
+        scanId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null,
+        cloudAccounts: boolean,
+        reportOnly: boolean,
+    ): Promise<SecurityScanRecord> {
         // Not an id a scan could have: as unknown as one that does not exist.
         const scan = isValidObjectId(scanId)
-            ? await this.scans.findById(scanId)
+            ? await (reportOnly
+                  ? this.scans.findById(scanId, { reportOnly })
+                  : this.scans.findById(scanId))
             : null;
         const scope = await this.repositoryScope(organizationId, repositoryIds);
         if (

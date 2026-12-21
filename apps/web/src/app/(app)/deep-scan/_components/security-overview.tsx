@@ -2,7 +2,6 @@
 
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     areaReadLine,
     cloudAreaState,
@@ -11,6 +10,7 @@ import {
     READ_GAP_AREAS,
     READ_GAP_TEXT,
 } from "@services/security-scans/read-gaps";
+import { securityScanReportQuery } from "@services/security-scans/report-query";
 import {
     isSecurityScanActive,
     type Analysis,
@@ -96,8 +96,7 @@ function CloudRows({ scan }: { scan: SecurityScan }) {
     const ended = ENDED.includes(scan.status);
     const hasReport = reportPresent(scan);
     const detail = useQuery({
-        queryKey: ["security-scan", scan.uuid],
-        queryFn: () => getSecurityScan(scan.uuid),
+        ...securityScanReportQuery(scan.uuid),
         enabled: manage && ended && hasReport,
     });
     if (!ended) return null;
@@ -274,9 +273,8 @@ function AreaRowLoaded(props: AreaRowProps) {
     const { area, scan } = props;
     const manage = usePermission(Action.Update, ResourceType.PluginSettings);
     const detail = useQuery({
-        queryKey: ["security-scan", scan?.uuid],
-        queryFn: () => getSecurityScan(scan!.uuid),
-        enabled: area !== "cloud" || manage,
+        ...securityScanReportQuery(scan?.uuid ?? ""),
+        enabled: !!scan && (area !== "cloud" || manage),
     });
     return (
         <AreaRowView
