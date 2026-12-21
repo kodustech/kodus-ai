@@ -1650,4 +1650,95 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
             ]);
         });
     });
+
+    describe('updateSuggestion guarded on the state it was decided from', () => {
+        const PR_ID = '64b7f0c2a1b2c3d4e5f60718';
+        const LOCS = 'implementationCheck.implementedLocations';
+
+        it('matches the suggestion only while it stores as many locations, with the status guard', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { 'implementationCheck.outcome': 'decided' } as any,
+                ORG,
+                {
+                    pullRequestId: PR_ID,
+                    implementationStatusNotIn: ['implemented' as any],
+                    implementedLocationsSize: 2,
+                },
+            );
+
+            const [filter, , options] = findOneAndUpdate.mock.calls[0];
+            expect(filter).toEqual({
+                '_id': PR_ID,
+                'organizationId': ORG.organizationId,
+                'files.suggestions': {
+                    $elemMatch: {
+                        id: 's-1',
+                        implementationStatus: { $nin: ['implemented'] },
+                        [LOCS]: { $size: 2 },
+                    },
+                },
+            });
+            expect(options.arrayFilters).toEqual([
+                {
+                    'file.suggestions': {
+                        $elemMatch: {
+                            id: 's-1',
+                            implementationStatus: { $nin: ['implemented'] },
+                            [LOCS]: { $size: 2 },
+                        },
+                    },
+                },
+                {
+                    'suggestion.id': 's-1',
+                    'suggestion.implementationStatus': {
+                        $nin: ['implemented'],
+                    },
+                    [`suggestion.${LOCS}`]: { $size: 2 },
+                },
+            ]);
+        });
+
+        it('matches none stored for a size of 0', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { 'implementationCheck.outcome': 'decided' } as any,
+                ORG,
+                { pullRequestId: PR_ID, implementedLocationsSize: 0 },
+            );
+
+            const [filter, , options] = findOneAndUpdate.mock.calls[0];
+            const noneStored = (prefix: string) => ({
+                $or: [
+                    { [`${prefix}${LOCS}`]: { $size: 0 } },
+                    { [`${prefix}${LOCS}`]: { $exists: false } },
+                ],
+            });
+            expect(filter['files.suggestions']).toEqual({
+                $elemMatch: { id: 's-1', ...noneStored('') },
+            });
+            expect(options.arrayFilters[1]).toEqual({
+                'suggestion.id': 's-1',
+                ...noneStored('suggestion.'),
+            });
+        });
+
+        it('replaces a record only while it is still null', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { implementationCheck: { outcome: 'unmeasured' } } as any,
+                ORG,
+                { pullRequestId: PR_ID, implementationCheckIsNull: true },
+            );
+
+            const [filter, , options] = findOneAndUpdate.mock.calls[0];
+            expect(filter['files.suggestions']).toEqual({
+                $elemMatch: { id: 's-1', implementationCheck: null },
+            });
+            expect(options.arrayFilters[1]).toEqual({
+                'suggestion.id': 's-1',
+                'suggestion.implementationCheck': null,
+            });
+        });
+    });
 });

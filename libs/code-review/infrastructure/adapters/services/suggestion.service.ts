@@ -701,6 +701,10 @@ export class SuggestionService implements ISuggestionService {
                                     ?.implementationCheck
                                     ?.implementedLocations ?? [];
                             const status = decideGroup(group, storedLocations);
+                            // As in the single update: written only while no
+                            // other check added locations since they were read.
+                            const implementedLocationsSize =
+                                storedLocations.length;
                             if (!status) {
                                 groupUnmeasured.push({
                                     id: group.id,
@@ -714,6 +718,7 @@ export class SuggestionService implements ISuggestionService {
                                         outcome: 'unmeasured',
                                         reason: group.reason,
                                     }),
+                                    { implementedLocationsSize },
                                 );
                                 return;
                             }
@@ -741,6 +746,7 @@ export class SuggestionService implements ISuggestionService {
                                         implementationStatusNotIn:
                                             statusesAtOrAbove(status),
                                         unset,
+                                        implementedLocationsSize,
                                     },
                                 ))
                             ) {
@@ -750,7 +756,10 @@ export class SuggestionService implements ISuggestionService {
                                 });
                                 return;
                             }
-                            await write(group.id, record, { unset });
+                            await write(group.id, record, {
+                                unset,
+                                implementedLocationsSize,
+                            });
                         } catch (error) {
                             // Only a record the store cannot extend (stored as
                             // null or a non-object) is left behind, so the other
@@ -825,15 +834,20 @@ export class SuggestionService implements ISuggestionService {
                                 throw error;
                             }
                             // A record stored as null holds no verdict to
-                            // keep: it is replaced whole.
-                            await write(id, {
-                                implementationCheck: {
-                                    checkedAt,
-                                    version: IMPLEMENTATION_CHECK_VERSION,
-                                    outcome: 'unmeasured',
-                                    reason,
+                            // keep: it is replaced whole, but only while it is
+                            // still null, so one another check wrote stays.
+                            await write(
+                                id,
+                                {
+                                    implementationCheck: {
+                                        checkedAt,
+                                        version: IMPLEMENTATION_CHECK_VERSION,
+                                        outcome: 'unmeasured',
+                                        reason,
+                                    },
                                 },
-                            });
+                                { implementationCheckIsNull: true },
+                            );
                         }
                     }),
                 ),

@@ -163,6 +163,36 @@ type HintableQuery<T> = {
     maxTimeMS(ms: number): { exec(): Promise<T> };
 };
 
+/**
+ * Conditions on a stored suggestion (under `prefix`, e.g. an array filter
+ * identifier) that hold only while it is in the state a write was decided
+ * from. Fixed locations only grow, so a size equal to the one read means
+ * none were added since; 0 also matches none stored. `implementationCheck:
+ * null` matches a record stored as null or not stored at all.
+ */
+function suggestionGuard(
+    prefix: string,
+    guard: { locationsSize?: number; recordIsNull?: boolean },
+): Record<string, unknown> {
+    const locations = `${prefix}implementationCheck.implementedLocations`;
+    const size = guard.locationsSize;
+    return {
+        ...(size === undefined
+            ? {}
+            : size > 0
+              ? { [locations]: { $size: size } }
+              : {
+                    $or: [
+                        { [locations]: { $size: 0 } },
+                        { [locations]: { $exists: false } },
+                    ],
+                }),
+        ...(guard.recordIsNull
+            ? { [`${prefix}implementationCheck`]: null }
+            : {}),
+    };
+}
+
 @Injectable()
 export class PullRequestsRepository implements IPullRequestsRepository {
     constructor(
@@ -3274,15 +3304,20 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 : {}),
         };
 
-        // With a condition, a suggestion whose stored status is one of the
-        // excluded ones matches nothing, so a concurrent check that already
-        // wrote a higher status keeps it.
+        // With a condition, a suggestion that fails it matches nothing: a
+        // concurrent check that already wrote a higher status, more fixed
+        // locations or a record where there was none keeps what it wrote.
         const excluded = options?.implementationStatusNotIn;
-        const suggestionMatch = excluded
-            ? {
-                  id: suggestionId,
-                  implementationStatus: { $nin: excluded },
-              }
+        const guard = suggestionGuard('', {
+            locationsSize: options?.implementedLocationsSize,
+            recordIsNull: options?.implementationCheckIsNull,
+        });
+        const conditions = {
+            ...(excluded ? { implementationStatus: { $nin: excluded } } : {}),
+            ...guard,
+        };
+        const suggestionMatch = Object.keys(conditions).length
+            ? { id: suggestionId, ...conditions }
             : null;
 
         // An _id that is not an ObjectId would throw a CastError and lose the
@@ -3346,9 +3381,19 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                               },
                               {
                                   'suggestion.id': suggestionId,
-                                  'suggestion.implementationStatus': {
-                                      $nin: excluded,
-                                  },
+                                  ...(excluded
+                                      ? {
+                                            'suggestion.implementationStatus': {
+                                                $nin: excluded,
+                                            },
+                                        }
+                                      : {}),
+                                  ...suggestionGuard('suggestion.', {
+                                      locationsSize:
+                                          options?.implementedLocationsSize,
+                                      recordIsNull:
+                                          options?.implementationCheckIsNull,
+                                  }),
                               },
                           ]
                         : [
@@ -3406,20 +3451,11 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 used = true;
             }
             if (used) {
-                const locations = `s${i}.implementationCheck.implementedLocations`;
-                const size = write.locationsSize;
                 arrayFilters.push({
                     [`s${i}.id`]: write.id,
-                    ...(size === undefined
-                        ? {}
-                        : size > 0
-                          ? { [locations]: { $size: size } }
-                          : {
-                                $or: [
-                                    { [locations]: { $size: 0 } },
-                                    { [locations]: { $exists: false } },
-                                ],
-                            }),
+                    ...suggestionGuard(`s${i}.`, {
+                        locationsSize: write.locationsSize,
+                    }),
                 });
             }
             if (write.raise) {

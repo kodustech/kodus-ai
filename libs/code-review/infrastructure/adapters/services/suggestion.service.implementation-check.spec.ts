@@ -767,7 +767,8 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 's-1',
                 { implementationCheck: unmeasuredRecord('llm_error') },
                 org,
-                { returnDocument: false },
+                // Only while still null: a record another check wrote stays.
+                { returnDocument: false, implementationCheckIsNull: true },
             ],
         ]);
     });
@@ -1087,6 +1088,45 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
 
         // Implementation jobs of one PR can run at once: a check started on
         // an older push may finish after one started on a newer push.
+        it('writes the group record one by one only while the locations it was decided from are stored, and counts no raise it skipped', async () => {
+            // The add reads back two stored locations; every guarded write
+            // after it finds more stored and writes nothing.
+            pullRequestService.updateSuggestion.mockImplementation(
+                async (id, _data, _org, options) =>
+                    options?.addToSet
+                        ? {
+                              files: [
+                                  {
+                                      suggestions: [
+                                          {
+                                              id,
+                                              implementationCheck: {
+                                                  implementedLocations: [
+                                                      'app/a.rb:1-2',
+                                                      'app/b.rb:10-12',
+                                                  ],
+                                              },
+                                          },
+                                      ],
+                                  },
+                              ],
+                          }
+                        : null,
+            );
+            answerAll(ImplementationStatus.IMPLEMENTED);
+
+            const result = await check([grouped()], [fileA, fileB]);
+
+            const guarded = pullRequestService.updateSuggestion.mock.calls
+                .filter(([, , , options]) => !options?.addToSet)
+                .map(([, , , options]) => options);
+            expect(guarded).toHaveLength(2);
+            for (const options of guarded) {
+                expect(options.implementedLocationsSize).toBe(2);
+            }
+            expect(result.persisted).toEqual([]);
+        });
+
         it('keeps the locations another check found fixed while it ran', async () => {
             // The stored suggestion, as two overlapping checks share it.
             const stored: { implementedLocations: string[] } = {
