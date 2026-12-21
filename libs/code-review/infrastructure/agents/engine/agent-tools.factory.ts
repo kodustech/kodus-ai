@@ -372,6 +372,43 @@ function parseXmlCallGraph(callGraph: string): CallGraphBlock[] {
     return blocks;
 }
 
+const MAX_CALL_GRAPH_MATCHES = 3;
+
+/** The function name of a block header, `name (file)`, lower-cased. */
+function blockFunctionName(header: string): string {
+    const open = header.lastIndexOf(' (');
+    return (open > 0 ? header.slice(0, open) : header).trim().toLowerCase();
+}
+
+function lastNameSegment(name: string): string {
+    return name.split(/::|[.#]/).pop() ?? name;
+}
+
+/**
+ * The blocks whose header contains the query, exact matches first: the full
+ * name (`Class.method`), then its last segment, then any other substring
+ * match, each in the graph's own order. Without the ranking, `get` would
+ * return `getAll`, `getById`... ahead of `get` itself.
+ */
+function rankCallGraphMatches(
+    blocks: CallGraphBlock[],
+    query: string,
+): CallGraphBlock[] {
+    const q = query.toLowerCase();
+    const qLast = lastNameSegment(q);
+    const rank = (block: CallGraphBlock): number => {
+        const name = blockFunctionName(block.header);
+        if (name === q) return 0;
+        if (lastNameSegment(name) === qLast) return 1;
+        return 2;
+    };
+    return blocks
+        .filter((b) => b.header.toLowerCase().includes(q))
+        .map((block, index) => ({ block, index, rank: rank(block) }))
+        .sort((a, b) => a.rank - b.rank || a.index - b.index)
+        .map(({ block }) => block);
+}
+
 function parseLegacyCallGraph(callGraph: string): CallGraphBlock[] {
     const blocks: CallGraphBlock[] = [];
     for (const raw of callGraph.split('\n')) {
@@ -1965,23 +2002,27 @@ fi
                 async (args: any) => {
                     const q = (args?.functionName || '').toString().trim();
                     if (!q) return 'Error: functionName is required';
-                    const hits = blocks.filter((b) =>
-                        b.header.toLowerCase().includes(q.toLowerCase()),
-                    );
+                    const hits = rankCallGraphMatches(blocks, q);
                     if (hits.length === 0) {
                         return (
                             `No call-graph entry for "${q}". ` +
                             `Changed functions in the graph: ${names.join(', ')}`
                         );
                     }
-                    return hits
-                        .slice(0, 3)
+                    const shown = hits
+                        .slice(0, MAX_CALL_GRAPH_MATCHES)
                         .map((b) =>
                             b.lines.length > 0
                                 ? `${b.header}\n${b.lines.map((l) => '  ' + l).join('\n')}`
                                 : `${b.header}\n  (no callers/callees recorded)`,
-                        )
-                        .join('\n\n');
+                        );
+                    const rest = hits.slice(MAX_CALL_GRAPH_MATCHES);
+                    if (rest.length > 0) {
+                        shown.push(
+                            `(+${rest.length} more matches: ${rest.map((b) => b.header).join(', ')}; ask for one by its full name)`,
+                        );
+                    }
+                    return shown.join('\n\n');
                 },
             );
         }
