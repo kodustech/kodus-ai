@@ -6,7 +6,7 @@ import {
 } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { shSingleQuote } from '../shell-quote';
 
-export const KODUS_GRAPH_VERSION: string = '0.3.3';
+export const KODUS_GRAPH_VERSION: string = '0.3.4';
 
 // How much of the call graph reaches the finder's prompt: changed functions
 // listed (highest risk first) and direct callees per function. Each one adds
