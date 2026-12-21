@@ -31,7 +31,7 @@ function fakeChromium({ elements, signedIn = true, requests = [] }) {
             waitFor: async () => { if (sel === '#menu' && !signedIn) throw new Error('never'); },
         }) }),
     };
-    const context = { newPage: async () => page, storageState: async () => ({ cookies: [{ name: 's', value: 'v', domain: 'app.kody.internal' }], origins: [] }) };
+    const context = { newPage: async () => page, storageState: async (opts) => { calls.storageOptions = opts; return { cookies: [{ name: 's', value: 'v', domain: 'app.kody.internal' }], origins: [] }; } };
     return { calls, chromium: { launch: async () => ({ newContext: async (o) => { calls.contextOptions = o; return context; }, close: async () => { calls.closed = true; } }) } };
 }
 const install = async () => ({ check() {}, bindPage() {}, async finish() {} });
@@ -45,10 +45,10 @@ test('a script is checked closed: placeholders are already swapped, secretFills 
         assert.throws(() => checkLoginJob(bad), JobError);
 });
 
-test('it signs in on a context nothing records and returns the storage state and the first Authorization after the last fill', async () => {
+test('it signs in on a context nothing records and returns the storage state and the last Authorization sent by the time it is signed in', async () => {
     const { chromium, calls } = fakeChromium({ elements: inputs, requests: [req(ORIGIN + '/early'), req('http://other.example/x', 'Bearer other'), req(ORIGIN + '/api/me', 'Bearer tok-1'), req(ORIGIN + '/api/x', 'Bearer tok-2')] });
     const out = await runLogin(checkLoginJob(job()), { chromium, install });
-    assert.equal(out.authorization, 'Bearer tok-1');
+    assert.equal(out.authorization, 'Bearer tok-2');
     assert.equal(out.storageState.cookies[0].name, 's');
     assert.deepEqual(calls.typed, [EMAIL, PASSWORD]);
     for (const recording of ['recordVideo', 'recordHar', 'trace']) assert.ok(!(recording in calls.contextOptions), recording);
@@ -91,4 +91,36 @@ test('an exploration job may carry an open session, and only a well-formed one',
     assert.deepEqual(parseRunnerJob({ mode: 'explore', origin: ORIGIN, request, storageState: state }).storageState, state);
     assert.throws(() => parseRunnerJob({ mode: 'explore', origin: ORIGIN, request, storageState: { cookies: 1 } }), JobError);
     assert.equal(parseRunnerJob({ mode: 'explore', origin: ORIGIN, request }).storageState, undefined);
+});
+
+// The sign-in request goes out before any session exists: an interceptor sends "Bearer null", an OAuth password grant
+// sends the client's Basic credentials. Neither is the session; the first usable value after them is.
+test('the Authorization kept is the session\'s: never a guest token sent before it, Bearer null, an empty token or Basic client credentials', async () => {
+    const { chromium, calls } = fakeChromium({ elements: inputs, requests: [req(ORIGIN + '/api/guest', 'Bearer guest-token-0001'), req(ORIGIN + '/api/me', 'Bearer real-token-0001'), req(ORIGIN + '/api/login', 'Bearer null'), req(ORIGIN + '/oauth/token', 'Basic Y2xpZW50OnNlY3JldA=='), req(ORIGIN + '/api/x', 'Bearer undefined'), req(ORIGIN + '/api/y', 'Bearer ')] });
+    const out = await runLogin(checkLoginJob(job()), { chromium, install });
+    assert.equal(out.authorization, 'Bearer real-token-0001');
+    assert.deepEqual(calls.storageOptions, { indexedDB: true }, 'the state keeps IndexedDB (Firebase Auth)');
+});
+
+test('an IndexedDB too large for the cell is left out, and the cookies still sign in', async () => {
+    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login-job.mjs');
+    const big = { cookies: [{ name: 's', value: 'v' }], origins: [{ origin: ORIGIN, localStorage: [], indexedDB: [{ name: 'cache', stores: [{ name: 'x', records: [{ value: 'x'.repeat(MAX_STATE_WITH_INDEXEDDB) }] }] }] }] };
+    const small = { cookies: [{ name: 's', value: 'v' }], origins: [] };
+    const asked = [];
+    const out = await sessionState({ storageState: async (o) => { asked.push(o); return o?.indexedDB ? big : small; } });
+    assert.deepEqual(out, small);
+    assert.deepEqual(asked, [{ indexedDB: true }, undefined]);
+});
+
+test('the sign-in context follows redirects to the claim, and a redirect elsewhere is a sign-in code at its step', async () => {
+    const { NetworkPolicyError } = await import('./network-guard.mjs');
+    let given;
+    let denied = false;
+    const guard = async (_ctx, opts) => { given = opts; return { check() { if (denied) throw new NetworkPolicyError('redirect'); }, bindPage() {}, async finish() {} }; };
+    const { chromium } = fakeChromium({ elements: inputs });
+    await runLogin(checkLoginJob(job()), { chromium, install: guard });
+    assert.equal(given.followRedirects, true);
+    const f = fakeChromium({ elements: inputs });
+    const failing = { launch: async () => { const b = await f.chromium.launch(); const ctx = await b.newContext({}); const page = await ctx.newPage(); const goto = page.goto; page.goto = async () => { denied = true; throw new Error('net::ERR_BLOCKED_BY_CLIENT'); }; void goto; return { newContext: async () => ctx, close: async () => {} }; } };
+    await assert.rejects(runLogin(checkLoginJob(job()), { chromium: failing, install: guard }), (e) => e instanceof SessionLoginError && e.code === 'login_page' && e.step === 0);
 });

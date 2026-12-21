@@ -1,7 +1,12 @@
 // Privacy mask for recorded pages (docs/runtime/environment-login.md "Residual risk"): the test account's email never
-// reaches the video or a screenshot. The runner injects installMask into every frame before the page's own scripts;
-// it replaces the values in text and attributes (and URL-encoded forms in them), keeps doing so (MutationObserver runs
-// before paint), and hides a form control that holds one visually, without touching its real value.
+// reaches the video or a screenshot. The runner injects installMask into every frame before the page's own scripts.
+// It hides what is painted, never what the page reads: the text of the page stays as the server and the app wrote it
+// (a step reads it, the framework hydrates it, the app parses its state from it) and is covered by a CSS highlight that
+// paints a solid box over each value. Only what a browser paints from an attribute changes: a placeholder or an alt is
+// rewritten, a form control or a select that holds a value is hidden by style, and generated content
+// (content: attr(...)) of an element whose attribute holds an email is covered by a style rule. A same-origin frame
+// (about:blank, srcdoc, script-written) is covered the same way from its parent. SVG text, which a highlight does not
+// cover, and a browser without the Highlight API fall back to rewriting the text.
 
 export const MASK_TEXT = '••••••';
 // Product max: 8 accounts x (email + local part) + 1 recipe login email = 18 values; 32 leaves room, still bounded.
@@ -73,16 +78,57 @@ export function installMask(cfg) {
     const hasLocal = localSource ? new RegExp(TOKEN, 'iu') : undefined;
     const swap = (s) => (typeof s === 'string' && s ? s.replace(re, text) : s);
     const swapText = (s) => { const out = swap(s); return reLocal && typeof out === 'string' && out ? out.replace(reLocal, text) : out; };
-    // The attributes a person reads on screen: the only attributes a local part is masked in.
-    const DISPLAY_ATTR = /^(title|alt|placeholder|label|aria-label|aria-description|aria-valuetext|aria-placeholder)$/i;
     const matches = (v) => has.test(v) || (hasLocal ? hasLocal.test(v) : false);
+    // The attributes a browser paints: the only ones rewritten where a highlight covers the text.
+    const PAINTED_ATTR = /^(placeholder|alt)$/i;
+    // Where no highlight can (a browser without the API): the attributes a person reads, as before.
+    const DISPLAY_ATTR = /^(title|alt|placeholder|label|aria-label|aria-description|aria-valuetext|aria-placeholder)$/i;
     const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1 };
     // Attributes other code looks elements up by, the handlers' own code and srcdoc (the frame it loads is masked on its own): rewriting them would break the page, not hide anything.
     const KEEP_ATTR = /^(on|id$|name$|for$|form$|list$|headers$|srcdoc$|aria-(labelledby|describedby|controls|owns|activedescendant)$)/i;
     const KEEP_VALUE = { INPUT: 1, TEXTAREA: 1, OPTION: 1 };
+    const SVG = 'http://www.w3.org/2000/svg';
     const roots = new WeakSet();
     const liveRoots = new Set();
     const framed = new WeakSet();
+    // The highlight: a solid box where each value is painted. One per document this copy watches (its own, and a frame
+    // it reaches through contentDocument), made with that document's own constructors; its shadow roots adopt the same
+    // sheet. Its name is not the page's to guess, and the tick puts it back if the page clears the registry or its
+    // style sheets (document.open does).
+    const NAME = 'kody-mask-' + Math.random().toString(36).slice(2, 10);
+    const RULE = 'color:transparent!important;-webkit-text-fill-color:transparent!important;background-color:#808080!important;text-shadow:none!important;text-decoration:none!important';
+    const paints = new WeakMap();
+    const paintOf = (doc) => {
+        if (!doc) return undefined;
+        let st = paints.get(doc);
+        if (st !== undefined) return st || undefined;
+        st = null;
+        try {
+            const w = doc.defaultView;
+            const highlight = new w.Highlight();
+            highlight.priority = 1_000_000;
+            w.CSS.highlights.set(NAME, highlight);
+            const sheet = new w.CSSStyleSheet();
+            sheet.replaceSync(`::highlight(${NAME}){${RULE}}`);
+            st = { w, highlight, sheet, attrs: new Set() };
+        } catch { st = null; }
+        paints.set(doc, st);
+        return st || undefined;
+    };
+    const adopt = (root) => {
+        const st = paintOf(root.ownerDocument ?? root);
+        if (!st) return;
+        try { if (!root.adoptedStyleSheets.includes(st.sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, st.sheet]; } catch { /* not a document or a shadow root */ }
+        try { if (st.w.CSS.highlights.get(NAME) !== st.highlight) st.w.CSS.highlights.set(NAME, st.highlight); } catch { /* registry gone */ }
+    };
+    // Generated content an attribute paints (content: attr(data-who)): covered by a rule on that attribute's value.
+    const coverAttr = (doc, name) => {
+        const st = paintOf(doc);
+        if (!st || st.attrs.has(name) || st.attrs.size >= 64 || !/^[a-z_:][-a-z0-9_:.]*$/i.test(name)) return;
+        st.attrs.add(name);
+        const sel = base.map((v) => `[${name.replace(/:/g, '\\:')}*=${JSON.stringify(v)} i]`).flatMap((a) => [`${a}::before`, `${a}::after`]).join(',');
+        try { st.sheet.insertRule(`${sel}{${RULE}}`, st.sheet.cssRules.length); } catch { /* a name the selector cannot hold */ }
+    };
     // A form control that holds a masked value stays intact (a form may submit it); only what it paints is hidden. The
     // property is checked every time: a page that resets the style (removeAttribute, setAttribute, cssText) loses it
     // and gets it back before the next paint (the observer on its style attribute, and the per-frame check).
@@ -95,27 +141,72 @@ export function installMask(cfg) {
         if (on && !set) { el.style.setProperty(PROP, 'disc', 'important'); mine.add(el); }
         else if (!on && mine.has(el)) { el.style.removeProperty(PROP); mine.delete(el); }
     };
+    // A select paints its chosen option's text outside the page's own text (a highlight does not reach it): a select
+    // with an option that holds a value paints no text at all. Its options stay as written, so a step picks one by label.
+    const hideSelect = (el) => {
+        let on = false;
+        try { for (const o of el.options) if (matches(o.text) || matches(o.label)) { on = true; break; } } catch { return; }
+        const set = el.style.getPropertyValue('color') === 'transparent' && el.style.getPropertyPriority('color') === 'important';
+        if (on && !set) { el.style.setProperty('color', 'transparent', 'important'); el.style.setProperty('-webkit-text-fill-color', 'transparent', 'important'); mine.add(el); }
+        else if (!on && mine.has(el)) { el.style.removeProperty('color'); el.style.removeProperty('-webkit-text-fill-color'); mine.delete(el); }
+    };
+    const selectOf = (n) => (n && n.closest ? n.closest('select') : null);
+    // The ranges of a text node's values, live: the highlight follows the text as it moves on screen.
+    const ranges = new WeakMap();
+    const cover = (n, highlight) => {
+        for (const r of ranges.get(n) ?? []) highlight.delete(r);
+        const fresh = [];
+        for (const pattern of reLocal ? [re, reLocal] : [re]) {
+            pattern.lastIndex = 0;
+            for (let m = pattern.exec(n.data); m; m = pattern.exec(n.data)) {
+                if (!m[0]) { pattern.lastIndex++; continue; }
+                const r = n.ownerDocument.createRange();
+                r.setStart(n, m.index);
+                r.setEnd(n, m.index + m[0].length);
+                fresh.push(r);
+                highlight.add(r);
+            }
+        }
+        if (fresh.length) ranges.set(n, fresh); else ranges.delete(n);
+    };
     const fixText = (n) => {
         const p = n.parentNode;
         if (p && p.nodeType === 1) {
             if (SKIP[p.nodeName]) return;
             if (p.nodeName === 'TEXTAREA') return hide(p); // its text is its default value
+            if (p.nodeName === 'OPTION' || p.nodeName === 'OPTGROUP') { const sel = selectOf(p); if (sel) hideSelect(sel); }
         }
+        const st = p && p.namespaceURI === SVG ? undefined : paintOf(n.ownerDocument);
+        if (st) return cover(n, st.highlight);
         const next = swapText(n.data);
         if (next !== n.data) n.data = next;
     };
     const fixAttrs = (el) => {
         const tag = el.nodeName;
+        const painted = paintOf(el.ownerDocument);
         for (const a of Array.from(el.attributes)) {
             if (KEEP_ATTR.test(a.name) || (a.name === 'value' && KEEP_VALUE[tag])) continue;
+            if (painted) {
+                if (!PAINTED_ATTR.test(a.name)) { if (has.test(a.value)) coverAttr(el.ownerDocument, a.name); continue; }
+                const next = swapText(a.value);
+                if (next !== a.value) el.setAttribute(a.name, next);
+                continue;
+            }
             const next = DISPLAY_ATTR.test(a.name) ? swapText(a.value) : swap(a.value);
             if (next === a.value) continue;
             if (a.namespaceURI) el.setAttributeNS(a.namespaceURI, a.name, next); else el.setAttribute(a.name, next);
         }
         if (tag === 'INPUT' || tag === 'TEXTAREA') hide(el);
+        else if (tag === 'SELECT') hideSelect(el);
+        else if (tag === 'OPTION') { const sel = selectOf(el); if (sel) hideSelect(sel); }
     };
+    // A frame this copy reaches (about:blank, srcdoc, script-written, same origin) is covered from here as well: its own
+    // copy, when the init script ran there, may not outlive a document.open.
     const watchFrame = (el) => {
-        try { const d = el.contentDocument; if (d) watch(d); } catch { /* cross-origin: its own init script covers it */ }
+        try {
+            const d = el.contentDocument;
+            if (d) watch(d);
+        } catch { /* cross-origin: its own init script covers it */ }
         if (!framed.has(el)) { framed.add(el); el.addEventListener('load', () => watchFrame(el)); }
     };
     const walk = (node) => {
@@ -135,6 +226,7 @@ export function installMask(cfg) {
             else {
                 for (const n of r.addedNodes) walk(n);
                 if (r.target.nodeName === 'TEXTAREA') hide(r.target);
+                else { const sel = r.target.nodeName === 'SELECT' ? r.target : selectOf(r.target); if (sel) hideSelect(sel); }
             }
         }
     };
@@ -142,6 +234,7 @@ export function installMask(cfg) {
         if (roots.has(root)) return;
         roots.add(root);
         liveRoots.add(new WeakRef(root));
+        adopt(root);
         const observer = new MutationObserver(onRecords);
         // From document start: the root may have no children yet; observe() on the document itself sees them arrive.
         observer.observe(root, { characterData: true, childList: true, attributes: true, subtree: true });
@@ -164,12 +257,16 @@ export function installMask(cfg) {
         const range = proto.setRangeText;
         if (range) proto.setRangeText = function (...args) { const out = range.apply(this, args); hide(this); return out; };
     }
-    // Typed values, and whatever else slips through (autofill, a realm the patch does not reach): before each paint.
+    // Typed values, and whatever else slips through (autofill, a realm the patch does not reach): before each paint. The
+    // highlight and its style sheet are put back if the page dropped them, and the ranges of removed text let go.
     const tick = () => {
         for (const ref of liveRoots) {
             const r = ref.deref();
             if (!r) { liveRoots.delete(ref); continue; }
+            adopt(r);
+            if (r.nodeType === 9) { const st = paintOf(r); if (st) for (const range of [...st.highlight]) if (range.collapsed) st.highlight.delete(range); }
             for (const el of r.querySelectorAll('input,textarea')) hide(el);
+            for (const el of r.querySelectorAll('select')) hideSelect(el);
         }
         requestAnimationFrame(tick);
     };

@@ -111,6 +111,14 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 			a.sendStepResult(ctx, c, "probe.run", res)
 			return
 		}
+		// A session that holds only an Authorization header (an app that keeps its token in sessionStorage) gives the
+		// browser nothing: the round would play signed out on both sides and compare the login page with itself.
+		if !browserStateCarriesSession(s.StorageState) {
+			c.Log.Info("probe.refused", "step", b.StepID, "reason", "role_unavailable: the role's session holds no browser state")
+			a.refuseBrowser(res, protocol.StepResultBodyBrowserRefusalProbeRefused)
+			a.sendStepResult(ctx, c, "probe.run", res)
+			return
+		}
 		state = s.StorageState
 	}
 	// The round, its back-end lanes and its artifacts all end inside the hub's wait.
@@ -185,4 +193,28 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	}
 	res.Probe = p
 	a.sendStepResult(ctx, c, "probe.run", res)
+}
+
+// browserStateCarriesSession: a storage state with a cookie, a localStorage item or an IndexedDB database, the only
+// things a browser context restores from it.
+func browserStateCarriesSession(raw []byte) bool {
+	var state struct {
+		Cookies []json.RawMessage `json:"cookies"`
+		Origins []struct {
+			LocalStorage []json.RawMessage `json:"localStorage"`
+			IndexedDB    []json.RawMessage `json:"indexedDB"`
+		} `json:"origins"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &state) != nil {
+		return false
+	}
+	if len(state.Cookies) > 0 {
+		return true
+	}
+	for _, o := range state.Origins {
+		if len(o.LocalStorage) > 0 || len(o.IndexedDB) > 0 {
+			return true
+		}
+	}
+	return false
 }

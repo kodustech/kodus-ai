@@ -226,8 +226,11 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 	res.ImageID = m.Workload.ImageID
 	if res.Probe != nil {
 		res.Probe.ImageID = m.Workload.ImageID
-		// What the app did in [t0, t1]; never anything the gate compares.
-		if !probeCarriesCredential(c, b) {
+		// What the app did in [t0, t1]; never anything the gate compares. A credential probe keeps none of it, whatever
+		// the observer answered: AttachProbe is what strips a DB sample, and it does not run for such a probe.
+		if probeCarriesCredential(c, b) {
+			res.Probe.Evidence = nil
+		} else {
 			ectx, cancel := context.WithDeadline(ctx, evidenceDeadline)
 			a.evidence.AttachProbe(ectx, evidenceOf(c), b, res.Probe, t0, t1)
 			cancel()
@@ -250,7 +253,9 @@ func (a *Agent) observe(ctx context.Context, frameID string, c *claims.Claim, b 
 		return nil, err
 	}
 	fwd.Evidence = nil
-	if a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureDb, protocol.FeatureDBEffects) {
+	// A probe that carries a credential never asks for DB effects: its rows are the account's own (a password hash, a
+	// session secret), and the observer's sample would otherwise cross the frame to the hub with the result.
+	if !probeCarriesCredential(c, b) && a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureDb, protocol.FeatureDBEffects) {
 		fwd.Evidence = &protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureDb}}
 	}
 	frame, err := protocol.Encode(protocol.Header{ID: frameID, CellID: a.cfg.CellID, ClaimID: c.ID}, &fwd)

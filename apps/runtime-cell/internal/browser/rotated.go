@@ -12,15 +12,118 @@ import (
 const MinSessionValue = 8
 
 var (
-	// TokenKey is a response field that holds a session token: its name says so.
-	TokenKey = regexp.MustCompile(`(?i)token|jwt|session|secret|bearer|csrf|xsrf|api[_-]?key|apikey|access|refresh|credential|(^|\.)sid$|(^|\.)auth`)
+	// tokenLeaf is a JSON key that names a session token. It is read on the leaf's own key only: a parent's name
+	// ("sessions", "teamAccess", "author") says nothing about a device, a path or a name below it.
+	tokenLeaf = regexp.MustCompile(`(?i)token|jwt|session|secret|bearer|csrf|xsrf|api[_-]?key|apikey|credential|^(sid|auth|authorization|access|refresh)$`)
+	// genericLeaf is a key that holds a token only when its parent names one ({"session":{"id":"..."}}).
+	genericLeaf = regexp.MustCompile(`(?i)^(id|value|key|code)$`)
+	// jwtLike is a JSON Web Token, whatever key holds it.
+	jwtLike = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$`)
 	// tokenHeader is a response header that carries one (X-Auth-Token, X-Csrf, X-Api-Key ...).
 	tokenHeader = regexp.MustCompile(`(?i)token|auth|session|csrf|xsrf|api[_-]?key|apikey|jwt|secret|credential`)
-	// tokenField is the same as TokenKey, read as text when a truncated body no longer parses.
-	tokenField = regexp.MustCompile(`(?i)"[a-z_]*(?:token|jwt|session|secret|bearer|csrf|xsrf|api_?key|access|refresh)[a-z_]*"\s*:\s*"([^"\\]+)"`)
+	// tokenField is a token field read as text when a truncated body no longer parses.
+	tokenField = regexp.MustCompile(`(?i)"((?:[a-z_]*(?:token|jwt|session|secret|bearer|csrf|xsrf|api_?key)[a-z_]*)|access|refresh|auth|sid)"\s*:\s*"([^"\\]+)"`)
 	// setCookieJoin: a Set-Cookie header the HTTP client joined splits at ", name=" (an Expires date's comma is followed by a digit and a space).
 	setCookieJoin = regexp.MustCompile(`,\s*[^;,=\s]+=`)
 )
+
+// IsTokenPath says whether the leaf at a dotted JSON key path holds a session token: its own key names one, or it is
+// an id or a value right under a key that does.
+func IsTokenPath(path string) bool {
+	parts := strings.Split(path, ".")
+	leaf := parts[len(parts)-1]
+	if tokenLeaf.MatchString(leaf) {
+		return true
+	}
+	return len(parts) > 1 && genericLeaf.MatchString(leaf) && tokenLeaf.MatchString(parts[len(parts)-2])
+}
+
+// tokenLeaves calls fn with the token leaves of a decoded JSON value below path; a leaf that is itself JSON (a
+// frontend's persisted state stored as a string) is read the same way below its key.
+func tokenLeaves(v any, path string, depth int, fn func(string)) {
+	WalkLeaves(v, path, func(key, leaf string) {
+		if IsTokenPath(key) || jwtLike.MatchString(leaf) {
+			fn(leaf)
+		}
+		if inner, ok := jsonValue(leaf); ok && depth < 4 {
+			tokenLeaves(inner, key, depth+1, fn)
+		}
+	})
+}
+
+func jsonValue(raw string) (any, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return nil, false
+	}
+	var v any
+	return v, json.Unmarshal([]byte(trimmed), &v) == nil
+}
+
+// StorageTokens are the session values of one stored item (localStorage, an IndexedDB record): the whole value when its
+// name names a token or it is a JWT, and the token leaves of a JSON value below that name. A signed-in user's profile
+// a frontend persists ({"user":{"name":...}}) is never a token: masking it would hide a change to it on both sides.
+func StorageTokens(name, value string) []string {
+	var out []string
+	if IsTokenPath(name) || jwtLike.MatchString(value) {
+		out = append(out, value)
+	}
+	if v, ok := jsonValue(value); ok {
+		tokenLeaves(v, name, 0, func(leaf string) { out = append(out, leaf) })
+	}
+	return out
+}
+
+// storageState is what the cell reads of a Playwright storage state: cookies, localStorage, and IndexedDB records
+// (storageState({indexedDB: true}), where Firebase Auth keeps its signed-in user).
+type storageState struct {
+	Cookies []struct{ Value string } `json:"cookies"`
+	Origins []struct {
+		LocalStorage []struct{ Name, Value string } `json:"localStorage"`
+		IndexedDB    []struct {
+			Stores []struct {
+				Name    string `json:"name"`
+				Records []struct {
+					Value json.RawMessage `json:"value"`
+				} `json:"records"`
+			} `json:"stores"`
+		} `json:"indexedDB"`
+	} `json:"origins"`
+}
+
+// StorageStateTokens are the session values of a storage state: every cookie value, and the tokens of its localStorage
+// items and IndexedDB records (StorageTokens).
+func StorageStateTokens(raw json.RawMessage) []string {
+	var state storageState
+	if len(raw) == 0 || json.Unmarshal(raw, &state) != nil {
+		return nil
+	}
+	var out []string
+	for _, ck := range state.Cookies {
+		out = append(out, ck.Value)
+	}
+	for _, o := range state.Origins {
+		for _, item := range o.LocalStorage {
+			out = append(out, StorageTokens(item.Name, item.Value)...)
+		}
+		for _, db := range o.IndexedDB {
+			for _, store := range db.Stores {
+				for _, r := range store.Records {
+					var v any
+					if json.Unmarshal(r.Value, &v) != nil {
+						continue
+					}
+					if text, ok := v.(string); ok {
+						out = append(out, StorageTokens(store.Name, text)...)
+						continue
+					}
+					tokenLeaves(v, store.Name, 0, func(leaf string) { out = append(out, leaf) })
+				}
+			}
+		}
+	}
+	return out
+}
 
 // IsTokenHeader says whether a response header's value is a session credential the app may rotate.
 func IsTokenHeader(name string) bool {
@@ -72,22 +175,18 @@ func BodyTokens(body string) []string {
 	}
 	var doc any
 	if json.Unmarshal([]byte(body), &doc) == nil {
-		WalkLeaves(doc, "", func(key, leaf string) {
-			if TokenKey.MatchString(key) {
-				add(leaf)
-			}
-		})
+		tokenLeaves(doc, "", 0, add)
 		return out
 	}
 	for _, m := range tokenField.FindAllStringSubmatch(body, -1) {
-		add(m[1])
+		add(m[2])
 	}
 	return out
 }
 
 // RotatedValues are the session credentials a recorded round of a signed-in role may have rotated, read from its
 // HAR (response headers that carry a token, Set-Cookie values the runner did not blank, token fields of the embedded
-// response bodies) and from the storage state the context ended with (cookies, localStorage values). They are
+// response bodies) and from the storage state the context ended with (cookies, localStorage and IndexedDB tokens). They are
 // registered with the claim's redactor before anything of the round leaves the cell.
 func RotatedValues(har []byte, sessionEnd json.RawMessage) []string {
 	var out []string
@@ -126,22 +225,7 @@ func RotatedValues(har []byte, sessionEnd json.RawMessage) []string {
 			out = append(out, BodyTokens(text)...)
 		}
 	}
-	var state struct {
-		Cookies []struct{ Value string } `json:"cookies"`
-		Origins []struct {
-			LocalStorage []struct{ Value string } `json:"localStorage"`
-		} `json:"origins"`
-	}
-	if len(sessionEnd) > 0 && json.Unmarshal(sessionEnd, &state) == nil {
-		for _, ck := range state.Cookies {
-			out = append(out, ck.Value)
-		}
-		for _, o := range state.Origins {
-			for _, item := range o.LocalStorage {
-				out = append(out, item.Value)
-			}
-		}
-	}
+	out = append(out, StorageStateTokens(sessionEnd)...)
 	kept := out[:0]
 	for _, v := range out {
 		if len(v) >= MinSessionValue {

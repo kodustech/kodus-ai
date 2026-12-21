@@ -158,7 +158,17 @@ func New(known ...Known) *Redactor {
 }
 
 // String redacts s and returns the text and how many values it replaced.
-func (r *Redactor) String(s string) (string, int) {
+func (r *Redactor) String(s string) (string, int) { return r.redact(s, true) }
+
+// HitsBesideTokens counts what String would replace in s, leaving out the Known.Token values (an account's local part):
+// a selector that names "admin" in a data-testid, an id or a class points at the app's own element, never at the
+// account, while an email or a secret in it still counts.
+func (r *Redactor) HitsBesideTokens(s string) int {
+	_, n := r.redact(s, false)
+	return n
+}
+
+func (r *Redactor) redact(s string, tokens bool) (string, int) {
 	if s == "" {
 		return s, 0
 	}
@@ -169,6 +179,9 @@ func (r *Redactor) String(s string) (string, int) {
 	var labels []string
 	for _, v := range r.variants {
 		if v.token {
+			if !tokens {
+				continue
+			}
 			if out, c := replaceTokens(s, v.fold, sentinel(len(labels))); c > 0 {
 				n += c
 				s = out

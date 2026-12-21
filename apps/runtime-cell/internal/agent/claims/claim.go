@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -811,7 +812,16 @@ func (c *Claim) BindingRedactions() []redact.Known {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var known []redact.Known
-	for k, v := range c.knownValues {
+	// A fixed order: the redactor keeps the first label of a spelling, so an email also remembered as a session value
+	// always reads [redacted:login], in every rebuild (a Go map ranges in a random order).
+	keys := slices.SortedFunc(maps.Keys(c.knownValues), func(a, b string) int {
+		if r := knownRank(a) - knownRank(b); r != 0 {
+			return r
+		}
+		return strings.Compare(a, b)
+	})
+	for _, k := range keys {
+		v := c.knownValues[k]
 		label, _, _ := strings.Cut(k, "\x00")
 		// "login" values are an account's email, matched in any letter case; "login-local" is its local part, matched in any
 		// letter case as a whole token only (an ordinary word and a URL path stay as they are). Both read [redacted:login].
@@ -822,10 +832,21 @@ func (c *Claim) BindingRedactions() []redact.Known {
 			known = append(known, redact.Known{Label: label, Value: v, Fold: label == LoginLabel})
 		}
 	}
-	for _, v := range c.bindingValues {
-		known = append(known, redact.Known{Label: "environment", Value: v})
+	for _, k := range slices.Sorted(maps.Keys(c.bindingValues)) {
+		known = append(known, redact.Known{Label: "environment", Value: c.bindingValues[k]})
 	}
 	return known
+}
+
+// knownRank orders a known value's key by its label: the account's email first, then its local part, then the rest.
+func knownRank(key string) int {
+	switch label, _, _ := strings.Cut(key, "\x00"); label {
+	case LoginLabel:
+		return 0
+	case LoginLocalLabel:
+		return 1
+	}
+	return 2
 }
 
 func (c *Claim) HasAppBindings() bool {

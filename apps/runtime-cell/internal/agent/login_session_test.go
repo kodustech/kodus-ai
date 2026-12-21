@@ -370,3 +370,26 @@ func TestSessionCookiesHonourPathAndExpiry(t *testing.T) {
 		}
 	}
 }
+
+// The signed-in user an SPA persists (localStorage.user, redux-persist) stays readable after the session opens: a
+// change to that user's name in /api/me must show on the PR side. Its token, and a Firebase token kept in IndexedDB,
+// are masked.
+func TestASessionMasksStoredTokensButNotTheStoredProfile(t *testing.T) {
+	a, c := loginClaim(t, protocol.ConsumerRuntime, true)
+	user, _ := json.Marshal(`{"name":"Maria Silva","org":"Acme Corporation","token":"synthetic-user-token-0001"}`)
+	fb := `{"fbase_key":"firebase:authUser:k:[DEFAULT]","value":{"displayName":"Maria Silva","stsTokenManager":{"accessToken":"synthetic-firebase-0001"}}}`
+	a.cfg.BrowserExplore = &fakeRunner{session: `{"ok":true,"storageState":{"cookies":[],"origins":[{"origin":"http://app.kody.internal",` +
+		`"localStorage":[{"name":"user","value":` + string(user) + `}],` +
+		`"indexedDB":[{"name":"firebaseLocalStorageDb","version":1,"stores":[{"name":"firebaseLocalStorage","records":[{"key":"k","value":` + fb + `}]}]}]}]}}`}
+	if res := a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
+		t.Fatalf("result %+v", res)
+	}
+	for _, secret := range []string{"synthetic-user-token-0001", "synthetic-firebase-0001"} {
+		if s, n := c.Redactor().String("echo " + secret); n == 0 || strings.Contains(s, secret) {
+			t.Fatalf("%q is not masked: %q", secret, s)
+		}
+	}
+	if s, _ := c.Redactor().String(`{"name":"Maria Silva","org":"Acme Corporation"}`); s != `{"name":"Maria Silva","org":"Acme Corporation"}` {
+		t.Fatalf("the stored profile was masked: %q", s)
+	}
+}

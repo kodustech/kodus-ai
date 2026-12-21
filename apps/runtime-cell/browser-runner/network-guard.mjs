@@ -103,7 +103,14 @@ export function serviceURL(url,app,network={services:{},loopback:{}}){
     const reachable=routedService(network,host);
     return reachable?`http://${reachable}${url.port?':'+url.port:''}${tail}`:null;
 }
-export async function installNetworkGuard(context,{origin,remaining,network:given,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
+/**
+ * followRedirects (the sign-in context only, which records nothing): a top-level navigation answered with a 3xx whose
+ * Location is the app's own origin becomes a page that refreshes to it, so the browser asks for it next through this
+ * same guard (a fulfilled 3xx would be followed without the route). Any other
+ * redirect (a subresource, a streamed request, another host, a loopback name, https) is denied as always; a probe's
+ * context never follows one.
+ */
+export async function installNetworkGuard(context,{origin,remaining,network:given,onDenied=()=>{},onBlocked=()=>{},setTimer=setTimeout,clearTimer=clearTimeout,followRedirects=false}){
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
     let network;try{network=checkNetwork(given);}catch{throw new NetworkPolicyError();}
@@ -114,6 +121,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     const deny=category=>{if(!denied){denied=true;why=category;onDenied(category);}};
     const check=()=>{if(denied)throw new NetworkPolicyError(why);};
     const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
+    const followed=(req,headers)=>{if(!followRedirects||!headers.location)return false;try{if(req.isNavigationRequest?.()!==true||req.frame().parentFrame?.())return false;const to=new URL(headers.location,req.url());return to.origin===app.origin&&!to.username&&!to.password;}catch{return false;}};
     // The response of a streamed request is checked when it comes (Chromium follows its redirect without the route).
     const streaming=new WeakSet();
     context.on?.('response',response=>{
@@ -146,8 +154,16 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
             admitted=!topDocument(req);if(admitted)inFlight.set(req,route);
             response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});
             const headers=response.headers(),headerBytes=Object.entries(headers).reduce((n,[k,v])=>n+k.length+String(v).length,0);
-            if(response.status()>=300&&response.status()<400){deny(redirectsToLogin(req,headers,req.url())?'login_redirect':'redirect');await abort(route);return;}
             if(headerBytes>32768||Number(headers['content-length']??0)>8*1024*1024){deny('oversized');await abort(route);return;}
+            if(response.status()>=300&&response.status()<400){
+                // Chromium follows a fulfilled redirect without the route: the answer becomes a page that refreshes to the
+                // Location instead (its cookies kept), so the next hop is a new navigation the guard routes again.
+                if(followed(req,headers)&&!denied){
+                    const to=new URL(headers.location,req.url()).href;const kept=Object.fromEntries(Object.entries(headers).filter(([k])=>!['location','content-length','content-type','content-encoding','transfer-encoding'].includes(k.toLowerCase())));
+                    await route.fulfill({status:200,headers:{...kept,'content-type':'text/html; charset=utf-8','cache-control':'no-store'},body:`<!doctype html><meta http-equiv="refresh" content="0;url=${to.replace(/[&"<>]/g,c=>`&#${c.charCodeAt(0)};`)}">`});return;
+                }
+                deny(redirectsToLogin(req,headers,req.url())?'login_redirect':'redirect');await abort(route);return;
+            }
             // APIRequestContext buffers before these checks. The container's
             // memory ceiling and outer deadline remain the hard body bounds.
             if(response.body&&(await response.body()).length>8*1024*1024){deny('oversized');await abort(route);return;}

@@ -224,20 +224,14 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 			Name, Value, Domain, Path string
 			Expires                   float64
 		}
-		Origins []struct {
-			LocalStorage []struct{ Value string } `json:"localStorage"`
-		}
 	}
 	_ = json.Unmarshal(out.StorageState, &state)
 	for _, ck := range state.Cookies {
 		session.Cookies = append(session.Cookies, claims.SessionCookie{Name: ck.Name, Value: ck.Value, Domain: ck.Domain, Path: ck.Path, Expires: ck.Expires})
-		rememberSessionValue(c, ck.Value)
 	}
-	for _, o := range state.Origins {
-		for _, item := range o.LocalStorage {
-			rememberSessionValue(c, item.Value)
-			rememberJSONLeaves(c, item.Value, 0)
-		}
+	// Cookie values, and the tokens of localStorage and IndexedDB (never a profile the app persists beside them).
+	for _, v := range browser.StorageStateTokens(out.StorageState) {
+		rememberSessionValue(c, v)
 	}
 	if out.Authorization != "" {
 		rememberSessionValue(c, out.Authorization)
@@ -306,27 +300,6 @@ func rememberSessionValue(c *claims.Claim, value string) {
 	}
 }
 
-// rememberJSONLeaves hands the string leaves of a JSON value (an object or array a frontend stored under one key,
-// possibly itself encoded in a string) to the redactor: the whole value is masked, but a log line or a response that
-// echoes only the token inside it would not match the whole.
-func rememberJSONLeaves(c *claims.Claim, raw string, depth int) {
-	trimmed := strings.TrimSpace(raw)
-	if depth > 4 || len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
-		return
-	}
-	var v any
-	if json.Unmarshal([]byte(trimmed), &v) != nil {
-		return
-	}
-	walkLeaves(v, "", func(_, leaf string) {
-		rememberSessionValue(c, leaf)
-		rememberJSONLeaves(c, leaf, depth+1)
-	})
-}
-
-// walkLeaves calls fn with every string leaf of a decoded JSON value and the object keys above it, joined by dots.
-func walkLeaves(v any, key string, fn func(key, leaf string)) { browser.WalkLeaves(v, key, fn) }
-
 // rememberRotated registers what an HTTP probe of a signed-in role may have rotated, before the step result leaves
 // the cell: the value of every Set-Cookie, every token-carrying response header (X-Auth-Token ...) and every
 // token-looking field of the response body (the probe went to the session's own service only). The redactor is
@@ -361,7 +334,6 @@ func (a *Agent) rotatedRedactor(c *claims.Claim) func([]string) browser.Redactor
 	return func(values []string) browser.Redactor {
 		for _, v := range values {
 			rememberSessionValue(c, v)
-			rememberJSONLeaves(c, v, 0)
 		}
 		c.SetRedactor(a.claimRedactor(c))
 		return redactorOf(c)
