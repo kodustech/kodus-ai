@@ -46,14 +46,6 @@ export class RepositoryModel extends CoreModel {
     astGraphSha: string | null;
 
     /**
-     * kodus-graph version of the last full build. Incremental updates keep
-     * the rows of unchanged files, so a merge rebuilds the whole graph when
-     * this differs from the version the review runs.
-     */
-    @Column({ type: 'text', name: 'ast_graph_parser_version', nullable: true })
-    astGraphParserVersion: string | null;
-
-    /**
      * Head of the latest merge that arrived while a full build ran. The build
      * consumes it when it publishes; 'unknown:<uuid>' means the merge SHA
      * was unknown or several merges arrived.

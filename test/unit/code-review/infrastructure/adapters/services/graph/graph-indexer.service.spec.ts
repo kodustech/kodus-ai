@@ -245,11 +245,7 @@ describe('GraphIndexerService', () => {
                         source_qualified: 'src/foo.ts::foo',
                     }),
                 ]),
-                {
-                    sha: HEAD_SHA,
-                    signal: undefined,
-                    parserVersion: KODUS_GRAPH_VERSION,
-                },
+                { sha: HEAD_SHA, signal: undefined },
             );
         });
 
@@ -287,7 +283,6 @@ describe('GraphIndexerService', () => {
                     {
                         sha: HEAD_SHA,
                         expectedSha: undefined,
-                        parserVersion: KODUS_GRAPH_VERSION,
                         job: undefined,
                         signal: undefined,
                     },
@@ -320,7 +315,6 @@ describe('GraphIndexerService', () => {
                 {
                     sha: HEAD_SHA,
                     expectedSha: undefined,
-                    parserVersion: KODUS_GRAPH_VERSION,
                     signal: undefined,
                     job: undefined,
                 },
@@ -343,7 +337,6 @@ describe('GraphIndexerService', () => {
                 {
                     sha: HEAD_SHA,
                     expectedSha: undefined,
-                    parserVersion: KODUS_GRAPH_VERSION,
                     signal: undefined,
                     job: undefined,
                 },
@@ -413,7 +406,6 @@ describe('GraphIndexerService', () => {
                 {
                     sha: HEAD_SHA,
                     expectedSha: undefined,
-                    parserVersion: KODUS_GRAPH_VERSION,
                     signal: undefined,
                     job: undefined,
                 },
@@ -437,7 +429,6 @@ describe('GraphIndexerService', () => {
                 {
                     sha: HEAD_SHA,
                     expectedSha: undefined,
-                    parserVersion: KODUS_GRAPH_VERSION,
                     signal: undefined,
                     job: undefined,
                 },

@@ -1,5 +1,4 @@
 import {
-    AST_GRAPH_BUILD_TIMEOUT_MS,
     AST_GRAPH_INCREMENTAL_TIMEOUT_MS,
     MAX_GRAPH_INCREMENTAL_FILES,
 } from '@libs/code-review/domain/graph-job-attempt';
@@ -11,7 +10,6 @@ import {
     REPOSITORY_SERVICE_TOKEN,
 } from '@libs/code-review/domain/contracts/RepositoryService.contract';
 import { AstGraphStatus } from '@libs/code-review/infrastructure/adapters/repositories/schemas/repository.model';
-import { KODUS_GRAPH_VERSION } from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -64,9 +62,7 @@ export type EnqueueAstGraphUpdateResult =
  *   - While a full build runs, defer to the build's catch-up
  *   - Skip if repo has no graph yet (astGraphStatus !== READY)
  *   - Skip if baseBranch !== repo.defaultBranch
- *   - > 500 files, or a graph built by another kodus-graph version (or by
- *     one before the version was recorded) → full rebuild, unless one is
- *     already queued
+ *   - > 500 files → full rebuild
  *   - Otherwise → incremental update
  */
 @Injectable()
@@ -189,34 +185,17 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
             return { enqueued: false, reason: 'no changed files' };
         }
 
-        // An incremental keeps the rows of every file it does not parse, so
-        // a graph from another parser version stays stale in unchanged files.
-        const parserOutdated =
-            repo.astGraphParserVersion !== KODUS_GRAPH_VERSION;
         const useFullRebuild =
-            parserOutdated || changedFiles.length > MAX_GRAPH_INCREMENTAL_FILES;
+            changedFiles.length > MAX_GRAPH_INCREMENTAL_FILES;
 
         // The processor diffs the checkout it clones against the stored
-        // revision, not this merge's file list. A job that has not started
-        // yet will clone this merge too, so a second one would only rewrite
-        // the same rows again.
-        const queued = useFullRebuild
-            ? await this.hasPendingJob(
-                  repo.uuid,
-                  WorkflowType.AST_GRAPH_BUILD,
-                  AST_GRAPH_BUILD_TIMEOUT_MS,
-              )
-            : await this.hasPendingJob(
-                  repo.uuid,
-                  WorkflowType.AST_GRAPH_INCREMENTAL,
-                  AST_GRAPH_INCREMENTAL_TIMEOUT_MS,
-              );
-        if (queued) {
+        // revision, not this merge's file list. An incremental that has not
+        // started yet will clone this merge too, so a second one would only
+        // rewrite the same rows again.
+        if (!useFullRebuild && (await this.hasPendingIncremental(repo.uuid))) {
             return {
                 enqueued: false,
-                reason: useFullRebuild
-                    ? 'a full rebuild for this repository is already queued'
-                    : 'an incremental update for this repository is already queued',
+                reason: 'an incremental update for this repository is already queued',
             };
         }
 
@@ -270,8 +249,6 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
                     jobType: useFullRebuild ? 'full-rebuild' : 'incremental',
                     filesCount: changedFiles.length,
                     jobId,
-                    graphParserVersion: repo.astGraphParserVersion,
-                    parserVersion: KODUS_GRAPH_VERSION,
                 },
             });
 
@@ -292,30 +269,25 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
         }
     }
 
-    private async hasPendingJob(
-        repositoryId: string,
-        workflowType:
-            WorkflowType.AST_GRAPH_BUILD | WorkflowType.AST_GRAPH_INCREMENTAL,
-        timeoutMs: number,
-    ): Promise<boolean> {
+    private async hasPendingIncremental(repositoryId: string): Promise<boolean> {
         try {
             // Newest first. A job left PENDING longer than one run takes was
             // lost, and must not hold back every later merge.
             const { data } = await this.jobRepository.findMany({
                 status: JobStatus.PENDING,
-                workflowType,
+                workflowType: WorkflowType.AST_GRAPH_INCREMENTAL,
                 correlationId: repositoryId,
                 limit: 1,
             });
             const queuedAt = new Date(data[0]?.createdAt ?? 0).getTime();
-            return Date.now() - queuedAt < timeoutMs;
+            return Date.now() - queuedAt < AST_GRAPH_INCREMENTAL_TIMEOUT_MS;
         } catch (error) {
             // Enqueueing an extra update is the old behavior; losing one is worse.
             this.logger.warn({
-                message: `[AST-GRAPH] Could not check for a queued graph update`,
+                message: `[AST-GRAPH] Could not check for a queued incremental update`,
                 context: EnqueueAstGraphUpdateOnMergedUseCase.name,
                 error,
-                metadata: { repositoryId, workflowType },
+                metadata: { repositoryId },
             });
             return false;
         }

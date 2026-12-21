@@ -18,7 +18,7 @@ import {
     snapshotChangedFiles,
     snapshotRowsFor,
 } from './graph-snapshot-diff';
-import { KODUS_GRAPH_VERSION, KodusGraphCli } from './kodus-graph-cli';
+import { KodusGraphCli } from './kodus-graph-cli';
 
 const GRAPH_DIR = '.kodus-graph';
 const GRAPH_PATH = `${GRAPH_DIR}/graph.json`;
@@ -88,7 +88,6 @@ export class GraphIndexerService {
             expectedSha: params.expectedSha,
             job,
             signal,
-            parserVersion: KODUS_GRAPH_VERSION,
         };
         const buildStart = Date.now();
 
