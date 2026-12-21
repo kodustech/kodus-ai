@@ -118,6 +118,9 @@ async function runCase(c, route, pricing) {
                 ...(decoyOf[i] ? { decoy: decoyOf[i].id } : {}),
                 verdict: assignments[i] || decoyOf[i] ? null : (judgmentFor(c.id, f, ADJUDICATIONS) ?? null),
                 class: f.vulnerabilityClass,
+                // The weakness the finding names, which files it under its
+                // class: kept so a misfiled finding can be read offline.
+                cwe: f.cwe,
                 severity: f.severity,
                 file: f.filePath,
                 lines: [f.startLine, f.endLine],
@@ -180,7 +183,7 @@ function rescore(file) {
     for (const c of saved.cases) {
         const known = [...DATA.cases, ...require('./llm-cases.json').cases, ...DECOYS.loadCases()].find((k) => k.id === c.id);
         if (known) {
-            const asFinding = (f) => ({ vulnerabilityClass: f.class, filePath: f.file, startLine: f.lines[0], endLine: f.lines[1], severity: f.severity });
+            const asFinding = (f) => ({ vulnerabilityClass: f.class, cwe: f.cwe, filePath: f.file, startLine: f.lines[0], endLine: f.lines[1], severity: f.severity });
             const scored = known.decoys ? scoreDecoys(c.findings.map(asFinding), known.advisories, known.decoys) : { ...assignAdvisories(c.findings.map(asFinding), known.advisories), decoyOf: [] };
             const { assignments, consumed, decoyOf } = scored;
             c.findings.forEach((f, i) => { f.matched = !!assignments[i]; if (decoyOf[i]) f.decoy = decoyOf[i].id; else delete f.decoy; });
