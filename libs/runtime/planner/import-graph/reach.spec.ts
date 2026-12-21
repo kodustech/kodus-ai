@@ -270,6 +270,28 @@ export default [
         }
     });
 
+    it.each([true, false])('keeps no graph whose configs failed to read (batch reads: %s), so the next round resolves the aliases', async (batch) => {
+        const files: Record<string, string> = {
+            'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}',
+            'lib/money.ts': 'export const price = 1;',
+            'src/server.ts': "import { price } from '@lib/money';\napp.get('/price', price);",
+        };
+        const cache = new ImportGraphCache();
+        const base = treeOf(files, { batch });
+        const read = base.read;
+        const readMany = base.readMany;
+        // Round 0: the platform answers the config reads with an error (a 429 or 5xx), so no alias is known.
+        base.read = async (p, max) => (p === 'tsconfig.json' ? Promise.reject(new Error('503')) : read(p, max));
+        if (readMany) base.readMany = async () => Promise.reject(new Error('429'));
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({});
+        // Round 1: the platform answers again, and the graph is built again with the aliases.
+        base.read = read;
+        base.readMany = readMany;
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({
+            'lib/money.ts': [{ route: 'GET /price', file: 'src/server.ts', hops: 1 }],
+        });
+    });
+
     /** A target, 700 files that rank before its importer, and the importer that declares the route. */
     const farImporter = () => {
         const files: Record<string, string> = { 'src/a/target.ts': 'export const t = 1;' };

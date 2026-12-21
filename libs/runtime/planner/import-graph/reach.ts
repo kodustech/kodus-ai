@@ -134,8 +134,9 @@ interface CommitGraph {
     /** Files read at this commit; null when the read gave nothing. */
     nodes: Map<string, GraphNode | null>;
     /**
-     * The deadline passed while the tree and the configs were read: the tree may be partial and the aliases and workspace
-     * packages missing, so the graph serves the call that built it and is never kept for another.
+     * The deadline passed, a listing or config read failed, or the calls ran out while the tree and the configs were read:
+     * the tree may be partial and the aliases and workspace packages missing, so the graph serves the call that built it
+     * and is never kept for another.
      */
     cut?: true;
 }
@@ -201,6 +202,8 @@ class Spend {
     fetched = 0;
     /** Files whose read failed (a failed readMany counts each file it asked): they read as none, and the round's log says how many. */
     failed = 0;
+    /** A listing or a config read failed, or found no call left: the graph built from it may lack files or aliases. */
+    lost = false;
     scanned = 0;
     private sinceYield = 0;
     constructor(readonly maxCalls: number) {}
@@ -326,7 +329,7 @@ async function treeOf(reader: RepoReader, changed: string[], deadline: number, s
             chunk.forEach((d) => seen.add(d));
             listed += chunk.length;
             spend.calls += chunk.length;
-            const listings = await Promise.all(chunk.map((d) => reader.list(d).catch(() => (failures++, [] as string[]))));
+            const listings = await Promise.all(chunk.map((d) => reader.list(d).catch(() => (failures++, (spend.lost = true), [] as string[]))));
             chunk.forEach((dir, k) => {
                 for (const e of listings[k]) {
                     const full = dir ? `${dir}/${e}` : e;
@@ -356,7 +359,7 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
         if (prefetched.has(p)) return prefetched.get(p)!;
         if (!found.includes(p) || spend.callsLeft <= 0 || late()) return null;
         spend.calls++;
-        const t = await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null);
+        const t = await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => ((spend.lost = true), null));
         prefetched.set(p, t);
         return t;
     };
@@ -384,7 +387,7 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
         if (texts.size >= IMPORT_GRAPH_LIMITS.configReads) return null;
         texts.set(p, null);
         // An unreadable config resolves no alias: imports through it stay unresolved, never invented.
-        const t = prefetched.has(p) ? prefetched.get(p)! : spend.callsLeft > 0 && !late() ? (spend.calls++, await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null)) : null;
+        const t = prefetched.has(p) ? prefetched.get(p)! : spend.callsLeft > 0 && !late() ? (spend.calls++, await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => ((spend.lost = true), null))) : null;
         texts.set(p, t);
         return t;
     };
@@ -408,8 +411,12 @@ async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, 
     const paths = await treeOf(reader, changed, deadline, spend);
     if (!paths.length) return undefined;
     const files = new Set(paths);
+    const failedBefore = spend.failed;
     const ctx = await contextOf(reader, paths, files, spend, deadline, changed, known);
-    return { paths, files, ctx, nodes: new Map(), ...(Date.now() >= deadline ? { cut: true as const } : {}) };
+    // Cut: the deadline passed, a listing or config read failed (a 429 or 5xx), or the calls ran out while the tree and
+    // configs were read. Such a graph may lack aliases or packages, so it serves this call only and is built again next.
+    const cut = Date.now() >= deadline || spend.lost || spend.failed > failedBefore || spend.callsLeft <= 0;
+    return { paths, files, ctx, nodes: new Map(), ...(cut ? { cut: true as const } : {}) };
 }
 
 /** The node of a file read, scanned for imports and routes; the scan's bytes are counted, and the event loop gets a turn between files. */

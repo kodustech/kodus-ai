@@ -290,9 +290,18 @@ function sharesOf(lengths: number[], total: number): number[] {
     return out;
 }
 
-const CUT_MARK = '\n[cut to fit the round]';
+const CUT = '[cut to fit the round]';
+/** `i` moved off the middle of a surrogate pair, so a cut never leaves half a character. */
+const charBoundary = (text: string, i: number) => (i > 0 && i < text.length && /[\uDC00-\uDFFF]/.test(text[i]) ? i - 1 : i);
+/** The start of the text (stdout: the answer's status and headers come first). */
 const clip = (text: string, chars: number) =>
-    text.length <= chars ? text : `${text.slice(0, Math.max(0, chars - CUT_MARK.length))}${CUT_MARK}`;
+    text.length <= chars ? text : `${text.slice(0, charBoundary(text, Math.max(0, chars - CUT.length - 1)))}\n${CUT}`;
+/** The end of the text (stderr: the worker keeps its end, where the error is). */
+const clipStart = (text: string, chars: number) => {
+    if (text.length <= chars) return text;
+    const from = text.length - Math.max(0, chars - CUT.length - 1);
+    return `${CUT}\n${text.slice(from < text.length && /[\uDC00-\uDFFF]/.test(text[from]) ? from + 1 : from)}`;
+};
 
 /** The commands' outputs as a later round reads them, within RESENT_OUTPUTS full outputs. */
 export function observedOutputs(observations: readonly PlanObservation[]): string {
@@ -307,7 +316,7 @@ export function observedOutputs(observations: readonly PlanObservation[]): strin
     const err = sharesOf(shown.map((o) => o.stderr.length), RESENT_OUTPUTS * RUN_PLAN_LIMITS.stderrChars);
     return shown
         .map((o, i) => {
-            const stderr = clip(o.stderr, err[i]);
+            const stderr = clipStart(o.stderr, err[i]);
             return `$ ${o.command}\nexit ${o.exitCode}\n${clip(o.stdout, out[i])}${stderr ? `\n[stderr]\n${stderr}` : ''}`;
         })
         .join('\n\n');
