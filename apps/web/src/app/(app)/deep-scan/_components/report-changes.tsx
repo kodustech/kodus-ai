@@ -31,9 +31,9 @@ export function ReportChanges({ since }: { since?: ReportSince }) {
             className="space-y-2 rounded-xl border px-3 py-2.5">
             <header>
                 <h5 className="text-xs font-medium">
-                    {worse.length
-                        ? `${worse.length} ${worse.length === 1 ? "count went up" : "counts went up"} since the scan of ${when}.`
-                        : `Since the scan of ${when}.`}
+                    {worse.length > 0 &&
+                        `${worse.length} ${worse.length === 1 ? "count went up" : "counts went up"}. `}
+                    {`Compared with the scan of ${when}.`}
                 </h5>
                 <p className="text-text-secondary text-xs">
                     Compared only where both scans read the area in full.
@@ -52,7 +52,9 @@ export function ReportChanges({ since }: { since?: ReportSince }) {
                                         ? "text-warning tabular-nums"
                                         : "text-success tabular-nums"
                                 }>
-                                {c.before} → {c.now}
+                                {c.unit
+                                    ? `${c.now} ${c.unit} (was ${c.before})`
+                                    : `${c.before} → ${c.now}`}
                             </span>
                             {c.against && (
                                 <span className="text-text-secondary w-full">

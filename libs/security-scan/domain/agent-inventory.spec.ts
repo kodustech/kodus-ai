@@ -330,9 +330,12 @@ describe('what a newer scanner reads is newly detected, not added', () => {
         expect(agentChanges([], after, false, { earlierVersion: 1 })).toEqual([
             expect.objectContaining({ change: 'detected' }),
         ]);
-        expect(agentChanges([], after, false, { earlierVersion: 2 })).toEqual([
-            expect.objectContaining({ change: 'added' }),
-        ]);
+        expect(
+            agentChanges([], after, false, {
+                earlierVersion: 2,
+                earlierCoverage: { skills: { found: 3, read: 3 } },
+            }),
+        ).toEqual([expect.objectContaining({ change: 'added' })]);
         // Without a context, as before: added.
         expect(agentChanges([], after)).toEqual([
             expect.objectContaining({ change: 'added' }),
@@ -343,6 +346,7 @@ describe('what a newer scanner reads is newly detected, not added', () => {
         expect(
             agentChanges([], [skill('.claude/skills/a/SKILL.md')], false, {
                 earlierVersion: 1,
+                earlierCoverage: { skills: { found: 1, read: 1 } },
             }),
         ).toEqual([expect.objectContaining({ change: 'added' })]);
     });
@@ -357,9 +361,12 @@ describe('what a newer scanner reads is newly detected, not added', () => {
                 earlierCapped: ['instructions'],
             }),
         ).toEqual([expect.objectContaining({ change: 'detected' })]);
-        expect(agentChanges([], after, false, { earlierVersion: 1 })).toEqual([
-            expect.objectContaining({ change: 'added' }),
-        ]);
+        expect(
+            agentChanges([], after, false, {
+                earlierVersion: 1,
+                earlierCoverage: { instructions: { found: 1, read: 1 } },
+            }),
+        ).toEqual([expect.objectContaining({ change: 'added' })]);
     });
 
     it('lists real changes before first sights', () => {
@@ -370,7 +377,10 @@ describe('what a newer scanner reads is newly detected, not added', () => {
                 { kind: 'mcp', path: '.mcp.json', name: 'x', mcp: {} },
             ],
             false,
-            { earlierVersion: 1 },
+            {
+                earlierVersion: 1,
+                earlierCoverage: { mcp: { found: 0, read: 0 } },
+            },
         );
         expect(out.map((c) => c.change)).toEqual(['added', 'detected']);
     });
@@ -389,5 +399,65 @@ describe('what a newer scanner reads is newly detected, not added', () => {
                 (r) => r.version === AGENT_SCANNER_VERSION,
             ),
         ).toBe(true);
+    });
+});
+
+describe('first sights from an earlier scan that did not read the class', () => {
+    const instruction = (i: number): AgentEntry => ({
+        kind: 'instructions',
+        path: `d${i}/AGENTS.md`,
+        digest: 'x',
+    });
+    const before = Array.from({ length: 20 }, (_, i) => instruction(i));
+    const after = Array.from({ length: 189 }, (_, i) => instruction(i));
+
+    it('does not call 169 instruction files added when the earlier scan was version 1 and incomplete', () => {
+        const out = agentChanges(before, after, true, { earlierVersion: 1 });
+        expect(out.filter((c) => c.change === 'added')).toHaveLength(0);
+        expect(out.filter((c) => c.change === 'detected')).toHaveLength(169);
+    });
+
+    it('does not call skills outside dot directories added in that case', () => {
+        const skills: AgentEntry[] = [0, 1, 2].map((i) => ({
+            kind: 'skill',
+            path: `skills/s${i}/SKILL.md`,
+            name: `s${i}`,
+            digest: 'x',
+        }));
+        const out = agentChanges([], skills, true, { earlierVersion: 1 });
+        expect(out.map((c) => c.change)).toEqual([
+            'detected',
+            'detected',
+            'detected',
+        ]);
+    });
+
+    const full = {
+        earlierVersion: 2,
+        earlierCoverage: { instructions: { found: 189, read: 189 } },
+    };
+
+    it('still counts a real addition when the earlier scan read the class in full', () => {
+        const out = agentChanges(
+            after,
+            [...after, instruction(500)],
+            false,
+            full,
+        );
+        expect(out).toEqual([expect.objectContaining({ change: 'added' })]);
+    });
+
+    it('calls it detected when the earlier coverage is missing, partial or the list was cut', () => {
+        const next = [...after, instruction(500)];
+        const change = (ctx: Parameters<typeof agentChanges>[3]) =>
+            agentChanges(after, next, false, ctx)[0].change;
+        expect(change({ earlierVersion: 2 })).toBe('detected');
+        expect(
+            change({
+                earlierVersion: 2,
+                earlierCoverage: { instructions: { found: 300, read: 189 } },
+            }),
+        ).toBe('detected');
+        expect(change({ ...full, earlierIncomplete: true })).toBe('detected');
     });
 });

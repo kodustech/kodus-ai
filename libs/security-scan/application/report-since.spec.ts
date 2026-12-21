@@ -59,7 +59,7 @@ it('marks what moved since the last completed scan of the repository', async () 
     expect(report.since).toEqual({
         scanId: 'before',
         at: '2026-12-12T00:00:00.000Z',
-        changes: [{ area: 'secrets', before: 0, now: 2 }],
+        changes: [{ area: 'secrets', before: 0, now: 2, unit: 'places' }],
         // Neither scan looked its packages up: not compared, never "0 → 0".
         notComparable: [
             {
@@ -82,7 +82,7 @@ it('marks nothing on the first report of a repository', async () => {
     expect(report.since).toBeUndefined();
 });
 
-describe('look-back for an area the baseline did not read in full', () => {
+describe('an area the baseline did not read in full', () => {
     const source = (extra: Record<string, unknown>) => ({
         repository: { id: '1', host: 'github.com' },
         partial: false,
@@ -93,7 +93,7 @@ describe('look-back for an area the baseline did not read in full', () => {
         sources: [source(extra)],
     });
 
-    it('compares with the nearest older scan that read it and names that scan', async () => {
+    it('never compares with an older scan: the area is not compared and the baseline is the only one named', async () => {
         const scans = {
             findPreviousReport: jest.fn().mockResolvedValue({
                 scanId: 'baseline',
@@ -102,11 +102,6 @@ describe('look-back for an area the baseline did not read in full', () => {
                 report: reportOf({ secretsMore: true }),
             }),
             findEarlierReports: jest.fn().mockResolvedValue([
-                {
-                    scanId: 'older-partial',
-                    at: '2026-12-10T00:00:00.000Z',
-                    report: reportOf({ secretsUnread: true }),
-                },
                 {
                     scanId: 'older-full',
                     at: '2026-12-08T00:00:00.000Z',
@@ -118,27 +113,20 @@ describe('look-back for an area the baseline did not read in full', () => {
 
         await compareReports(scans, scan, report);
 
-        expect(scans.findEarlierReports).toHaveBeenCalledWith(
-            'org',
-            { platform: 'GITHUB', host: 'github.com', id: '1' },
-            '2026-12-12T00:00:00.000Z',
-            5,
-        );
+        expect(scans.findEarlierReports).not.toHaveBeenCalled();
         expect(report.since!.scanId).toBe('baseline');
-        expect(report.since!.changes).toEqual([
-            {
-                area: 'secrets',
-                before: 0,
-                now: 2,
-                against: {
-                    scanId: 'older-full',
-                    at: '2026-12-08T00:00:00.000Z',
-                },
-            },
-        ]);
         expect(
-            report.since!.notComparable.some((n) => n.area === 'secrets'),
-        ).toBe(false);
+            report.since!.changes.filter(
+                (c) => c.against && c.against.scanId !== report.since!.scanId,
+            ),
+        ).toEqual([]);
+        expect(report.since!.notComparable).toContainEqual(
+            expect.objectContaining({
+                area: 'secrets',
+                reason: 'earlier-unread',
+                against: { scanId: 'baseline', at: '2026-12-12T00:00:00.000Z' },
+            }),
+        );
     });
 
     it('names the baseline and the cause when no scan in reach read it', async () => {

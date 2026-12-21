@@ -41,7 +41,7 @@ describe("AgentChanges", () => {
         );
 
         expect(
-            screen.getByText(/2 agent changes since the scan of/),
+            screen.getByText(/2 agent files changed since the scan of/),
         ).toBeTruthy();
         expect(screen.getByText("docs-search")).toBeTruthy();
         expect(
@@ -87,7 +87,7 @@ describe("AgentChanges with a scan that missed agent files", () => {
             />,
         );
         expect(
-            screen.getByText(/0 agent changes since the scan of/),
+            screen.getByText(/0 agent files changed since the scan of/),
         ).toBeTruthy();
         expect(
             screen.getByText(/so removed agents are not listed/),
@@ -115,10 +115,12 @@ describe("AgentChanges with first sights and a carried baseline", () => {
         );
         expect(
             screen.getByText(
-                "0 changed since the scan of 19 Dec 2026. 13 newly detected: the scanner now reads them.",
+                "0 agent files changed since the scan of 19 Dec 2026. 13 newly detected: the scanner now reads them.",
             ),
         ).toBeTruthy();
-        expect(screen.getAllByText("Newly detected")).toHaveLength(13);
+        expect(
+            screen.getAllByText("Newly detected (scanner now reads it)"),
+        ).toHaveLength(13);
         expect(screen.queryByText("New")).toBeNull();
         expect(
             screen.getByText(
@@ -146,7 +148,51 @@ describe("AgentChanges with first sights and a carried baseline", () => {
         );
         expect(
             screen.getByText(
-                "Compared with the scan of 19 Dec 2026 (6b26f0cd): the scan of 20 Dec 2026 (6b27c342) did not read it in full.",
+                "This report compared two scans: 20 Dec 2026 (6b27c342) and 19 Dec 2026 (6b26f0cd). The agent files were compared with the second.",
+            ),
+        ).toBeTruthy();
+    });
+
+    it("counts 7 real changes and 93 newly detected files apart", () => {
+        const real = Array.from({ length: 7 }, (_, i) => ({
+            change: "added",
+            kind: "instructions",
+            path: `docs/a${i}/AGENTS.md`,
+        }));
+        render(
+            <AgentChanges
+                source={source({
+                    agentsSince: {
+                        scanId: "s1",
+                        at: "2026-12-19T10:00:00Z",
+                        scanner: 1,
+                        incomplete: true,
+                    },
+                    agentChanges: [...real, ...detected(93)],
+                })}
+            />,
+        );
+        expect(
+            screen.getByText(
+                "7 agent files changed since the scan of 19 Dec 2026. 93 newly detected: the scanner now reads them.",
+            ),
+        ).toBeTruthy();
+    });
+
+    it("renders an old report with no detected rows and no baseline prop", () => {
+        render(
+            <AgentChanges
+                source={source({
+                    agentsSince: { scanId: "s1", at: "2026-12-19T10:00:00Z" },
+                    agentChanges: [
+                        { change: "removed", kind: "mcp", path: ".mcp.json" },
+                    ],
+                })}
+            />,
+        );
+        expect(
+            screen.getByText(
+                "1 agent file changed since the scan of 19 Dec 2026.",
             ),
         ).toBeTruthy();
     });

@@ -53,6 +53,10 @@ export type AgentHistoryEntry = {
     scanner: number;
     /** Classes it found more files of than it read. */
     capped: string[];
+    /** Agent files found and read per class; absent on scans before it. */
+    coverage?: Record<string, { found: number; read: number }>;
+    /** The list was cut or a file did not parse, whatever the coverage says. */
+    cut?: boolean;
 };
 
 const REPORT_COUNT_FIELDS = {
@@ -934,6 +938,14 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                             ? source.agentsScanner
                             : 1,
                     capped,
+                    ...(source?.agentCoverage &&
+                        typeof source.agentCoverage === 'object' && {
+                            coverage: source.agentCoverage as Record<
+                                string,
+                                { found: number; read: number }
+                            >,
+                        }),
+                    cut: !!(source?.agentsMore || source?.agentsIncomplete),
                 };
             });
     }

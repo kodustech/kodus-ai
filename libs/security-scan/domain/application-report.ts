@@ -103,9 +103,9 @@ export type Source = {
     agentChanges?: AgentChange[];
     /**
      * That scan's id, so the change list says what it compares against.
-     * `carried`: the report's own baseline did not read the agents in full,
-     * so this is the nearest earlier scan that did. `unavailable`: no scan
-     * within reach read them, so nothing was compared.
+     * Always the report's baseline on new scans. `carried` is set only on
+     * reports stored before that rule: the nearest earlier scan was used.
+     * `unavailable`: the baseline recorded no agents, so nothing was compared.
      */
     agentsSince?: {
         scanId: string;

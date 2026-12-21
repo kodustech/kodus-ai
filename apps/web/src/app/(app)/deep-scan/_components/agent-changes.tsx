@@ -14,7 +14,7 @@ const CHANGE_LABEL = {
     added: "New",
     removed: "Removed",
     changed: "Changed",
-    detected: "Newly detected",
+    detected: "Newly detected (scanner now reads it)",
 };
 
 /**
@@ -28,7 +28,7 @@ export function AgentChanges({
     baseline,
 }: {
     source: Source;
-    /** The report's one baseline (report.since): what a carried comparison names. */
+    /** The report's one baseline (report.since). */
     baseline?: { scanId: string; at: string };
 }) {
     const changes = source.agentChanges;
@@ -47,7 +47,8 @@ export function AgentChanges({
                 </p>
             </section>
         );
-    if (!changes?.length && !since.incomplete && !since.carried) return null;
+    const twoScans = !!baseline && baseline.scanId !== since.scanId;
+    if (!changes?.length && !since.incomplete && !twoScans) return null;
     const date = scanDate(since.at);
     const detected =
         changes?.filter((c) => c.change === "detected").length ?? 0;
@@ -58,14 +59,15 @@ export function AgentChanges({
             className="space-y-2 rounded-xl border px-3 py-2.5">
             <header>
                 <h5 className="text-xs font-medium">
-                    {detected
-                        ? `${count} changed since the scan of ${date}. ${detected} newly detected: the scanner now reads them.`
-                        : `${count} ${count === 1 ? "agent change" : "agent changes"} since the scan of ${date}`}
+                    {`${count} agent ${count === 1 ? "file" : "files"} changed since the scan of ${date}.`}
+                    {detected > 0 &&
+                        ` ${detected} newly detected: the scanner now reads them.`}
                 </h5>
-                {since.carried && baseline && (
+                {twoScans && (
                     <p className="text-text-secondary text-xs">
-                        Compared with the scan of {scanLabel(since)}: the scan
-                        of {scanLabel(baseline)} did not read it in full.
+                        This report compared two scans: {scanLabel(baseline)}{" "}
+                        and {scanLabel(since)}. The agent files were compared
+                        with the second.
                     </p>
                 )}
                 {detected > 0 && (

@@ -61,9 +61,20 @@ it('lists only the counts that moved, before and now', () => {
         ),
     ).toEqual({
         changes: [
-            { area: 'secrets', before: 2, now: 3 },
-            { area: 'vulnerable-packages', before: 0, now: 1 },
-            { area: 'cloud', account: 'prod', before: 0, now: 2 },
+            { area: 'secrets', before: 2, now: 3, unit: 'places' },
+            {
+                area: 'vulnerable-packages',
+                before: 0,
+                now: 1,
+                unit: 'packages',
+            },
+            {
+                area: 'cloud',
+                account: 'prod',
+                before: 0,
+                now: 2,
+                unit: 'findings',
+            },
         ],
         notComparable: [],
     });
@@ -191,7 +202,7 @@ it('counts credential places of every severity, not only the high ones', () => {
             report({ source: { secretRisks: medium(3) } }),
             report({ source: { secretRisks: medium(5) } }),
         ).changes,
-    ).toEqual([{ area: 'secrets', before: 3, now: 5 }]);
+    ).toEqual([{ area: 'secrets', before: 3, now: 5, unit: 'places' }]);
 });
 
 it('never compares secrets when the search was cut or did not finish', () => {
@@ -213,7 +224,7 @@ it('counts high agent risks, and not when the agent read was cut', () => {
             report({ source: { agentRisks: [{ severity: 'low' }] } }),
             report({ source: { agentRisks: high(2) } }),
         ).changes,
-    ).toEqual([{ area: 'agents', before: 0, now: 2 }]);
+    ).toEqual([{ area: 'agents', before: 0, now: 2, unit: 'agent risk rows' }]);
     expect(
         compare(
             report({ source: { agentRisks: high(2) } }),
@@ -399,7 +410,7 @@ describe('sensitive-files count', () => {
         compare(report({ source: { sensitiveFiles: [] } }), report({ source }));
     it('compares across scans', () => {
         expect(sens({ sensitiveFiles: files(2) }).changes).toEqual([
-            { area: 'sensitive-files', before: 0, now: 2 },
+            { area: 'sensitive-files', before: 0, now: 2, unit: 'files' },
         ]);
     });
     it('is not comparable when the list is cut or a scan did not list names', () => {

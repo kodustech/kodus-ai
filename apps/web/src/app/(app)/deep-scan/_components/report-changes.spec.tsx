@@ -17,7 +17,7 @@ it("shows what went up and what went down, and names what was not compared", () 
             }}
         />,
     );
-    expect(screen.getByText(/1 count went up since the scan of/)).toBeTruthy();
+    expect(screen.getByText(/1 count went up\. Compared with the scan of/)).toBeTruthy();
     expect(
         screen.getByText("Credentials written in the code (all places)"),
     ).toBeTruthy();
@@ -81,7 +81,9 @@ it("names the earlier scan and the cause, and the scan a change was compared wit
         />,
     );
     expect(
-        screen.getByText(/since the scan of 20 Dec 2026 \(6b27c342\)\./),
+        screen.getByText(
+            /Compared with the scan of 20 Dec 2026 \(6b27c342\)\./,
+        ),
     ).toBeTruthy();
     expect(
         screen.getByText(
@@ -90,7 +92,31 @@ it("names the earlier scan and the cause, and the scan a change was compared wit
     ).toBeTruthy();
     expect(
         screen.getByText(
-            "Not compared: High and critical AI agent risks. The scan of 20 Dec 2026 (6b27c342) did not read every agent file.",
+            "Not compared: High and critical agent risk rows. The scan of 20 Dec 2026 (6b27c342) did not read every agent file.",
         ),
     ).toBeTruthy();
+});
+
+it("names the unit of a count and keeps old counts without one plain", () => {
+    render(
+        <ReportChanges
+            since={{
+                scanId: "s",
+                at: "2026-12-20T00:00:00.000Z",
+                changes: [
+                    {
+                        area: "agents",
+                        before: 3,
+                        now: 5,
+                        unit: "agent risk rows",
+                    },
+                    { area: "secrets", before: 1, now: 2 },
+                ],
+                notComparable: [],
+            }}
+        />,
+    );
+    expect(screen.getByText("5 agent risk rows (was 3)")).toBeTruthy();
+    expect(screen.getByText("1 → 2")).toBeTruthy();
+    expect(screen.queryByText(/files/)).toBeNull();
 });

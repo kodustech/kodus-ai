@@ -371,7 +371,7 @@ export type SecurityScan = {
                 scanId: string;
                 at: string;
                 incomplete?: true;
-                /** The report's own baseline did not read the agents in full: this is the nearest scan that did. */
+                /** Reports stored before one baseline per report only: the nearest scan that read the agents in full. */
                 carried?: true;
                 /** No scan within reach read the agents: nothing was compared. */
                 unavailable?: true;

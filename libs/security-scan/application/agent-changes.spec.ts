@@ -25,6 +25,17 @@ const entry = (
     incomplete: false,
     scanner: 2,
     capped: [] as string[],
+    // Every class read in full, as a scan with nothing to find records it.
+    coverage: Object.fromEntries(
+        [
+            'instructions',
+            'skills',
+            'mcp',
+            'settings',
+            'workflows',
+            'catalogs',
+        ].map((c) => [c, { found: 0, read: 0 }]),
+    ) as Record<string, { found: number; read: number }> | undefined,
     ...over,
 });
 
@@ -70,7 +81,7 @@ describe('compareAgents', () => {
             repository,
             '2026-12-15T10:00:00.000Z',
             'scan-2',
-            6,
+            3,
         );
         expect(r.sources[0].agentsSince).toEqual({
             scanId: 'scan-1',
@@ -166,12 +177,13 @@ describe('compareAgents', () => {
         expect(r.sources[0].agentsSince?.carried).toBeUndefined();
     });
 
-    it('walks back to the nearest scan that read the agents in full and says it was carried', async () => {
+    it('compares only with the baseline, whose incomplete read is named and not replaced', async () => {
         const scans = {
             findAgentHistory: jest.fn().mockResolvedValue([
                 entry('scan-a', '2026-12-20T10:00:00.000Z', {
                     agents: [mcp('2.0.0')],
                     incomplete: true,
+                    coverage: undefined,
                 }),
                 entry('scan-b', '2026-12-19T10:00:00.000Z', {
                     agents: [mcp('1.0.0')],
@@ -179,19 +191,79 @@ describe('compareAgents', () => {
             ]),
         };
         const r = report(
-            [mcp('2.0.0')],
+            [
+                mcp('2.0.0'),
+                { kind: 'skill', path: 'skills/a/SKILL.md', name: 'a' },
+            ],
             since('scan-a', '2026-12-20T10:00:00.000Z'),
         );
 
         await compareAgents(scans, scan, r);
 
-        expect(r.since!.scanId).toBe('scan-a');
-        expect(r.sources[0].agentsSince).toMatchObject({
-            scanId: 'scan-b',
-            carried: true,
+        expect(r.sources[0].agentsSince).toEqual({
+            scanId: 'scan-a',
+            at: '2026-12-20T10:00:00.000Z',
+            scanner: 2,
+            incomplete: true,
         });
+        expect(r.sources[0].agentsSince?.scanId).toBe(r.since!.scanId);
+        // Nothing the baseline lacks is called added: no coverage was recorded.
+        expect(r.sources[0].agentChanges?.map((c) => c.change)).not.toContain(
+            'added',
+        );
+    });
+
+    it('names agent shapes of a version 1 scan: 93 instruction files absent from it are not added', async () => {
+        const files = Array.from({ length: 113 }, (_, i) => ({
+            kind: 'instructions',
+            path: `pkg${i}/AGENTS.md`,
+            digest: 'x',
+        }));
+        const scans = {
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: files.slice(0, 20),
+                    scanner: 1,
+                    incomplete: true,
+                    capped: [],
+                    coverage: undefined,
+                }),
+            ]),
+        };
+        const r = report(files);
+
+        await compareAgents(scans, scan, r);
+
+        expect(r.sources[0].agentsSince).toMatchObject({
+            scanner: 1,
+            incomplete: true,
+        });
+        const changes = r.sources[0].agentChanges!;
+        expect(changes.filter((c) => c.change === 'added')).toHaveLength(0);
+        expect(changes.filter((c) => c.change === 'detected')).toHaveLength(93);
+    });
+
+    it('counts a real addition when the baseline read the class in full', async () => {
+        const old = { kind: 'instructions', path: 'a/AGENTS.md', digest: 'x' };
+        const added = {
+            kind: 'instructions',
+            path: 'b/AGENTS.md',
+            digest: 'x',
+        };
+        const scans = {
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: [old],
+                    coverage: { instructions: { found: 1, read: 1 } },
+                }),
+            ]),
+        };
+        const r = report([old, added]);
+
+        await compareAgents(scans, scan, r);
+
         expect(r.sources[0].agentChanges).toEqual([
-            expect.objectContaining({ change: 'changed' }),
+            expect.objectContaining({ change: 'added', path: 'b/AGENTS.md' }),
         ]);
     });
 
@@ -201,6 +273,7 @@ describe('compareAgents', () => {
                 entry('scan-1', '2026-12-15T10:00:00.000Z', {
                     agents: undefined,
                     scanner: 1,
+                    coverage: undefined,
                 }),
             ]),
         };
@@ -229,6 +302,7 @@ describe('compareAgents', () => {
                 entry('scan-1', '2026-12-15T10:00:00.000Z', {
                     agents: [],
                     scanner: 1,
+                    coverage: undefined,
                 }),
             ]),
         };

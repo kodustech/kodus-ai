@@ -3,15 +3,15 @@ import type { ApplicationReport } from '../domain/application-report';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import type { ISecurityScanRepository } from '../infrastructure/security-scan.repository';
 import type { AgentClass } from '../domain/agent-surface';
-import { LOOK_BACK_SCANS } from './report-since';
 
 /**
  * Marks on the scanned repository's source what changed in its agents since
- * the report's baseline: the scan `report.since` names, so one report has
- * one "since". When that scan did not record its agents, or recorded them
- * in part, the nearest of the five scans before it that read them in full
- * is used instead and the mark says so (`carried`). With no baseline
- * nothing is marked: a first inventory is a list, not a list of changes.
+ * the report's baseline: the scan `report.since` names, and no other, so one
+ * report has one "since". When that scan did not record its agents nothing
+ * is compared and the mark says so (`unavailable`). When it read a class in
+ * part, what is absent from it is newly detected, not added. With no
+ * baseline nothing is marked: a first inventory is a list, not a list of
+ * changes.
  * Run after compareReports.
  */
 export async function compareAgents(
@@ -38,24 +38,16 @@ export async function compareAgents(
         },
         baseline.at,
         scan.uuid,
-        LOOK_BACK_SCANS + 1,
+        3,
     );
-    const own = history.find((h) => h.scanId === baseline.scanId);
-    const complete = (h: (typeof history)[number]) =>
-        !!h.agents && !h.incomplete;
-    const earlier =
-        own && complete(own)
-            ? own
-            : (history.find(
-                  (h) => h.scanId !== baseline.scanId && complete(h),
-              ) ?? (own?.agents ? own : undefined));
+    const earlier = history.find((h) => h.scanId === baseline.scanId);
     if (!earlier?.agents) {
-        // Nothing within reach read the agents: say so, do not guess.
+        // The baseline did not record its agents: say so, compare nothing.
         source.agentsSince = {
             scanId: baseline.scanId,
             at: baseline.at,
             unavailable: true,
-            ...(own && { scanner: own.scanner }),
+            ...(earlier && { scanner: earlier.scanner }),
         };
         return;
     }
@@ -68,13 +60,14 @@ export async function compareAgents(
         {
             earlierVersion: earlier.scanner,
             earlierCapped: earlier.capped as AgentClass[],
+            earlierCoverage: earlier.coverage,
+            earlierIncomplete: earlier.cut,
         },
     );
     source.agentsSince = {
-        scanId: earlier.scanId,
-        at: earlier.at,
+        scanId: baseline.scanId,
+        at: baseline.at,
         scanner: earlier.scanner,
         ...(incomplete && { incomplete: true as const }),
-        ...(earlier.scanId !== baseline.scanId && { carried: true as const }),
     };
 }

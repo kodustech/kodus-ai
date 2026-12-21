@@ -21,10 +21,34 @@ export type ChangeKey = { area: ChangeArea; account?: string };
 /** The scan a count was compared with. */
 export type ChangeBaseline = { scanId: string; at: string };
 
+/**
+ * What a count counts. Two counts are compared only when they have the same
+ * unit; `agents` counts risk rows, never agent files.
+ */
+export type ChangeUnit =
+    | 'places'
+    | 'agent risk rows'
+    | 'packages'
+    | 'container risks'
+    | 'files'
+    | 'findings';
+
+/** The unit of each area's count. */
+export const CHANGE_AREA_UNIT: Record<ChangeArea, ChangeUnit> = {
+    'secrets': 'places',
+    'agents': 'agent risk rows',
+    'vulnerable-packages': 'packages',
+    'container-risks': 'container risks',
+    'sensitive-files': 'files',
+    'cloud': 'findings',
+};
+
 /** A count that moved; `account` is the connection's name for cloud. */
 export type ReportChange = ChangeKey & {
     before: number;
     now: number;
+    /** What both counts count; absent on reports stored before it. */
+    unit?: ChangeUnit;
     /** Set when the count was compared with a scan other than the report's baseline. */
     against?: ChangeBaseline;
 };
@@ -341,6 +365,7 @@ export function reportChanges(
                 ...keyOf(current),
                 before: previous.count,
                 now: current.count,
+                unit: CHANGE_AREA_UNIT[current.area],
             });
     }
     // An area this scan did not analyse, though the earlier one did.
@@ -354,7 +379,7 @@ export function reportChanges(
 /** Each area in a developer's words. */
 export const CHANGE_AREA_TEXT: Record<ChangeArea, string> = {
     'secrets': 'Credentials written in the code (all places)',
-    'agents': 'High and critical AI agent risks',
+    'agents': 'High and critical agent risk rows',
     'vulnerable-packages': 'Packages with known vulnerabilities',
     'container-risks': 'Container setup risks',
     'sensitive-files': 'Credential files committed to the repository',

@@ -602,6 +602,8 @@ describe('SecurityScanRepository look-backs', () => {
                 incomplete: true,
                 scanner: 2,
                 capped: ['instructions'],
+                coverage: { instructions: { found: 189, read: 20 } },
+                cut: false,
             },
             {
                 scanId: 'old',
@@ -609,6 +611,7 @@ describe('SecurityScanRepository look-backs', () => {
                 incomplete: false,
                 scanner: 1,
                 capped: [],
+                cut: false,
             },
         ]);
         const [filter] = chain.find.mock.calls[0];

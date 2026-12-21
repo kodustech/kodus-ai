@@ -7,6 +7,7 @@ import {
     LOCAL_ACTION,
     MARKETPLACE,
     MCP,
+    agentClassOf,
     named,
     RUNNERS,
     SETTINGS,
@@ -118,6 +119,12 @@ export type AgentReadContext = {
     earlierVersion: number;
     /** Classes the earlier scan found more files of than it read. */
     earlierCapped?: readonly AgentClass[];
+    /** Files found and read per class by the earlier scan; absent when it recorded none. */
+    earlierCoverage?: Partial<
+        Record<AgentClass, { found: number; read: number }>
+    >;
+    /** The earlier scan's list was cut or a file did not parse: what is absent is unknown. */
+    earlierIncomplete?: boolean;
 };
 
 /** What each scanner version began to read. */
@@ -172,6 +179,23 @@ const introducedAfter = (path: string, ctx?: AgentReadContext) =>
     AGENT_CLASS_INTRODUCED.some(
         (rule) => rule.version > ctx.earlierVersion && rule.test(path, ctx),
     );
+
+/**
+ * Whether an entry missing from the earlier list is a real addition: the
+ * earlier scan must have read the entry's whole class, with a scanner that
+ * already knew it, and kept its whole list. Otherwise the file may have been
+ * there all along and is only now read.
+ */
+const earlierReadIt = (path: string, ctx: AgentReadContext) => {
+    const cls = agentClassOf(path);
+    const cov = cls && ctx.earlierCoverage?.[cls];
+    return (
+        !!cov &&
+        cov.found === cov.read &&
+        !ctx.earlierIncomplete &&
+        !introducedAfter(path, ctx)
+    );
+};
 
 const digest = (body: string) =>
     createHash('sha256').update(body).digest('hex').slice(0, 16);
@@ -380,7 +404,11 @@ export function agentChanges(
         previous.delete(keyOf(entry));
         if (!old) {
             changes.push({
-                change: introducedAfter(entry.path, ctx) ? 'detected' : 'added',
+                // Without a context nothing is known of the earlier scan.
+                change:
+                    !ctx || earlierReadIt(entry.path, ctx)
+                        ? 'added'
+                        : 'detected',
                 ...at(entry),
             });
             continue;
