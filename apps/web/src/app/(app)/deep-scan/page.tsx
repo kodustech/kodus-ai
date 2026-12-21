@@ -28,6 +28,7 @@ import {
     type FindingsStatusFilter,
 } from "./_components/findings-list";
 import { FixQueue } from "./_components/fix-queue";
+import { latestCloudAccountScan } from "./_components/latest-cloud-scan";
 import { LinkedServices } from "./_components/linked-services";
 import { RepositoryCombobox } from "./_components/repository-combobox";
 import {
@@ -383,11 +384,7 @@ export default function DeepScanPage() {
                                 )}
                                 {viewParam === "cloud" && (
                                     <CloudAccounts
-                                        scan={scans.find(
-                                            (s) =>
-                                                s.analyses?.includes("cloud") &&
-                                                s.status === "completed",
-                                        )}
+                                        scan={latestCloudAccountScan(scans)}
                                     />
                                 )}
                             </>
