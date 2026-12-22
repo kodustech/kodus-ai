@@ -1,4 +1,5 @@
 import { adviceText } from './advice-guard';
+import { guardDutyCopy } from './guardduty-copy';
 
 /**
  * How a cloud account's findings read on screen: one group per check (the
@@ -11,7 +12,7 @@ import { adviceText } from './advice-guard';
  * exposure, the severity the provider gave, and how many resources fail.
  * No score is made up.
  *
- * Pure and import-free but for advice-guard: the web bundles it.
+ * Pure; imports only advice-guard and guardduty-copy: the web bundles all three.
  */
 
 export type CloudSeverity = 'critical' | 'high' | 'medium' | 'low';
@@ -33,7 +34,7 @@ const KIND_RANK: Record<CloudKind, number> = {
 };
 
 /** Sources whose text Kodus wrote itself from its own read of the account. */
-const OWN_SOURCES = new Set(['S3', 'IAM', 'Google Cloud']);
+const OWN_SOURCES = new Set(['S3', 'IAM', 'EC2', 'CloudTrail', 'Google Cloud']);
 
 /**
  * The advisory and package(s) of a vulnerability title, as Security Hub
@@ -91,6 +92,8 @@ export type CloudCoverage = {
         notRead?: number;
         leftOut?: number;
     };
+    instances?: { notRead?: string[]; capped?: boolean };
+    activity?: { capped?: boolean };
 };
 
 /**
@@ -103,6 +106,11 @@ export function countIsFloor(
 ): boolean {
     if (module === 'threats')
         return !!(coverage.threats?.capped || coverage.threats?.incomplete);
+    if (module === 'instances')
+        return !!(
+            coverage.instances?.capped || coverage.instances?.notRead?.length
+        );
+    if (module === 'activity') return !!coverage.activity?.capped;
     if (module === 'posture') {
         const p = coverage.posture;
         if (!p) return false;
@@ -169,7 +177,10 @@ export function cloudOrder(g: OrderInput): CloudOrder {
     if (g.kind === 'threat')
         return {
             tier: 0,
-            reason: 'Looks like an attack: GuardDuty or Security Hub saw this activity',
+            reason:
+                g.origin && OWN_SOURCES.has(g.origin)
+                    ? 'Matches a name known attack tools leave behind. Kodus read it in the account'
+                    : 'Looks like an attack: GuardDuty or Security Hub saw this activity',
         };
     if (g.kind === 'exposure')
         return { tier: 1, reason: 'Open to anyone on the internet' };
@@ -355,6 +366,18 @@ const CATALOG: Entry[] = [
             'Basic roles (Owner, Editor) give broad access to the whole project.',
         step: 'Grant the predefined roles the work needs instead of the basic role; the IAM recommender lists them from actual use.',
     },
+    {
+        match: /^Instances with a role still accept IMDSv1$|Instance Metadata Service Version 2|\bIMDSv2\b/i,
+        meaning: () =>
+            'If an app on one of these servers can be tricked into fetching a URL, an attacker can take the server’s credentials and use them from anywhere. Attack agents look for exactly this.',
+        step: 'Check the CloudWatch metric MetadataNoToken: it counts software that still needs the old version. When it stays at zero, require IMDSv2 on the server and in the launch template that creates it.',
+    },
+    {
+        match: /^Instances without a role still accept IMDSv1$/,
+        meaning: () =>
+            'These servers have no role, so there are no credentials to take today. That changes as soon as one gets a role.',
+        step: 'Require IMDSv2 when you next update them, and make it the default for new instances in the region.',
+    },
     // Security Hub controls, the most frequent first.
     {
         match: /^Remove unused Secrets Manager secrets$/,
@@ -533,6 +556,20 @@ export function cloudGroupCopy(g: CopyInput): CloudCopy {
             step: guard(step),
         };
     }
+    if (g.kind === 'threat' && g.origin && OWN_SOURCES.has(g.origin))
+        return {
+            meaning: sentence(g.detail || g.title),
+            step: guard(
+                g.fixText ||
+                    'Check whether your team created it. If not, deactivate its access.',
+            ),
+        };
+    const known = g.kind === 'threat' ? guardDutyCopy(g.detail) : undefined;
+    if (known)
+        return {
+            meaning: `${known.meaning} (GuardDuty: ${g.detail})`,
+            step: guard(known.step),
+        };
     if (g.kind === 'threat')
         return {
             meaning:

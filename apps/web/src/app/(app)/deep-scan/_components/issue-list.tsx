@@ -434,6 +434,7 @@ const columnsFor = (
                     {[
                         showRepository && repositoryName(row),
                         AREA_LABEL[row.item.area],
+                        row.item.exploited && "Used in real attacks",
                     ]
                         .filter(Boolean)
                         .join(" · ")}

@@ -38,7 +38,9 @@ import {
 } from '../domain/node-releases';
 import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
 import { SecurityScanModel } from '../infrastructure/security-scan.model';
+import { exploitedSince } from '../domain/exploited';
 import { DeepScanGate } from './deep-scan.gate';
+import { exploitedList } from './exploited-list';
 import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import { StartSecurityScanUseCase } from './start-security-scan.use-case';
 
@@ -64,6 +66,8 @@ export function readNodeReleases(signal: AbortSignal, request = fetch) {
 }
 
 const keyOf = monitorKey;
+/** Older than this, what the page says about real attacks is out of date. */
+const EXPLOITED_STALE_MS = 3 * 86_400_000;
 
 /** Not due until something asks: a scan that finished, or "Check now". */
 const NEVER = new Date('9999-01-01T00:00:00Z');
@@ -112,6 +116,7 @@ export class AdvisoryMonitor {
                           ),
                       })),
                       monitor.details ?? [],
+                      new Map(monitor.exploited?.map((e) => [e.cve, e.since])),
                   )
                 : [];
         const runtimes =
@@ -129,6 +134,14 @@ export class AdvisoryMonitor {
                       checkedAt: monitor.checkedAt,
                       partial: monitor.partial,
                       packages,
+                      // Said only when there is a list it would have marked.
+                      ...(packages.length &&
+                      !(
+                          Date.now() - (monitor.exploitedAt?.getTime() ?? 0) <
+                          EXPLOITED_STALE_MS
+                      )
+                          ? { exploitedUnread: true }
+                          : {}),
                       ...(runtimes.length ? { runtimes } : {}),
                       ...(fixable.length || runtimes.length
                           ? {
@@ -448,12 +461,36 @@ export class AdvisoryMonitor {
             // Alert on what asks to be acted on now, or what could not be
             // rated yet; the rest waits on the report.
             const byId = new Map(details.map((d) => [d.id, d]));
-            const urgent = ids.filter((id) =>
+            // Which of them are used in real attacks. When the list cannot
+            // be read, what the last read said stays.
+            const catalog = await exploitedList.read();
+            const known = new Map(
+                watch.exploited?.map((e) => [e.cve, e.since]),
+            );
+            const exploited = new Map(
+                details.flatMap((d) => {
+                    const since = exploitedSince(d, catalog ?? known);
+                    return since ? [[d.cve ?? d.id, since] as const] : [];
+                }),
+            );
+            // An advisory already listed that attackers started to use. The
+            // first read is a baseline, as it is for the advisories.
+            const attacked = watch.exploitedAt
+                ? kept
+                      .filter(
+                          (d) =>
+                              exploitedSince(d, exploited) &&
+                              !exploitedSince(d, known),
+                      )
+                      .map((d) => d.id)
+                : [];
+            const urgent = [...new Set([...attacked, ...ids])].filter((id) =>
                 snapshot.packages.some(
                     (p) =>
                         p.ids.includes(id) &&
                         (!byId.has(id) ||
-                            urgencyOf([byId.get(id)], !!p.dev) === 'now'),
+                            urgencyOf([byId.get(id)], !!p.dev, exploited) ===
+                                'now'),
                 ),
             );
             if (newer && snapshot.partial)
@@ -542,9 +579,13 @@ export class AdvisoryMonitor {
                         repoName: repository.fullName,
                         scheduled: !!scan.scheduleId,
                         count: urgent.length + newRuntimes.length,
+                        attacked: urgent.filter((id) =>
+                            exploitedSince(byId.get(id), exploited),
+                        ).length,
                         ids: [
+                            ...attacked.filter((id) => urgent.includes(id)),
                             ...newRuntimes.map((r) => 'Node.js ' + r.version),
-                            ...urgent,
+                            ...urgent.filter((id) => !attacked.includes(id)),
                         ].slice(0, 3),
                     },
                 });
@@ -555,6 +596,11 @@ export class AdvisoryMonitor {
                     partial: snapshot.partial || fetched.more || runtimesFailed,
                     runtimes,
                     details,
+                    exploited: [...exploited].map(([cve, since]) => ({
+                        cve,
+                        since,
+                    })),
+                    ...(catalog ? { exploitedAt: new Date() } : {}),
                     withdrawn,
                     fixes,
                     ...(newer ? { refreshed } : {}),

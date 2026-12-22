@@ -133,9 +133,16 @@ export const AlertsHelp = () => (
                 missed a security release.
             </li>
             <li>
-                You are alerted only on what needs action now: critical, high or
-                malicious in code that ships, or a missed Node.js security
-                release. The rest is in Coverage, Dependencies.
+                It also reads CISA’s public list of vulnerabilities used in real
+                attacks and puts those first. Nothing about your code is sent.
+                The list does not have every attack, so a package without the
+                mark is not proven safe.
+            </li>
+            <li>
+                You are alerted only on what needs action now: critical, high,
+                malicious or used in real attacks in code that ships, or a
+                missed Node.js security release. The rest is in Coverage,
+                Dependencies.
             </li>
             <li>
                 The list is refreshed after Dependencies scans and after merges

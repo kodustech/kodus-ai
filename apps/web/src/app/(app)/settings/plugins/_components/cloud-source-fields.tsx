@@ -75,6 +75,16 @@ export function ModuleFields({
                               "Who could take over the account: root user protection, password policy and who is an administrator. Never changes users or policies.",
                           ],
                           [
+                              "instances",
+                              "Server credentials",
+                              "Servers (EC2) whose credentials an attacker could take through a flaw in your app. Reads settings only, never what runs on them.",
+                          ],
+                          [
+                              "activity",
+                              "Attack agent traces",
+                              "Names and actions known AI attack agents leave behind, in your IAM users and roles and the last 90 days of account events. Kodus does not keep who did what.",
+                          ],
+                          [
                               "keys",
                               "Leaked keys",
                               "If a scan finds an AWS key in your code, checks whether it is yours and still active. Only the key ID is sent, never the secret.",
@@ -285,6 +295,8 @@ export function sourceConfig(form: FormData) {
             ...(form.get("threats") ? { threats: true } : {}),
             ...(form.get("keys") ? { keys: true } : {}),
             ...(form.get("governance") ? { governance: true } : {}),
+            ...(form.get("instances") ? { instances: true } : {}),
+            ...(form.get("activity") ? { activity: true } : {}),
         },
         iac:
             form.get("iacKind") === "terraform"

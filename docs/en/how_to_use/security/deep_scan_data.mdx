@@ -83,6 +83,21 @@ The actions below are the ones the AWS role grants and denies. They are generate
 | `iam:ListAccessKeys` | `arn:aws:iam::<account-id>:user/*` |
 | `sts:GetAccessKeyInfo` | `*` |
 
+**Server credentials module (optional).** Which EC2 instances still accept IMDSv1, in every region the account has enabled. Never what runs on them.
+
+| Action | Resource |
+| --- | --- |
+| `ec2:DescribeRegions` | `*` |
+| `ec2:DescribeInstances` | `*` |
+
+**Attack agent traces module (optional).** Names of IAM users and roles, and a short list of actions in the free 90-day CloudTrail event history. Callers, addresses and request contents are not kept.
+
+| Action | Resource |
+| --- | --- |
+| `iam:ListUsers` | `*` |
+| `iam:ListRoles` | `*` |
+| `cloudtrail:LookupEvents` | `*` |
+
 **Always denied.** A Deny policy named `NoData` is attached to the role, so a broader grant added later cannot read or change data.
 
 | Denied action |

@@ -139,9 +139,18 @@ describe('the AWS role ceiling', () => {
         /^iam:Get/,
         /^iam:List/,
         /^sts:GetAccessKeyInfo$/,
+        /^ec2:Describe/,
+        /^cloudtrail:LookupEvents$/,
     ];
     const every = config({
-        modules: { posture: true, threats: true, governance: true, keys: true },
+        modules: {
+            posture: true,
+            threats: true,
+            governance: true,
+            keys: true,
+            instances: true,
+            activity: true,
+        },
     });
 
     it('puts the role under ReadOnlyAccess in the template and in Terraform', async () => {

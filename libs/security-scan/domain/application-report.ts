@@ -232,6 +232,10 @@ export type AccountSummary = {
             /** Of the buckets with a public policy: Block Public Access read or not. Counts only. */
             publicAccessBlock?: { read: number; notRead: number };
         };
+        /** Regions the instances read asked, and those that did not answer. */
+        instances?: { regions: number; notRead: string[]; capped?: true };
+        /** Where and how far back the activity read looked. */
+        activity?: { regions: string[]; days: number; capped?: true };
         threats?: {
             source: 'Security Hub' | 'GuardDuty' | 'none';
             filter?: string;

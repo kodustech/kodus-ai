@@ -158,6 +158,7 @@ export function DependencyAdvisories({
                             packages={state.packages ?? []}
                             runtimes={state.runtimes ?? []}
                             prompt={state.prompt}
+                            exploitedUnread={state.exploitedUnread}
                             focus={focus}
                         />
                     )}
@@ -188,11 +189,13 @@ function AdvisoryList({
     packages,
     runtimes,
     prompt,
+    exploitedUnread,
     focus: linked,
 }: {
     packages: PackageAlert[];
     runtimes: RuntimeAlert[];
     prompt?: string;
+    exploitedUnread?: boolean;
     focus?: string;
 }) {
     const isLinked = (p: PackageAlert) =>
@@ -223,6 +226,12 @@ function AdvisoryList({
                     </Button>
                 )}
             </div>
+            {exploitedUnread && (
+                <p role="status" className="text-text-secondary text-xs">
+                    Couldn’t read CISA’s list of vulnerabilities used in real
+                    attacks, so new ones may not be marked here.
+                </p>
+            )}
             <ul className="divide-card-lv3/60 border-card-lv3/60 divide-y overflow-hidden rounded-xl border">
                 {runtimes.map((r) => (
                     <UpgradeRow
@@ -251,6 +260,7 @@ function AdvisoryList({
                                 : p.name + "@" + p.version
                         }
                         ecosystem={p.ecosystem}
+                        exploited={p.exploited}
                         open={isLinked(p)}
                         note={[
                             urgencyCopy[p.urgency],
@@ -283,6 +293,9 @@ function AdvisoryList({
                                         href={`https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`}>
                                         {a.cve ?? a.id}
                                     </a>
+                                    {a.exploitedSince
+                                        ? ` · Used in real attacks, on CISA’s list since ${a.exploitedSince}`
+                                        : ""}
                                     {a.summary ? " · " + a.summary : ""}
                                 </li>
                             ))}
@@ -309,6 +322,7 @@ function UpgradeRow({
     name,
     ecosystem,
     note,
+    exploited,
     open,
     children,
 }: {
@@ -316,6 +330,7 @@ function UpgradeRow({
     name: string;
     ecosystem?: string;
     note: string;
+    exploited?: boolean;
     open?: boolean;
     children: React.ReactNode;
 }) {
@@ -339,6 +354,9 @@ function UpgradeRow({
                         <span className="wrap-anywhere">{name}</span>
                         {ecosystem && (
                             <Badge variant="helper">{ecosystem}</Badge>
+                        )}
+                        {exploited && (
+                            <Badge variant="error">Used in real attacks</Badge>
                         )}
                     </span>
                     <span className="text-text-secondary shrink-0 text-xs">

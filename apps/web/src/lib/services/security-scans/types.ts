@@ -211,12 +211,12 @@ export type SecurityScan = {
             /** Which modules were read, not granted, failed or off. Older scans lack it. */
             modules?: Partial<
                 Record<
-                    "posture" | "threats" | "keys" | "governance",
+                    import("./cloud").CloudModule,
                     "read" | "denied" | "failed" | "off"
                 >
             >;
             /** The modules the connection asked for. Older scans lack it. */
-            enabled?: ("posture" | "threats" | "keys" | "governance")[];
+            enabled?: import("./cloud").CloudModule[];
             /** What AWS's answer narrowed a refused sign-in down to. */
             detail?: import("./cloud-sign-in").SignInDetail;
             /** The issuer, role and region a refused sign-in was made with. */
@@ -592,6 +592,8 @@ export type AdvisoryMonitoring = {
     otherScan?: boolean;
     /** Packages with advisories, most urgent first; see advisory-details.ts. */
     packages?: PackageAlert[];
+    /** CISA's list of attacked vulnerabilities was not read lately. */
+    exploitedUnread?: boolean;
     /** Pinned Node versions behind a security release or past end of life. */
     runtimes?: RuntimeAlert[];
     /** The upgrade prompt for what needs action, built by the API. */

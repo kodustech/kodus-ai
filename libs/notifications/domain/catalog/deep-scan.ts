@@ -71,16 +71,22 @@ export function scanNotice(
     const wentUp = Number((metadata as DeepScanPayload).wentUp) || 0;
     if (state === 'advisories') {
         const count = Number(metadata.count);
+        // Some may be old advisories that attackers only now started to use.
+        const attacked = Number(metadata.attacked) || 0;
         const title =
-            count === 1
-                ? 'New dependency advisory'
-                : 'New dependency advisories';
+            attacked > 0
+                ? 'Dependency vulnerability used in real attacks'
+                : count === 1
+                  ? 'New dependency advisory'
+                  : 'New dependency advisories';
         const ids = Array.isArray(metadata.ids)
             ? metadata.ids.slice(0, 3).join(', ')
             : '';
         const subject =
-            count === 1 ? '1 new advisory' : count + ' new advisories';
-        const guidance = `Kodus found ${subject} that need action now in this repository's dependencies or the runtime it pins: critical, high, malicious, a missed Node.js security release, or not yet rated${ids ? ' (' + ids + (count > 3 ? ', …' : '') + ')' : ''}. The report shows what fixes each one.`;
+            (count === 1 ? '1 ' : count + ' ') +
+            (attacked > 0 ? '' : 'new ') +
+            (count === 1 ? 'advisory' : 'advisories');
+        const guidance = `Kodus found ${subject} that need action now in this repository's dependencies or the runtime it pins: critical, high, malicious, used in real attacks, a missed Node.js security release, or not yet rated${ids ? ' (' + ids + (count > 3 ? ', …' : '') + ')' : ''}. ${attacked > 0 ? attacked + (attacked === 1 ? ' is' : ' are') + ' on CISA’s list of vulnerabilities used in real attacks. ' : ''}The report shows what fixes each one.`;
         return {
             title,
             repoName,

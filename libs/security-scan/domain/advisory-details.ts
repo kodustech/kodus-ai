@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { exploitedSince, type Exploited } from './exploited';
 import { SEMVER_ECOSYSTEMS, type Ecosystem } from './lockfiles';
 
 /** How a package is told apart across ecosystems: `npm:lodash`. */
@@ -232,17 +233,21 @@ export function fixFor(
 
 /**
  * How soon a package's advisories ask to be acted on:
- * - now: a malicious release, or a critical or high advisory in code that
- *   ships.
- * - soon: medium or not yet rated, in code that ships.
+ * - now: a malicious release, or in code that ships a critical or high
+ *   advisory or one used in real attacks, whatever its severity.
+ * - soon: medium or not yet rated in code that ships, or one used in real
+ *   attacks in development only (a dev server is attacked too).
  * - later: low, or only in development (tests, build tools).
  */
 export type Urgency = 'now' | 'soon' | 'later';
 export function urgencyOf(
     details: (AdvisoryDetail | undefined)[],
     dev: boolean,
+    exploited: Exploited = new Map(),
 ): Urgency {
     if (details.some((d) => d?.malicious)) return 'now';
+    if (details.some((d) => exploitedSince(d, exploited)))
+        return dev ? 'soon' : 'now';
     if (dev) return 'later';
     if (
         details.some(
@@ -344,11 +349,15 @@ export type PackageAlert = {
     upgradeTo?: string;
     /** Where the scanned code uses it, when the scan looked. */
     reach?: PackageReach;
+    /** One of its advisories was used in real attacks. Absent says nothing. */
+    exploited?: true;
     advisories: {
         id: string;
         severity: AdvisorySeverity;
         malicious?: true;
         cve?: string;
+        /** The day CISA listed it as used in real attacks. */
+        exploitedSince?: string;
         summary?: string;
         fixed?: string;
         noFix?: true;
@@ -371,6 +380,7 @@ export function packageAlerts(
         reach?: PackageReach;
     }[],
     details: AdvisoryDetail[],
+    exploited: Exploited = new Map(),
 ): PackageAlert[] {
     const byId = new Map(details.map((d) => [d.id, d]));
     return packages
@@ -381,11 +391,13 @@ export function packageAlerts(
                 .map((id, i) => {
                     const d = found[i];
                     const fix = d && fixFor(d, p.name, p.version, p.ecosystem);
+                    const since = exploitedSince(d, exploited);
                     return {
                         id,
                         severity: d?.severity ?? ('unknown' as const),
                         ...(d?.malicious ? { malicious: true as const } : {}),
                         ...(d?.cve ? { cve: d.cve } : {}),
+                        ...(since ? { exploitedSince: since } : {}),
                         ...(d?.summary ? { summary: d.summary } : {}),
                         ...(fix && 'fixed' in fix ? { fixed: fix.fixed } : {}),
                         ...(fix && 'none' in fix
@@ -412,7 +424,10 @@ export function packageAlerts(
                 ...(p.direct ? { direct: true as const } : {}),
                 ...(p.dev ? { dev: true as const } : {}),
                 ...(p.via?.length ? { via: p.via } : {}),
-                urgency: urgencyOf(found, !!p.dev),
+                urgency: urgencyOf(found, !!p.dev, exploited),
+                ...(advisories.some((a) => a.exploitedSince)
+                    ? { exploited: true as const }
+                    : {}),
                 ...(upgradeTo ? { upgradeTo } : {}),
                 ...(p.reach ? { reach: p.reach } : {}),
                 advisories,
@@ -421,6 +436,7 @@ export function packageAlerts(
         .sort(
             (a, b) =>
                 urgencyRank[a.urgency] - urgencyRank[b.urgency] ||
+                Number(!!b.exploited) - Number(!!a.exploited) ||
                 severityRank[a.advisories[0].severity] -
                     severityRank[b.advisories[0].severity] ||
                 reachRank(a.reach) - reachRank(b.reach),
@@ -474,6 +490,7 @@ export function upgradePrompt(
             '. Advisories: ' +
             ids +
             '.' +
+            (a.exploited ? ' It is used in real attacks: do it first.' : '') +
             where
         );
     });
