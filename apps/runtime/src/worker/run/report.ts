@@ -13,6 +13,7 @@ import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
 import type { Observed, ProbeVerdict, ReproducibleProbe, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
 import { validationOnly } from '@libs/runtime/run/run-state';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
+import { prEgressDeniedOf } from '@libs/runtime/run/run-diagnosis';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, PROBE_NOT_SENT_MAX_CHARS, type ReportIntent } from '@libs/runtime/run/run-report';
 import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
@@ -259,7 +260,7 @@ export function buildReport(args: {
         ...(args.keptChecks?.length ? { keptChecks: keptChecksOf(args.keptChecks) } : {}),
         ...(args.state === 'nothing_to_test' && args.noRuntimeEffect?.length ? { noRuntimeEffect: args.noRuntimeEffect.slice(0, 20).map((f) => clip(f.file, 512)) } : {}),
         ...(args.partlyTestedCheck ? { partlyTestedCheck: args.partlyTestedCheck } : {}),
-        ...prEgressDeniedOf(args.state, args.bootFailure),
+        ...reportPrEgressDeniedOf(args.state, args.bootFailure),
         ...(args.intentChecks ? { intent: intentOf(args.intentChecks.state, args.probes) } : {}),
         ...(args.diagnosis ? { diagnosis: args.diagnosis } : {}),
         ...(args.changeIntent ? { changeIntent: clip(args.changeIntent, CHANGE_INTENT_MAX) } : {}),
@@ -317,9 +318,9 @@ function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportI
 }
 
 /** A PR boot the egress proxy stopped (bootFailure.deniedHosts): the hosts the check asks to approve. Never on a regression. */
-function prEgressDeniedOf(state: RunState, f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'prEgressDenied'> {
-    if (state === 'regression' || f?.side !== 'pr' || !f.deniedHosts?.length) return {};
-    return { prEgressDenied: { hosts: f.deniedHosts.slice(0, 5).map((h) => clip(h, 253)) } };
+function reportPrEgressDeniedOf(state: RunState, f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'prEgressDenied'> {
+    const denied = prEgressDeniedOf(state, f);
+    return denied ? { prEgressDenied: denied } : {};
 }
 
 /** The boot failure's error line as the report carries it: one line, at most 300 characters. */

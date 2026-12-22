@@ -1,4 +1,4 @@
-import { diagnoseRun, type RunDiagnosis } from '@libs/runtime/run/run-diagnosis';
+import { diagnoseRun, prEgressDeniedOf, type RunDiagnosis } from '@libs/runtime/run/run-diagnosis';
 import type { RunState } from '@libs/runtime/run/run-state';
 import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 import { testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
@@ -10,6 +10,8 @@ import { testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
  */
 export function diagnosisOf(current: RuntimeRunProjection | null | undefined, state: RunState, verdictState: string | undefined, requestedAt: string, at: string, bootMs: number | undefined): RunDiagnosis {
     const boot = bootMs ?? current?.bootMs;
+    // The PR boot the egress proxy stopped, read as the report reads it: its cause wins over a login (diagnoseRun).
+    const prEgressDenied = prEgressDeniedOf(state, current?.bootFailure);
     return diagnoseRun({
         state,
         ...(verdictState ? { verdictState } : {}),
@@ -28,6 +30,7 @@ export function diagnosisOf(current: RuntimeRunProjection | null | undefined, st
         ...(current?.errorCause ? { errorCause: current.errorCause } : {}),
         ...(current?.budgetCause ? { budgetCause: current.budgetCause } : {}),
         ...(current?.providerQuota ? { providerQuota: current.providerQuota } : {}),
+        ...(prEgressDenied ? { prEgressDenied } : {}),
         testedEntryPoints: testedEntryPointCount([...(current?.findings ?? []), ...(current?.probes ?? [])]),
         // Read after the publish step stored the check, so the report's card says what the check says.
         ...(current?.check ? { check: current.check } : {}),
