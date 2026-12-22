@@ -15,6 +15,13 @@ jest.mock("@services/security-scans/package-check", () => ({
         save: mockSave,
     }),
 }));
+let mockConnections: object[] | undefined;
+jest.mock("@services/security-scans/cloud", () => ({
+    providers: { aws: "AWS" },
+    useCloudConnections: (team?: string) => ({
+        data: team ? mockConnections : undefined,
+    }),
+}));
 let mockManage = true;
 jest.mock("@services/permissions/hooks", () => ({
     usePermission: () => mockManage,
@@ -33,6 +40,7 @@ const setup = () =>
     );
 beforeEach(() => {
     mockManage = true;
+    mockConnections = undefined;
     mockSaved = { check: false, alerts: false };
     mockSave.mockReset().mockResolvedValue({});
 });
@@ -74,4 +82,35 @@ it("shows a repository's settings only when the cloud accounts are not picked", 
     expect(screen.queryByText("Linked repositories")).toBeNull();
     expect(screen.queryByText("Threat model")).toBeNull();
     expect(screen.queryByText("Vulnerability alerts")).toBeNull();
+});
+
+it("says which cloud accounts are connected, and offers to connect when none is", () => {
+    const aws = { name: "prod", provider: "aws" };
+    const row = () => screen.getByText(/repository of the team/).textContent;
+    const at = (connections: object[]) => {
+        mockConnections = connections;
+        return setup();
+    };
+    let view = at([
+        { ...aws, verified: true },
+        { ...aws, name: "half" },
+    ]);
+    expect(row()).toMatch(/^prod \(AWS\) connected\./);
+    view.unmount();
+    view = at([{ ...aws, verified: true, signInFailedAt: "2026-01-01" }]);
+    expect(row()).toContain("sign-in failing");
+    view.unmount();
+    view = at([aws]);
+    screen.getByText("A connection is waiting to be finished.");
+    view.unmount();
+    at([]);
+    screen.getByText(/None connected yet/);
+    screen.getByRole("link", { name: "Connect a cloud account" });
+});
+
+it("does not say none is connected to who may not see the accounts", () => {
+    mockManage = false;
+    mockConnections = [];
+    setup();
+    expect(screen.queryByText(/None connected yet/)).toBeNull();
 });

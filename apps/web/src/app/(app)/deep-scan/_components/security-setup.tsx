@@ -7,6 +7,7 @@ import { Link } from "@components/ui/link";
 import { Switch } from "@components/ui/switch";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { usePackageCheck } from "@services/security-scans/package-check";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
@@ -43,17 +44,7 @@ export function SecuritySetup({
                     title="Scheduled scans"
                     control={<SchedulesButton />}
                 />
-                <SettingsRow
-                    title="Cloud accounts"
-                    description="Shared by every repository of the team."
-                    control={
-                        <SettingLink
-                            href="/settings/plugins#cloud"
-                            label="Manage cloud accounts">
-                            Manage
-                        </SettingLink>
-                    }
-                />
+                <CloudAccountsRow />
                 {!cloud && (
                     <VulnerabilityAlerts
                         key={repository?.id}
@@ -180,3 +171,43 @@ const SettingLink = ({
         </Button>
     </Link>
 );
+
+/** Which accounts are connected, to who may manage them; the link says the same. */
+function CloudAccountsRow() {
+    const { teamId } = useSelectedTeamId();
+    const manage = usePermission(Action.Update, ResourceType.PluginSettings);
+    const { data } = useCloudConnections(manage ? teamId : undefined);
+    const connected = (data ?? []).filter((c) => c.verified);
+    return (
+        <SettingsRow
+            title="Cloud accounts"
+            description={
+                connected.length
+                    ? `${connected
+                          .map(
+                              (c) =>
+                                  `${c.name} (${providers[c.provider]}${c.signInFailedAt ? ", sign-in failing" : ""})`,
+                          )
+                          .join(
+                              ", ",
+                          )} connected. Shared by every repository of the team.`
+                    : data?.length
+                      ? "A connection is waiting to be finished."
+                      : data
+                        ? "None connected yet. One account serves every repository of the team."
+                        : "Shared by every repository of the team."
+            }
+            control={
+                <SettingLink
+                    href="/settings/plugins#cloud"
+                    label={
+                        data && !data.length
+                            ? "Connect a cloud account"
+                            : "Manage cloud accounts"
+                    }>
+                    {data && !data.length ? "Connect" : "Manage"}
+                </SettingLink>
+            }
+        />
+    );
+}
