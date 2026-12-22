@@ -159,7 +159,6 @@ export function SecurityIssues({
                 shown={shown}
                 filters={filters}
                 onFilters={setFilters}
-                findings={findings}
                 loading={busy}
                 selected={shown[at]?.id}
                 onOpen={(row) =>
