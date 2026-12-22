@@ -645,7 +645,7 @@ type NextStepEnvironment = Pick<
     RuntimeEnvironment,
     "environmentId" | "state" | "setup" | "managed"
 > &
-    Partial<Pick<RuntimeEnvironment, "repositoryId">>;
+    Partial<Pick<RuntimeEnvironment, "repositoryId" | "setupRequestedAt">>;
 
 /** A recipe Kodus inferred, Kody wrote or a developer's agent sent: it lives here until a PR adds it to the repository. */
 const generatedRecipe = (env: NextStepEnvironment) => {
@@ -720,6 +720,16 @@ export const environmentNextStep = (
             title: "Setting up",
             detail: "Kody is booting the app on a clean machine. It takes a few minutes; this page updates by itself.",
             action: link("Watch the steps", ENVIRONMENT_SECTION.setup),
+        };
+
+    // Requested or running, but past the time the API waits for it (or with no request time): a new setup is taken.
+    // Never "Ready": the request may have been lost before anything booted.
+    if (env.state === "setup_requested" || env.state === "setting_up")
+        return {
+            tone: "warning",
+            title: "The setup did not finish",
+            detail: "The last setup did not finish, or its request was lost. Set up again.",
+            action: { kind: "setup" },
         };
 
     if (isNotSetUp(env))

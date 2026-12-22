@@ -425,6 +425,20 @@ describe("environmentNextStep (the top of the environment page)", () => {
             });
     });
 
+    it("a setup the API no longer waits for: a warning that offers a new setup, never Ready", () => {
+        // A first request lost before any record: `setup_requested`, more than 3 h old, nothing ever booted.
+        const old = new Date(Date.now() - (3 * 60 + 1) * 60_000).toISOString();
+        for (const env of [
+            { environmentId: "env-1", managed: true, state: "setup_requested", setupRequestedAt: old },
+            { environmentId: "env-1", managed: true, state: "setting_up", setup: setup({ state: "setting_up", requestedAt: old }) },
+            { environmentId: "env-1", managed: true, state: "setup_requested" },
+        ])
+            expect(environmentNextStep(env as any)).toMatchObject({
+                tone: "warning",
+                action: { kind: "setup" },
+            });
+    });
+
     it("blocked: a missing secret, no recipe, no cell or a failed boot each lead somewhere", () => {
         expect(step("blocked", blocked("missing_env"))).toMatchObject({
             title: "Needs 1 secret",
