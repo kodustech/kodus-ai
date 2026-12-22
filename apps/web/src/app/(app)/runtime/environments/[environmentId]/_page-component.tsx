@@ -420,6 +420,14 @@ export const EnvironmentDetailPage = ({
     // Known only from earlier Runs: no product row, so no setup, settings,
     // repositories or simulation (their routes answer 404).
     const runOnly = isRunOnlyEnvironment(env);
+    // The next-step card shows whenever its step carries the setup: the header's button steps aside only then, so a
+    // setup the API no longer waits for (with a record already) still has its "Set up again".
+    const showNextStep =
+        runOnly ||
+        env.state === "blocked" ||
+        isEnvironmentBusy(env) ||
+        !env.setup ||
+        step.action?.kind === "setup";
     const repositories = environmentRepositoriesOf(env);
     const setupRecipe = env.setup?.recipe;
     const primary = repositories.find((repo) => repo.role === "primary");
@@ -482,7 +490,7 @@ export const EnvironmentDetailPage = ({
                             Health
                         </Button>
                     </Link>
-                    {/* The next step carries the setup when it is the thing to do: one amber button, not two. */}
+                    {/* The next step carries the setup when it is the thing to do (its card then shows: showNextStep): one amber button, not two. */}
                     {!runOnly && step.action?.kind !== "setup" && (
                         <SetupEnvironmentButton
                             env={env}
@@ -494,10 +502,7 @@ export const EnvironmentDetailPage = ({
             </Page.Header>
 
             <Page.Content>
-                {(runOnly ||
-                    env.state === "blocked" ||
-                    isEnvironmentBusy(env) ||
-                    !env.setup) && (
+                {showNextStep && (
                     <EnvironmentNextStep
                         env={env}
                         canSetUp={canEdit}
