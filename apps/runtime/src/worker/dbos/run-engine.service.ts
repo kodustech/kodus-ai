@@ -668,7 +668,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
      * hold the queue slot the running one needs. Setups with another kind of key (a template build) are not the
      * environment's own. It waits SETUP_TURN_MAX_WAIT_MS at most from its own creation (`expired`): then it ends
      * blocked on `setup:turn_timeout` (its workflow result) without replacing the earlier setup's record while that one
-     * still runs, so the earlier one's end still lands. The earlier setup is not ended here: the sweep ends it only once
+     * still runs, so the earlier one's end still lands; that record keeps this request's time (`yieldedRequestedAt`). The earlier setup is not ended here: the sweep ends it only once
      * its workflow is cancelled, errored, gone or of a release no live worker runs (sweepSetups); one PENDING on a live
      * worker is bounded by its own limits only.
      */

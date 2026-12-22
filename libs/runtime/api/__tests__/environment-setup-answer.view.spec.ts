@@ -7,8 +7,8 @@ import { isSetupInFlight } from '../domain/setup-in-flight';
 
 // Which setup answers the product row's latest request, read through the environment view and the status route the
 // screens poll. A request B made while an earlier setup A still ran waits for A (SETUP_TURN_MAX_WAIT_MS, 3 h); past
-// that wait it ends without a record (it never replaces A while A runs). When A then ended, its end never showed: the
-// view stayed `setup_requested` ("Setting up") for good, with A active (or blocked) on the Last setup card.
+// that wait it ends without a record (it never replaces A while A runs), and A's record keeps B's request
+// (yieldedRequestedAt). Only then is A's end the answer: a B still queued has yet to start, however old its request.
 
 const ORG = 'org-1';
 const ENV = 'env-1';
@@ -52,7 +52,7 @@ function world(env: ProductEnvironment, setup: EnvironmentSetupRecord | null, no
             get: async () => setup,
             statuses: async (): Promise<EnvironmentSetupStatus[]> =>
                 setup
-                    ? [{ environmentId: ENV, state: setup.state, requestedAt: setup.requestedAt, updatedAt: setup.updatedAt, ...(setup.finishedAt ? { finishedAt: setup.finishedAt } : {}) }]
+                    ? [{ environmentId: ENV, state: setup.state, requestedAt: setup.requestedAt, updatedAt: setup.updatedAt, ...(setup.yieldedRequestedAt ? { yieldedRequestedAt: setup.yieldedRequestedAt } : {}) }]
                     : [],
         } as never,
     );
@@ -85,7 +85,7 @@ describe('the setup that answers the latest request, as the environment view sho
     const now = T0 + 6 * HOUR + 10 * 60_000;
 
     it.each(['active', 'blocked'] as const)('shows the earlier setup ended %s after a request that waited past its turn and wrote nothing', async (state) => {
-        const a = record({ state, requestedAt: at(0), updatedAt: at(6 * HOUR + 5 * 60_000), finishedAt: at(6 * HOUR + 5 * 60_000) });
+        const a = record({ state, requestedAt: at(0), updatedAt: at(6 * HOUR + 5 * 60_000), finishedAt: at(6 * HOUR + 5 * 60_000), yieldedRequestedAt: requestB });
         const w = world(product(requestB), a, now);
         expect(await w.state()).toBe(state);
         // Nothing is on its way: a new request is taken.
@@ -114,6 +114,21 @@ describe('the setup that answers the latest request, as the environment view sho
         expect(await w.state()).toBe('setup_requested');
         expect(await w.startFor()).toMatchObject({ inFlight: true });
         expect(w.requested).toEqual([]);
+    });
+
+    it('a request still queued past 3 h stays requested when the earlier setup ends, until its own record appears', async () => {
+        // B waits behind other repositories' setups in the org queue: it has not started, so it neither expired nor wrote.
+        const a = record({ state: 'active', requestedAt: at(0), updatedAt: at(4 * HOUR), finishedAt: at(4 * HOUR) });
+        expect(await world(product(requestB), a, now).state()).toBe('setup_requested');
+        const b = record({ state: 'blocked', requestedAt: requestB, updatedAt: at(7 * HOUR), finishedAt: at(7 * HOUR) });
+        expect(await world(product(requestB), b, T0 + 7 * HOUR).state()).toBe('blocked');
+    });
+
+    it('a setup that yielded for an older request does not answer a newer one', async () => {
+        const a = record({ state: 'active', requestedAt: at(0), updatedAt: at(6 * HOUR), finishedAt: at(6 * HOUR), yieldedRequestedAt: requestB });
+        const w = world(product(at(6 * HOUR + 60_000)), a, now);
+        expect(await w.state()).toBe('setup_requested');
+        expect(await w.startFor()).toMatchObject({ inFlight: true });
     });
 
     it('a setup that ended before the request is never its answer, however old the request', async () => {

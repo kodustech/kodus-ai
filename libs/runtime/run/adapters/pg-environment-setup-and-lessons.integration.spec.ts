@@ -73,16 +73,29 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await setups.save(earlier);
         const waiter = { ...earlier, key: `setup-${randomUUID()}`, requestedAt: '2026-11-12T13:00:00.000Z', updatedAt: '2026-11-12T16:00:00.000Z' };
         await setups.save(waiter, { yieldToRunning: true });
+        expect(await setups.get(earlier.environmentId)).toEqual(earlier);
         await setups.save({ ...waiter, state: 'blocked', blockers: [{ kind: 'platform', signature: 'setup:turn_timeout', message: 'timed out', at: '2026-11-12T16:00:00.000Z' }] }, { yieldToRunning: true });
-        expect(await setups.get(earlier.environmentId)).toMatchObject({ key: earlier.key, state: 'setting_up' });
+        expect(await setups.get(earlier.environmentId)).toEqual({ ...earlier, yieldedRequestedAt: waiter.requestedAt });
 
         await setups.save({ ...earlier, state: 'active', imageId: 'image-a', updatedAt: '2026-11-12T16:30:00.000Z' });
-        expect(await setups.get(earlier.environmentId)).toMatchObject({ key: earlier.key, state: 'active', imageId: 'image-a' });
+        expect(await setups.get(earlier.environmentId)).toMatchObject({ key: earlier.key, state: 'active', imageId: 'image-a', yieldedRequestedAt: waiter.requestedAt });
         expect(await setups.getRevision(earlier.environmentId, earlier.organizationId, earlier.key)).toMatchObject({ imageId: 'image-a' });
 
         // Once nothing runs, a yielding save is an ordinary one.
         await setups.save({ ...waiter, state: 'blocked' }, { yieldToRunning: true });
         expect(await setups.get(earlier.environmentId)).toMatchObject({ key: waiter.key, state: 'blocked' });
+        expect(await setups.get(earlier.environmentId)).not.toHaveProperty('yieldedRequestedAt');
+    });
+
+    it('a running setup the sweep ends keeps the request that yielded to it', async () => {
+        const earlier = setup({ requestedAt: '2026-11-12T10:00:00.000Z' });
+        await setups.save(earlier);
+        const waiter = { ...earlier, key: `setup-${randomUUID()}`, requestedAt: '2026-11-12T13:00:00.000Z' };
+        await setups.save({ ...waiter, state: 'blocked' }, { yieldToRunning: true });
+        const progress = { phase: null, updatedAt: '2026-11-12T16:00:00.000Z' } as never;
+        await setups.saveProgress(earlier.environmentId, earlier.key, progress);
+        expect(await setups.endRunning({ ...earlier, state: 'blocked' })).toBe(true);
+        expect(await setups.get(earlier.environmentId)).toMatchObject({ state: 'blocked', yieldedRequestedAt: waiter.requestedAt, progress });
     });
 
     // A setup whose workflow will never end it (cancelled, errored, of a release no worker runs): the worker's sweep

@@ -91,10 +91,24 @@ const at = (ms: number) => new Date(T0 + ms).toISOString();
         await setups.save(b, { yieldToRunning: true });
         await setups.save({ ...b, state: 'blocked', blockers: [{ kind: 'platform', signature: 'setup:turn_timeout', message: 'timed out', at: at(6 * HOUR) }], finishedAt: at(6 * HOUR) } as EnvironmentSetupRecord, { yieldToRunning: true });
         const env = product(environmentId, b.requestedAt);
-        expect(await stateOf(env, T0 + 6 * HOUR + 60_000)).toEqual({ state: 'setup_requested', setup: 'setting_up' });
+        expect(await stateOf(env, T0 + 6 * HOUR + 60_000)).toEqual({ state: 'setting_up', setup: 'setting_up' });
 
         await setups.save({ ...a, state: end, updatedAt: at(6 * HOUR + 5 * 60_000), finishedAt: at(6 * HOUR + 5 * 60_000) });
         expect(await stateOf(env, T0 + 6 * HOUR + 10 * 60_000)).toEqual({ state: end, setup: end });
+    });
+
+    it('a request whose setup is still queued past 3 h reads as requested when the earlier one ends, then shows its own end', async () => {
+        const environmentId = randomUUID();
+        const a = setup(environmentId, at(0));
+        await setups.save(a);
+        await setups.save({ ...a, state: 'active', updatedAt: at(4 * HOUR), finishedAt: at(4 * HOUR) });
+        const env = product(environmentId, at(3 * HOUR));
+        expect(await stateOf(env, T0 + 6 * HOUR + 10 * 60_000)).toEqual({ state: 'setup_requested', setup: 'active' });
+
+        const b = setup(environmentId, at(3 * HOUR), { updatedAt: at(6 * HOUR + 20 * 60_000) });
+        await setups.save(b);
+        await setups.save({ ...b, state: 'blocked', finishedAt: at(7 * HOUR) });
+        expect(await stateOf(env, T0 + 7 * HOUR)).toEqual({ state: 'blocked', setup: 'blocked' });
     });
 
     it('a fresh request after the last setup ended reads as requested until its own record lands', async () => {

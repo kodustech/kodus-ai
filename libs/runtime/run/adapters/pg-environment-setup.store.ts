@@ -27,6 +27,10 @@ export const SETUP_COLUMNS = new DocumentTable<EnvironmentSetupRecord>(
 
 const SETUP_FIELDS = SETUP_COLUMNS.specs.map(([, c]) => c);
 
+/** The record a save writes: a setup saving its own row again keeps the `yieldedRequestedAt` another one left there. */
+const KEEPING_YIELDED = `EXCLUDED.record || CASE WHEN ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.setup_key = EXCLUDED.setup_key AND ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record ? 'yieldedRequestedAt'
+                 THEN jsonb_build_object('yieldedRequestedAt', ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record->'yieldedRequestedAt') ELSE '{}'::jsonb END`;
+
 /** Reads of the setups; the API is handed only these. */
 export class PgEnvironmentSetupReads {
     constructor(protected readonly db: SqlQuery) {}
@@ -63,6 +67,7 @@ export interface SetupSaveOptions {
      * Writes nothing while the row holds another setup (another key) still `setting_up`: a setup that waited past its
      * limit for that one (`setup:turn_timeout`) must not replace its record, or that setup's own end (an `active` one
      * included, and its serving revision) would be dropped as older, and the sweep would no longer see it running.
+     * Once this setup ended, that row keeps the time of its request (`yieldedRequestedAt`): the one trace that it did.
      */
     yieldToRunning?: boolean;
 }
@@ -84,7 +89,7 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
         await this.db.query(
             `WITH saved AS (INSERT INTO ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} (${columns.join(', ')})
              VALUES (${columns.map((c, i) => (c === 'record' ? `$${i + 1}::jsonb` : `$${i + 1}`)).join(', ')})
-             ON CONFLICT (environment_id) DO UPDATE SET ${columns.filter((c) => c !== 'environment_id').map((c) => `${c} = EXCLUDED.${c}`).join(', ')}
+             ON CONFLICT (environment_id) DO UPDATE SET ${columns.filter((c) => c !== 'environment_id').map((c) => (c === 'record' ? `record = ${KEEPING_YIELDED}` : `${c} = EXCLUDED.${c}`)).join(', ')}
              WHERE (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at IS NULL OR EXCLUDED.requested_at IS NULL OR EXCLUDED.requested_at >= ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at)${
                  opts.yieldToRunning ? ` AND NOT (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.state = 'setting_up' AND ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.setup_key IS DISTINCT FROM EXCLUDED.setup_key)` : ''
              }
@@ -94,6 +99,15 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
                  ON CONFLICT DO NOTHING`,
             [...values, jsonb(split.rest)],
         );
+        // Ended without the row (another key still holds it, running or ended since the save above): say so there.
+        if (opts.yieldToRunning && record.state !== 'setting_up') {
+            await this.db.query(
+                `UPDATE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} SET record = jsonb_set(record, '{yieldedRequestedAt}', to_jsonb($4::text))
+                 WHERE environment_id = $1 AND organization_id = $2 AND setup_key IS DISTINCT FROM $3 AND requested_at < $4::text::timestamptz
+                   AND (record->>'yieldedRequestedAt' IS NULL OR (record->>'yieldedRequestedAt')::timestamptz < $4::text::timestamptz)`,
+                [record.environmentId, record.organizationId, record.key, record.requestedAt],
+            );
+        }
     }
 
     /** The setups still running, oldest update first (the worker's setup sweep). */
@@ -121,7 +135,7 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
         const at = (c: string) => `$${SETUP_FIELDS.indexOf(c) + 1}`;
         const set = SETUP_FIELDS.filter((c) => c !== 'environment_id' && c !== 'setup_key');
         const res = await this.db.query(
-            `UPDATE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} SET ${set.map((c) => `${c} = ${at(c)}`).join(', ')}, record = CASE WHEN record ? 'progress' THEN jsonb_set($${SETUP_FIELDS.length + 1}::jsonb, '{progress}', record->'progress') ELSE $${SETUP_FIELDS.length + 1}::jsonb END
+            `UPDATE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} SET ${set.map((c) => `${c} = ${at(c)}`).join(', ')}, record = $${SETUP_FIELDS.length + 1}::jsonb || CASE WHEN record ? 'progress' THEN jsonb_build_object('progress', record->'progress') ELSE '{}'::jsonb END || CASE WHEN record ? 'yieldedRequestedAt' THEN jsonb_build_object('yieldedRequestedAt', record->'yieldedRequestedAt') ELSE '{}'::jsonb END
              WHERE environment_id = ${at('environment_id')} AND setup_key = ${at('setup_key')} AND state = 'setting_up'`,
             [...values, jsonb(split.rest)],
         );
