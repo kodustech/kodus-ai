@@ -22,7 +22,7 @@ import {
     isSecurityScanActive,
     type SecurityScan,
 } from "@services/security-scans/types";
-import { formatDistanceToNow } from "date-fns";
+import { formatDistance, formatDistanceToNow } from "date-fns";
 import {
     ShieldAlertIcon,
     ShieldCheckIcon,
@@ -253,9 +253,11 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
         forecast?.lensRuns ? checks / forecast.lensRuns : 0,
     );
     // The scan's data may not change for minutes: the elapsed time still does.
-    const [, tick] = useState(0);
+    // The time is a value the text is made from: the React compiler keeps a
+    // text whose inputs did not change, whatever else renders again.
+    const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
-        const timer = setInterval(() => tick((n) => n + 1), 30_000);
+        const timer = setInterval(() => setNow(Date.now()), 30_000);
         return () => clearInterval(timer);
     }, []);
 
@@ -284,7 +286,11 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                             formatScanSpend(scan),
                             scan.analyses?.includes("code") !== false &&
                                 formatScanOutcome(scan.outcome),
-                            `started ${ago(scan.startedAt ?? scan.createdAt)}`,
+                            `started ${formatDistance(
+                                new Date(scan.startedAt ?? scan.createdAt),
+                                now,
+                                { addSuffix: true },
+                            )}`,
                         ]
                             .filter(Boolean)
                             .join(" · ")}
