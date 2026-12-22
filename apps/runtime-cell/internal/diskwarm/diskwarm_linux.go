@@ -93,7 +93,7 @@ func Read(ctx context.Context, log *slog.Logger, file, path string) {
 		log.Warn("disk.warm.failed", "err", err, "bytes", bytes)
 		return
 	}
-	log.Info("disk.warm", "bytes", bytes, "ranges", ranges, "ms", time.Since(began).Milliseconds(), "stopped", ctx.Err() != nil)
+	log.Info("disk.warm", "list", filepath.Base(file), "bytes", bytes, "ranges", ranges, "ms", time.Since(began).Milliseconds(), "stopped", ctx.Err() != nil)
 }
 
 func read(ctx context.Context, list *os.File, path string) (bytes int64, n int, err error) {
@@ -149,8 +149,10 @@ type Recorder struct {
 	done chan recorded
 	dir  string
 	size int64
-	// limit is the blocks the list may hold now: buildBlocks, then maxBlocks.
-	limit atomic.Int64
+	// app: what is recorded now is the app's, not the build's.
+	app bool
+
+	readBuild sync.Once
 }
 
 // NewRecorder records reads of the disk path is on, for the list at file.
@@ -158,9 +160,9 @@ func NewRecorder(log *slog.Logger, file, path string) *Recorder {
 	return &Recorder{log: log, file: file, path: path}
 }
 
-// Build records what a setup's build reads from here on, up to its half of
-// the list. A build on a host made from an earlier template reads the layers
-// it keeps from the disk, as a pull request's build on the next one will.
+// Build records what a setup's build reads from here on, for a list of its
+// own. A build on a host made from an earlier template reads the layers it
+// keeps from the disk, as a pull request's build on the next one will.
 func (r *Recorder) Build() {
 	if r == nil {
 		return
@@ -170,8 +172,7 @@ func (r *Recorder) Build() {
 	if r.stop != nil {
 		return
 	}
-	r.limit.Store(buildBlocks)
-	if err := r.begin(); err != nil {
+	if err := r.begin(buildBlocks); err != nil {
 		r.log.Warn("disk.record.off", "err", err)
 	}
 }
@@ -210,28 +211,26 @@ func (r *Recorder) Record(ctx context.Context) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stop != nil && r.limit.Load() == maxBlocks {
+	if r.app {
 		return
 	}
+	r.app = true
 	if r.stop != nil {
-		r.trace(false)
+		r.finish(r.file + buildSuffix)
 	}
-	r.limit.Store(maxBlocks)
 	began := time.Now()
 	if err := forget(ctx); err != nil {
 		r.log.Warn("disk.record.off", "err", err)
 		return
 	}
-	if r.stop != nil {
-		r.trace(true)
-	} else if err := r.begin(); err != nil {
+	if err := r.begin(maxBlocks); err != nil {
 		r.log.Warn("disk.record.off", "err", err)
 		return
 	}
 	r.log.Info("disk.record", "ms", time.Since(began).Milliseconds())
 }
 
-func (r *Recorder) begin() error {
+func (r *Recorder) begin(limit int) error {
 	d, err := diskOf(r.path)
 	if err != nil {
 		return err
@@ -272,14 +271,14 @@ func (r *Recorder) begin() error {
 		return fmt.Errorf("diskwarm: trace pipe: %w", err)
 	}
 	r.stop, r.done, r.dir, r.size = make(chan struct{}), make(chan recorded, 1), dir, size
-	go collect(pipe, r.stop, r.done, &r.limit)
+	go collect(pipe, r.stop, r.done, limit)
 	return nil
 }
 
 // collect reads the trace until stop is closed and the buffer is empty.
-func collect(pipe int, stop <-chan struct{}, done chan<- recorded, limit *atomic.Int64) {
+func collect(pipe int, stop <-chan struct{}, done chan<- recorded, limit int) {
 	defer func() { _ = unix.Close(pipe) }()
-	var rec recorded
+	rec := recorded{limit: limit}
 	var rest string
 	buf := make([]byte, 64<<10)
 	for last := false; ; {
@@ -289,7 +288,6 @@ func collect(pipe int, stop <-chan struct{}, done chan<- recorded, limit *atomic
 			rest = lines[len(lines)-1]
 			for _, l := range lines[:len(lines)-1] {
 				if off, size, ok := issued(l); ok {
-					rec.limit = int(limit.Load())
 					rec.add(off, size)
 				}
 			}
@@ -342,6 +340,15 @@ func forget(ctx context.Context) error {
 	return os.WriteFile("/proc/sys/vm/drop_caches", []byte("3"), 0o600)
 }
 
+// ReadBuild reads the build's list back, once, for a build that is about to
+// need it. It returns when the blocks are read or ctx ends: a pull request that
+// takes the template's image never asks, so its app's boot has the disk alone.
+func (r *Recorder) ReadBuild(ctx context.Context) {
+	if r != nil {
+		r.readBuild.Do(func() { Read(ctx, r.log, r.file+buildSuffix, r.path) })
+	}
+}
+
 // Save stops recording and writes the list beside the state the host's disk
 // keeps. Nothing recorded: nothing written, and an older list stays.
 func (r *Recorder) Save() {
@@ -353,6 +360,16 @@ func (r *Recorder) Save() {
 	if r.stop == nil {
 		return
 	}
+	// A boot that never got to the app leaves the build's reads alone.
+	if r.app {
+		r.finish(r.file)
+	} else {
+		r.finish(r.file + buildSuffix)
+	}
+}
+
+// finish ends the recording that runs and writes its list to file.
+func (r *Recorder) finish(file string) {
 	r.trace(false)
 	close(r.stop)
 	rec := <-r.done
@@ -366,15 +383,15 @@ func (r *Recorder) Save() {
 		r.log.Warn("disk.record.empty")
 		return
 	}
-	if err := r.write(ranges); err != nil {
+	if err := r.write(file, ranges); err != nil {
 		r.log.Warn("disk.record.failed", "err", err)
 		return
 	}
-	r.log.Info("disk.recorded", "blocks", len(rec.order), "bytes", int64(len(rec.order))*Block, "ranges", len(ranges))
+	r.log.Info("disk.recorded", "list", filepath.Base(file), "blocks", len(rec.order), "bytes", int64(len(rec.order))*Block, "ranges", len(ranges))
 }
 
-func (r *Recorder) write(ranges []Range) error {
-	part := r.file + ".part"
+func (r *Recorder) write(file string, ranges []Range) error {
+	part := file + ".part"
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // G304: the cell's own file in its state directory
 	if err != nil {
 		return err
@@ -383,5 +400,5 @@ func (r *Recorder) write(ranges []Range) error {
 		_ = os.Remove(part)
 		return err
 	}
-	return os.Rename(part, r.file)
+	return os.Rename(part, file)
 }

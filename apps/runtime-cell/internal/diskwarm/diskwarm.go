@@ -33,9 +33,11 @@ const (
 	maxBlocks = 8 << 30 / Block
 	// maxRun is the longest range one read takes, in blocks (1 MiB).
 	maxRun = 8
-	// buildBlocks is what a setup's build may take of the list: whatever it
-	// reads, the app's boot keeps its half.
+	// buildBlocks bounds the build's list (4 GiB): it is read beside the build
+	// that needs it.
 	buildBlocks = maxBlocks / 2
+	// buildSuffix names the build's list beside the app's.
+	buildSuffix = "-build"
 	// phase is how many blocks, in the order they were first read, are read
 	// back before the next ones: within it they are read in disk order, in
 	// long runs.

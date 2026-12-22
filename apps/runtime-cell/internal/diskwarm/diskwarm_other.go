@@ -25,5 +25,8 @@ func (r *Recorder) Pause(bool) {}
 // Record does nothing off Linux.
 func (r *Recorder) Record(context.Context) {}
 
+// ReadBuild reads nothing ahead off Linux.
+func (r *Recorder) ReadBuild(context.Context) {}
+
 // Save does nothing off Linux.
 func (r *Recorder) Save() {}

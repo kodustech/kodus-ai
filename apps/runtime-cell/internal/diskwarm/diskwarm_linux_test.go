@@ -67,8 +67,8 @@ func TestADiskIsRecordedAndReadBack(t *testing.T) {
 	}
 }
 
-// On a real disk too: a build's reads and the app's are on the list, what was
-// read while paused is not.
+// On a real disk too: a build's reads and the app's are each on their list, what
+// was read while paused on neither.
 func TestABuildIsRecordedAndAnExportIsNot(t *testing.T) {
 	dir := os.Getenv("KODUS_TEST_DISKWARM_DIR")
 	if dir == "" {
@@ -102,18 +102,32 @@ func TestABuildIsRecordedAndAnExportIsNot(t *testing.T) {
 	r.Record(context.Background())
 	read("app")
 	r.Save()
-	raw, err := os.ReadFile(list)
-	if err != nil {
-		t.Fatalf("%v: %s", err, logs.String())
+	mibOf := func(file string) int {
+		t.Helper()
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("%v: %s", err, logs.String())
+		}
+		blocks := 0
+		for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n")[1:] {
+			_, n, _ := strings.Cut(l, " ")
+			c, _ := strconv.Atoi(n)
+			blocks += c
+		}
+		return blocks / 8
 	}
-	blocks := 0
-	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n")[1:] {
-		_, n, _ := strings.Cut(l, " ")
-		c, _ := strconv.Atoi(n)
-		blocks += c
+	t.Cleanup(func() { _ = os.Remove(list + buildSuffix) })
+	app, build := mibOf(list), mibOf(list+buildSuffix)
+	t.Logf("app %d MiB, build %d MiB\n%s", app, build, logs.String())
+	for _, got := range []int{app, build} {
+		if got < size/mib || got >= 2*size/mib-4 {
+			t.Fatalf("app %d MiB and build %d MiB, want %d each", app, build, size/mib)
+		}
 	}
-	t.Logf("%d MiB on the list\n%s", blocks/8, logs.String())
-	if got := blocks / 8; got < 2*size/mib || got >= 3*size/mib-4 {
-		t.Fatalf("%d MiB on the list, want the build's and the app's %d", got, 2*size/mib)
+	logs.Reset()
+	r.ReadBuild(context.Background())
+	r.ReadBuild(context.Background())
+	if n := strings.Count(logs.String(), "msg=disk.warm "); n != 1 {
+		t.Fatalf("the build's list was read %d times: %s", n, logs.String())
 	}
 }
