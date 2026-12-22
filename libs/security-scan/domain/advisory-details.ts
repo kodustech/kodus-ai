@@ -1,10 +1,15 @@
 import { z } from 'zod';
 import { exploitedSince, type Exploited } from './exploited';
-import { SEMVER_ECOSYSTEMS, type Ecosystem } from './lockfiles';
+import { GITHUB_ACTIONS, SEMVER_ECOSYSTEMS, type Ecosystem } from './lockfiles';
 
-/** How a package is told apart across ecosystems: `npm:lodash`. */
+/**
+ * How a package is told apart across ecosystems: `npm:lodash`. GitHub does
+ * not tell the case of an action's name apart, so neither does its key.
+ */
 export const packageKey = (name: string, ecosystem?: Ecosystem) =>
-    (ecosystem ?? 'npm') + ':' + name;
+    (ecosystem ?? 'npm') +
+    ':' +
+    (ecosystem === GITHUB_ACTIONS ? name.toLowerCase() : name);
 
 /** An OSV advisory ID, as the batch query returns it. */
 export const ADVISORY_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -20,8 +25,16 @@ export type AffectedRange = {
     name: string;
     /** Absent: npm, as details stored before other ecosystems were. */
     ecosystem?: Ecosystem;
-    /** introduced / fixed / last_affected events, in OSV order. */
-    events: { introduced?: string; fixed?: string; last_affected?: string }[];
+    /**
+     * introduced / fixed / last_affected events, in OSV order. `limit` ends a
+     * range before a version that is not said to fix it.
+     */
+    events: {
+        introduced?: string;
+        fixed?: string;
+        last_affected?: string;
+        limit?: string;
+    }[];
 };
 /**
  * What Kodus keeps of one OSV advisory. `summary` is the publisher's text:
@@ -73,6 +86,16 @@ const vuln = z
                             )
                             .max(20)
                             .optional(),
+                        database_specific: z
+                            .object({
+                                last_known_affected_version_range: z
+                                    .string()
+                                    .optional()
+                                    .catch(undefined),
+                            })
+                            .passthrough()
+                            .optional()
+                            .catch(undefined),
                     })
                     .passthrough(),
             )
@@ -88,6 +111,16 @@ const severities: Record<string, AdvisorySeverity> = {
     MEDIUM: 'medium',
     LOW: 'low',
 };
+/**
+ * Where a range with no end stops, when the advisory says it only in its last
+ * known affected range (`< 3.0.0`): read for actions, whose versions Kodus
+ * compares itself. Without it every later major would be marked.
+ */
+function rangeEnd(text?: string): AffectedRange['events'] {
+    const m = /^(<=?)\s*v?(\d[\w.-]{0,40})$/.exec(text?.trim() ?? '');
+    if (!m) return [];
+    return [m[1] === '<' ? { limit: m[2] } : { last_affected: m[2] }];
+}
 // oxlint-disable-next-line no-control-regex -- strip C0 controls from text
 const CONTROLS = /[\x00-\x1f\x7f]+/g;
 
@@ -116,13 +149,24 @@ export function advisoryDetail(
                 ranges.push({
                     name: a.package.name,
                     ...(ecosystem !== 'npm' ? { ecosystem } : {}),
-                    events: r.events.map((e) => ({
-                        ...(e.introduced ? { introduced: e.introduced } : {}),
-                        ...(e.fixed ? { fixed: e.fixed } : {}),
-                        ...(e.last_affected
-                            ? { last_affected: e.last_affected }
-                            : {}),
-                    })),
+                    events: [
+                        ...r.events.map((e) => ({
+                            ...(e.introduced
+                                ? { introduced: e.introduced }
+                                : {}),
+                            ...(e.fixed ? { fixed: e.fixed } : {}),
+                            ...(e.last_affected
+                                ? { last_affected: e.last_affected }
+                                : {}),
+                        })),
+                        ...(ecosystem === GITHUB_ACTIONS &&
+                        r.events.at(-1)?.introduced !== undefined
+                            ? rangeEnd(
+                                  a.database_specific
+                                      ?.last_known_affected_version_range,
+                              )
+                            : []),
+                    ],
                 });
     }
     return {
@@ -175,6 +219,19 @@ export function compareVersions(a: string, b: string): number | undefined {
     return 0;
 }
 
+/** `4` as `4.0.0`: advisories for actions name releases by a short tag too. */
+const padded = (v: string) =>
+    /^v?\d+(\.\d+)?$/.test(v)
+        ? [...v.replace(/^v/, '').split('.'), '0', '0'].slice(0, 3).join('.')
+        : v;
+/** The newest release a moving tag stands for: `4` is above every 4.x.y. */
+const newestOf = (v: string) => {
+    const parts = v.split('.');
+    return parts.length < 3 && parts.every((p) => /^\d+$/.test(p))
+        ? [...parts, '999999999', '999999999'].slice(0, 3).join('.')
+        : v;
+};
+
 /**
  * The version that fixes a package's affected range at `version`:
  * `fixed`, or `none` when the range is open or ends at a last affected
@@ -190,17 +247,20 @@ export function fixFor(
     // as semantic versions: the advisory names the fix, we do not guess it.
     if (!SEMVER_ECOSYSTEMS.includes(ecosystem ?? 'npm'))
         return detail.malicious ? { none: true } : undefined;
+    const action = ecosystem === GITHUB_ACTIONS;
+    if (action) version = newestOf(version);
+    const release = (v: string) => (action ? padded(v) : v);
     let open = false;
     for (const range of detail.ranges) {
         if (
-            range.name !== name ||
-            (range.ecosystem ?? 'npm') !== (ecosystem ?? 'npm')
+            packageKey(range.name, range.ecosystem) !==
+            packageKey(name, ecosystem)
         )
             continue;
         let start: string | undefined;
         for (const e of range.events) {
             if (e.introduced !== undefined) {
-                start = e.introduced;
+                start = release(e.introduced);
                 continue;
             }
             if (start === undefined) continue;
@@ -210,15 +270,19 @@ export function fixFor(
                 continue;
             }
             if (e.fixed !== undefined) {
-                const before = compareVersions(version, e.fixed);
+                const fixed = release(e.fixed);
+                const before = compareVersions(version, fixed);
                 if (before !== undefined && before < 0)
                     // Publisher text: only a plain version leaves here.
-                    return STRICT_VERSION.test(e.fixed)
-                        ? { fixed: e.fixed }
+                    return STRICT_VERSION.test(fixed)
+                        ? { fixed }
                         : { none: true };
             } else if (e.last_affected !== undefined) {
-                const upTo = compareVersions(version, e.last_affected);
+                const upTo = compareVersions(version, release(e.last_affected));
                 if (upTo !== undefined && upTo <= 0) return { none: true };
+            } else if (e.limit !== undefined) {
+                const before = compareVersions(version, release(e.limit));
+                if (before !== undefined && before < 0) return { none: true };
             }
             start = undefined;
         }
@@ -344,6 +408,8 @@ export type PackageAlert = {
     direct?: true;
     dev?: true;
     via?: string[];
+    /** Workflow lines that use it, for an action. */
+    places?: string[];
     urgency: Urgency;
     /** The lowest version that fixes every advisory with a fix, when one is known. */
     upgradeTo?: string;
@@ -377,6 +443,7 @@ export function packageAlerts(
         direct?: true;
         dev?: true;
         via?: string[];
+        places?: string[];
         reach?: PackageReach;
     }[],
     details: AdvisoryDetail[],
@@ -424,6 +491,7 @@ export function packageAlerts(
                 ...(p.direct ? { direct: true as const } : {}),
                 ...(p.dev ? { dev: true as const } : {}),
                 ...(p.via?.length ? { via: p.via } : {}),
+                ...(p.places?.length ? { places: p.places } : {}),
                 urgency: urgencyOf(found, !!p.dev, exploited),
                 ...(advisories.some((a) => a.exploitedSince)
                     ? { exploited: true as const }
@@ -469,11 +537,14 @@ export function upgradePrompt(
             ? 'is a malicious release: remove it and check what it ran'
             : a.upgradeTo
               ? 'upgrade to ' + a.upgradeTo + ' or later'
-              : !SEMVER_ECOSYSTEMS.includes(a.ecosystem ?? 'npm')
+              : !SEMVER_ECOSYSTEMS.includes(a.ecosystem ?? 'npm') ||
+                  a.ecosystem === GITHUB_ACTIONS
                 ? 'upgrade to the fixed version the advisory names'
                 : 'has no fixed version yet: replace it or limit its use';
         const where = a.direct
-            ? ''
+            ? a.places?.length
+                ? ' Used in ' + a.places.join(', ') + '.'
+                : ''
             : a.via?.length
               ? ' It comes in through ' +
                 a.via.join(', ') +
@@ -507,6 +578,11 @@ export function upgradePrompt(
                       picked.length +
                       ' more packages were left out; do these first.',
                   '',
+              ]
+            : []),
+        ...(picked.some((a) => a.ecosystem === GITHUB_ACTIONS)
+            ? [
+                  'For a GitHub Actions entry, change the uses: line in every workflow. Pin it to the full commit SHA of the release with the version as a comment, and never guess a SHA: ask for it if you cannot look it up.',
               ]
             : []),
         'Update each lockfile with its own package manager (stdlib means the Go toolchain: raise the go.mod toolchain and the build images), run the tests, and list what changed and anything that still needs a person.',

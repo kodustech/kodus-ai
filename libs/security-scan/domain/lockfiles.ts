@@ -6,12 +6,21 @@
  * customer's own code, so it is skipped and the read is marked partial.
  */
 export type Ecosystem =
-    'npm' | 'PyPI' | 'Go' | 'crates.io' | 'RubyGems' | 'Packagist';
+    | 'npm'
+    | 'PyPI'
+    | 'Go'
+    | 'crates.io'
+    | 'RubyGems'
+    | 'Packagist'
+    | 'GitHub Actions';
+/** Actions come from workflow files, not lockfiles: see github-actions.ts. */
+export const GITHUB_ACTIONS = 'GitHub Actions' as const;
 /** Ecosystems whose versions order as semantic versions. */
 export const SEMVER_ECOSYSTEMS: readonly Ecosystem[] = [
     'npm',
     'Go',
     'crates.io',
+    GITHUB_ACTIONS,
 ];
 export type Pinned = {
     name: string;

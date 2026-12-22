@@ -788,8 +788,9 @@ export async function buildReport(
 async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
     try {
         const timeout = AbortSignal.timeout(30_000);
+        // Actions are compared by the advisory check, not on the report.
         const snapshot = await publishedAdvisories(
-            source,
+            { ...source, actions: undefined },
             signal ? AbortSignal.any([signal, timeout]) : timeout,
         );
         const ids = new Map(

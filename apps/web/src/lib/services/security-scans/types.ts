@@ -316,6 +316,7 @@ export type SecurityScan = {
             };
             /** Dependencies left out of advisory checks: private, own or unpinned. */
             uncheckedDeps?: number;
+            uncheckedActions?: number;
             /** A Terraform file did not parse or the list was cut. */
             terraformIncomplete?: boolean;
             /** Terraform files read; absent on older scans. */

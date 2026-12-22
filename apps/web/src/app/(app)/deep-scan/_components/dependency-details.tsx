@@ -134,6 +134,13 @@ function vulnerabilityLine(
     const notSent = left
         ? ` ${plural(left, "private or unpinned package")} could not be checked.`
         : "";
+    const actions = report.sources.reduce(
+        (n, s) => n + (s.uncheckedActions ?? 0),
+        0,
+    );
+    const actionsLeft = actions
+        ? ` ${plural(actions, "GitHub Action")} could not be checked: from the owner of this repository, or with no version written on the line.`
+        : "";
     if (monitoring?.enabled && live(monitoring)) {
         const when = `Last check ${new Date(monitoring.checkedAt!).toLocaleString()}`;
         if (!monitoring.tracked)
@@ -141,7 +148,7 @@ function vulnerabilityLine(
                 status: "Not checked",
                 text: "None of these packages can be checked on OSV.dev.",
             };
-        const text = `${when}, ${plural(monitoring.tracked, "package version")}.${notSent}`;
+        const text = `${when}, ${plural(monitoring.tracked, "package version")}.${notSent}${actionsLeft}`;
         return monitoring.failed
             ? {
                   status: "Partly checked",
@@ -149,7 +156,9 @@ function vulnerabilityLine(
               }
             : {
                   status:
-                      monitoring.partial || left ? "Partly checked" : "Checked",
+                      monitoring.partial || left || actions
+                          ? "Partly checked"
+                          : "Checked",
                   text,
               };
     }

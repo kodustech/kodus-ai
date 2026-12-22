@@ -123,7 +123,7 @@ const VulnerabilityAlerts = ({ repositoryId }: { repositoryId?: string }) => {
             description={
                 !repositoryId
                     ? "Pick a repository above to be told when one of its packages gets a new vulnerability."
-                    : "Be told when a package this repository uses gets a new vulnerability. Sends package names and versions, private npm names included, to OSV.dev, a public database."
+                    : "Be told when a package this repository uses gets a new vulnerability. Sends package names and versions, private npm names included, to OSV.dev, a public database. Also the names of the GitHub Actions it uses, except those from the owner of the repository."
             }
             control={
                 repositoryId &&

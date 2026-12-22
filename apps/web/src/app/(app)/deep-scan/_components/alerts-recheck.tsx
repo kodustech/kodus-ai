@@ -74,8 +74,10 @@ export function AlertsRecheck({
                     <p className="text-text-secondary text-xs leading-5">
                         To check them, Kodus sends their names and versions,
                         private npm names included, to OSV.dev, a public
-                        vulnerability database. The next scans of this
-                        repository will check them too.
+                        vulnerability database, and the names of the GitHub
+                        Actions you use, except those from the owner of this
+                        repository. The next scans of this repository will check
+                        them too.
                     </p>
                 </div>
                 {manage && scan.status === "completed" && (
@@ -120,6 +122,10 @@ export const AlertsHelp = () => (
                 of the packages this repository’s latest Dependencies scan
                 pinned (npm, PyPI, Go, crates.io, RubyGems and Packagist), and
                 the Go version it pins.
+            </li>
+            <li>
+                For GitHub Actions it sends only their names, never those from
+                the owner of this repository, and compares the versions here.
             </li>
             <li>
                 npm names go as the lockfile has them, private ones included.

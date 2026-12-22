@@ -414,6 +414,8 @@ export class AdvisoryMonitor {
                     source = {
                         ...updated,
                         ...(runtimes.length ? { runtimes } : {}),
+                        // Workflows are not read again here: the scan's stay.
+                        ...(source.actions ? { actions: source.actions } : {}),
                     };
                     refreshed = { scanId, sha: merge.sha, source };
                     applied = true;

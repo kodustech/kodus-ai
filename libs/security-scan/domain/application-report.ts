@@ -4,8 +4,15 @@ import { terraformRisks, type TerraformRisk } from './terraform-surface';
 import type { ContractRepository } from './service-contracts';
 import type { PackageReach } from './advisory-details';
 import {
+    workflowActions,
+    MAX_ACTION_USES,
+    type ActionUse,
+} from './github-actions';
+import {
     agentRisks,
     isAgentFile,
+    LOCAL_ACTION,
+    WORKFLOW,
     MAX_STATIC_KEY_ROWS,
     type AgentRisk,
 } from './agent-surface';
@@ -166,6 +173,10 @@ export type Source = {
     advisoriesFailed?: true;
     /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
     runtimes?: Runtime[];
+    /** GitHub Actions the workflows use, at the version each line says. */
+    actions?: ActionUse[];
+    /** Actions left out of advisory checks: the owner's own, or no version said. */
+    uncheckedActions?: number;
 };
 /**
  * What the connected account says about a key found in a repository:
@@ -441,6 +452,7 @@ export function inventory(
             ...(line ? { line } : {}),
         });
     }
+    const uncheckedActions = new Set<string>();
     // Bound work even if a YAML alias repeats the same dependency map.
     let remaining = 10000;
     let yamlEntries = 10000;
@@ -450,6 +462,24 @@ export function inventory(
             /package-ecosystem\s*:\s*['"]?github-actions\b/.test(body)
         )
             source.githubActionsUpdates = true;
+        if (WORKFLOW.test(path) || LOCAL_ACTION.test(path)) {
+            const { actions, unchecked } = workflowActions(
+                path,
+                body,
+                repository.fullName.split('/')[0],
+            );
+            for (const name of unchecked) uncheckedActions.add(name);
+            const room = MAX_ACTION_USES - (source.actions?.length ?? 0);
+            if (actions.length)
+                source.actions = [
+                    ...(source.actions ?? []),
+                    ...actions.slice(0, room),
+                ];
+            for (const a of actions.slice(room))
+                uncheckedActions.add(a.name.toLowerCase());
+            if (uncheckedActions.size)
+                source.uncheckedActions = uncheckedActions.size;
+        }
         if (isAgentFile(path)) {
             source.agents ??= [];
             const entries = agentEntries(path, body);

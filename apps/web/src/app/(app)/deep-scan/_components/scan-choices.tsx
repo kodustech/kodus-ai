@@ -25,7 +25,7 @@ const MAX_ACCOUNTS = 3;
 
 const DESCRIPTIONS: Record<Analysis, string> = {
     code: "Vulnerabilities in your source code",
-    supply: "Packages with known vulnerabilities. Sends their names and versions, private npm names included, to OSV.dev, a public database.",
+    supply: "Packages with known vulnerabilities. Sends their names and versions, private npm names included, to OSV.dev, a public database. Also the names of the GitHub Actions you use, except those from the owner of the repository.",
     infrastructure: "Terraform, Docker, Kubernetes, Helm",
     cloud: "Your cloud accounts: buckets, access and alerts",
 };

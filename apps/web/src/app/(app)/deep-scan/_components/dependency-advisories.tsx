@@ -278,6 +278,11 @@ function AdvisoryList({
                                     ? "Upgrade to the fixed version each security notice names."
                                     : "No fixed version yet."}
                         </p>
+                        {!!p.places?.length && (
+                            <p className="text-text-secondary break-all">
+                                {`Used in ${p.places.join(", ")}.`}
+                            </p>
+                        )}
                         {p.reach && (
                             <p className="text-text-secondary break-all">
                                 {reachCopy(p.reach)}

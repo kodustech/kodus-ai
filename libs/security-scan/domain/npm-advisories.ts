@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Source } from './application-report';
-import type { Ecosystem } from './lockfiles';
+import { actionAdvisories } from './github-actions';
+import { GITHUB_ACTIONS, type Ecosystem } from './lockfiles';
 import {
     ADVISORY_ID,
     packageKey,
@@ -21,6 +22,8 @@ export type PackageNotices = {
     dev?: true;
     /** Packages that pull it in, when it is not direct: what to upgrade instead. */
     via?: string[];
+    /** Workflow lines that use it, for an action: `path:line`, a few. */
+    places?: string[];
 };
 export type AdvisorySnapshot = {
     packages: PackageNotices[];
@@ -52,6 +55,7 @@ const NAMES: Record<Ecosystem, RegExp> = {
     'crates.io': /^[A-Za-z0-9][\w-]{0,63}$/,
     'RubyGems': /^[A-Za-z0-9][\w.-]{0,127}$/,
     'Packagist': /^[a-z0-9][\w.-]*\/[a-z0-9][\w.-]*$/,
+    'GitHub Actions': /^[\w.-]+\/[\w.-]+$/,
 };
 const VERSIONS: Record<Ecosystem, RegExp> = {
     'npm': /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i,
@@ -60,7 +64,112 @@ const VERSIONS: Record<Ecosystem, RegExp> = {
     'PyPI': /^\d+(\.\d+)*([a-z0-9.+!-]*)$/i,
     'RubyGems': /^\d+(\.\d+)*(\.[a-z0-9]+)*$/i,
     'Packagist': /^\d+(\.\d+)*(-[a-z0-9.]+)?$/i,
+    'GitHub Actions': /^\d+(\.\d+){0,2}$/,
 };
+
+/** One query of a batch. No version: every advisory of the package. */
+type Query = { name: string; ecosystem: Ecosystem; version?: string };
+
+/** The advisory IDs of each query, in order, with every page read. */
+async function queryIds(
+    queries: Query[],
+    signal: AbortSignal,
+    request: typeof fetch,
+): Promise<string[][]> {
+    const ids: string[][] = queries.map(() => []);
+    for (let start = 0; start < queries.length; start += 200) {
+        let pending = queries
+            .slice(start, start + 200)
+            .map((query, i) => ({ query, at: start + i, token: '' }));
+        for (let page = 0; pending.length; page++) {
+            if (page >= 10) throw new Error('OSV page limit reached');
+            const response = await request(
+                'https://api.osv.dev/v1/querybatch',
+                {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    signal,
+                    redirect: 'error',
+                    body: JSON.stringify({
+                        queries: pending.map(({ query, token }) => ({
+                            package: {
+                                name: query.name,
+                                ecosystem: query.ecosystem,
+                            },
+                            ...(query.version !== undefined && {
+                                version: query.version,
+                            }),
+                            ...(token && { page_token: token }),
+                        })),
+                    }),
+                },
+            );
+            if (!response.ok) throw new Error('OSV unavailable');
+            const { results } = batchResponse.parse(await response.json());
+            if (results.length !== pending.length)
+                throw new Error('Incomplete OSV batch');
+            pending = results.flatMap((row, index) => {
+                const { query, at } = pending[index];
+                ids[at].push(...(row.vulns ?? []).map((v) => v.id));
+                return row.next_page_token
+                    ? [{ query, at, token: row.next_page_token }]
+                    : [];
+            });
+        }
+    }
+    return ids;
+}
+
+/** The actions the workflows use, with the advisories that cover each version. */
+async function actionNotices(
+    source: Source,
+    signal: AbortSignal,
+    request: typeof fetch,
+): Promise<AdvisorySnapshot> {
+    const notices = new Map<string, PackageNotices & { places: string[] }>();
+    let partial = false;
+    for (const { name, version, path, line } of source.actions ?? []) {
+        if (
+            !NAMES[GITHUB_ACTIONS].test(name) ||
+            !VERSIONS[GITHUB_ACTIONS].test(version)
+        ) {
+            partial = true;
+            continue;
+        }
+        const key = packageKey(name, GITHUB_ACTIONS) + '@' + version;
+        const notice = notices.get(key) ?? {
+            name,
+            version,
+            ecosystem: GITHUB_ACTIONS,
+            ids: [],
+            direct: true as const,
+            places: [],
+        };
+        if (notice.places.length < 5) notice.places.push(path + ':' + line);
+        notices.set(key, notice);
+    }
+    const packages = [...notices.values()];
+    const found = await actionAdvisories(
+        packages,
+        (names) =>
+            queryIds(
+                names.map((name) => ({ name, ecosystem: GITHUB_ACTIONS })),
+                signal,
+                request,
+            ),
+        async (id) => {
+            const response = await request(
+                'https://api.osv.dev/v1/vulns/' + encodeURIComponent(id),
+                { signal, redirect: 'error' },
+            );
+            if (!response.ok) throw new Error('OSV unavailable');
+            return response.json();
+        },
+    );
+    for (const p of packages)
+        p.ids = found.ids.get(p.name + '@' + p.version) ?? [];
+    return { packages, partial: partial || found.partial };
+}
 
 // A query contains only a pinned package of a public registry, its
 // ecosystem and version, never a path, parent, registry URL, source file,
@@ -126,46 +235,24 @@ export async function publishedAdvisories(
         if (uses.length && uses.every((p) => p.dev)) pkg.dev = true;
     }
     const packages = [...versions.values()];
-    for (let start = 0; start < packages.length; start += 200) {
-        let pending = packages
-            .slice(start, start + 200)
-            .map((pkg) => ({ pkg, token: '' }));
-        for (let page = 0; pending.length; page++) {
-            if (page >= 10) throw new Error('OSV page limit reached');
-            const response = await request(
-                'https://api.osv.dev/v1/querybatch',
-                {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    signal,
-                    redirect: 'error',
-                    body: JSON.stringify({
-                        queries: pending.map(({ pkg, token }) => ({
-                            package: {
-                                name: pkg.name,
-                                ecosystem: pkg.ecosystem ?? 'npm',
-                            },
-                            version: pkg.version,
-                            ...(token && { page_token: token }),
-                        })),
-                    }),
-                },
-            );
-            if (!response.ok) throw new Error('OSV unavailable');
-            const { results } = batchResponse.parse(await response.json());
-            if (results.length !== pending.length)
-                throw new Error('Incomplete OSV batch');
-            pending = results.flatMap((row, index) => {
-                const { pkg } = pending[index];
-                pkg.ids.push(...(row.vulns ?? []).map((v) => v.id));
-                return row.next_page_token
-                    ? [{ pkg, token: row.next_page_token }]
-                    : [];
-            });
-        }
-    }
+    const [found, actions] = await Promise.all([
+        queryIds(
+            packages.map((pkg) => ({
+                name: pkg.name,
+                ecosystem: pkg.ecosystem ?? 'npm',
+                version: pkg.version,
+            })),
+            signal,
+            request,
+        ),
+        actionNotices(source, signal, request),
+    ]);
+    packages.forEach((pkg, i) => pkg.ids.push(...found[i]));
     for (const pkg of packages) pkg.ids = [...new Set(pkg.ids)].sort();
-    return { packages, partial };
+    return {
+        packages: [...packages, ...actions.packages],
+        partial: partial || actions.partial,
+    };
 }
 
 export function newAdvisoryIds(

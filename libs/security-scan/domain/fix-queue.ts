@@ -446,10 +446,13 @@ export function checkTitle(c: { key: string; title: string; source?: string }) {
  * than a wrong one.
  */
 function packageFix(p: {
+    ecosystem?: string;
     upgradeTo?: string;
     advisories: { fixed?: string }[];
 }): { fix?: string } {
     if (p.upgradeTo) return { fix: 'Upgrade to ' + p.upgradeTo + '.' };
+    if (p.ecosystem === 'GitHub Actions')
+        return { fix: 'Upgrade to the fixed version the advisory names.' };
     return p.advisories.some((a) => a.fixed) ? {} : { fix: NO_FIXED_VERSION };
 }
 
@@ -492,6 +495,8 @@ export function fixQueue(input: {
         advisories: { severity: string; fixed?: string }[];
         /** See PackageReach in advisory-details.ts. */
         reach?: { status: string; file?: string; line?: number };
+        /** Workflow lines that use an action. */
+        places?: string[];
     }[];
     /** `id` is cloudFindingId; reports older than that carry none. */
     cloud?: {
@@ -599,7 +604,9 @@ export function fixQueue(input: {
                       ? {
                             where: 'Not imported by the code (it may still run as a tool)',
                         }
-                      : {}),
+                      : p.places?.length
+                        ? { where: 'Used in ' + p.places[0] }
+                        : {}),
                 sure: 'reported',
                 // In development only it is planned, not first (see urgencyOf).
                 ...(p.exploited && p.urgency === 'now'
