@@ -122,7 +122,7 @@ describe("the last setup, read while its section is closed", () => {
 
     it("an environment never set up has nothing recorded", () => {
         expect(setupTakeaway(env())).toBe("No setup recorded yet.");
-        expect(setupTakeaway(env({ state: "setup_requested" }))).toBe(
+        expect(setupTakeaway(env({ state: "setup_requested", setupRequestedAt: new Date().toISOString() }))).toBe(
             "Waiting for the Runtime to pick up the request.",
         );
     });

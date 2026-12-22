@@ -119,7 +119,8 @@ export const SETUP_IN_FLIGHT_MAX_MS = 3 * 60 * 60 * 1_000;
 /**
  * A setup is requested or running: the screens poll and the set-up action waits. As long as the API holds a new
  * request back (its isSetupInFlight, the same rule): past SETUP_IN_FLIGHT_MAX_MS the API takes a new one, so the
- * button does too. An API that sends no request time keeps the state's word.
+ * button does too. With no request time the API takes a new one at once (a row created `setup_requested` whose
+ * request never followed), and so does the button.
  */
 export const isEnvironmentBusy = (
     env:
@@ -137,7 +138,7 @@ export const isEnvironmentBusy = (
         env.state === "setup_requested"
             ? env.setupRequestedAt
             : (env.setup?.requestedAt ?? env.setupRequestedAt);
-    if (!requestedAt) return true;
+    if (!requestedAt) return false;
     const age = now - Date.parse(requestedAt);
     return Number.isFinite(age) && age < SETUP_IN_FLIGHT_MAX_MS;
 };

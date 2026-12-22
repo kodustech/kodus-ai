@@ -200,6 +200,7 @@ describe("environmentStatus (screens 2 to 4)", () => {
         // while `setup` is still the previous, active one.
         const rebuilding = {
             state: "setup_requested" as const,
+            setupRequestedAt: new Date().toISOString(),
             setup: setup({ state: "active" }),
         };
         expect(environmentStatus(rebuilding)).toMatchObject({
@@ -926,5 +927,13 @@ describe("isEnvironmentBusy: the API's rule for a setup on its way", () => {
             const record = env.setup.requestedAt >= (env.setupRequestedAt ?? "") ? { state: env.state, requestedAt: env.setup.requestedAt } : { state: env.setup.state, requestedAt: env.setup.requestedAt };
             expect(isEnvironmentBusy(env, now)).toBe(isSetupInFlight({ state: env.state, setupRequestedAt: env.setupRequestedAt }, record, new Date(now)));
         }
+    });
+
+    it("is not busy on a requested row with no request time, as the API takes a new setup for it", () => {
+        // The product row is created `setup_requested` before its request writes setupRequestedAt; when that request
+        // fails, the row stays so with no time and no setup record, and the API's isSetupInFlight answers false.
+        const orphan = { state: "setup_requested" as const };
+        expect(isSetupInFlight({ state: orphan.state }, null, new Date(now))).toBe(false);
+        expect(isEnvironmentBusy(orphan, now)).toBe(false);
     });
 });
