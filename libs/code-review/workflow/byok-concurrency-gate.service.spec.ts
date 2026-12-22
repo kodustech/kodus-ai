@@ -19,6 +19,7 @@ import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 const BASE_DELAY_MS = 15_000;
 const MAX_DELAY_MS = 5 * 60_000; // 300_000
 const MAX_DEFERRALS = 10;
+const SECURITY_SCAN_MAX_DEFERRALS = 100; // ≈ 8 h at MAX_DELAY_MS
 
 type Lock = { release: jest.Mock };
 
@@ -58,14 +59,17 @@ describe('ByokConcurrencyGateService', () => {
     let service: ByokConcurrencyGateService;
     let orgParamsService: { findByKey: jest.Mock };
     let distributedLockService: { acquire: jest.Mock };
-    let jobRepository: { update: jest.Mock };
+    let jobRepository: { update: jest.Mock; findMany: jest.Mock };
     let outboxRepository: { create: jest.Mock };
     let messageBroker: { transformMessageToMessageBroker: jest.Mock };
 
     beforeEach(() => {
         orgParamsService = { findByKey: jest.fn() };
         distributedLockService = { acquire: jest.fn() };
-        jobRepository = { update: jest.fn().mockResolvedValue(undefined) };
+        jobRepository = {
+            update: jest.fn().mockResolvedValue(undefined),
+            findMany: jest.fn().mockResolvedValue({ data: [], total: 0 }),
+        };
         outboxRepository = { create: jest.fn().mockResolvedValue(undefined) };
         messageBroker = {
             transformMessageToMessageBroker: jest.fn(
@@ -207,37 +211,13 @@ describe('ByokConcurrencyGateService', () => {
             }
         });
 
-        it('force-acquires when deferred count exceeds MAX_DEFERRALS (10)', async () => {
-            const lock: Lock = { release: jest.fn() };
-            // First 3 slot attempts return null (the original loop is sized by maxConcurrentRequests=1 → only 1 attempt).
-            // Then the force-acquire path acquires slot 0 with TTL.
-            distributedLockService.acquire
-                .mockResolvedValueOnce(null) // initial loop, slot 0 busy
-                .mockResolvedValueOnce(lock); // force-acquire slot 0
-
-            const job = makeJob({
-                metadata: {
-                    byokConcurrencyGate: { deferredCount: MAX_DEFERRALS },
-                },
-            });
-
-            const result = await service.tryEnter(job);
-
-            expect(result).toEqual({ kind: 'acquired', lock });
-            expect(distributedLockService.acquire).toHaveBeenCalledTimes(2);
-            // Force-acquire passes ttl
-            expect(distributedLockService.acquire.mock.calls[1][1]).toEqual({
-                ttl: 30_000,
-            });
-        });
-
-        // This used to assert another deferral, which is what made
-        // MAX_DEFERRALS a label instead of a limit. The force-acquire targets
-        // `slot:0`, so when that slot is the leaked one the branch can never
-        // succeed and the job returns to it forever. Production reached
-        // deferredCount 452 against a cap of 10, across 315 jobs and 4
-        // organizations, whose reviews never ran and who were never told.
-        it('gives up instead of deferring again when force-acquire also fails', async () => {
+        // This branch used to force-acquire `slot:0` with a 30 s TTL when no
+        // slot came free: the TTL auto-released the lock while the review was
+        // still running, so the next job entered on the freed slot and two
+        // reviews ran concurrently — the limit the gate exists to enforce,
+        // defeated by the gate's own exhaustion path (#2234). Exhaustion must
+        // never acquire, and no acquire may ever carry a TTL.
+        it('never force-acquires when deferred count exceeds MAX_DEFERRALS (10)', async () => {
             distributedLockService.acquire.mockResolvedValue(null);
 
             const job = makeJob({
@@ -252,6 +232,12 @@ describe('ByokConcurrencyGateService', () => {
                 kind: 'exhausted',
                 deferredCount: MAX_DEFERRALS + 1,
             });
+            // Only the normal loop's attempt (maxConcurrentRequests=1 → one
+            // call), and it carries no options — no TTL, ever.
+            expect(distributedLockService.acquire).toHaveBeenCalledTimes(1);
+            expect(
+                distributedLockService.acquire.mock.calls[0][1],
+            ).toBeUndefined();
         });
 
         // The cap has to hold however far past it the counter already is --
@@ -268,6 +254,165 @@ describe('ByokConcurrencyGateService', () => {
             const result = await service.tryEnter(job);
 
             expect(result).toEqual({ kind: 'exhausted', deferredCount: 452 });
+        });
+    });
+
+    // #3192 review: a scan slice queues its continuation before the slot
+    // is released, so it re-acquires within seconds — at limit 1 a scan would
+    // hold the only slot for its whole run and starve a deferred review into
+    // terminal failure (pre-fix, scans bypassed the gate and reviews ran).
+    // Scans yield to queued reviews; reviews keep their ~33-min budget, scans
+    // get a far larger one so yielding never becomes a failed scan.
+    describe('tryEnter — scans yield to waiting reviews', () => {
+        const scanJob = (overrides: Partial<any> = {}) =>
+            makeJob({ workflowType: 'SECURITY_SCAN', ...overrides });
+
+        it('defers entirely at limit 1 when a review is waiting (no slot taken)', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 1 }),
+            });
+            jobRepository.findMany.mockResolvedValue({
+                data: [{ id: 'review-1', workflowType: 'CODE_REVIEW' }],
+                total: 1,
+            });
+
+            const result = await service.tryEnter(scanJob());
+
+            // cap = 0 → the slot loop never runs
+            expect(distributedLockService.acquire).not.toHaveBeenCalled();
+            expect(result.kind).toBe('deferred');
+        });
+
+        it('caps at limit - 1 slots at limit >= 2 when a review is waiting', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 3 }),
+            });
+            jobRepository.findMany.mockResolvedValue({
+                data: [{ id: 'review-1', workflowType: 'CODE_REVIEW' }],
+                total: 1,
+            });
+            distributedLockService.acquire.mockResolvedValue(null); // all busy
+
+            const result = await service.tryEnter(scanJob());
+
+            // cap = 2 → only slots 0 and 1 tried; the last slot (2) is reserved
+            expect(distributedLockService.acquire).toHaveBeenCalledTimes(2);
+            expect(distributedLockService.acquire.mock.calls[1][0]).toMatch(
+                /:slot:1$/,
+            );
+            expect(result.kind).toBe('deferred');
+        });
+
+        it('takes a slot when no review is waiting', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 3 }),
+            });
+            jobRepository.findMany.mockResolvedValue({ data: [], total: 0 });
+            const lock: Lock = { release: jest.fn() };
+            distributedLockService.acquire.mockResolvedValue(lock);
+
+            const result = await service.tryEnter(scanJob());
+
+            expect(result).toEqual({ kind: 'acquired', lock });
+            expect(distributedLockService.acquire).toHaveBeenCalledTimes(1);
+        });
+
+        it('checks both review workflow types before yielding', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 1 }),
+            });
+            // CODE_REVIEW empty, CLI_CODE_REVIEW has one → still yields
+            jobRepository.findMany
+                .mockResolvedValueOnce({ data: [], total: 0 })
+                .mockResolvedValueOnce({
+                    data: [{ id: 'cli-1', workflowType: 'CLI_CODE_REVIEW' }],
+                    total: 1,
+                });
+
+            const result = await service.tryEnter(scanJob());
+
+            expect(jobRepository.findMany).toHaveBeenCalledTimes(2);
+            expect(distributedLockService.acquire).not.toHaveBeenCalled();
+            expect(result.kind).toBe('deferred');
+        });
+
+        it('does not exhaust at the review cap — scans get a far larger budget', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 1 }),
+            });
+            jobRepository.findMany.mockResolvedValue({ data: [], total: 0 });
+            distributedLockService.acquire.mockResolvedValue(null);
+
+            // At the REVIEW cap (10) a review exhausts here; a scan must defer
+            // instead (its budget is SECURITY_SCAN_MAX_DEFERRALS).
+            const job = scanJob({
+                metadata: {
+                    byokConcurrencyGate: { deferredCount: MAX_DEFERRALS },
+                },
+            });
+
+            const result = await service.tryEnter(job);
+
+            expect(result.kind).toBe('deferred');
+            if (result.kind !== 'deferred') return;
+            expect(result.deferredCount).toBe(MAX_DEFERRALS + 1);
+        });
+
+        it('exhausts at its own budget (100 ≈ 8 h), not the review 10', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 1 }),
+            });
+            jobRepository.findMany.mockResolvedValue({ data: [], total: 0 });
+            distributedLockService.acquire.mockResolvedValue(null);
+
+            // 99 stored -> this is deferral 100: still inside the budget.
+            const r99 = await service.tryEnter(
+                scanJob({
+                    metadata: {
+                        byokConcurrencyGate: { deferredCount: 99 },
+                    },
+                }),
+            );
+            expect(r99.kind).toBe('deferred');
+            if (r99.kind !== 'deferred') return;
+            expect(r99.deferredCount).toBe(SECURITY_SCAN_MAX_DEFERRALS);
+
+            // 100 stored -> deferral 101 exceeds it: exhausted, visibly.
+            const r100 = await service.tryEnter(
+                scanJob({
+                    metadata: {
+                        byokConcurrencyGate: { deferredCount: 100 },
+                    },
+                }),
+            );
+            expect(r100.kind).toBe('exhausted');
+            if (r100.kind !== 'exhausted') return;
+            expect(r100.deferredCount).toBe(SECURITY_SCAN_MAX_DEFERRALS + 1);
+        });
+
+        it('review jobs never run the waiting-review check', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 1 }),
+            });
+            distributedLockService.acquire.mockResolvedValue(null);
+
+            await service.tryEnter(makeJob()); // default workflowType: code_review
+
+            expect(jobRepository.findMany).not.toHaveBeenCalled();
+        });
+
+        it('fails open (scan proceeds) when the waiting-review query throws', async () => {
+            orgParamsService.findByKey.mockResolvedValue({
+                configValue: makeV2Config({ maxConcurrentRequests: 1 }),
+            });
+            jobRepository.findMany.mockRejectedValue(new Error('db down'));
+            distributedLockService.acquire.mockResolvedValue(null);
+
+            const result = await service.tryEnter(scanJob());
+
+            // fail-open → full limit tried (no yield cap), not cap-to-zero
+            expect(distributedLockService.acquire).toHaveBeenCalledTimes(1);
+            expect(result.kind).toBe('deferred');
         });
     });
 
@@ -298,7 +443,7 @@ describe('ByokConcurrencyGateService', () => {
             expect(keyB).toContain('org-B');
         });
 
-        it('uses the same lock key for the same provider+apiKey+model+org', async () => {
+        it('uses the same lock key for the same provider account+org', async () => {
             orgParamsService.findByKey.mockResolvedValue({
                 configValue: makeV2Config({ maxConcurrentRequests: 1 }),
             });
@@ -328,6 +473,25 @@ describe('ByokConcurrencyGateService', () => {
             apiKey: 'different-key',
         });
         expect(key1).not.toBe(key2);
+    });
+
+    // #2234 (F3): a per-model slot key let a repo override or a heavy-mode
+    // alias bypass the gate by resolving to a different model. The slot set
+    // is the account's identity; the model only supplies the limit.
+    it('ignores the model in the scope key — aliases of one account contend together', () => {
+        const base = {
+            provider: 'openai',
+            apiKey: 'secret-key',
+            baseURL: 'https://api.example.com',
+            model: 'gpt-4',
+        };
+        const key1 = (service as any).buildScopeKey(makeJob(), base);
+        const key2 = (service as any).buildScopeKey(makeJob(), {
+            ...base,
+            model: 'gpt-4-turbo',
+        });
+        expect(key1).toBe(key2);
+        expect(key1).not.toContain('gpt-4');
     });
 
     describe('deferJob', () => {
@@ -392,7 +556,12 @@ describe('ByokConcurrencyGateService', () => {
 
     describe('the model a review is gated on', () => {
         // Two models with their own limits: m1 for Balanced, m2 for Heavy,
-        // m3 a repository's own model.
+        // m3 a repository's own model. The scope key is account-scoped
+        // (#2234/F3), so the routed model is observable through the slot set
+        // it contends on — and the slot set is sized by the ACCOUNT's limit
+        // (the maximum across its models), not the routed model's: m2 and m3
+        // share credential c2, so both probe c2's 2 slots (max of 1 and 2),
+        // while m1 alone on credential c1 probes its own 3.
         const twoModeConfig = (): any => ({
             version: 2,
             credentials: [
@@ -421,7 +590,7 @@ describe('ByokConcurrencyGateService', () => {
                 findOne: jest.fn().mockResolvedValue({ configValue: codeReviewConfig }),
             };
             orgParamsService.findByKey.mockResolvedValue({ configValue: twoModeConfig() });
-            distributedLockService.acquire.mockResolvedValue({ release: jest.fn() });
+            distributedLockService.acquire.mockResolvedValue(null); // every slot busy
             return new ByokConcurrencyGateService(
                 orgParamsService as any,
                 distributedLockService as any,
@@ -431,23 +600,28 @@ describe('ByokConcurrencyGateService', () => {
                 parametersService as any,
             );
         };
-        const gatedModel = () =>
-            String(distributedLockService.acquire.mock.calls[0][0]).split('::')[5].split(':slot')[0];
+        const slotAttempts = () => distributedLockService.acquire.mock.calls.length;
+        const scopeKey = () =>
+            String(distributedLockService.acquire.mock.calls[0][0]);
 
-        it('gates a --heavy review on the Heavy model', async () => {
-            await gate({ configs: {} }).tryEnter(githubJob('heavy'));
-            expect(gatedModel()).toBe('gpt-x');
+        it('gates a --heavy review on the Heavy model — its account\'s slot set, sized by the account max (2)', async () => {
+            const result = await gate({ configs: {} }).tryEnter(githubJob('heavy'));
+            expect(result.kind).toBe('deferred');
+            // gpt-x carries N=1, but it shares credential c2 with gpt-y
+            // (N=2): the shared slot set holds the account's max, so a
+            // gpt-y job holding both slots cannot starve gpt-x.
+            expect(slotAttempts()).toBe(2); // account c2 max = max(1, 2) = 2
         });
 
         it('gates on the Heavy model when the repository is set to Heavy, and --balanced back on Balanced', async () => {
             const config = { configs: {}, repositories: [{ id: '42', configs: { reviewMode: 'heavy' } }] };
 
             await gate(config).tryEnter(githubJob());
-            expect(gatedModel()).toBe('gpt-x');
+            expect(slotAttempts()).toBe(2); // account c2 max = 2 (gpt-x, gpt-y)
 
             distributedLockService.acquire.mockClear();
             await gate(config).tryEnter(githubJob('balanced'));
-            expect(gatedModel()).toBe('claude-sonnet-4-5');
+            expect(slotAttempts()).toBe(3); // claude-sonnet-4-5 alone on c1, N=3
         });
 
         it("gates on the repository's own model in both modes", async () => {
@@ -456,14 +630,14 @@ describe('ByokConcurrencyGateService', () => {
                 repositories: [{ id: '42', configs: { byokModelId: 'm3' } }],
             };
             await gate(config).tryEnter(githubJob());
-            expect(gatedModel()).toBe('gpt-y');
+            expect(slotAttempts()).toBe(2); // gpt-y on c2: account max = 2
         });
 
         it('gates on the Balanced model when the code review config cannot be read', async () => {
             const service = gate({});
             (service as any).parametersService.findOne.mockRejectedValue(new Error('db down'));
             await service.tryEnter(githubJob());
-            expect(gatedModel()).toBe('claude-sonnet-4-5');
+            expect(slotAttempts()).toBe(3); // claude-sonnet-4-5, N=3
         });
 
         it('reads no code review config when no model caps concurrency', async () => {
@@ -476,6 +650,43 @@ describe('ByokConcurrencyGateService', () => {
             expect(
                 (service as any).parametersService.findOne,
             ).not.toHaveBeenCalled();
+        });
+
+        // #2234/F3: gpt-x and gpt-y are two model aliases of ONE account
+        // (credential c2). They must contend on the same slot set — before
+        // the fix the model in the key gave each alias its own slots.
+        it('shares one slot set across model aliases of the same account', async () => {
+            await gate({ configs: {} }).tryEnter(githubJob('heavy')); // gpt-x via c2
+            const heavyKey = scopeKey();
+
+            distributedLockService.acquire.mockClear();
+            const repoModel = {
+                configs: {},
+                repositories: [{ id: '42', configs: { byokModelId: 'm3' } }],
+            };
+            await gate(repoModel).tryEnter(githubJob()); // gpt-y via c2
+            expect(scopeKey()).toBe(heavyKey);
+            expect(scopeKey()).not.toContain('gpt-y');
+        });
+
+        // Kody review (PR #3): the slot set is the account's, so its size is
+        // the account's too. A low-limit alias (gpt-x, N=1) probes every
+        // slot of the shared set — a gpt-y job holding slot 0 can no longer
+        // starve it into terminal exhaustion.
+        it('sizes the shared slot set by the account max, so a low-limit alias is not starved', async () => {
+            distributedLockService.acquire
+                .mockResolvedValueOnce(null) // slot 0 busy (a gpt-y job holds it)
+                .mockResolvedValueOnce({ release: jest.fn() }); // slot 1 free
+
+            const result = await gate({ configs: {} }).tryEnter(
+                githubJob('heavy'),
+            ); // gpt-x, N=1
+
+            expect(result.kind).toBe('acquired');
+            expect(slotAttempts()).toBe(2); // probes both slots of c2's set
+            expect(
+                distributedLockService.acquire.mock.calls[1][0],
+            ).toMatch(/:slot:1$/);
         });
     });
 });

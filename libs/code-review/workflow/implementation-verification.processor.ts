@@ -43,6 +43,8 @@ import { countByReason } from '@libs/platformData/domain/pullRequests/implementa
 import { PR_EXECUTION_UPDATED_EVENT } from '@libs/automation/infrastructure/adapters/services/automationExecution.service';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
+import { ByokConcurrencyGateService } from './byok-concurrency-gate.service';
+import type { DistributedLock } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
 @Injectable()
 export class ImplementationVerificationProcessor implements IJobProcessorService {
@@ -64,6 +66,7 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
         @Inject(TEAM_AUTOMATION_SERVICE_TOKEN)
         private readonly teamAutomationService: ITeamAutomationService,
         private readonly eventEmitter: EventEmitter2,
+        private readonly byokConcurrencyGateService: ByokConcurrencyGateService,
     ) {}
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -80,6 +83,35 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
         if (signal?.aborted) {
             throw new Error(`Job ${jobId} aborted before start`);
         }
+
+        // #2234/F1: the implementation check decides suggestions with BYOK
+        // calls; it used to bypass the concurrency gate entirely.
+        const admission =
+            await this.byokConcurrencyGateService.tryEnter(job);
+
+        if (admission.kind === 'deferred') {
+            await this.byokConcurrencyGateService.deferJob(job, admission);
+            return;
+        }
+
+        if (admission.kind === 'exhausted') {
+            const error = new Error(
+                `No BYOK concurrency slot became available after ${admission.deferredCount} attempts. ` +
+                    `The implementation check never ran.`,
+            );
+            error.name = 'ByokConcurrencySlotExhausted';
+            this.logger.error({
+                message: `Implementation check job ${jobId} exhausted the BYOK concurrency gate`,
+                error,
+                context: ImplementationVerificationProcessor.name,
+                metadata: { jobId },
+            });
+            await this.handleFailure(jobId, error);
+            return;
+        }
+
+        const acquiredLock: DistributedLock | undefined =
+            admission.kind === 'acquired' ? admission.lock : undefined;
 
         try {
             // Race the entire verification work against the parent's
@@ -367,6 +399,20 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
 
             await this.handleFailure(jobId, error);
             throw error;
+        } finally {
+            if (acquiredLock && !acquiredLock.isReleased()) {
+                try {
+                    await acquiredLock.release();
+                } catch (releaseError) {
+                    this.logger.error({
+                        message:
+                            'Failed to release distributed BYOK concurrency slot',
+                        error: releaseError,
+                        context: ImplementationVerificationProcessor.name,
+                        metadata: { jobId },
+                    });
+                }
+            }
         }
     }
 

@@ -79,6 +79,12 @@ describe('CliReviewJobProcessorService — AbortSignal propagation', () => {
             mockJobRepository,
             mockUseCase,
             { check: jest.fn().mockResolvedValue(undefined) } as any,
+            {
+                tryEnter: jest
+                    .fn()
+                    .mockResolvedValue({ kind: 'unlimited' }),
+                deferJob: jest.fn().mockResolvedValue(undefined),
+            } as any,
         );
 
         (mockJobRepository.findOne as jest.Mock).mockResolvedValue(makeJob());

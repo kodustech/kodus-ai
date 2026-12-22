@@ -18,6 +18,8 @@ import {
 } from '@libs/core/workflow/domain/contracts/rate-limit-gate.service.contract';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
+import { ByokConcurrencyGateService } from '@libs/code-review/workflow/byok-concurrency-gate.service';
+import type { DistributedLock } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
 @Injectable()
 export class CliReviewJobProcessorService implements IJobProcessorService {
@@ -29,6 +31,7 @@ export class CliReviewJobProcessorService implements IJobProcessorService {
         private readonly executeCliReviewUseCase: ExecuteCliReviewUseCase,
         @Inject(RATE_LIMIT_GATE_SERVICE_TOKEN)
         private readonly rateLimitGate: IRateLimitGateService,
+        private readonly byokConcurrencyGateService: ByokConcurrencyGateService,
     ) {}
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -66,12 +69,51 @@ export class CliReviewJobProcessorService implements IJobProcessorService {
             payload.gitContext?.inferredPlatform,
         );
 
-        await this.jobRepository.update(jobId, {
-            status: JobStatus.PROCESSING,
-            startedAt: new Date(),
-        });
+        // #2234/F1: a CLI review originates BYOK calls like a PR review
+        // does; it used to bypass the concurrency gate entirely, so an org
+        // running its reviews under `maxConcurrentRequests = 1` could still
+        // have CLI reviews pile onto the same endpoint.
+        const admission =
+            await this.byokConcurrencyGateService.tryEnter(job);
+
+        if (admission.kind === 'deferred') {
+            await this.byokConcurrencyGateService.deferJob(job, admission);
+            return;
+        }
+
+        if (admission.kind === 'exhausted') {
+            // The gate gave up: no BYOK slot ever came free. Record the
+            // failure — the CLI waits on this job's status, so silence here
+            // would be indistinguishable from a review that found nothing.
+            const error = new Error(
+                `No BYOK concurrency slot became available after ${admission.deferredCount} attempts. ` +
+                    `The CLI review never ran.`,
+            );
+            error.name = 'ByokConcurrencySlotExhausted';
+            this.logger.error({
+                message: `CLI review job ${jobId} exhausted the BYOK concurrency gate`,
+                error,
+                context: CliReviewJobProcessorService.name,
+                metadata: { jobId, correlationId: job.correlationId },
+            });
+            await this.handleFailure(jobId, error);
+            return;
+        }
+
+        const acquiredLock: DistributedLock | undefined =
+            admission.kind === 'acquired' ? admission.lock : undefined;
 
         try {
+            // Inside the try: the slot is acquired above, and a throw from
+            // this status update would skip the finally release. The lock
+            // carries no TTL, so nothing would reclaim the slot for the life
+            // of the process — the org would lose one concurrency slot
+            // permanently.
+            await this.jobRepository.update(jobId, {
+                status: JobStatus.PROCESSING,
+                startedAt: new Date(),
+            });
+
             const result = await raceWithAbortSignal(
                 this.executeCliReviewUseCase.execute({
                     organizationAndTeamData: payload.organizationAndTeamData,
@@ -99,6 +141,25 @@ export class CliReviewJobProcessorService implements IJobProcessorService {
 
             await this.handleFailure(jobId, error);
             throw error;
+        } finally {
+            if (acquiredLock && !acquiredLock.isReleased()) {
+                try {
+                    await acquiredLock.release();
+                    this.logger.log({
+                        message: `[BYOK-CONCURRENCY-GATE] released slot for CLI review job ${jobId}`,
+                        context: CliReviewJobProcessorService.name,
+                        metadata: { jobId, correlationId: job.correlationId },
+                    });
+                } catch (releaseError) {
+                    this.logger.error({
+                        message:
+                            'Failed to release distributed BYOK concurrency slot',
+                        error: releaseError,
+                        context: CliReviewJobProcessorService.name,
+                        metadata: { jobId, correlationId: job.correlationId },
+                    });
+                }
+            }
         }
     }
 

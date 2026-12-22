@@ -1,5 +1,6 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
+import { ByokConcurrencyGateModule } from '@libs/code-review/workflow/byok-concurrency-gate.module';
 import { LinkedRabbitContracts } from './application/linked-rabbit-contracts';
 import { LicenseModule } from '@libs/ee/license/license.module';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
@@ -65,6 +66,9 @@ import {
         SandboxModule,
         UserCoreModule,
         forwardRef(() => CodebaseModule),
+        // #2234/F1: scan slices run LLM calls on the org BYOK model — admit
+        // them through the same concurrency gate as reviews.
+        forwardRef(() => ByokConcurrencyGateModule),
         forwardRef(() => PermissionsModule),
         forwardRef(() => ParametersModule),
         forwardRef(() => LicenseModule),

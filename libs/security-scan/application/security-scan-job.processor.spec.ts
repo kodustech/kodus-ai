@@ -170,6 +170,11 @@ function setup(engineResult: any, scan = scanRecord()) {
         }),
     }));
 
+    const byokGate = {
+        tryEnter: jest.fn().mockResolvedValue({ kind: 'unlimited' }),
+        deferJob: jest.fn().mockResolvedValue(undefined),
+    };
+
     const processor = new SecurityScanJobProcessor(
         jobRepository as any,
         jobQueue as any,
@@ -181,6 +186,7 @@ function setup(engineResult: any, scan = scanRecord()) {
         spendLimitConfig as any,
         issuesService as any,
         kodyIssuesManagement as any,
+        byokGate as any,
     );
 
     return {
@@ -193,6 +199,7 @@ function setup(engineResult: any, scan = scanRecord()) {
         leaseManager,
         pricingResolver,
         jobRepository,
+        byokGate,
     };
 }
 
@@ -2010,5 +2017,79 @@ describe('the reserve for folding duplicates at the end of a scan', () => {
             SecurityScanStatus.STOPPED_BY_BUDGET,
         );
         expect(lastUpdate(scans).outcome.consolidated).toBe(1);
+    });
+
+    // #2234/F1: scan slices admit through the BYOK concurrency gate like
+    // every other BYOK-origination job.
+    describe('BYOK concurrency gate', () => {
+        it('defers the job and leaves the scan QUEUED when no slot is free', async () => {
+            const { processor, byokGate, scans, jobRepository } =
+                setup(finishedResult());
+            byokGate.tryEnter.mockResolvedValue({
+                kind: 'deferred',
+                delayMs: 15_000,
+                deferredCount: 1,
+            });
+
+            await processor.process('job-1');
+
+            expect(byokGate.deferJob).toHaveBeenCalledTimes(1);
+            expect(scans.claim).not.toHaveBeenCalled();
+            expect(jobRepository.update).not.toHaveBeenCalled();
+        });
+
+        it('fails the scan and the job when the gate exhausts', async () => {
+            const { processor, byokGate, scans, jobRepository } =
+                setup(finishedResult());
+            byokGate.tryEnter.mockResolvedValue({
+                kind: 'exhausted',
+                deferredCount: 11,
+            });
+
+            await processor.process('job-1');
+
+            // The guard ends the scan only when this job holds it or no job
+            // holds it: `ownedBy` is what makes `orUnowned` apply, and
+            // RUNNING is included so a scan this job's redelivery claimed
+            // before — and now gives up on — does not stay RUNNING forever.
+            expect(scans.update).toHaveBeenCalledWith(
+                'scan-1',
+                expect.objectContaining({
+                    status: SecurityScanStatus.FAILED,
+                }),
+                undefined,
+                {
+                    statuses: [
+                        SecurityScanStatus.QUEUED,
+                        SecurityScanStatus.RUNNING,
+                    ],
+                    ownedBy: 'job-1',
+                    orUnowned: true,
+                },
+            );
+            expect(jobRepository.update).toHaveBeenCalledWith(
+                'job-1',
+                expect.objectContaining({
+                    status: JobStatus.FAILED,
+                    lastError: expect.stringContaining(
+                        'No BYOK concurrency slot',
+                    ),
+                }),
+            );
+            expect(scans.claim).not.toHaveBeenCalled();
+        });
+
+        it('releases the slot when the slice completes', async () => {
+            const { processor, byokGate } = setup(finishedResult());
+            const release = jest.fn(async () => undefined);
+            byokGate.tryEnter.mockResolvedValue({
+                kind: 'acquired',
+                lock: { release, isReleased: () => false },
+            });
+
+            await processor.process('job-1');
+
+            expect(release).toHaveBeenCalledTimes(1);
+        });
     });
 });
