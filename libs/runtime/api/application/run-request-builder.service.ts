@@ -217,7 +217,8 @@ export class RuntimeRunRequestBuilder {
         if (!environment?.imageId) {
             throw new EnvironmentNotPreparedException();
         }
-        if (own.repositoryId === env.repositoryId && (await this.recipeMissingAtBase({ ...orgTeam, ...repo, sha: head.baseSha }, environment.servingRecipe?.recipe))) {
+        // A simulation runs past PRs, merged or closed, that nobody can update: the check's answer would ask for the impossible.
+        if (input.trigger !== 'simulate' && own.repositoryId === env.repositoryId && (await this.recipeMissingAtBase({ ...orgTeam, ...repo, sha: head.baseSha }, environment.servingRecipe?.recipe))) {
             throw new BasePredatesRecipeException();
         }
         const members = await this.membersOf(env, own.repositoryId);
