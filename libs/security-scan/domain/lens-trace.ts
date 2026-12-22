@@ -21,6 +21,15 @@ export interface ScanLensTrace {
     stepsByClass: Partial<Record<VulnClass, number[]>>;
     /** Every finding the scan reported, with the step it came at. */
     reported: ScanReportedStep[];
+    /** Runs that read an area for several classes at once (investigation.ts). */
+    investigations?: ScanInvestigationRun[];
+}
+
+/** One investigator's run: a class it did not conclude ran again alone. */
+export interface ScanInvestigationRun {
+    classes: number;
+    concluded: number;
+    steps: number;
 }
 
 export interface ScanReportedStep {
@@ -58,6 +67,14 @@ export function recordReportedStep(
     if (trace.reported.length < MAX_TRACED_FINDINGS) trace.reported.push(entry);
 }
 
+export function recordInvestigation(
+    trace: ScanLensTrace,
+    run: ScanInvestigationRun,
+): void {
+    const runs = (trace.investigations ??= []);
+    if (runs.length < MAX_TRACED_FINDINGS) runs.push(run);
+}
+
 /** The call, counted from 1, of the first tool call that names `file`. */
 export function firstCallTouching(
     toolCalls: ReadonlyArray<{ args?: Record<string, unknown> }> | undefined,
@@ -87,6 +104,7 @@ export function mergeTrace(
             });
         }
         trace.reported.forEach((r) => recordReportedStep(merged, r));
+        trace.investigations?.forEach((r) => recordInvestigation(merged, r));
     }
     return merged;
 }

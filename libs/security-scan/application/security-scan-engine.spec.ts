@@ -5552,3 +5552,203 @@ describe('SecurityScanEngine: a cookie that carries a credential, read from the 
         expect(verifyScanFinding).not.toHaveBeenCalled();
     });
 });
+
+describe('one investigator per area', () => {
+    const FILE = 'src/orders/orders.controller.ts';
+    const CLASSES = ['authz', 'injection', 'ssrf'];
+    const plan = { units: [{ file: FILE, classes: CLASSES }], areas: [] };
+    const surface = { ...SURFACE, hits: [], files: {} };
+    const checked = (...kinds: string[]) =>
+        kinds.map((k) => `${k}: checked | ${FILE}:7 read it`).join('\n');
+    const onlyThisArea = (params: any) => ({
+        ...params,
+        maxUnits: 1,
+        investigator: true,
+    });
+
+    /** Answers the investigator with `output`; an agent of one class finds nothing. */
+    const agents = (output: (input: any) => any) =>
+        jest.fn(async (input: any, _secrets: any) => {
+            await bill(90_000, 10_000, input.usageRunName);
+            return {
+                findings: { reasoning: '', suggestions: [] },
+                finishReason: 'completed',
+                submittedResult: true,
+                steps: 20,
+                toolCalls: [{ tool: 'readFile', args: { path: FILE } }],
+                ...(input.agentName === 'security-scan-investigator'
+                    ? output(input)
+                    : {}),
+            } as any;
+        });
+    const run = (runLens: any, overrides: any = {}, deps: any = {}) =>
+        new SecurityScanEngine({
+            runLens,
+            llm: fakeLlm(plan),
+            collectSurface: jest.fn(async () => surface),
+            ...deps,
+        }).run({
+            ...onlyThisArea(baseParams()),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            ...overrides,
+        } as any);
+    const names = (runLens: jest.Mock) =>
+        runLens.mock.calls.map(([i]: any) =>
+            i.agentName.replace('security-scan-', ''),
+        );
+
+    it('reads the area once for every class, and files each finding under its kind', async () => {
+        const runLens = agents(() => ({
+            findings: {
+                reasoning: checked('authz', 'injection', 'ssrf'),
+                suggestions: [
+                    {
+                        ...IDOR,
+                        suggestionContent: `Kind: authz\n${IDOR.suggestionContent}`,
+                    },
+                ],
+            },
+        }));
+        const result = await run(runLens);
+
+        expect(names(runLens)).toEqual(['investigator']);
+        expect(runLens.mock.calls[0][0].maxSteps).toBe(38);
+        expect(result.findings).toHaveLength(1);
+        expect(result.findings[0].vulnerabilityClass).toBe('authz');
+        expect(result.findings[0].description).toBe(IDOR.suggestionContent);
+        expect(
+            result.examinedByClass.map((e) => e.vulnerabilityClass).sort(),
+        ).toEqual(CLASSES);
+        expect(result.lensTrace.investigations).toEqual([
+            { classes: 3, concluded: 3, steps: 20 },
+        ]);
+    });
+
+    it('gives a class it did not conclude an agent of its own', async () => {
+        const runLens = agents(() => ({
+            findings: {
+                reasoning: `${checked('authz', 'injection')}\nssrf: open | the client`,
+                suggestions: [],
+            },
+        }));
+        const result = await run(runLens);
+        expect(names(runLens)).toEqual(['investigator', 'ssrf']);
+        expect(result.progress[0].state).toBe('done');
+    });
+
+    it('never counts a skipped class as read when its own agent fails too: its open finding stays', async () => {
+        const base = agents(() => ({
+            findings: { reasoning: checked('authz', 'injection') },
+        }));
+        const runLens = jest.fn(async (input: any, secrets: any) => {
+            if (input.agentName === 'security-scan-ssrf') {
+                throw new Error('provider down');
+            }
+            return base(input, secrets);
+        });
+        const result = await run(runLens);
+        expect(
+            result.examinedByClass.map((e) => e.vulnerabilityClass).sort(),
+        ).toEqual(['authz', 'injection']);
+        expect(result.progress[0].state).toBe('failed');
+    });
+
+    it('takes no conclusion from a run that ended short', async () => {
+        const runLens = agents(() => ({
+            findings: { reasoning: checked(...CLASSES), suggestions: [] },
+            finishReason: 'budget-exhausted',
+            incompleteReason: 'budget-exhausted',
+        }));
+        await run(runLens);
+        expect(names(runLens)).toEqual(['investigator', ...CLASSES]);
+    });
+
+    it('does not run every class again after a provider error', async () => {
+        const runLens = agents(() => ({
+            finishReason: 'error',
+            errorMessage: 'boom',
+        }));
+        const result = await run(runLens);
+        expect(names(runLens)).toEqual(['investigator']);
+        expect(result.progress[0].state).toBe('failed');
+        expect(result.examinedByClass).toEqual([]);
+    });
+
+    it('does not start with too little of the slice left to end', async () => {
+        const runLens = agents(() => ({}));
+        const now = 1_000_000;
+        const result = await run(
+            runLens,
+            { deadlineAt: now + 9 * 60_000 },
+            { now: () => now },
+        );
+        expect(runLens).not.toHaveBeenCalled();
+        expect(result.finished).toBe(false);
+    });
+
+    it('stopped while a finding is checked, keeps the classes that had none left', async () => {
+        let now = 1_000_000;
+        const deadlineAt = now + 20 * 60_000;
+        const { verifyScanFinding } = jest.requireMock('./scan-verifier');
+        verifyScanFinding.mockImplementationOnce(async () => {
+            now = deadlineAt;
+            return { keep: true, rationale: '', judged: true };
+        });
+        const runLens = agents(() => ({
+            findings: {
+                reasoning: checked(...CLASSES),
+                suggestions: [
+                    {
+                        ...IDOR,
+                        suggestionContent: `Kind: authz\n${IDOR.suggestionContent}`,
+                    },
+                ],
+            },
+        }));
+        const result = await run(runLens, { deadlineAt }, { now: () => now });
+        expect(result.progress[0].state).toBe('pending');
+        expect(result.progress[0].lensesRun).toEqual(['injection', 'ssrf']);
+    });
+
+    it('carries on an area left halfway with the classes it lacks', async () => {
+        const runLens = agents(() => ({
+            findings: {
+                reasoning: checked('injection', 'ssrf'),
+                suggestions: [],
+            },
+        }));
+        const unit = {
+            id: 'u1',
+            file: FILE,
+            relatedFiles: [],
+            language: 'typescript',
+            classes: CLASSES,
+            priority: 50,
+            reasons: [],
+        };
+        const result = await run(runLens, {
+            units: [unit],
+            progress: [
+                {
+                    unitId: unit.id,
+                    state: 'pending',
+                    findings: 0,
+                    lensesRun: ['authz'],
+                    lensesExamined: ['authz'],
+                },
+            ],
+        });
+        expect(names(runLens)).toEqual(['investigator']);
+        expect(runLens.mock.calls[0][0].userPrompt).toContain(
+            'Investigate this area for: injection, ssrf.',
+        );
+        expect(result.progress[0].state).toBe('done');
+    });
+
+    it('stays one agent per class unless asked', async () => {
+        const runLens = agents(() => ({}));
+        await run(runLens, { investigator: false });
+        expect(names(runLens)).toEqual(CLASSES);
+    });
+});

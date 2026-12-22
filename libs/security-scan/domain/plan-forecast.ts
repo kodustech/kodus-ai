@@ -55,7 +55,12 @@ export interface PlanForecast {
      * Only what this scan ran and spent: a scan that carries a plan on does
      * not count the lenses the earlier one finished.
      */
-    actual?: { lensRuns: number; usd: number };
+    actual?: {
+        lensRuns: number;
+        usd: number;
+        /** One investigator read each area: a check costs less than alone. */
+        investigated?: true;
+    };
     /** Lens runs a carried-on plan arrived with already run (not this scan's). */
     inheritedLensRuns?: number;
 }
@@ -178,8 +183,10 @@ export function refineForecast(
 }
 
 /** Whether the lens count is one at which the forecast is made again. */
-export function shouldRefine(lenses: number): boolean {
-    return lenses >= MIN_LENSES_FOR_MEAN && lenses % MIN_LENSES_FOR_MEAN === 0;
+export function shouldRefine(lenses: number, before = lenses - 1): boolean {
+    // An investigator adds several checks at once: passing a multiple counts.
+    const rounds = (n: number) => Math.floor(n / MIN_LENSES_FOR_MEAN);
+    return rounds(lenses) > rounds(before);
 }
 
 /**
@@ -253,13 +260,17 @@ export function lastScanCostPerLens(
 export function lastScanCostHistory(
     scans: ReadonlyArray<{ modelName?: string; forecast?: PlanForecast }>,
     modelName?: string,
+    /** Scans that read by area and scans that did not cost apart per check. */
+    investigated?: boolean,
 ): LensCostHistory {
     const costs = scans
         .filter((scan) => !modelName || scan.modelName === modelName)
         .map((scan) => scan.forecast?.actual)
         .filter(
-            (actual): actual is { lensRuns: number; usd: number } =>
+            (actual): actual is NonNullable<typeof actual> =>
                 !!actual &&
+                (investigated === undefined ||
+                    !!actual.investigated === investigated) &&
                 actual.lensRuns >= MIN_LENSES_FOR_MEAN &&
                 actual.usd > 0,
         )
@@ -527,8 +538,10 @@ export function lensRunsOf(
 export class LensCostLedger {
     private readonly costs: number[] = [];
 
-    record(cost: number): void {
-        if (Number.isFinite(cost) && cost > 0) this.costs.push(cost);
+    /** `checks`: how many the run concluded; each takes its share of the cost. */
+    record(cost: number, checks = 1): void {
+        if (!Number.isFinite(cost) || cost <= 0) return;
+        for (let i = 0; i < checks; i++) this.costs.push(cost / checks);
     }
 
     get count(): number {
@@ -564,8 +577,13 @@ export class LensCostLedger {
      * when the scan has no cap this unit can measure). `inFlight` lenses
      * already running will each take about the mean out of it.
      */
-    admits(headroom: number | undefined, inFlight: number): boolean {
+    admits(
+        headroom: number | undefined,
+        inFlight: number,
+        /** Checks the run about to start holds. */
+        checks = 1,
+    ): boolean {
         if (headroom === undefined || !this.ready) return true;
-        return headroom - inFlight * this.mean >= this.p80;
+        return headroom - inFlight * this.mean >= this.p80 * checks;
     }
 }

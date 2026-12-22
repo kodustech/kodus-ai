@@ -146,6 +146,8 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
             meter,
             signal,
             maxUnits: SCAN_MAX_UNITS,
+            // As the job passes it: API_SECURITY_SCAN_INVESTIGATOR=true.
+            investigator: lib('security-scan/domain/env-limits.ts').investigatesByArea(),
             reproduce: sandboxKind === 'e2b',
             // As the job passes it: without it the scan folds no finding
             // into another that shares its root cause.

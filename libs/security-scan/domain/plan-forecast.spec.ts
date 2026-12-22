@@ -481,7 +481,7 @@ describe('forecast recalibration (a scan that spent 0.0763 per lens run against 
         });
 
     it('is made again at 16 and 24 lens runs, not only at 8', () => {
-        expect([7, 8, 12, 16, 24].map(shouldRefine)).toEqual([
+        expect([7, 8, 12, 16, 24].map((n) => shouldRefine(n))).toEqual([
             false,
             true,
             false,
@@ -572,5 +572,37 @@ describe('forecast recalibration (a scan that spent 0.0763 per lens run against 
             0.0763 * 0.9,
             4,
         );
+    });
+});
+
+describe('checks an investigator concludes together', () => {
+    it('shares the cost of the run among them, and asks for room for all', () => {
+        const ledger = new LensCostLedger();
+        ledger.record(0.4, 8);
+        expect(ledger.count).toBe(8);
+        expect(ledger.mean).toBeCloseTo(0.05);
+        expect(ledger.admits(0.2, 0, 4)).toBe(true);
+        expect(ledger.admits(0.2, 0, 5)).toBe(false);
+    });
+
+    it('refines the forecast when a run passes a multiple without landing on it', () => {
+        expect(shouldRefine(11, 6)).toBe(true);
+        expect(shouldRefine(15, 11)).toBe(false);
+    });
+
+    it('does not price a scan from scans that read the other way', () => {
+        const scan = (usd: number, investigated?: true) => ({
+            modelName: 'm',
+            forecast: {
+                actual: {
+                    lensRuns: 10,
+                    usd,
+                    ...(investigated && { investigated }),
+                },
+            } as any,
+        });
+        const scans = [scan(1), scan(0.4, true)];
+        expect(lastScanCostHistory(scans, 'm', true).median).toBeCloseTo(0.04);
+        expect(lastScanCostHistory(scans, 'm', false).median).toBeCloseTo(0.1);
     });
 });

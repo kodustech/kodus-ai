@@ -107,6 +107,7 @@ import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.pro
 import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import {
     boundedEnvInt,
+    investigatesByArea,
     LENS_PASSES,
     SCAN_MAX_UNITS,
 } from '../domain/env-limits';
@@ -527,6 +528,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         forecast: r.coverage?.forecast,
                     })),
                 model.modelName,
+                investigatesByArea(),
             );
         } catch {
             return {};
@@ -1098,6 +1100,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             signal,
             startUntil: sliceStartedAt + SCAN_SLICE_MS,
             deadlineAt: sliceStartedAt + SCAN_SLICE_CUT_MS,
+            investigator: investigatesByArea(),
             maxUnitsPerRun: SCAN_UNITS_PER_JOB,
             maxUnits: SCAN_MAX_UNITS,
             units: scan.units,
@@ -1451,6 +1454,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                                     ) - (forecast.inheritedLensRuns ?? 0),
                                 ),
                                 usd: meter.snapshot().usd,
+                                ...(lensTrace?.investigations?.length
+                                    ? { investigated: true as const }
+                                    : {}),
                             },
                         },
                     }),
