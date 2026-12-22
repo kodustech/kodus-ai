@@ -3,10 +3,11 @@
 jest.mock('@libs/llm/model-invocation', () => ({ resolveModelConfig: jest.fn() }));
 
 import { MockLanguageModelV3 } from 'ai/test';
+import { z } from 'zod';
 
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
-import { checkPlanSubmission, RUN_PLAN_LIMITS, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
+import { checkPlanSubmission, RUN_PLAN_LIMITS, RunPlanResponseSchema, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
 
 import type { RepoReader } from './repo-reader';
 import { searchCode } from './code-search';
@@ -241,6 +242,32 @@ describe('planTests on the harness (the Grafana PR)', () => {
         if (r.status !== 'planned') return;
         expect(r.plan.probes[0]).toMatchObject({ assertions });
         expect(checkPlanSubmission(r.plan, { mapped: [], unmappedFiles: ['pkg/api/health.go'] }).probes[0]).toMatchObject({ assertions });
+    });
+
+    // The API deploys before the runtime-worker: a worker of the release before parsed declinedCauses with a strict enum
+    // that has no job_only, and refused the whole plan (the Run errored after the planner tokens were spent).
+    it('answers job_only so a runtime-worker of the release before still accepts the plan, and a newer one reads job_only', async () => {
+        scripted([{ tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['pkg/api/health.go: only the queue consumer runs it'], cannotProveCauses: [{ file: 'pkg/api/health.go', cause: 'job_only' }] } }]);
+        const r = await run();
+        expect(r.status).toBe('planned');
+        // origin/main's ShownPlan and planned answer, as that worker parses them (contracts/run-plan.ts before job_only).
+        const OLD_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const;
+        const OldShownPlan = z.object({
+            probes: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxProbes),
+            tests: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxTests),
+            claims: z.array(z.unknown()).max(50),
+            cannotProve: z.array(z.string().max(500)).max(50),
+            intent: z.string().optional(),
+            unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string(), port: z.number().int().min(1).max(65_535) })).max(8).optional(),
+            declinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.enum(OLD_CAUSES) })).max(50).optional(),
+        });
+        const OldPlanned = z.object({ status: z.literal('planned'), plan: OldShownPlan, rejected: z.array(z.string().max(500)).max(50), usage: z.unknown(), steps: z.number().int().min(0) });
+        const old = OldPlanned.safeParse(r);
+        expect(old.success).toBe(true);
+        expect(old.data?.plan.declinedCauses).toEqual([{ entryPoint: 'unmapped:pkg/api/health.go', cause: 'other' }]);
+        const parsed = RunPlanResponseSchema.parse(r);
+        if (parsed.status !== 'planned') throw new Error('not planned');
+        expect(checkPlanSubmission(parsed.plan, { mapped: [], unmappedFiles: ['pkg/api/health.go'] }).declinedCauses).toEqual([{ entryPoint: 'unmapped:pkg/api/health.go', cause: 'job_only' }]);
     });
 
     it('teaches explicit media types and HTTP assertions in the planner prompt', () => {

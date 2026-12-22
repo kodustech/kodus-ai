@@ -223,6 +223,19 @@ export interface DeclinedCause {
 }
 
 /**
+ * The causes a runtime-worker built before `job_only` accepts in a plan's `declinedCauses` (its schema is a strict enum
+ * of them, and it refuses the whole plan for any other). The API answers with these there, and with every cause in
+ * `allDeclinedCauses`, which such a worker strips and a newer one reads instead. A cause added later goes only in
+ * `allDeclinedCauses` too.
+ */
+export const LEGACY_CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const satisfies readonly CannotProveCause[];
+
+/** The planner's causes as an older runtime-worker reads them: a cause it does not know becomes `other`. */
+export function legacyDeclinedCauses(causes: readonly DeclinedCause[]): DeclinedCause[] {
+    return causes.map((d) => ((LEGACY_CANNOT_PROVE_CAUSES as readonly string[]).includes(d.cause) ? d : { ...d, cause: 'other' }));
+}
+
+/**
  * The planner's closed causes, {file|entryPoint, cause}, kept only for an entry point or unmapped file of the diff,
  * once each. An id given conflicting causes keeps the first cause that is not `no_request_reaches`: the planner was not
  * sure no request reaches it. The list holds 50 ids; later entries still downgrade an id already in it.
@@ -512,7 +525,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => names(c, e))),
         ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => names(c, f) || names(c, `${UNMAPPED_PREFIX}${f}`))),
     ];
-    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
+    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.allDeclinedCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
 }
 
 /**
@@ -630,8 +643,16 @@ const ShownPlan = z.object({
     cannotProve: z.array(z.string().max(500)).max(50),
     intent: z.string().max(CHANGE_INTENT_MAX).optional(),
     unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string().regex(UNREACHABLE_SERVICE), port: z.number().int().min(1).max(65_535) })).max(MAX_UNREACHABLE).optional(),
-    /** Optional: an older API sends none (then nothing qualifies as unreachable), an older worker strips it (z.object). */
+    /**
+     * Optional: an older API sends none (then nothing qualifies as unreachable). Only LEGACY_CANNOT_PROVE_CAUSES, which an
+     * older worker's strict enum accepts; read only when allDeclinedCauses is absent.
+     */
     declinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.enum(CANNOT_PROVE_CAUSES) })).max(50).optional(),
+    /**
+     * Every cause, `job_only` and any later one included: an older worker strips the key (z.object). A cause this worker
+     * does not know passes here and is dropped by declinedCausesOf, so a newer API never fails the plan.
+     */
+    allDeclinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.string().min(1).max(64) })).max(50).optional(),
 });
 
 export const RunPlanResponseSchema = z.discriminatedUnion('status', [

@@ -249,7 +249,7 @@ export class RuntimeTestPlannerUseCase {
                           rejected: answer.rejected.length,
                           // Why probes were refused (closed kinds, counted: never a value the plan carried) and the closed causes the planner gave for what it left untested.
                           ...(answer.rejected.length ? { rejectedKinds: rejectedKindCounts(answer.rejected) } : {}),
-                          ...(answer.plan.declinedCauses?.length ? { declined: declinedCauseCounts(answer.plan.declinedCauses) } : {}),
+                          ...((answer.plan.allDeclinedCauses ?? answer.plan.declinedCauses)?.length ? { declined: declinedCauseCounts(answer.plan.allDeclinedCauses ?? answer.plan.declinedCauses ?? []) } : {}),
                       }
                     : {}),
                 ...(answer.status === 'explore' ? { commands: answer.commands.length } : {}),
