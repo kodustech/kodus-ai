@@ -881,6 +881,14 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             "Fails on this pull request's base too: the recipe is outdated. This is not a bug in the pull request. The review is not affected.",
         ],
         [
+            // A base boot that outlived its wait is kind resources; its cause says so instead of "the machine ran out of resources".
+            'could not boot: a base boot that timed out names the wait, not the machine',
+            { state: 'could_not_boot', verdictState: 'could_not_boot', paths: [], uncovered: [], bootFailure: { failsOnBase: true, kind: 'resources', cause: 'boot_timeout' } },
+            'neutral',
+            'Could not boot',
+            "Fails on this pull request's base too: the boot did not finish within its wait. This is not a bug in the pull request. The review is not affected.",
+        ],
+        [
             // kr-shop-billing #3/#4 in QA: a source ticket that expired while the Run waited for a machine read "Fails on main too: the platform failed".
             'could not boot: a Kodus-side failure is not "fails on main too"',
             { state: 'could_not_boot', verdictState: 'could_not_boot', paths: [], uncovered: [], bootFailure: { failsOnBase: true, kind: 'platform' } },

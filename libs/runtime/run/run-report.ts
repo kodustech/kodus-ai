@@ -420,7 +420,17 @@ export const RuntimeRunReportSchema = z.strictObject({
     /** needsSetup: nothing failed to boot; the cell holds no prepared image of the environment, and the setup has to run again. */
     /** alias: the repository of a multi-repository environment that did not boot, when the blocker names one. */
     /** phases: where the boot was when it stopped, slowest first, the one it was in marked `running` (a timeout has no other trace). */
-    bootFailure: z.strictObject({ failsOnBase: z.boolean(), kind: z.enum(BLOCKER_KINDS), needsSetup: z.boolean().optional(), alias: RepositoryAliasSchema.optional(), phases: BootPhasesSchema.optional() }).optional(),
+    /** cause: what the kind alone does not say (BOOT_BLOCKER_CAUSES: a boot that outlived its wait is kind resources); absent in older reports. */
+    bootFailure: z
+        .strictObject({
+            failsOnBase: z.boolean(),
+            kind: z.enum(BLOCKER_KINDS),
+            needsSetup: z.boolean().optional(),
+            alias: RepositoryAliasSchema.optional(),
+            phases: BootPhasesSchema.optional(),
+            cause: z.enum(BOOT_BLOCKER_CAUSES).optional(),
+        })
+        .optional(),
     /**
      * A side whose builds ran with no cache because the cell had evicted the
      * environment's build state to free disk (when: evictedAt); a new setup
