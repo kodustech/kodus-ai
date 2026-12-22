@@ -231,13 +231,13 @@ describe("one list for everything", () => {
             "lodash@4.17.0",
         ]);
         expect(rowOf("Bug idor").textContent).toMatch(
-            /Code · src\/idor\.ts:7.*Confirmed/,
+            /Code · src\/idor\.ts:7.*HighConfirmed by the scan/,
         );
         expect(rowOf("lodash@4.17.0").textContent).toMatch(
-            /Dependencies.*Published advisory/,
+            /Dependencies.*MediumPublished advisory/,
         );
         expect(rowOf("Make buckets private").textContent).toMatch(
-            /Cloud.*Found by a check/,
+            /Cloud.*HighFound by a check/,
         );
         expect(screen.getByText("4 issues")).toBeTruthy();
     });
@@ -271,13 +271,24 @@ describe("one list for everything", () => {
                 }),
             ],
         });
-        expect(rowOf("Bug proven").textContent).toContain("Confirmed");
+        expect(rowOf("Bug proven").textContent).toContain("HighConfirmed");
         expect(rowOf("Bug assumed").textContent).toContain(
-            "Depends on your setup",
+            "MediumDepends on your setup",
         );
-        expect(rowOf("Bug old").textContent).toContain("Check again");
-        expect(rowOf(/^Open question/).textContent).toContain("Open question");
+        expect(rowOf("Bug old").textContent).toContain(
+            "MediumCode changed since confirmed",
+        );
+        expect(rowOf(/^Open question/).textContent).toContain(
+            "LowCould not be confirmed",
+        );
         expect(document.body.textContent).not.toContain("Secret claim");
+        // The filter keeps one level, as a chip that clears it.
+        filter("Medium", "Confidence");
+        expect(titles().sort()).toEqual(["Bug assumed", "Bug old"]);
+        fireEvent.click(
+            screen.getByRole("button", { name: "Remove Confidence · Medium" }),
+        );
+        expect(titles()).toHaveLength(4);
         // Nor by searching for it.
         fireEvent.change(screen.getByLabelText("Search issues"), {
             target: { value: "Secret claim" },

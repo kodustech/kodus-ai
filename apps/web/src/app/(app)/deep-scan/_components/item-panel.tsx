@@ -10,6 +10,10 @@ import { standardUrl } from "@libs/security-scan/domain/repository-checks";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useAcceptedRisks } from "@services/security-scans/accepted-risks";
+import {
+    confidenceOf,
+    confidenceText,
+} from "@services/security-scans/confidence";
 import { queueItemPrompt } from "@services/security-scans/queue-prompt";
 import { formatDistanceToNowStrict } from "date-fns";
 import { CheckIcon, CopyIcon } from "lucide-react";
@@ -27,7 +31,7 @@ import {
     type PanelNavigation,
 } from "../../issues/_components/security-scan/panel";
 import { RevokeAccepted } from "./decision-history";
-import { AREA_LABEL, confidenceText } from "./issue-list";
+import { AREA_LABEL } from "./issue-list";
 import type { SecurityRow } from "./security-rows";
 
 const inAYear = () =>
@@ -92,7 +96,7 @@ export function ItemPanel({
                     <span>
                         {[
                             accepted ? "Dismissed" : "Open",
-                            confidenceText(row),
+                            confidenceText(confidenceOf(item)),
                             `found ${formatDistanceToNowStrict(new Date(row.found), { addSuffix: true })}`,
                         ].join(" · ")}
                     </span>

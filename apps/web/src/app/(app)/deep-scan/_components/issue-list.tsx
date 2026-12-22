@@ -14,6 +14,11 @@ import { Skeleton } from "@components/ui/skeleton";
 import { TableContainer } from "@components/ui/table";
 import type { QueueArea } from "@libs/security-scan/domain/fix-queue";
 import type { IssueListItem, IssueStatus } from "@services/issues/types";
+import {
+    confidenceOf,
+    confidenceText,
+    type ConfidenceLevel,
+} from "@services/security-scans/confidence";
 import { formatDistanceToNowStrict } from "date-fns";
 import type { SeverityLevel } from "src/core/types";
 import { cn } from "src/core/utils/components";
@@ -29,18 +34,6 @@ export const AREA_LABEL: Record<QueueArea, string> = {
     cloud: "Cloud",
 };
 
-/** How sure the scan is, in plain words: one answer per row. */
-export function confidenceText({ item }: Pick<SecurityRow, "item">): string {
-    if (item.readiness)
-        return {
-            proven: "Confirmed",
-            assumes: "Depends on your setup",
-            blocked: "Open question",
-            recheck: "Check again",
-        }[item.readiness.tier];
-    return item.sure === "reported" ? "Published advisory" : "Found by a check";
-}
-
 const STATUS = [
     ["open", "Open"],
     ["resolved", "Resolved"],
@@ -50,6 +43,12 @@ const STATUS = [
 const SEVERITY = [
     ["all", "All"],
     ["critical", "Critical"],
+    ["high", "High"],
+    ["medium", "Medium"],
+    ["low", "Low"],
+] as const;
+const CONFIDENCE = [
+    ["all", "All"],
     ["high", "High"],
     ["medium", "Medium"],
     ["low", "Low"],
@@ -65,12 +64,14 @@ const SOURCE = [
 export type RowFilters = {
     status: IssueStatus | "all";
     severity: SeverityLevel | "all";
+    confidence: ConfidenceLevel | "all";
     source: QueueArea | "all";
     search: string;
 };
 export const DEFAULT_FILTERS: RowFilters = {
     status: "open",
     severity: "all",
+    confidence: "all",
     source: "all",
     search: "",
 };
@@ -81,13 +82,15 @@ const labelOf = (options: readonly (readonly [string, string])[], v: string) =>
 /** The rows the filters show, in the order they came. */
 export function filterRows(
     rows: SecurityRow[],
-    { status, severity, source, search }: RowFilters,
+    { status, severity, confidence, source, search }: RowFilters,
     cweOf: (row: SecurityRow) => string | undefined = () => undefined,
 ) {
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
     return rows.filter((row) => {
         if (status !== "all" && row.status !== status) return false;
         if (severity !== "all" && row.item.severity !== severity) return false;
+        if (confidence !== "all" && confidenceOf(row.item).level !== confidence)
+            return false;
         if (source !== "all" && row.item.area !== source) return false;
         if (!words.length) return true;
         // Only what the row shows, and its CWE: a finding whose report is
@@ -164,6 +167,15 @@ export function IssueList({
                   },
               ]
             : []),
+        ...(filters.confidence !== "all"
+            ? [
+                  {
+                      key: "confidence",
+                      label: `Confidence · ${labelOf(CONFIDENCE, filters.confidence)}`,
+                      clear: () => set({ confidence: "all" }),
+                  },
+              ]
+            : []),
         ...(filters.source !== "all"
             ? [
                   {
@@ -178,6 +190,7 @@ export function IssueList({
         filters.search.trim() !== "" ||
         filters.status !== DEFAULT_FILTERS.status ||
         filters.severity !== "all" ||
+        filters.confidence !== "all" ||
         filters.source !== "all";
     const showStatus = filters.status === "all";
     const columns = useMemo(
@@ -221,6 +234,12 @@ export function IssueList({
                             onChange={(severity) =>
                                 set({ severity: severity as SeverityLevel })
                             }
+                        />
+                        <Choice
+                            label="Confidence"
+                            options={CONFIDENCE}
+                            value={filters.confidence}
+                            onChange={(confidence) => set({ confidence })}
                         />
                         <Choice
                             label="Source"
@@ -350,7 +369,7 @@ const columnsFor = (
                 </span>
                 <span className="text-text-secondary text-xs @min-[52rem]:hidden">
                     {[
-                        confidenceText(row),
+                        confidenceText(confidenceOf(row.item)),
                         row.item.owner,
                         foundText(row, showStatus),
                     ]
@@ -364,11 +383,19 @@ const columnsFor = (
         id: "confidence",
         header: "Confidence",
         size: 190,
-        cell: ({ row }) => (
-            <span className="text-text-secondary whitespace-nowrap">
-                {confidenceText(row.original)}
-            </span>
-        ),
+        cell: ({ row }) => {
+            const { level, why } = confidenceOf(row.original.item);
+            return (
+                <div className="flex flex-col gap-0.5">
+                    <span className="text-text-secondary">
+                        {labelOf(CONFIDENCE, level)}
+                    </span>
+                    <span className="text-text-tertiary text-xs whitespace-nowrap">
+                        {why}
+                    </span>
+                </div>
+            );
+        },
     },
     {
         id: "owner",

@@ -9,6 +9,10 @@ import {
 } from "@libs/security-scan/domain/fix-queue";
 import type { IssueItem } from "@services/issues/types";
 import {
+    confidenceText,
+    findingConfidence,
+} from "@services/security-scans/confidence";
+import {
     categoryLabel,
     issueHistory,
     whoOf,
@@ -132,7 +136,10 @@ export function FindingPanel({
                         repoId={issue.repository.id}
                         source={issue.source}
                     />
-                    <span>Found {issue.age}</span>
+                    <span>
+                        {confidenceText(findingConfidence(readiness))} · found{" "}
+                        {issue.age}
+                    </span>
                 </>
             }
             place={
