@@ -85,6 +85,23 @@ describe('a benchmark that reuses the runner', () => {
 describe('short Cypress CI batches', () => {
     const paths = Array.from({ length: 32 }, (_, i) => `test-${i}.cy.ts`);
     const specs = Object.fromEntries(paths.map((s) => [s, { ms: 30_000 }]));
+
+    // A run's last six short specs went to the shard that asked first, which ended 85 s after the others (dev 2026-12-22).
+    it('shares the last short specs instead of handing them all to one shard', async () => {
+        const long = Array.from({ length: 8 }, (_, i) => `long-${i}.cy.ts`);
+        const short = Array.from({ length: 8 }, (_, i) => `short-${i}.cy.ts`);
+        const all = Object.fromEntries([...long.map((s) => [s, { ms: 60_000 }]), ...short.map((s) => [s, { ms: 10_000 }])]);
+        const w = world({ specs: all }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        const record = (spec: string, durationMs: number) => w.stats.record(key, 'x', [{ spec, status: 'passed', durationMs }]);
+        for (const [s, v] of Object.entries(all)) await record(s, (v as { ms: number }).ms);
+        await record(SHARD_START_KEY, 30_000);
+        await record(PULL_START_KEY, 10_000);
+        const out = await w.engine.run(request(), w.inputs([...long, ...short]));
+        const tails = w.queue.pulls.filter((p) => p.specs.every((s) => s.startsWith('short')));
+        expect(Math.max(...tails.map((p) => p.specs.length))).toBeLessThanOrEqual(2);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
     const measured = async (w: ReturnType<typeof world>, pullMs?: number) => {
         const key = { organizationId: ORG, environmentId: ENV };
         const record = (spec: string, durationMs: number) => w.stats.record(key, 'x', [{ spec, status: 'passed', durationMs }]);
