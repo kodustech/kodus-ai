@@ -651,6 +651,15 @@ const TEST_FILE =
 /** Languages whose line comments start with `#`. */
 const HASH_COMMENTS = /\.(py|rb|sh|ya?ml|ex|exs|pl|r)$/i;
 
+/** Languages whose strings interpolate `#{...}` (Ruby, Elixir). */
+const HASH_INTERPOLATION = /\.(rb|ex|exs)$/i;
+
+/** Languages whose strings interpolate `\(...)` (Swift). */
+const PAREN_INTERPOLATION = /\.swift$/i;
+
+/** The interpolation a file's strings open besides `${...}`, if any. */
+type Interpolation = '#{' | '\\(' | undefined;
+
 const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
 const CALLED =
     /([A-Za-z_$][\w$]*)\s*(?:<[^()<>]*>)?\s*\(|\bnew\s+([A-Za-z_$][\w$]*)/g;
@@ -663,14 +672,36 @@ const STRING_LITERAL =
     /(?:(?<![\w$@])([rRbBuUfF$@]{1,3}))?(["'`])((?:\\.|(?!\2)[^\\])*)\2/g;
 
 /**
- * The code inside a literal's interpolations: `${...}` in any literal, and
- * `{...}` when `braces` (an f/F/$ prefix), where `{{` is a literal brace.
+ * The code inside a literal's interpolations: `${...}` in any literal,
+ * `{...}` when `braces` (an f/F/$ prefix), where `{{` is a literal brace,
+ * and `#{...}` or `\(...)` when the file's language opens them. An escaped
+ * character (`\\(`, `\#{`) opens nothing.
  */
-function interpolationBodies(body: string, braces: boolean): string[] {
+function interpolationBodies(
+    body: string,
+    braces: boolean,
+    interpolation: Interpolation,
+): string[] {
     const bodies: string[] = [];
     for (let i = 0; i < body.length; i++) {
         let start: number;
-        if (body[i] === '$' && body[i + 1] === '{') start = i + 2;
+        let open = '{';
+        let close = '}';
+        if (body[i] === '\\') {
+            if (interpolation !== '\\(' || body[i + 1] !== '(') {
+                i++;
+                continue;
+            }
+            start = i + 2;
+            open = '(';
+            close = ')';
+        } else if (body[i] === '$' && body[i + 1] === '{') start = i + 2;
+        else if (
+            interpolation === '#{' &&
+            body[i] === '#' &&
+            body[i + 1] === '{'
+        )
+            start = i + 2;
         else if (braces && body[i] === '{') {
             if (body[i + 1] === '{') {
                 i++;
@@ -681,8 +712,8 @@ function interpolationBodies(body: string, braces: boolean): string[] {
         let depth = 1;
         let j = start;
         for (; j < body.length && depth > 0; j++) {
-            if (body[j] === '{') depth++;
-            else if (body[j] === '}') depth--;
+            if (body[j] === open) depth++;
+            else if (body[j] === close) depth--;
         }
         bodies.push(body.slice(start, depth === 0 ? j - 1 : j));
         i = j - 1;
@@ -694,14 +725,22 @@ function interpolationBodies(body: string, braces: boolean): string[] {
  * The code without its string literals, keeping the code of their
  * interpolations, where a call is as real as outside a string.
  */
-function withoutStringLiterals(code: string): string {
+function withoutStringLiterals(
+    code: string,
+    interpolation: Interpolation,
+): string {
     return code.replace(
         STRING_LITERAL,
-        (_match, prefix: string | undefined, _quote: string, body: string) => {
+        (_match, prefix: string | undefined, quote: string, body: string) => {
             // `{...}` interpolates only in a Python f-string or a C# $"".
             const braces = !!prefix && /[fF$]/.test(prefix);
-            const kept = interpolationBodies(body, braces).map(
-                withoutStringLiterals,
+            // A Ruby single-quoted string does not interpolate `#{...}`.
+            const opens =
+                interpolation === '#{' && quote === "'"
+                    ? undefined
+                    : interpolation;
+            const kept = interpolationBodies(body, braces, opens).map((b) =>
+                withoutStringLiterals(b, interpolation),
             );
             return kept.length ? ` ${kept.join(' ')} ` : ' ';
         },
@@ -709,20 +748,42 @@ function withoutStringLiterals(code: string): string {
 }
 
 /**
+ * The line up to its `#` comment. A `#` inside a string literal, as in a
+ * format spec (f"{v:#x}") or a Ruby "#{...}", is not one.
+ */
+function withoutHashComment(line: string): string {
+    let from = 0;
+    for (const literal of line.matchAll(STRING_LITERAL)) {
+        const hash = line.slice(from, literal.index).indexOf('#');
+        if (hash !== -1) return line.slice(0, from + hash);
+        from = literal.index + literal[0].length;
+    }
+    const hash = line.indexOf('#', from);
+    return hash === -1 ? line : line.slice(0, hash);
+}
+
+/**
  * The code of an added line, without its string literals (their
  * interpolations kept) and comments, or '' when the line is a comment.
  */
-function codeOfAddedLine(line: string, hashComments: boolean): string {
+function codeOfAddedLine(
+    line: string,
+    hashComments: boolean,
+    interpolation: Interpolation,
+): string {
     const trimmed = line.trimStart();
     if (hashComments) {
         // `//` is floor division and `*`/`**` unpack arguments here.
         if (trimmed.startsWith('#')) return '';
-        return withoutStringLiterals(line).replace(/#.*$/, ' ');
+        return withoutStringLiterals(withoutHashComment(line), interpolation);
     }
     // A doc-comment line is `*` then a space, `/` or nothing: `*cfg = ...`
     // (Go) is code.
     if (/^(\/\/|\/\*|\*(\s|\/|$)|<!--)/.test(trimmed)) return '';
-    return withoutStringLiterals(line).replace(/\/\/.*$|\/\*.*?(\*\/|$)/g, ' ');
+    return withoutStringLiterals(line, interpolation).replace(
+        /\/\/.*$|\/\*.*?(\*\/|$)/g,
+        ' ',
+    );
 }
 
 /** The identifiers the nodes' params and return types name, keywords left out. */
@@ -763,9 +824,14 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
         const path = file.filename || file.previous_filename || '';
         const base = TEST_FILE.test(path) ? 2 : 0;
         const hash = HASH_COMMENTS.test(path);
+        const interpolation: Interpolation = HASH_INTERPOLATION.test(path)
+            ? '#{'
+            : PAREN_INTERPOLATION.test(path)
+              ? '\\('
+              : undefined;
         for (const line of unifiedPatchBody(file).split('\n')) {
             if (!line.startsWith('+') || line.startsWith('+++')) continue;
-            const code = codeOfAddedLine(line.slice(1), hash);
+            const code = codeOfAddedLine(line.slice(1), hash, interpolation);
             if (!code.trim()) continue;
             for (const m of code.matchAll(CALLED))
                 keep(tiers[base], m[1] ?? m[2]);

@@ -737,6 +737,78 @@ describe('GraphContextService', () => {
             ]);
         });
 
+        it.each(['lib/report.rb', 'lib/report.ex'])(
+            'keeps the calls inside a #{} interpolation of %s, not inside a single-quoted string',
+            async (path) => {
+                await service.generateContext(
+                    mockSandbox,
+                    patchOf(
+                        path,
+                        '    "Generated at #{Fmt.format_date(at)}"',
+                        "    note = '#{not_interpolated(x)}'",
+                    ),
+                    REPO_ID,
+                );
+
+                expect(namesAsked()).toEqual([
+                    'format_date',
+                    'Fmt',
+                    'at',
+                    'note',
+                ]);
+            },
+        );
+
+        it('keeps the calls inside a Swift \\() interpolation, not after an escaped backslash', async () => {
+            await service.generateContext(
+                mockSandbox,
+                patchOf(
+                    'Sources/Report.swift',
+                    '    return "at \\(formatDate(at))"',
+                    '    let pattern = "\\\\(not_interpolated)"',
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual(['formatDate', 'at', 'pattern']);
+        });
+
+        it('opens no \\() or #{} body in the other languages', async () => {
+            await service.generateContext(
+                mockSandbox,
+                patchOf(
+                    'src/report.py',
+                    '    group = r"\\(group_name\\)"',
+                    '    note = "#{not_interpolated(x)}"',
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual(['group', 'note']);
+        });
+
+        it('cuts a # comment only outside the literals, not at a # in an f-string format spec', async () => {
+            await service.generateContext(
+                mockSandbox,
+                patchOf(
+                    'src/report.py',
+                    '    log(f"{val:#x}", fetch_data(y))',
+                    '    shown = f"{a}" # not_called(b)',
+                    '    tag = "#" + make_tag(y)  # not_called(c)',
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual([
+                'log',
+                'fetch_data',
+                'make_tag',
+                'val',
+                'shown',
+                'tag',
+            ]);
+        });
+
         it('reads a Go dereference assignment as code, a doc-comment line still as a comment', async () => {
             await service.generateContext(
                 mockSandbox,
