@@ -1,8 +1,10 @@
 package dockergvisor
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -329,5 +331,32 @@ func TestABuildThatFailsWithoutTheStateTooFails(t *testing.T) {
 	}
 	if n := len(docker.builds) - before; n != 2 {
 		t.Fatalf("built %d times, want 2", n)
+	}
+}
+
+// A host just restored from a snapshot reads its disk cold: a claim's machine
+// has the environment's BuildKit databases read before its build needs them.
+func TestAWorkloadMachineWarmsItsEnvironmentsState(t *testing.T) {
+	d, _, _ := statefulDriver(t)
+	var logs bytes.Buffer
+	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	d.states = testStates(t, d, &fakeMounter{})
+	spec := spec()
+	dir := d.states.(*buildstate.Store).EnvDir(spec.OrgID, spec.EnvironmentID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cache.db"), make([]byte, 4321), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: spec.CellID, OrgID: spec.OrgID, ClaimID: spec.ClaimID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Create(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	d.states.Settle()
+	if out := logs.String(); !strings.Contains(out, `"msg":"build.state.warmed"`) || !strings.Contains(out, `"bytes":4321`) {
+		t.Fatalf("the state was not read ahead: %s", out)
 	}
 }
