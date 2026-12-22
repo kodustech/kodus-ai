@@ -990,16 +990,56 @@ describe('decideStatedIntent: an HTML page answered where the text names an API 
         expect(out.decision.verdict).toBe('intent_mismatch');
     });
 
-    it('still decides on a server-rendered page whose view the PR changed: main answered another page', () => {
-        // A template change with no route change: the route is no entry point of the diff, both sides answer HTML,
-        // and the PR's page is not main's. The request reached the changed view, so its answer decides.
-        const view = (total: string) => `<!doctype html><html><head><title>Orders</title></head><body><main><h1>Orders</h1><p>Total ${total}</p></main></body></html>`;
-        const rendered = (side: 'base' | 'pr', r: number, total: string): GateStep => {
-            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 200, headers: { 'content-type': 'text/html' }, body: view(total) } } as unknown as ProbeResult;
-            return { stepId: `v${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+    // Every page below answers a request no entry point of the diff backs, on both sides, through the real gate: the
+    // page server's answer, whatever the PR did to that page, decides no claim about the API route the text names
+    // (review of #3187). Telling a changed view from a changed fallback page would need another signal (the diff
+    // touching a view on that path), which the gate does not have: a server-rendered view the PR changed, reached by
+    // a route the diff does not map, is not decided either.
+    const pageReplay = (base: (r: number) => { status?: number; body: string }, pr: (r: number) => { status?: number; body: string }) => {
+        const at = (side: 'base' | 'pr', r: number, a: { status?: number; body: string }): GateStep => {
+            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: a.status ?? 200, headers: { 'content-type': 'text/html' }, body: a.body } } as unknown as ProbeResult;
+            return { stepId: `pg${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), expectedHolds: expectedHolds(p, result, undefined, [said]), readyStatus: READY };
         };
-        const changed = { verdict: 'finding' as const, findingKind: 'behavior_change' as const, reason: 'the page differs', differingFields: ['html.text'] };
-        const out = decideStatedIntent(changed, [rendered('base', 1, '10'), rendered('base', 2, '10'), rendered('pr', 1, '12'), rendered('pr', 2, '12')], [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
-        expect(out.decision.verdict).toBe('intent_mismatch');
+        const steps: GateStep[] = [];
+        let b = 0;
+        let r = 0;
+        const playBase = () => steps.push(at('base', ++b, base(b)));
+        const playPr = () => steps.push(at('pr', ++r, pr(r)));
+        playBase();
+        playBase();
+        playPr();
+        let d: GateDecision = decideProbe(steps, { pinnedImageId: IMAGE });
+        while (d.kind === 'more_rounds') {
+            for (let i = 0; i < d.base; i++) playBase();
+            for (let i = 0; i < d.pr; i++) playPr();
+            d = decideProbe(steps, { pinnedImageId: IMAGE });
+        }
+        const gated = decideNewEndpoint(d, steps, { addedByDiff: false });
+        return { gated, out: decideStatedIntent(gated, steps, [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE }) };
+    };
+    const spa = (head = '<title>Till</title>', extra = '') => `<!doctype html><html><head>${head}<script type="module" crossorigin src="/assets/index.ad2027a1.js"></script>${extra}</head><body><div id="app"></div></body></html>`;
+
+    it.each([
+        ['the PR adds a modulepreload link to the index', () => ({ body: spa() }), () => ({ body: spa(undefined, '<link rel="modulepreload" crossorigin href="/assets/vendor.c0ffee12.js">') }), 'finding'],
+        [
+            "the PR changed an SSR 404 page's layout",
+            () => ({ status: 404, body: '<!doctype html><html><head><title>Not found</title></head><body><main><h1>Not found</h1></main></body></html>' }),
+            () => ({ status: 404, body: '<!doctype html><html><head><title>Not found</title></head><body><div class="shell"><nav><a href="/">Home</a></nav><main><h1>Not found</h1></main></div></body></html>' }),
+            'finding',
+        ],
+        [
+            'the page carries per-request text, the same code on both sides',
+            (r: number) => ({ body: `<!doctype html><html><head><title>Till</title></head><body><main><p>Request ${(r * 7919).toString(36)}</p></main></body></html>` }),
+            (r: number) => ({ body: `<!doctype html><html><head><title>Till</title></head><body><main><p>Request ${(r * 104729).toString(36)}</p></main></body></html>` }),
+            'pre_existing',
+        ],
+        ['the PR edits only the index title', () => ({ body: spa() }), () => ({ body: spa('<title>Till POS</title>') }), 'finding'],
+        ['main and the PR differ only in the bundle hash', () => ({ body: spa() }), () => ({ body: spa().replace('ad2027a1', 'ed95d1f4') }), 'pre_existing'],
+    ] as const)('is no intent mismatch when %s: the gate\'s verdict stands', (_what, base, pr, verdict) => {
+        // The rounds carry the claim's expectation, as an intent probe's do (it fails on both sides: 200, not 401).
+        const { gated, out } = pageReplay(base, pr);
+        expect(gated.verdict).toBe(verdict);
+        expect(out.decision.verdict).toBe(verdict);
+        expect(out.statedIntents.every((s) => s.failures.length === 0)).toBe(true);
     });
 });
