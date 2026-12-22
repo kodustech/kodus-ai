@@ -1694,7 +1694,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             outcome: counts,
             finishedAt: new Date().toISOString(),
         });
-        if (!result.stoppedByBudget) await this.queueAdvisoryCheck(scan);
+        // The packages were listed before the code, so a scan that stopped at
+        // its spending limit has the whole list too.
+        await this.queueAdvisoryCheck(scan);
 
         return {
             status: 'finished',

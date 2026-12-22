@@ -166,7 +166,10 @@ it.each([
             />,
         );
         expect(container.textContent).toContain(
-            `Kodus tried to sign in as ${issuer} to ${roleArn}.`,
+            /names|keys|certificate|exactly|trusts the address/.test(text) &&
+                detail !== "audience-mismatch"
+                ? `Kodus tried to sign in to ${roleArn}.`
+                : `Kodus tried to sign in as ${issuer} to ${roleArn}.`,
         );
         expect(container.textContent).toContain(text);
         expect(container.textContent).not.toContain("Test connection shows");
@@ -207,13 +210,15 @@ it("says the address changed, with both values, when the stack issuer differs", 
     expect(container.textContent).toContain("IssuerUrl");
 });
 
-it("shows both values but no change when they are equal, and only the issuer without a stack issuer", () => {
+it("says no change when the addresses are equal, and names only the issuer without a stack issuer", () => {
     const same = render(
         <CloudAccountRows
             accounts={[withStack({ issuer: stackB, stackIssuer: stackB })]}
         />,
     );
-    expect(same.container.textContent).toContain("Last template Kodus gave:");
+    expect(same.container.textContent).toContain(
+        "Kodus cannot see which address the stack in AWS trusts",
+    );
     expect(same.container.textContent).not.toContain(
         "The last template Kodus gave was for",
     );
@@ -221,8 +226,8 @@ it("shows both values but no change when they are equal, and only the issuer wit
     const old = render(
         <CloudAccountRows accounts={[withStack({ issuer: stackB })]} />,
     );
-    expect(old.container.textContent).toContain(`as ${stackB}`);
-    expect(old.container.textContent).not.toContain("Last template Kodus gave");
+    expect(old.container.textContent).toContain(stackB);
+    expect(old.container.textContent).not.toContain("Kodus cannot see which");
 });
 
 it("warns that an IP-derived address moves with its host", () => {

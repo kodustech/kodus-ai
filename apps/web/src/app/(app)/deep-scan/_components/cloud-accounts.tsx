@@ -15,7 +15,7 @@ import { ApplicationResults } from "./application-context";
 import { latestCloudAccountScan } from "./latest-cloud-scan";
 
 const ENDED_AS: Partial<Record<SecurityScan["status"], string>> = {
-    stopped_by_budget: "stopped at its budget",
+    stopped_by_budget: "stopped at its spending limit",
     failed: "failed",
 };
 

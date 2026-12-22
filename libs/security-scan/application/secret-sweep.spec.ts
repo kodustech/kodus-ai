@@ -271,7 +271,7 @@ it('lists a credential in a test or example file apart and low, unless the accou
     ).toEqual([
         ['Active AWS key written in the repository', 'critical', 1],
         ['Credential written in the repository', 'high', 1],
-        ['Looks like a development or sample value', 'low', 4],
+        ['Possible credential, likely a sample value', 'low', 4],
     ]);
 });
 

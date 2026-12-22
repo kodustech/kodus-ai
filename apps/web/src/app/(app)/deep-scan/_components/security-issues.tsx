@@ -25,6 +25,12 @@ import {
     type SecurityRow,
 } from "./security-rows";
 
+const shortDate = (at: string) =>
+    new Date(at).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+    });
+
 /** The newest scan of each repository that ended, whatever became of it. */
 function lastEnded(scans: SecurityScan[]) {
     const seen = new Set<string>();
@@ -97,6 +103,7 @@ export function SecurityIssues({
         loading: reading,
         unreadable,
         cut,
+        notRead,
         capped,
     } = useSecurityRows({ scans, findings });
     const cwes = useMemo(
@@ -133,6 +140,10 @@ export function SecurityIssues({
         unread,
         unreadable.length > 0 &&
             "Part of the last scan's report could not be loaded, so some issues are missing here.",
+        ...notRead.map(
+            (a) =>
+                `The last scan could not read the cloud account ${a.name}, so its issues are from the scan of ${shortDate(a.at)}.`,
+        ),
         ...cut.map(
             (a) =>
                 `Showing the ${a.listed.toLocaleString("en-US")} most severe of ${a.total.toLocaleString("en-US")} cloud findings in ${a.name}.`,
@@ -193,7 +204,11 @@ export function SecurityIssues({
                                       opened.item.area === "cloud"
                                           ? "cloud"
                                           : opened.item.link!.view,
-                                      opened.item.link!.item,
+                                      // Not in the latest report: open the
+                                      // account, not a row that is not there.
+                                      opened.lastRead
+                                          ? undefined
+                                          : opened.item.link!.item,
                                   )
                             : undefined
                     }

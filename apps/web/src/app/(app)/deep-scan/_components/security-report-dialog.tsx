@@ -82,7 +82,7 @@ export function SecurityReportButton({ scans, findings }: Props) {
 }
 
 function Report({ scans, findings }: Props) {
-    const { rows, loading, unreadable, cut } = useSecurityRows({
+    const { rows, loading, unreadable, cut, notRead } = useSecurityRows({
         scans,
         findings,
     });
@@ -115,6 +115,7 @@ function Report({ scans, findings }: Props) {
         findings,
         accounts: cloud.data?.applicationReport?.accounts,
         incomplete: cut.length > 0,
+        earlierCloud: notRead.map((a) => a.at).sort()[0],
     });
     return (
         <>

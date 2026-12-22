@@ -115,7 +115,7 @@ export function negativeAnswerText(list: PackageList): string {
 export function packagesCutText(list: PackageList): string {
     if (!list.notListed) return "";
     return (
-        `${packages(list.listed)} listed. ${count(list.notListed)} not listed: ` +
-        "the list stops at 1,500 packages, direct dependencies first."
+        `${packages(list.notListed)} not listed: ` +
+        "the list has a size limit, and direct dependencies come first."
     );
 }

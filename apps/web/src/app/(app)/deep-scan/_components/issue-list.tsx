@@ -435,13 +435,20 @@ const columnsFor = (
                         showRepository && repositoryName(row),
                         AREA_LABEL[row.item.area],
                         row.item.exploited && "Used in real attacks",
+                        row.lastRead && "From an earlier scan",
                     ]
                         .filter(Boolean)
                         .join(" · ")}
                     {row.item.where && (
                         <>
                             {" · "}
-                            <span className="font-mono">{row.item.where}</span>
+                            {/* Breaks anywhere: a long path would move to a
+                                second line, which is not shown. */}
+                            <span
+                                className="font-mono break-all"
+                                title={row.item.where}>
+                                {row.item.where}
+                            </span>
                         </>
                     )}
                 </span>
@@ -481,7 +488,9 @@ const columnsFor = (
         size: 200,
         cell: ({ row }) =>
             row.original.item.owner ? (
-                <span className="text-text-secondary line-clamp-1 wrap-anywhere">
+                <span
+                    className="text-text-secondary line-clamp-1 break-all"
+                    title={row.original.item.owner}>
                     {row.original.item.owner}
                 </span>
             ) : (

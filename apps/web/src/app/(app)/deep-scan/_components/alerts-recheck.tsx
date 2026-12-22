@@ -14,6 +14,12 @@ import { useQueryClient } from "@tanstack/react-query";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 
+/**
+ * Scans whose package list can be checked. The packages are listed before the
+ * code is read, so one that stopped at its spending limit has them.
+ */
+const LISTED: SecurityScan["status"][] = ["completed", "stopped_by_budget"];
+
 /** True when the scan listed packages and nothing looked them up. */
 export const advisoriesUnchecked = (report: Report) =>
     !report.catalog &&
@@ -80,7 +86,7 @@ export function AlertsRecheck({
                         them too.
                     </p>
                 </div>
-                {manage && scan.status === "completed" && (
+                {manage && LISTED.includes(scan.status) && (
                     <Button
                         size="sm"
                         variant="helper"
@@ -95,7 +101,7 @@ export function AlertsRecheck({
                     Ask someone who can scan this repository to check them.
                 </p>
             ) : (
-                scan.status !== "completed" && (
+                !LISTED.includes(scan.status) && (
                     <p className="text-text-secondary text-xs">
                         This scan did not finish. Run it again to check them.
                     </p>

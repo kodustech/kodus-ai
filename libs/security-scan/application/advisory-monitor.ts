@@ -71,6 +71,14 @@ const EXPLOITED_STALE_MS = 3 * 86_400_000;
 
 /** Not due until something asks: a scan that finished, or "Check now". */
 const NEVER = new Date('9999-01-01T00:00:00Z');
+/**
+ * Scans whose package list stands. It is written before the code is read, so
+ * one that stopped at its spending limit has it.
+ */
+const LISTED_PACKAGES: SecurityScanStatus[] = [
+    SecurityScanStatus.COMPLETED,
+    SecurityScanStatus.STOPPED_BY_BUDGET,
+];
 
 export interface PackageCheckSettings {
     /** Scans may look the packages up on OSV.dev. */
@@ -248,11 +256,9 @@ export class AdvisoryMonitor {
             !userId ||
             !scan.applicationReport ||
             !scan.analyses?.includes('supply') ||
-            scan.status !== SecurityScanStatus.COMPLETED
+            !LISTED_PACKAGES.includes(scan.status)
         )
-            throw new BadRequestException(
-                'A completed Dependencies report is required.',
-            );
+            throw new BadRequestException('A Dependencies report is required.');
         const _id = keyOf(scan);
         await this.allow(scan, userId);
         // Read as whoever asks, unless someone else is the one alerted.
@@ -310,8 +316,10 @@ export class AdvisoryMonitor {
                     'repository.id': repository.id,
                     'repository.host': repository.host,
                     'repository.platform': repository.platform,
-                    'status': SecurityScanStatus.COMPLETED,
+                    'status': { $in: LISTED_PACKAGES },
                     'analyses': 'supply',
+                    // One that stopped before it listed packages has none.
+                    'applicationReport.sources.0': { $exists: true },
                 })
                 .sort({ createdAt: -1 })
                 .select({

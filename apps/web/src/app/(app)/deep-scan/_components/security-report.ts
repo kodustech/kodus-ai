@@ -111,6 +111,8 @@ export function securityReport(input: {
     accounts?: Parameters<typeof cloudAreaState>[0];
     /** Part of a report could not be loaded, or its list was cut. */
     incomplete?: boolean;
+    /** The last scan could not read an account: since when its issues are. */
+    earlierCloud?: string;
     now?: Date;
 }): SecurityReport {
     // An account that was not read is a gap in coverage, not an issue.
@@ -181,6 +183,11 @@ export function securityReport(input: {
         ].filter((h) => h.count > 0),
         limits: [
             "It covers only what the scans read, on the dates shown. No open issue does not mean there is no vulnerability.",
+            ...(input.earlierCloud
+                ? [
+                      `The last scan could not read every cloud account. The cloud issues counted for those come from an earlier scan, of ${input.earlierCloud.slice(0, 10)}.`,
+                  ]
+                : []),
             "Kodus reads code and settings. It does not attack the running system, so this is not a penetration test or a certification.",
             "Where each open issue is was left out on purpose: this page can be shared.",
         ],

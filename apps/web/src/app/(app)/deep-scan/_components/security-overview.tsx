@@ -65,9 +65,15 @@ export function reportPresent(scan: SecurityScan) {
 export function gapsFor(scan: SecurityScan, area: Analysis) {
     if (area === "code")
         return codeReadGap(scan.coverage) ? [READ_GAP_TEXT.code] : [];
-    return (scan.readGaps ?? [])
-        .filter((g) => READ_GAP_AREAS[g]?.includes(area))
-        .map((g) => READ_GAP_TEXT[g]);
+    const gaps = (scan.readGaps ?? []).filter((g) =>
+        READ_GAP_AREAS[g]?.includes(area),
+    );
+    return (
+        gaps
+            // "Some files were not read" adds nothing to a gap that says which.
+            .filter((g) => g !== "files" || gaps.length === 1)
+            .map((g) => READ_GAP_TEXT[g])
+    );
 }
 
 /**
@@ -368,9 +374,11 @@ function AreaRowView({
             ? codeText
             : scan?.readGaps?.includes("alerts-off") && area === "supply"
               ? "Packages were not checked for known vulnerabilities. Open to check them now."
-              : gaps.length
-                ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}.`
-                : undefined;
+              : cloudState === "Not checked"
+                ? "No cloud account could be read."
+                : gaps.length
+                  ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}.`
+                  : undefined;
     const reads = ended
         ? readLines(area, report?.sources, gaps.length > 0)
         : [];

@@ -67,6 +67,18 @@ it("asks for someone who manages the repository, with no button", () => {
     expect(screen.queryByRole("button")).toBeNull();
 });
 
+it("can check the packages of a scan that stopped at its spending limit", () => {
+    render(
+        <AlertsRecheck
+            scan={{ ...scan, status: "stopped_by_budget" }}
+            packages={4}
+            onChecked={jest.fn()}
+        />,
+    );
+    screen.getByRole("button", { name: "Check now" });
+    expect(screen.queryByText(/did not finish/)).toBeNull();
+});
+
 it("is needed only when nothing looked the packages up", () => {
     expect(advisoriesUnchecked(report())).toBe(true);
     expect(advisoriesUnchecked(report({ catalog: true }))).toBe(false);

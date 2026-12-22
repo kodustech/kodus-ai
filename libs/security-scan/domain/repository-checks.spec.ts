@@ -56,7 +56,7 @@ it('lists env template, example and benchmark places as development or sample, n
     expect(out[0].resources).toHaveLength(3);
     const sample = out[1];
     expect(sample.severity).toBe('low');
-    expect(sample.title).toBe('Looks like a development or sample value');
+    expect(sample.title).toBe('Possible credential, likely a sample value');
     expect(sample.resources).toHaveLength(3);
     expect(sample.resources[0].note).toContain('development or sample');
 });

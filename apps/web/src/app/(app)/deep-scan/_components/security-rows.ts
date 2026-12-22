@@ -28,7 +28,7 @@ import {
 import { signInText } from "@services/security-scans/cloud-sign-in";
 import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { Analysis, SecurityScan } from "@services/security-scans/types";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { formatOwner } from "../../issues/_components/security-scan/format";
 import { cloudCut, cloudOf } from "./item-link";
@@ -53,6 +53,8 @@ export type SecurityRow = {
     accepted?: AcceptedRisk[];
     /** The latest scan lists it and the one before did not. */
     isNew?: boolean;
+    /** The latest scan could not read its account: when it was last read. */
+    lastRead?: string;
 };
 
 /** Connected accounts whose sign-in or read failed: nothing was read from them. */
@@ -295,6 +297,90 @@ function splitAccepted(checks: CheckIssue[], marks: AcceptedRisk[]) {
     return { open, accepted };
 }
 
+/** How many earlier scans are opened to find an account's last good read. */
+const EARLIER_READS = 5;
+
+/** What an earlier scan read of some accounts, and nothing else of it. */
+export function onlyAccounts(report: Report, ids: ReadonlySet<string>): Report {
+    const accounts = (report.accounts ?? []).filter((a) =>
+        ids.has(a.connectionId),
+    );
+    const names = new Set(accounts.map((a) => a.name));
+    return {
+        ...report,
+        accounts,
+        // One worded over several accounts goes: its findings are still listed.
+        cloudPriorities: report.cloudPriorities?.filter((p) =>
+            p.findings.every((f) => names.has(f.account)),
+        ),
+    };
+}
+
+type EarlierRead = { scan: SecurityScan; report: Report };
+
+/**
+ * The last good read of each account the newest cloud scan could not open.
+ * An account that stops answering keeps its issues: without them the list
+ * would read as if they were gone.
+ */
+function useEarlierCloudReads(
+    scans: SecurityScan[],
+    newest?: SecurityScan,
+    report?: Report,
+) {
+    const client = useQueryClient();
+    const failed = (report?.accounts ?? [])
+        .filter((a) => a.status === "failed")
+        .map((a) => a.connectionId);
+    const earlier = newest
+        ? scans
+              .slice(scans.findIndex((s) => s.uuid === newest.uuid) + 1)
+              .filter(
+                  (s) =>
+                      !!s.contextProfile &&
+                      reportPresent(s) &&
+                      includesArea(s, "cloud"),
+              )
+              .slice(0, EARLIER_READS)
+        : [];
+    return useQuery({
+        queryKey: [
+            "security-scan",
+            newest?.uuid,
+            "earlier-cloud-reads",
+            failed,
+            earlier.map((s) => s.uuid),
+        ],
+        enabled: failed.length > 0 && earlier.length > 0,
+        queryFn: async () => {
+            const missing = new Set(failed);
+            const reads: EarlierRead[] = [];
+            for (const scan of earlier) {
+                if (!missing.size) break;
+                const { applicationReport } = await client.fetchQuery(
+                    securityScanReportQuery(scan.uuid),
+                );
+                const found = new Set(
+                    (applicationReport?.accounts ?? [])
+                        .filter(
+                            (a) =>
+                                a.status !== "failed" &&
+                                missing.has(a.connectionId),
+                        )
+                        .map((a) => a.connectionId),
+                );
+                if (!applicationReport || !found.size) continue;
+                reads.push({
+                    scan,
+                    report: onlyAccounts(applicationReport, found),
+                });
+                found.forEach((id) => missing.delete(id));
+            }
+            return reads;
+        },
+    });
+}
+
 const asQueueFinding = (f: IssueListItem) => ({
     uuid: f.uuid,
     title: f.title,
@@ -366,6 +452,12 @@ export function useSecurityRows({
             enabled: checks && !!scan.teamId,
         })),
     });
+    const cloudAt = sources.findIndex((s) => s.areas.includes("cloud"));
+    const earlierCloud = useEarlierCloudReads(
+        scans,
+        sources[cloudAt]?.scan,
+        reports[cloudAt]?.data?.applicationReport,
+    );
     const { comparison, earlierScan } = useQueueComparison(scans);
     const newKeys = new Set(comparison?.new.map((i) => i.key));
     const openKeys = new Set(comparison?.open.map((i) => i.key));
@@ -467,14 +559,35 @@ export function useSecurityRows({
         );
     });
 
+    const notRead: { name: string; at: string }[] = [];
+    for (const { scan, report } of earlierCloud.data ?? []) {
+        cut.push(...cloudCut(report));
+        for (const { name } of report.accounts ?? [])
+            notRead.push({ name, at: scan.createdAt });
+        for (const item of fixQueue({ cloud: cloudOf(report) }))
+            rows.push({
+                // Another account can have the same check today.
+                id: `earlier|${scan.uuid}|${item.key}`,
+                item,
+                status: "open",
+                found: scan.createdAt,
+                teamId: scan.teamId,
+                lastRead: scan.createdAt,
+            });
+    }
+    if (earlierCloud.isError && sources[cloudAt])
+        unreadable.push(sources[cloudAt].scan);
+
     return {
         rows: rows.sort((a, b) => compareQueueItems(a.item, b.item)),
         /** Reports still being read: the list is not all there is yet. */
-        loading: reports.some((r) => r.isPending),
+        loading: reports.some((r) => r.isPending) || earlierCloud.isLoading,
         /** Scans whose report could not be read: their rows are missing. */
         unreadable,
         /** Cloud accounts with more findings than the report lists. */
         cut,
+        /** Accounts the last scan could not read, and the read shown instead. */
+        notRead,
         capped,
     };
 }

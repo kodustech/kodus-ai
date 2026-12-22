@@ -109,7 +109,7 @@ describe("negativeAnswerText", () => {
 
 it("says how many packages a cut list left out", () => {
     expect(packagesCutText({ listed: 1500, notListed: 214 })).toBe(
-        "1,500 packages listed. 214 not listed: the list stops at 1,500 packages, direct dependencies first.",
+        "214 packages not listed: the list has a size limit, and direct dependencies come first.",
     );
     expect(packagesCutText({ listed: 10, notListed: 0 })).toBe("");
 });

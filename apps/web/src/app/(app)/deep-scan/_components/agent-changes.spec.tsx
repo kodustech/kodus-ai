@@ -115,16 +115,19 @@ describe("AgentChanges with first sights and a carried baseline", () => {
         );
         expect(
             screen.getByText(
-                "0 agent files changed since the scan of 19 Dec 2026. 13 newly detected: the scanner now reads them.",
+                "0 agent files changed since the scan of 19 Dec 2026. 13 more are read for the first time.",
             ),
         ).toBeTruthy();
-        expect(
-            screen.getAllByText("Newly detected (scanner now reads it)"),
-        ).toHaveLength(13);
+        // Not a change: folded, so a real one is never buried under them.
+        const fold = screen
+            .getByText("Show the 13 files read for the first time")
+            .closest("details")!;
+        expect(fold.open).toBe(false);
+        expect(fold.querySelectorAll("li")).toHaveLength(13);
         expect(screen.queryByText("New")).toBeNull();
         expect(
             screen.getByText(
-                "Newly detected means the scanner now reads this kind of file; the file may have been there before.",
+                "Kodus now reads this kind of file. The file may have been there before.",
             ),
         ).toBeTruthy();
     });
@@ -174,7 +177,7 @@ describe("AgentChanges with first sights and a carried baseline", () => {
         );
         expect(
             screen.getByText(
-                "7 agent files changed since the scan of 19 Dec 2026. 93 newly detected: the scanner now reads them.",
+                "7 agent files changed since the scan of 19 Dec 2026. 93 more are read for the first time.",
             ),
         ).toBeTruthy();
     });

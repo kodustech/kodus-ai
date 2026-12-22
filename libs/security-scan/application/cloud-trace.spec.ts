@@ -341,9 +341,7 @@ describe('the review never asks for credentials', () => {
         );
         expect(call.user).toContain('https://app.example.test/i');
         expect(call.user).toContain(ROLE);
-        expect(review.cloud).toContain(
-            'Kodus tried to sign in as https://app.example.test/i to',
-        );
+        expect(review.cloud).toContain(`Kodus tried to sign in to ${ROLE}.`);
         expect(review.cloud).toContain(
             'In the AWS console, IAM, Identity providers',
         );

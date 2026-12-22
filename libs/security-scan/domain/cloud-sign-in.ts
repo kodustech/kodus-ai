@@ -280,6 +280,9 @@ function hostOf(issuer: string): string | undefined {
 const IP_HOST_NOTE =
     'This address comes from an IP and changes when the host moves. Use a fixed HTTPS address for the dashboard, then deploy the stack as an update.';
 
+const SAME_ADDRESS_NOTE =
+    'Kodus cannot see which address the stack in AWS trusts: if it was deployed before the last template, deploy it again as an update.';
+
 /** The note for a dashboard address made from an IP, or ''. */
 export function ipHostNote(issuer?: string): string {
     const host = issuer && hostOf(issuer);
@@ -287,20 +290,18 @@ export function ipHostNote(issuer?: string): string {
 }
 
 /**
- * What to add to a refused sign-in about the address: both issuers when both
- * are known, that it changed when they differ, and that an IP-derived address
+ * What to add to a refused sign-in about the address: that it changed when
+ * the two differ, that Kodus cannot see the stack's when they do not, and that an IP-derived address
  * moves with its host. Nothing is invented for a record without a stack issuer.
  */
 export function addressNotes(issuer?: string, stackIssuer?: string): string {
     const notes: string[] = [];
     if (issuer && stackIssuer) {
         notes.push(
-            `Last template Kodus gave: ${stackIssuer}. Kodus signs as: ${issuer}. Kodus cannot see which address the stack in AWS trusts.`,
+            issuer === stackIssuer
+                ? SAME_ADDRESS_NOTE
+                : `The last template Kodus gave was for ${stackIssuer}. Kodus now signs as ${issuer}. The address changed: edit the connection and deploy the stack as an update.`,
         );
-        if (issuer !== stackIssuer)
-            notes.push(
-                `The last template Kodus gave was for ${stackIssuer}. Kodus now signs as ${issuer}. The address changed: edit the connection and deploy the stack as an update.`,
-            );
     }
     const ip = ipHostNote(issuer);
     if (ip) notes.push(ip);
@@ -431,8 +432,7 @@ export function signInReport(input: SignInReportInput): string {
     const note =
         cause === 'token-rejected' && w?.issuer
             ? [
-                  w.stackIssuer === w.issuer &&
-                      `Last template Kodus gave: ${w.stackIssuer}. Kodus signs as: ${w.issuer}. Kodus cannot see which address the stack in AWS trusts.`,
+                  w.stackIssuer === w.issuer && SAME_ADDRESS_NOTE,
                   ipHostNote(w.issuer),
               ]
                   .filter(Boolean)
@@ -446,7 +446,9 @@ export function signInReport(input: SignInReportInput): string {
             ? `AWS said: ${error}.`
             : `Error: ${error}.`
         : '';
-    return [signInLead(cause, w?.issuer, w?.roleArn), text, note, errorLine]
+    // The address is long: the lead leaves it out when the cause names it.
+    const issuer = w?.issuer && text.includes(w.issuer) ? undefined : w?.issuer;
+    return [signInLead(cause, issuer, w?.roleArn), text, note, errorLine]
         .filter(Boolean)
         .join(' ');
 }

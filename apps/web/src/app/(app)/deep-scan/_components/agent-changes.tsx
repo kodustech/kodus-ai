@@ -8,13 +8,14 @@ import {
 import { scanDate, scanLabel } from "@services/security-scans/report-changes";
 import type { SecurityScan } from "@services/security-scans/types";
 
+type Change = NonNullable<Source["agentChanges"]>[number];
 type Source = NonNullable<SecurityScan["applicationReport"]>["sources"][number];
 
 const CHANGE_LABEL = {
     added: "New",
     removed: "Removed",
     changed: "Changed",
-    detected: "Newly detected (scanner now reads it)",
+    detected: "Newly read",
 };
 
 /**
@@ -61,7 +62,7 @@ export function AgentChanges({
                 <h5 className="text-xs font-medium">
                     {`${count} agent ${count === 1 ? "file" : "files"} changed since the scan of ${date}.`}
                     {detected > 0 &&
-                        ` ${detected} newly detected: the scanner now reads them.`}
+                        ` ${detected} more ${detected === 1 ? "is" : "are"} read for the first time.`}
                 </h5>
                 {twoScans && (
                     <p className="text-text-secondary text-xs">
@@ -72,8 +73,8 @@ export function AgentChanges({
                 )}
                 {detected > 0 && (
                     <p className="text-text-secondary text-xs">
-                        Newly detected means the scanner now reads this kind of
-                        file; the file may have been there before.
+                        Kodus now reads this kind of file. The file may have
+                        been there before.
                     </p>
                 )}
                 <p className="text-text-secondary text-xs">
@@ -83,29 +84,49 @@ export function AgentChanges({
                         " Some agent files were not read in one of the scans, so removed agents are not listed."}
                 </p>
             </header>
-            <ul className="divide-y text-xs">
-                {changes?.map((c, i) => (
-                    <li
-                        key={i}
-                        className="flex flex-wrap items-center gap-2 py-2">
-                        <Badge variant="helper">{CHANGE_LABEL[c.change]}</Badge>
-                        <span className="text-text-secondary">
-                            {AGENT_KIND_LABEL[c.kind]}
-                        </span>
-                        <code className="font-mono">{c.name ?? c.path}</code>
-                        {c.name && (
-                            <span className="text-text-secondary">
-                                {c.path}
-                            </span>
+            {count > 0 && (
+                <ChangeList
+                    changes={changes!.filter((c) => c.change !== "detected")}
+                />
+            )}
+            {detected > 0 && (
+                <details className="text-xs">
+                    <summary className="text-text-secondary hover:text-text-primary w-fit cursor-pointer font-medium">
+                        {detected === 1
+                            ? "Show the file read for the first time"
+                            : `Show the ${detected} files read for the first time`}
+                    </summary>
+                    <ChangeList
+                        changes={changes!.filter(
+                            (c) => c.change === "detected",
                         )}
-                        {c.change === "changed" && (
-                            <span className="text-text-secondary w-full">
-                                {changeText(c)}
-                            </span>
-                        )}
-                    </li>
-                ))}
-            </ul>
+                    />
+                </details>
+            )}
         </section>
+    );
+}
+
+function ChangeList({ changes }: { changes: Change[] }) {
+    return (
+        <ul className="divide-y text-xs">
+            {changes.map((c, i) => (
+                <li key={i} className="flex flex-wrap items-center gap-2 py-2">
+                    <Badge variant="helper">{CHANGE_LABEL[c.change]}</Badge>
+                    <span className="text-text-secondary">
+                        {AGENT_KIND_LABEL[c.kind]}
+                    </span>
+                    <code className="font-mono">{c.name ?? c.path}</code>
+                    {c.name && (
+                        <span className="text-text-secondary">{c.path}</span>
+                    )}
+                    {c.change === "changed" && (
+                        <span className="text-text-secondary w-full">
+                            {changeText(c)}
+                        </span>
+                    )}
+                </li>
+            ))}
+        </ul>
     );
 }

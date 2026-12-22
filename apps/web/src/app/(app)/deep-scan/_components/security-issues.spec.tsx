@@ -309,6 +309,49 @@ describe("one list for everything", () => {
         expect(titles()).toContain("Credential written in the repository");
     });
 
+    it("keeps the cloud issues of an account the latest scan could not read, and says when they are from", async () => {
+        const unread = {
+            accounts: [
+                {
+                    connectionId: "c1",
+                    name: "prod",
+                    status: "failed",
+                    total: 0,
+                    cause: "network",
+                },
+            ],
+        };
+        report("now", [source()], unread);
+        report("yesterday", [source()], unread);
+        report("before", [source()], buckets());
+        report("older", [source()], buckets("Older"));
+        const onCoverage = show({
+            scans: [
+                scan("now"),
+                scan("yesterday", { createdAt: "2026-12-14T12:00:00Z" }),
+                scan("before", { createdAt: "2026-12-12T12:00:00Z" }),
+                scan("older", { createdAt: "2026-12-01T12:00:00Z" }),
+            ],
+        });
+        await screen.findByText("Make buckets private");
+        expect(titles().sort()).toEqual([
+            "Cloud account prod was not read",
+            "Make buckets private",
+        ]);
+        expect(rowOf("Make buckets private").textContent).toContain(
+            "Cloud · From an earlier scan",
+        );
+        expect(document.body.textContent).toContain(
+            "The last scan could not read the cloud account prod, so its issues are from the scan of Dec 12.",
+        );
+        // The read that was found ends the search.
+        expect(getSecurityScan).not.toHaveBeenCalledWith(
+            "older",
+            expect.anything(),
+        );
+        expect(onCoverage).not.toHaveBeenCalled();
+    });
+
     it("lists every repository's checks, named, and the team's cloud once", async () => {
         report("a", [source(repository, secret)], buckets());
         report("b", [source(other, secret)], buckets());

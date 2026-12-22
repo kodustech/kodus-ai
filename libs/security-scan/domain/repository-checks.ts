@@ -929,7 +929,7 @@ export const SECRET_RULES: RuleCopy = {
         fix: 'Kodus did not check whether this value works. If it is a real credential, rotate it at the provider first, then read it from the environment or a secret manager; removing it from the file does not remove it from Git history. If it is a placeholder or a test value, keep it.',
     },
     'repository-secret-sample': {
-        title: 'Looks like a development or sample value',
+        title: 'Possible credential, likely a sample value',
         source: 'Found in a test, example or env template file, or in a database URL whose host is a service name that only resolves inside a Compose network, or with a password everybody guesses. It is stored at low severity. It can still be real: check before you dismiss it.',
         fix: 'Check that the value only works in local development or is made up. If it opens anything real, move it out of the repository and change it. Otherwise replace it with an obviously fake value (changeme, ghp_xxxx) so scanners stop reading it.',
     },

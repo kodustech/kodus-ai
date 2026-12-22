@@ -339,7 +339,8 @@ const gate = resolveMongoTestGate('kodus_test', false);
             const scan = {
                 ...target,
                 repository: { ...repository, defaultBranch: 'trunk' },
-                status: 'completed',
+                // Its packages were listed before the code used the limit up.
+                status: 'stopped_by_budget',
                 analyses: ['supply'],
                 applicationReport: {
                     sources: [

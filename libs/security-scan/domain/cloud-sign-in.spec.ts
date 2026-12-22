@@ -334,6 +334,20 @@ it('knows an IP-derived dev host', () => {
         expect(isDerivedDevHost(h)).toBe(false);
 });
 
+it('names the address once when it did not change', () => {
+    const issuer =
+        'https://new.example/api/proxy/api/cloud-identity/c_' + 'a'.repeat(32);
+    const text = signInReport({
+        cause: 'token-rejected',
+        error: 'InvalidIdentityTokenException',
+        stage: 'aws',
+        detail: 'key-fetch-failed',
+        signedWith: { issuer, stackIssuer: issuer, roleArn: 'arn:role' },
+    });
+    expect(text.split(issuer)).toHaveLength(2);
+    expect(text).toContain('deploy it again as an update');
+});
+
 it('shows both issuers, the change, and the dev host sentence, and invents nothing', () => {
     const a =
         'https://old.example/api/proxy/api/cloud-identity/c_' + 'a'.repeat(32);
@@ -341,13 +355,10 @@ it('shows both issuers, the change, and the dev host sentence, and invents nothi
         'https://new.example/api/proxy/api/cloud-identity/c_' + 'a'.repeat(32);
     const changed = addressNotes(b, a);
     expect(changed).toContain(
-        `Last template Kodus gave: ${a}. Kodus signs as: ${b}.`,
-    );
-    expect(changed).toContain(
         `The last template Kodus gave was for ${a}. Kodus now signs as ${b}. The address changed`,
     );
     const same = addressNotes(a, a);
-    expect(same).toContain('Last template Kodus gave:');
+    expect(same).toContain('Kodus cannot see which address the stack');
     expect(same).not.toMatch(/changed/);
     expect(addressNotes(a, undefined)).toBe('');
     const dev =
@@ -405,7 +416,7 @@ describe('the sign-in text puts the cause and one action first', () => {
     it('names the likely cause when the stack issuer was never stored, and invents no address', () => {
         const text = signInReport(stored);
         expect(
-            text.startsWith(`Kodus tried to sign in as ${issuer} to ${role}.`),
+            text.startsWith(`Kodus tried to sign in to ${role}. AWS refused`),
         ).toBe(true);
         expect(text).toContain('Most likely cause');
         expect(text).toContain(

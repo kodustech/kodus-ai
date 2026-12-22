@@ -2620,6 +2620,22 @@ it('keeps the base results if the optional summary fails and excludes raw descri
     }
 });
 
+it('has the packages looked up when the scan stopped at its spending limit', async () => {
+    const { processor } = setup(
+        { result: finishedResult({ stoppedByBudget: true }) },
+        scanRecord({ analyses: ['code', 'supply'] }),
+    );
+    const updateOne = jest.fn(() => ({ exec: async () => ({}) }));
+    Object.assign(processor, {
+        advisoryMonitors: { updateOne, exists: async () => null },
+    });
+    await processor.process('job-1');
+    expect(updateOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ $set: { nextCheck: new Date(0) } }),
+    );
+});
+
 it('avoids custom report calls after a budget stop', async () => {
     const { processor, scans } = setup(
         { result: finishedResult({ stoppedByBudget: true }) },
