@@ -35,6 +35,8 @@ export type Connection = {
     /** When an unverified connection is removed. */
     expiresAt?: string;
     verifiedAt?: string;
+    /** When the newest test or scan could not sign in; absent once one does. */
+    signInFailedAt?: string;
     /** Enabled modules, and what the last test proved of them. */
     modules?: CloudModule[];
     active?: Partial<Record<CloudModule, boolean>>;

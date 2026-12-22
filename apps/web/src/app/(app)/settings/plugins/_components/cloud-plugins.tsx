@@ -11,7 +11,7 @@ import {
     type Connection,
     type Provider,
 } from "@services/security-scans/cloud";
-import { Check, ChevronRight, Clock, Plus } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Clock, Plus } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { moduleNames } from "./cloud-account-check";
@@ -152,6 +152,15 @@ function Connections({ teamId, manage }: { teamId: string; manage: boolean }) {
                                                         connection={c}
                                                     />
                                                 </div>
+                                                {c.verified &&
+                                                    c.signInFailedAt && (
+                                                        <p className="mt-0.5 text-xs">
+                                                            {`Kodus could not sign in on ${new Date(c.signInFailedAt).toLocaleString()}, so it read nothing then. `}
+                                                            {manage
+                                                                ? "Open Manage and test the connection to see why."
+                                                                : "Ask a team admin to test the connection."}
+                                                        </p>
+                                                    )}
                                                 <p className="text-text-secondary mt-0.5 truncate text-xs">
                                                     {[
                                                         c.target,
@@ -163,6 +172,7 @@ function Connections({ teamId, manage }: { teamId: string; manage: boolean }) {
                                                                               m
                                                                           ] +
                                                                           (c.verified &&
+                                                                          !c.signInFailedAt &&
                                                                           c
                                                                               .active?.[
                                                                               m
@@ -264,6 +274,15 @@ function ConnectionStatus({ connection: c }: { connection: Connection }) {
     // Read once: the badge counts hours, and the list refetches on every change.
     const [now] = useState(Date.now);
     if (c.verified === undefined) return null;
+    if (c.verified && c.signInFailedAt)
+        return (
+            <Badge
+                variant="tertiary"
+                leftIcon={<CircleAlert />}
+                className="bg-warning/10! text-warning! pointer-events-none">
+                Sign-in failed
+            </Badge>
+        );
     if (c.verified)
         return (
             <Badge

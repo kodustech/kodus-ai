@@ -600,3 +600,28 @@ it("names the role and the issuer to delete before and after disconnecting, and 
     mockConnections.mockReset();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
+
+it("does not call an account connected when the last sign-in failed, nor blame its permissions", () => {
+    mockConnections.mockReturnValue({
+        data: [
+            {
+                id: "c_" + "d".repeat(32),
+                provider: "aws",
+                name: "Production",
+                count: 0,
+                verified: true,
+                signInFailedAt: "2026-01-02T03:00:00.000Z",
+                modules: ["posture", "threats"],
+                active: { posture: false, threats: false },
+            },
+        ],
+        refetch: jest.fn(),
+    });
+    render(<CloudPlugins />);
+    expect(screen.getByText("Sign-in failed")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByText(/not granted/)).toBeNull();
+    expect(
+        screen.getByText(/Open Manage and test the connection to see why/),
+    ).toBeTruthy();
+});
