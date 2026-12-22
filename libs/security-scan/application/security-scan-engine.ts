@@ -2202,6 +2202,16 @@ export class SecurityScanEngine {
                         continue;
                     }
                     if (verdict.severity) finding.severity = verdict.severity;
+                    // New and never judged: not critical on the lens's word
+                    // alone. An issue already open keeps its rating, so a
+                    // check that fails cannot lower a confirmed one.
+                    else if (
+                        !verdict.judged &&
+                        !repeats.length &&
+                        finding.severity === 'critical'
+                    ) {
+                        finding.severity = 'high';
+                    }
                     // Kept either way (fail-open), but a finding the check
                     // never judged must not read as one it confirmed.
                     finding.verified = verdict.judged;

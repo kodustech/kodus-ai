@@ -3593,6 +3593,54 @@ describe('independent verification of each finding', () => {
         expect(result.refuted).toEqual([]);
     });
 
+    it.each([
+        ['a new finding is high at most', false, 'high'],
+        ['an issue already open keeps its rating', true, 'critical'],
+    ])(
+        'when the verifier fails on a critical finding, %s',
+        async (_, alreadyOpen, severity) => {
+            const llm = fakeLlm(plan);
+            const engine = new SecurityScanEngine({
+                runLens: fakeLens(authzOnly),
+                llm: jest.fn(async (req: any) => {
+                    const answer = await llm(req);
+                    return req.runName.endsWith('-finalize')
+                        ? { ...answer, severity: 'critical' }
+                        : answer;
+                }),
+                collectSurface: jest.fn(async () => SURFACE),
+                verify: jest.fn(async () => {
+                    throw new Error('provider down');
+                }),
+            });
+
+            const result = await engine.run({
+                ...baseParams(),
+                sandbox: fakeSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+                ...(alreadyOpen && {
+                    known: [
+                        {
+                            fingerprint: 'fp-open',
+                            vulnerabilityClass: 'authz',
+                            cwe: 'CWE-639',
+                            title: 'Any user reads any order',
+                            description: 'The controller returns any order.',
+                            severity: 'critical',
+                            filePath: 'src/orders/orders.controller.ts',
+                            startLine: 7,
+                            endLine: 7,
+                        },
+                    ],
+                }),
+            } as any);
+
+            expect(result.findings).toEqual([
+                expect.objectContaining({ severity, verified: false }),
+            ]);
+        },
+    );
+
     it('marks a finding the verifier ended on without a verdict as not verified', async () => {
         const verify = jest.fn(async () => ({
             keep: true,
