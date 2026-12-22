@@ -1164,16 +1164,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             cloud: cloudFactsByFile(
                 (applicationReport ?? scan.applicationReport)?.accounts,
             ),
-            // The team's marks; a failed read scans as if there were none.
+            // What is known of the repository, the team's corrections first;
+            // a failed read scans as if there were none.
             threatModel: await this.threatModels
                 ?.list(scan.organizationId, scan.repository)
                 .catch(() => []),
-            onMapped: async (areas, complete) =>
-                this.threatModels?.recordSeen(
+            onUnderstood: async (areas, whole) =>
+                this.threatModels?.recordDeduced(
                     scan.organizationId,
                     scan.repository,
                     areas,
-                    complete,
+                    whole,
                 ),
             reproduce: true,
             // The cost of a lens run from what the repository's last scans

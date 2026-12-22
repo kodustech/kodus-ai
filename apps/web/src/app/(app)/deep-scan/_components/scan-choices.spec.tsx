@@ -1,14 +1,9 @@
 /** @jest-environment jsdom */
-import { usePackageCheckChoice } from "@services/security-scans/package-check";
+import { useDependenciesChoice } from "@services/security-scans/package-check";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
-import { useAnalysisSelection } from "./application-context";
-import {
-    PackageCheckOption,
-    useScanTarget,
-    WhatToCheck,
-    WhichAccount,
-} from "./scan-choices";
+import { NEW_SCAN, useAnalysisSelection } from "./application-context";
+import { useScanTarget, WhatToCheck, WhichAccount } from "./scan-choices";
 import { renderWithQuery as render } from "./testing/render-with-query";
 
 const id = (n: number) => "c_" + String(n).repeat(32);
@@ -153,81 +148,98 @@ it("says a connection that lists no buckets has nothing to read, for Cloud alone
     expect(screen.queryByText(/lists no buckets/)).toBeNull();
 });
 
-describe("the option to check for known vulnerabilities", () => {
-    const Option = ({ repositoryId }: { repositoryId?: string }) => {
-        const choice = usePackageCheckChoice("t", repositoryId);
+describe("Dependencies, which send package names out", () => {
+    const Dependencies = ({
+        repositoryId,
+        keep,
+    }: {
+        repositoryId?: string;
+        keep?: boolean;
+    }) => {
+        const { choice, commit, loading } = useDependenciesChoice(
+            useAnalysisSelection(keep ? { analyses: ["supply"] } : NEW_SCAN),
+            { teamId: "t", repositoryId, keep },
+        );
         return (
             <>
-                <PackageCheckOption
-                    choice={choice}
-                    repositoryId={repositoryId}
-                    disabled={false}
-                />
-                <button type="button" onClick={() => choice.commit()}>
+                <WhatToCheck choice={choice} disabled={false} />
+                <button type="button" onClick={() => commit()}>
                     send
                 </button>
+                <output>{loading ? "loading" : "ready"}</output>
             </>
         );
     };
-    const box = () =>
-        screen.getByRole("checkbox", {
-            name: "Check for known vulnerabilities",
-        }) as HTMLButtonElement;
+    const ticked = () =>
+        screen
+            .getByRole("checkbox", { name: "Dependencies" })
+            .getAttribute("aria-checked") === "true";
     const sets = () =>
-        mockPost.mock.calls.filter(([, body]) => body.operation === "set");
-    const saved = (check: boolean, alerts = false) =>
+        mockPost.mock.calls
+            .map(([, body]) => body)
+            .filter((body) => body.operation === "set");
+    const saved = (of: Record<string, boolean>) =>
         mockPost.mockImplementation(async (_url, body) => ({
-            data:
-                body.operation === "read"
-                    ? { check, alerts }
-                    : { check: body.check, alerts: false },
+            data: {
+                check:
+                    body.operation === "read"
+                        ? !!of[body.repositoryId]
+                        : body.check,
+                alerts: false,
+            },
         }));
+    const settled = () => waitFor(() => expect(state()).toBe("ready"));
 
-    it("starts off, says what leaves, and saves only when the form is sent", async () => {
-        saved(false);
-        render(<Option repositoryId="r" />);
-        await waitFor(() => expect(box().disabled).toBe(false));
-        expect(box().getAttribute("aria-checked")).toBe("false");
-        screen.getByText(/only lists the packages.*private npm names.*OSV.dev/);
-        fireEvent.click(box());
+    it("start off, say what leaves, and save the yes only when the form is sent", async () => {
+        saved({});
+        render(<Dependencies repositoryId="r" />);
+        await settled();
+        expect(ticked()).toBe(false);
+        screen.getByText(/private npm names included, to OSV.dev/);
+        tick("Dependencies");
+        expect(ticked()).toBe(true);
         expect(sets()).toHaveLength(0);
         fireEvent.click(screen.getByText("send"));
-        await waitFor(() => expect(sets()).toHaveLength(1));
-        expect(sets()[0][1]).toEqual({
-            teamId: "t",
-            repositoryId: "r",
-            operation: "set",
-            check: true,
-        });
+        await waitFor(() =>
+            expect(sets()).toEqual([
+                {
+                    teamId: "t",
+                    repositoryId: "r",
+                    operation: "set",
+                    check: true,
+                },
+            ]),
+        );
     });
 
-    it("writes nothing when the saved choice stays, and never carries a pick to another repository", async () => {
-        saved(false);
-        const view = render(<Option repositoryId="r" />);
-        await waitFor(() => expect(box().disabled).toBe(false));
-        fireEvent.click(box());
-        view.rerender(<Option repositoryId="other" />);
-        await waitFor(() => expect(box().disabled).toBe(false));
-        expect(box().getAttribute("aria-checked")).toBe("false");
+    it("come ticked where they were allowed before, and leaving them out once takes nothing back", async () => {
+        saved({ r: true });
+        render(<Dependencies repositoryId="r" />);
+        expect(state()).toBe("loading");
+        await waitFor(() => expect(ticked()).toBe(true));
+        tick("Dependencies");
+        tick("Code");
+        expect(ticked()).toBe(false);
         fireEvent.click(screen.getByText("send"));
         await Promise.resolve();
         expect(sets()).toHaveLength(0);
     });
 
-    it("says that unchecking it also stops the alerts that are on", async () => {
-        saved(true, true);
-        render(<Option repositoryId="r" />);
-        await waitFor(() =>
-            expect(box().getAttribute("aria-checked")).toBe("true"),
-        );
-        expect(screen.queryByRole("note")).toBeNull();
-        fireEvent.click(box());
-        screen.getByText(/also turns off the vulnerability alerts/);
+    it("never carry a tick to another repository, except one made before choosing any", async () => {
+        saved({});
+        const view = render(<Dependencies />);
+        tick("Dependencies");
+        view.rerender(<Dependencies repositoryId="r" />);
+        await waitFor(() => expect(ticked()).toBe(true));
+        view.rerender(<Dependencies repositoryId="other" />);
+        await waitFor(() => expect(ticked()).toBe(false));
     });
 
-    it("waits for a repository", () => {
-        render(<Option />);
-        expect(box().disabled).toBe(true);
-        expect(mockPost).not.toHaveBeenCalled();
+    it("stay as a saved schedule has them", async () => {
+        saved({});
+        render(<Dependencies repositoryId="r" keep />);
+        await waitFor(() => expect(mockPost).toHaveBeenCalled());
+        await settled();
+        expect(ticked()).toBe(true);
     });
 });

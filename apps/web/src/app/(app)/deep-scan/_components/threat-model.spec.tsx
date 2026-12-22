@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { ThreatModel } from "./threat-model";
 
@@ -25,16 +25,87 @@ const scan = {
     repository: { id: "r1", name: "api" },
 } as never;
 
-it("explains an empty map and opens the mark form only on request", () => {
+const kodus = {
+    exposure: "public",
+    assets: ["payment"],
+    reason: "Charges cards through Stripe",
+    at: "2026-12-22T00:00:00.000Z",
+};
+
+beforeEach(() => {
+    model.areas = [];
+    model.mark.mockClear();
+});
+
+it("asks for nothing while empty, and opens the form only on request", () => {
     render(<ThreatModel scan={scan} />);
-    expect(screen.getByText("Nothing mapped yet")).toBeTruthy();
+    expect(screen.getByText("Nothing here yet")).toBeTruthy();
     expect(screen.queryByLabelText("File or folder")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Mark an area" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add an area" }));
     expect(screen.getByLabelText("File or folder")).toBeTruthy();
     // The design system's select and checkbox, not native inputs.
-    expect(screen.getByRole("combobox", { name: "Exposure" })).toBeTruthy();
+    expect(
+        screen.getByRole("combobox", { name: "Who can reach it" }),
+    ).toBeTruthy();
     expect(screen.getAllByRole("checkbox")).toHaveLength(6);
     // Radix keeps a hidden native select for forms; none is visible.
     expect(document.querySelector("select:not([aria-hidden])")).toBeNull();
-    expect(screen.queryByText("Nothing mapped yet")).toBeNull();
+    expect(screen.queryByText("Nothing here yet")).toBeNull();
+});
+
+it("shows what the scan deduced with its reason, and saves a correction that starts from it", async () => {
+    model.areas = [{ path: "src/payments/", kodus }];
+    render(<ThreatModel scan={scan} />);
+    expect(screen.getByText("Payment data · Public")).toBeTruthy();
+    expect(screen.getByText("Charges cards through Stripe")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit src/payments/" }));
+    // Nothing of the team's to undo yet.
+    expect(screen.queryByText("Use Kodus’s version")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Personal data" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+        expect(model.mark).toHaveBeenCalledWith("src/payments/", {
+            exposure: "public",
+            assets: ["payment", "personal"],
+        }),
+    );
+});
+
+it("shows the team's version alone, and can go back to Kodus's", async () => {
+    model.areas = [
+        {
+            path: "src/payments/",
+            kodus,
+            team: { exposure: "internal", note: "Behind the VPN", at: "" },
+        },
+    ];
+    render(<ThreatModel scan={scan} />);
+    expect(screen.getByText("Internal use")).toBeTruthy();
+    expect(
+        screen.getByText("Behind the VPN · Edited by your team"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Stripe/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit src/payments/" }));
+    fireEvent.click(
+        screen.getByRole("button", { name: "Use Kodus’s version" }),
+    );
+    await waitFor(() =>
+        expect(model.mark).toHaveBeenCalledWith("src/payments/"),
+    );
+});
+
+it("remembers a removed area so a scan does not bring it back, and restores it", async () => {
+    model.areas = [
+        { path: "src/a/", kodus },
+        { path: "src/b/", kodus, team: { removed: true, at: "" } },
+    ];
+    render(<ThreatModel scan={scan} />);
+    expect(screen.queryByRole("button", { name: "Edit src/b/" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit src/a/" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove area" }));
+    await waitFor(() =>
+        expect(model.mark).toHaveBeenCalledWith("src/a/", { removed: true }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore src/b/" }));
+    expect(model.mark).toHaveBeenLastCalledWith("src/b/");
 });

@@ -18,12 +18,12 @@ jest.mock("@services/security-scans/fetch", () => ({
     saveSecurityScanSchedule: (...args: unknown[]) => mockSchedule(...args),
 }));
 const mockSchedule = jest.fn(async (..._args: unknown[]) => ({}));
+let mockLoading = false;
 const mockCommit = jest.fn(async () => undefined);
 jest.mock("@services/security-scans/package-check", () => ({
-    usePackageCheckChoice: () => ({
-        checked: false,
-        setChecked: jest.fn(),
-        ready: true,
+    useDependenciesChoice: (choice: unknown) => ({
+        choice,
+        loading: mockLoading,
         commit: mockCommit,
     }),
 }));
@@ -157,6 +157,7 @@ beforeEach(() => {
     jest.mocked(toast).mockClear();
     mockScans = [];
     mockSchedules = [];
+    mockLoading = false;
 });
 
 it("opens ready to start on the repository the page shows, and stops at $20", async () => {
@@ -166,7 +167,7 @@ it("opens ready to start on the repository the page shows, and stops at $20", as
     expect(await payload()).toMatchObject({
         teamId: "team",
         repositoryId: "1",
-        analyses: ["code", "supply", "infrastructure"],
+        analyses: ["code", "infrastructure"],
         mode: "incremental",
         maxUsd: 20,
     });
@@ -175,8 +176,7 @@ it("opens ready to start on the repository the page shows, and stops at $20", as
 it("scans Cloud alone on the account, without asking for a repository", async () => {
     const onStarted = jest.fn();
     open({ repositoryId: "1", onStarted });
-    for (const area of ["Cloud", "Code", "Dependencies", "Infrastructure"])
-        tick(area);
+    for (const area of ["Cloud", "Code", "Infrastructure"]) tick(area);
     expect(screen.queryByText("In which repository?")).toBeNull();
     screen.getByText("AWS · Production");
     const sent = await payload();
@@ -202,7 +202,7 @@ it("says what is missing while Start waits", () => {
     screen.getByText("Choose a repository.");
     fireEvent.click(screen.getByRole("button", { name: "pick repository" }));
     expect(start().disabled).toBe(false);
-    for (const area of ["Code", "Dependencies", "Infrastructure"]) tick(area);
+    for (const area of ["Code", "Infrastructure"]) tick(area);
     screen.getByText("Choose what to check.");
 });
 
@@ -312,4 +312,11 @@ it("asks for a limit before it repeats", () => {
     tick("Run without a limit");
     expect(start().disabled).toBe(true);
     screen.getByText(/needs a limit/);
+});
+
+it("waits for the repository's saved choice, so a quick start leaves nothing out", () => {
+    mockLoading = true;
+    open({ repositoryId: "1" });
+    expect(start().disabled).toBe(true);
+    screen.getByText(/Loading this repository/);
 });

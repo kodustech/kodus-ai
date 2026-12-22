@@ -662,9 +662,9 @@ export class SecurityScansController {
 
     @Post('threat-model')
     @ApiOperation({
-        summary: "A repository's threat model",
+        summary: 'What Kodus understood about a repository',
         description:
-            "The areas the last scan's pattern map found, and the team's marks on them (exposure, data at stake, criticality, a note for people). Marks raise where scans look first; they never lower a severity or drop a finding. Listing needs read access to the repository's scans; marking, the right to scan it.",
+            "The sensitive areas scans deduced (who can reach each one, the data it handles, why) and the team's corrections, which win and are never overwritten. Both only raise where scans look first; they never lower a severity or drop a finding. `mark` sets the team's version (`removed: true` says it is not an area); `clear` goes back to what Kodus deduced. Listing needs read access to the repository's scans; the rest, the right to scan it.",
     })
     @UseGuards(PolicyGuard)
     @CheckPolicies(canReadScans)
