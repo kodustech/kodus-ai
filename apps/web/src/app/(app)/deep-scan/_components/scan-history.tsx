@@ -19,6 +19,7 @@ import { useQuery } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import {
     CheckCircle2Icon,
+    CircleAlertIcon,
     CircleDashedIcon,
     CircleSlashIcon,
     LoaderCircleIcon,
@@ -141,6 +142,12 @@ export const LinkedScanSheet = () => {
     );
 };
 
+/** A completed scan that read only part of the code is not a clean one. */
+const partlyRead = (scan: SecurityScan) =>
+    scan.status === "completed" &&
+    scan.analyses?.includes("code") !== false &&
+    !!codeReadGap(scan.coverage);
+
 const ScanRow = ({
     scan,
     showReport = true,
@@ -154,19 +161,24 @@ const ScanRow = ({
     <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 px-6 py-3">
         <span
             className="mt-0.5 [&_svg]:size-4"
-            aria-label={SCAN_STATUS_LABEL[scan.status]}>
-            {STATUS_ICON[scan.status]}
+            aria-label={
+                partlyRead(scan)
+                    ? "Completed, partly read"
+                    : SCAN_STATUS_LABEL[scan.status]
+            }>
+            {partlyRead(scan) ? (
+                <CircleAlertIcon className="text-warning" />
+            ) : (
+                STATUS_ICON[scan.status]
+            )}
         </span>
         <span className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-text-primary truncate text-sm">
+            <span className="text-text-primary text-sm wrap-anywhere">
                 {scan.repository.fullName}
                 <span className="text-text-tertiary">
                     {" "}
                     · {SCAN_STATUS_LABEL[scan.status]}
-                    {scan.status === "completed" &&
-                        scan.analyses?.includes("code") !== false &&
-                        codeReadGap(scan.coverage) &&
-                        ", code partly read"}
+                    {partlyRead(scan) && ", code partly read"}
                 </span>
             </span>
             <span

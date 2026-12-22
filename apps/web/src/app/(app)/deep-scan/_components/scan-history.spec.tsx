@@ -69,6 +69,9 @@ it("keeps a scan to one line, and says when its code was only partly read", () =
         </QueryClientProvider>,
     );
     expect(container.textContent).toContain("code partly read");
+    // No green check either.
+    expect(screen.getByLabelText("Completed, partly read")).toBeTruthy();
+    expect(screen.queryByLabelText("Completed")).toBeNull();
     expect(
         screen.getByText("What was read and what was not").closest("details")!
             .open,

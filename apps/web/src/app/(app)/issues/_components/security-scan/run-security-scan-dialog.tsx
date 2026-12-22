@@ -68,7 +68,12 @@ const ROUTING_MODEL = "__routing";
  * permission, granted per repository, so the button hides without it and the
  * picker lists only the repositories it covers.
  */
-export const RunSecurityScanButton = () => {
+export const RunSecurityScanButton = ({
+    repositoryId,
+}: {
+    /** The repository the page shows: the dialog starts on it. */
+    repositoryId?: string;
+}) => {
     const canStartScan = usePermission(
         Action.Create,
         ResourceType.SecurityScan,
@@ -87,12 +92,23 @@ export const RunSecurityScanButton = () => {
                 Run deep scan
             </Button>
 
-            {open && <RunSecurityScanDialog onClose={() => setOpen(false)} />}
+            {open && (
+                <RunSecurityScanDialog
+                    initialRepositoryId={repositoryId}
+                    onClose={() => setOpen(false)}
+                />
+            )}
         </>
     );
 };
 
-const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
+const RunSecurityScanDialog = ({
+    initialRepositoryId = "",
+    onClose,
+}: {
+    initialRepositoryId?: string;
+    onClose: () => void;
+}) => {
     const queryClient = useQueryClient();
     const { teamId } = useSelectedTeamId();
     const { organizationId } = useAuth();
@@ -115,7 +131,14 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
         );
     }, [allRepositories, organizationId, permissions]);
 
-    const [repositoryId, setRepositoryId] = useState("");
+    const [pickedRepositoryId, setRepositoryId] = useState(initialRepositoryId);
+    // Only one the picker offers: the page may show a repository this person
+    // cannot scan, or one of another team.
+    const repositoryId = repositories.some(
+        (repo) => String(repo.id) === pickedRepositoryId,
+    )
+        ? pickedRepositoryId
+        : "";
     const [mode, setMode] = useState<SecurityScanMode>("incremental");
     const choice = useAnalysisSelection();
     const [includeLinkedRepositories, setIncludeLinkedRepositories] =

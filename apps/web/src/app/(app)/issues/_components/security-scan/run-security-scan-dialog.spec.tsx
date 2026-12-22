@@ -132,3 +132,19 @@ it("does not say the plan is yet to be made for a repository that was scanned", 
         screen.queryByText(/The plan is made when the scan starts/),
     ).toBeNull();
 });
+
+it("starts on the repository the page shows, only when this person can scan it", () => {
+    const tickNoLimit = () =>
+        fireEvent.click(
+            screen.getByRole("checkbox", { name: "Run without a limit" }),
+        );
+    const { unmount } = render(<RunSecurityScanButton repositoryId="1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Run deep scan" }));
+    tickNoLimit();
+    expect(start().disabled).toBe(false);
+    unmount();
+    render(<RunSecurityScanButton repositoryId="not-mine" />);
+    fireEvent.click(screen.getByRole("button", { name: "Run deep scan" }));
+    tickNoLimit();
+    expect(start().disabled).toBe(true);
+});

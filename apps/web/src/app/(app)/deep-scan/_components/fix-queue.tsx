@@ -541,7 +541,7 @@ export function FixQueue({
                                 </span>
                             )}
                         {(item.where || item.owner || item.touches) && (
-                            <span className="text-text-secondary w-full pl-8 text-xs break-all">
+                            <span className="text-text-secondary w-full pl-8 text-xs wrap-anywhere">
                                 {[
                                     item.where,
                                     item.touches

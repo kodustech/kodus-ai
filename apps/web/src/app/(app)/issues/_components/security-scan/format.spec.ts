@@ -21,6 +21,20 @@ const spend = {
 };
 
 describe("formatScanSpend", () => {
+    it("writes cents in full", () => {
+        expect(
+            formatScanSpend({
+                budget: { maxUsd: 0.5 },
+                spend: {
+                    usd: 0.4,
+                    inputTokens: 1,
+                    outputTokens: 1,
+                    requests: 1,
+                },
+            }),
+        ).toBe("$0.40 of $0.50");
+    });
+
     it("shows tokens for a model with no known price, never $0", () => {
         expect(
             formatScanSpend({
@@ -273,7 +287,7 @@ describe("deep scan v2 wording", () => {
                 consolidated: 2,
             }),
         ).toBe(
-            "3 new · 5 ruled out by a second check · 2 folded as duplicates",
+            "3 new · 5 ruled out by a second check · 2 merged as duplicates",
         );
     });
 

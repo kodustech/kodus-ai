@@ -22,7 +22,8 @@ const usd = (value: number) =>
     new Intl.NumberFormat("en-US", {
         style: "currency",
         currency: "USD",
-        minimumFractionDigits: 0,
+        // $0.40, and $3 for a round amount.
+        minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
         maximumFractionDigits: 2,
     }).format(value);
 
@@ -108,7 +109,7 @@ export const formatScanOutcome = (
         [outcome.resolved, "resolved"],
         [outcome.dismissed, "dismissed"],
         [outcome.refuted ?? 0, "ruled out by a second check"],
-        [outcome.consolidated ?? 0, "folded as duplicates"],
+        [outcome.consolidated ?? 0, "merged as duplicates"],
     ] as const;
 
     const nonZero = parts.filter(([count]) => count > 0);

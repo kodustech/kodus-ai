@@ -242,7 +242,9 @@ export default function DeepScanPage() {
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
                     {repositoryPicker}
-                    <RunSecurityScanButton />
+                    <RunSecurityScanButton
+                        repositoryId={repositoryOfKey(selectedRepository)?.id}
+                    />
                 </div>
             </Page.Header>
             <Page.Content>
