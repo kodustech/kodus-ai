@@ -50,12 +50,10 @@ type Help = {
 export const fieldHelp: Record<Provider, Record<string, Help>> = {
     aws: {
         region: {
-            text: "Where the CloudFormation stack is created. The IAM role it creates works for buckets in any region.",
+            text: "Where the role is set up. It works for buckets in any region.",
         },
         accountId: {
-            text: "12 digits, in the account menu at the top right of the AWS console. Or run:",
-            command:
-                "aws sts get-caller-identity --query Account --output text",
+            text: "12 digits, in the account menu at the top right of the AWS console.",
         },
         buckets: {
             text: "Bucket names only, not ARNs or s3:// paths.",

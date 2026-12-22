@@ -1,10 +1,24 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "@components/ui/button";
 import { Input } from "@components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
-import type { Provider } from "@services/security-scans/cloud";
-import { Check, Copy, Download, ExternalLink, Terminal } from "lucide-react";
+import type { CloudModule, Provider } from "@services/security-scans/cloud";
+import {
+    Check,
+    ChevronRight,
+    Copy,
+    Download,
+    ExternalLink,
+    LoaderCircle,
+    Terminal,
+} from "lucide-react";
 
+import { moduleNames } from "./cloud-account-check";
+import {
+    awsDeployCommand,
+    awsTerminalUrl,
+    stackName,
+} from "./cloud-deploy-command";
 import { CommandLine } from "./cloud-field-help";
 
 export type Setup = {
@@ -20,6 +34,8 @@ export type Setup = {
     project?: string;
     resourceGroup?: string;
     subscription?: string;
+    /** What the grants let Kodus read. */
+    modules?: CloudModule[];
     /** What an edit changed: added modules wait for the stack update on a connected account. */
     change?: {
         added: string[];
@@ -35,9 +51,15 @@ const names = {
 };
 /** Who can deploy it: the template creates identities and grants, which ordinary users cannot. */
 const deployer = {
-    aws: "Deploy it signed in as an administrator of this account. It lets Kodus sign in without a stored key and gives it a read-only role, capped by the AWS ReadOnlyAccess policy so it can never do more than read; nothing else changes. (It creates an IAM OIDC identity provider and a role: iam:CreateOpenIDConnectProvider, iam:CreateRole, iam:PutRolePolicy, iam:PutRolePermissionsBoundary.)",
-    gcp: "Deploy it signed in as someone who can manage access in this project. It lets Kodus sign in without a stored key and gives it a read-only role. (It creates a workload identity pool, a custom role and IAM bindings.)",
-    azure: "Deploy it signed in as an Owner or User Access Administrator of this resource group. It gives Kodus its own read-only identity, with no stored key. (It creates a managed identity and a role assignment.)",
+    aws: "an administrator of this account",
+    gcp: "someone who can manage access in this project",
+    azure: "an Owner or User Access Administrator of this resource group",
+};
+/** The technical names, for whoever has to approve it. */
+const creates = {
+    aws: "An IAM OIDC identity provider and one role, capped by the AWS ReadOnlyAccess policy so it can never do more than read. Deploying it needs iam:CreateOpenIDConnectProvider, iam:CreateRole, iam:PutRolePolicy and iam:PutRolePermissionsBoundary.",
+    gcp: "A workload identity pool, a custom role and IAM bindings.",
+    azure: "A managed identity and a role assignment.",
 };
 function templateFile(s: Setup) {
     return (
@@ -51,24 +73,6 @@ function templateFile(s: Setup) {
 /** The same template, deployed with the person's own credentials on their machine. */
 function cliCommands(s: Setup) {
     const file = templateFile(s);
-    if (s.provider === "aws" && s.region && s.account)
-        return {
-            intro:
-                "With credentials for account " +
-                s.account +
-                " that can create IAM roles and OIDC providers. The first command must print that account. Change the path if your browser did not save the template to Downloads.",
-            commands: [
-                "aws sts get-caller-identity --query Account --output text",
-                "aws cloudformation deploy --region " +
-                    s.region +
-                    " --stack-name kodus-" +
-                    s.id.slice(2, 22) +
-                    " --template-file ~/Downloads/" +
-                    file +
-                    " --capabilities CAPABILITY_NAMED_IAM",
-            ],
-            outro: "Then select Test connection.",
-        };
     if (s.provider === "azure" && s.subscription && s.resourceGroup)
         return {
             intro: "Signed in with az login as someone who can assign roles on the resource group. Change the path if your browser did not save the template to Downloads. It prints the client ID to paste below.",
@@ -99,114 +103,262 @@ function download(s: Setup) {
     setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 /** The same text as a file, copied to the clipboard on a click. */
-function CopyText({ label, text }: { label: string; text: string }) {
+function CopyText({
+    label,
+    text,
+    variant = "helper",
+    onCopy,
+}: {
+    label: string;
+    text: string;
+    variant?: "helper" | "primary";
+    onCopy?: () => void;
+}) {
     const [copied, setCopied] = useState(false);
     return (
         <Button
             size="sm"
-            variant="helper"
+            variant={variant}
             leftIcon={copied ? <Check /> : <Copy />}
             onClick={async () => {
                 await navigator.clipboard.writeText(text);
                 setCopied(true);
+                onCopy?.();
                 setTimeout(() => setCopied(false), 1500);
             }}>
             {copied ? "Copied" : label}
         </Button>
     );
 }
-export function CloudAuthorization({
+/** A part most people never open. */
+function More({ title, children }: { title: string; children: ReactNode }) {
+    return (
+        <details className="group/more border-t pt-3">
+            <summary className="text-text-secondary hover:text-text-primary focus-visible:ring-ring flex w-fit cursor-pointer list-none items-center gap-1.5 rounded font-medium focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                    aria-hidden
+                    className="size-4 transition-transform group-open/more:rotate-90"
+                />
+                {title}
+            </summary>
+            <div className="space-y-3 pt-3">{children}</div>
+        </details>
+    );
+}
+
+const linkButton = buttonVariants({ variant: "helper", size: "sm" });
+
+/** A numbered step: what to do, then its one control. */
+function Step({
+    n,
+    title,
+    children,
+}: {
+    n: number;
+    title: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <li className="flex gap-3">
+            <span
+                aria-hidden
+                className="bg-card-lv3 grid size-5 shrink-0 place-items-center rounded-full text-xs">
+                {n}
+            </span>
+            <div className="min-w-0 space-y-2">
+                <p>{title}</p>
+                {children}
+            </div>
+        </li>
+    );
+}
+
+/** The console way, for who cannot use the terminal. */
+function CloudFormationSteps({
     setup,
-    clientId,
-    onClientId,
+    deployed,
     onOpen,
-    verified,
-    deployed = false,
 }: {
     setup: Setup;
-    clientId: string;
-    onClientId: (value: string) => void;
+    deployed: boolean;
     onOpen: () => void;
-    verified: boolean;
-    /** The stack exists already: the new template replaces it instead of creating one. */
-    deployed?: boolean;
+}) {
+    const stack = <strong className="break-all">{stackName(setup)}</strong>;
+    const file = <strong className="break-all">{templateFile(setup)}</strong>;
+    return (
+        <>
+            <ol className="text-text-secondary list-decimal space-y-1 pl-5 leading-5">
+                <li>Download the template.</li>
+                {deployed ? (
+                    <>
+                        <li>
+                            Open the stack {stack}, choose Update, then “Replace
+                            existing template” and upload {file}.
+                        </li>
+                        <li>
+                            Keep the defaults, check the IAM acknowledgement and
+                            submit.
+                        </li>
+                    </>
+                ) : (
+                    <>
+                        <li>
+                            In CloudFormation, choose “Upload a template file”
+                            and select {file}.
+                        </li>
+                        <li>
+                            Name the stack {stack}, keep the defaults, check the
+                            IAM acknowledgement and submit.
+                        </li>
+                    </>
+                )}
+            </ol>
+            <div className="flex flex-wrap gap-2">
+                <Button
+                    size="sm"
+                    variant="helper"
+                    leftIcon={<Download />}
+                    onClick={() => download(setup)}>
+                    Download template
+                </Button>
+                <a
+                    href={
+                        deployed && setup.region
+                            ? `https://${setup.region}.console.aws.amazon.com/cloudformation/home?region=${setup.region}#/stacks?filteringText=${stackName(setup)}`
+                            : setup.consoleUrl
+                    }
+                    onClick={onOpen}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={linkButton}>
+                    Open CloudFormation <ExternalLink aria-hidden />
+                </a>
+            </div>
+        </>
+    );
+}
+
+/** One command to paste; the console and Terraform are behind a line. */
+function AwsAuthorization({
+    setup,
+    deployed,
+    onOpen,
+}: {
+    setup: Setup;
+    deployed: boolean;
+    onOpen: () => void;
+}) {
+    const command = awsDeployCommand(setup);
+    const upload = (
+        <CloudFormationSteps
+            setup={setup}
+            deployed={deployed}
+            onOpen={onOpen}
+        />
+    );
+    return (
+        <>
+            {command ? (
+                <ol className="space-y-4">
+                    <Step n={1} title="Copy the command.">
+                        <CopyText
+                            label="Copy command"
+                            text={command}
+                            variant="primary"
+                            onCopy={onOpen}
+                        />
+                    </Step>
+                    <Step
+                        n={2}
+                        title="Open the AWS terminal, paste it and press Enter.">
+                        <a
+                            href={awsTerminalUrl(setup.region)}
+                            onClick={onOpen}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={linkButton}>
+                            Open AWS terminal <ExternalLink aria-hidden />
+                        </a>
+                        <p className="text-text-secondary text-xs leading-5">
+                            It opens in your browser, already signed in. In any
+                            other account the command does nothing.
+                        </p>
+                    </Step>
+                </ol>
+            ) : (
+                upload
+            )}
+            {(command || setup.terraform) && (
+                <More title="Other ways">
+                    <Tabs
+                        defaultValue={command ? "cloudformation" : "terraform"}>
+                        <TabsList>
+                            {command && (
+                                <TabsTrigger value="cloudformation">
+                                    CloudFormation
+                                </TabsTrigger>
+                            )}
+                            {setup.terraform && (
+                                <TabsTrigger value="terraform">
+                                    Terraform
+                                </TabsTrigger>
+                            )}
+                        </TabsList>
+                        {command && (
+                            <TabsContent
+                                value="cloudformation"
+                                className="space-y-3 pt-3">
+                                {upload}
+                            </TabsContent>
+                        )}
+                        {setup.terraform && (
+                            <TabsContent
+                                value="terraform"
+                                className="space-y-3 pt-3">
+                                <p className="text-text-secondary leading-5">
+                                    For an account you already manage with
+                                    Terraform. Apply it, then test the
+                                    connection.
+                                </p>
+                                <Code label="Terraform">{setup.terraform}</Code>
+                                <CopyText
+                                    label="Copy Terraform"
+                                    text={setup.terraform}
+                                />
+                            </TabsContent>
+                        )}
+                    </Tabs>
+                </More>
+            )}
+        </>
+    );
+}
+
+const Code = ({ label, children }: { label: string; children: string }) => (
+    <pre
+        aria-label={label}
+        tabIndex={0}
+        className="bg-card-lv1 max-h-64 overflow-auto rounded-lg border p-3 text-xs">
+        {children}
+    </pre>
+);
+
+/** Google Cloud and Azure: the template goes in through their console. */
+function ConsoleAuthorization({
+    setup,
+    provider,
+    onOpen,
+}: {
+    setup: Setup;
+    provider: "gcp" | "azure";
+    onOpen: () => void;
 }) {
     const [cli, setCli] = useState(false);
-    const [tool, setTool] = useState("cloudformation");
-    const { provider, consoleUrl } = setup;
-    // Terraform users skip the CloudFormation steps below.
-    const stackSteps = tool === "terraform" ? "hidden" : "";
-    if (!provider || !consoleUrl) return null;
     const terminal = cliCommands(setup);
-    const stack = "kodus-" + setup.id.slice(2, 22);
-    const consoleLink =
-        deployed && provider === "aws" && setup.region
-            ? "https://" +
-              setup.region +
-              ".console.aws.amazon.com/cloudformation/home?region=" +
-              setup.region +
-              "#/stacks?filteringText=" +
-              stack
-            : consoleUrl;
     return (
-        <section className="space-y-4">
-            <div className="space-y-2">
-                <h3 className="font-medium">
-                    {deployed ? "Update the grants" : "Authorize read access"}
-                </h3>
-                <p className="text-text-secondary leading-5">
-                    Review the template before deploying. It creates a dedicated
-                    identity and grants read access to storage settings for the
-                    selected resources.
-                </p>
-                <p className="text-text-secondary leading-5">
-                    {deployer[provider]}
-                </p>
-                {provider === "aws" && setup.terraform ? (
-                    <Tabs value={tool} onValueChange={setTool}>
-                        <TabsList>
-                            <TabsTrigger value="cloudformation">
-                                CloudFormation
-                            </TabsTrigger>
-                            <TabsTrigger value="terraform">
-                                Terraform
-                            </TabsTrigger>
-                        </TabsList>
-                        <TabsContent
-                            value="cloudformation"
-                            className="flex flex-wrap gap-2 pt-2">
-                            <Button
-                                size="sm"
-                                variant="helper"
-                                leftIcon={<Download />}
-                                onClick={() => download(setup)}>
-                                Download template
-                            </Button>
-                            <CopyText
-                                label="Copy template"
-                                text={JSON.stringify(setup.template, null, 2)}
-                            />
-                        </TabsContent>
-                        <TabsContent
-                            value="terraform"
-                            className="space-y-2 pt-2">
-                            <p className="text-text-secondary leading-5">
-                                Use this if you manage your AWS account with
-                                Terraform, so a second stack does not own the
-                                same role.
-                            </p>
-                            <pre
-                                aria-label="Terraform"
-                                className="bg-card-lv1 max-h-64 overflow-auto rounded-lg border p-3 text-xs">
-                                {setup.terraform}
-                            </pre>
-                            <CopyText
-                                label="Copy Terraform"
-                                text={setup.terraform}
-                            />
-                        </TabsContent>
-                    </Tabs>
-                ) : (
+        <>
+            <ol className="space-y-4">
+                <Step n={1} title="Download the file.">
                     <Button
                         size="sm"
                         variant="helper"
@@ -215,122 +367,66 @@ export function CloudAuthorization({
                         Download{" "}
                         {provider === "gcp" ? "Terraform ZIP" : "template"}
                     </Button>
-                )}
-            </div>
-            <div className={`space-y-3 border-t pt-4 ${stackSteps}`}>
-                <h3 className="font-medium">Deploy in {names[provider]}</h3>
-                <div className="text-text-secondary space-y-2 leading-5">
-                    {provider === "aws" && deployed ? (
-                        <ol className="list-decimal space-y-1 pl-5">
-                            <li>
-                                Sign in to account{" "}
-                                <strong>{setup.account}</strong> and open the
-                                stack{" "}
-                                <strong className="break-all">{stack}</strong>{" "}
-                                below.
-                            </li>
-                            <li>
-                                Choose Update, then “Replace existing template”
-                                and upload{" "}
-                                <strong className="break-all">
-                                    {templateFile(setup)}
-                                </strong>
-                                .
-                            </li>
-                            <li>
-                                Keep the defaults, check “I acknowledge that AWS
-                                CloudFormation might create IAM resources with
-                                custom names” and submit.
-                            </li>
-                            <li>
-                                Come back when the stack shows UPDATE_COMPLETE,
-                                then test the connection.
-                            </li>
-                        </ol>
-                    ) : provider === "aws" ? (
-                        <ol className="list-decimal space-y-1 pl-5">
-                            <li>
-                                Sign in to account{" "}
-                                <strong>{setup.account}</strong> and open
-                                CloudFormation below.
-                            </li>
-                            <li>
-                                Choose “Upload a template file” and select{" "}
-                                <strong className="break-all">
-                                    {templateFile(setup)}
-                                </strong>
-                                .
-                            </li>
-                            <li>
-                                Name the stack{" "}
-                                <strong className="break-all">{stack}</strong>{" "}
-                                and keep the defaults on the next pages.
-                            </li>
-                            <li>
-                                Check “I acknowledge that AWS CloudFormation
-                                might create IAM resources with custom names”
-                                and submit.
-                            </li>
-                            <li>
-                                Come back when the stack shows CREATE_COMPLETE,
-                                usually under a minute.
-                            </li>
-                        </ol>
-                    ) : provider === "gcp" ? (
-                        <>
-                            <p>
+                </Step>
+                {provider === "gcp" && (
+                    <Step
+                        n={2}
+                        title={
+                            <>
                                 In project <strong>{setup.project}</strong>,
-                                upload the ZIP to a private{" "}
-                                <a
-                                    className="text-primary-light"
-                                    href={
-                                        "https://console.cloud.google.com/storage/browser?project=" +
-                                        setup.project
-                                    }
-                                    target="_blank"
-                                    rel="noreferrer">
-                                    Cloud Storage bucket
-                                </a>{" "}
-                                and copy its gs:// path.
-                            </p>
-                            <p>
-                                Create a deployment using that Cloud Storage
-                                source. Select a deployment service account that
-                                can configure federation, custom roles and
-                                bucket IAM. Review and deploy, then return here.
-                            </p>
-                        </>
-                    ) : (
-                        <p>
-                            Choose “Build your own template in the editor” and
-                            load the JSON. Deploy to resource group{" "}
-                            <strong>{setup.resourceGroup}</strong> in
-                            subscription{" "}
-                            <span className="break-all">
-                                {setup.subscription}
-                            </span>
-                            . Copy the clientId from Outputs.
-                        </p>
-                    )}
-                </div>
-                <a
-                    href={consoleLink}
-                    onClick={onOpen}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={buttonVariants({
-                        variant: "helper",
-                        size: "sm",
-                    })}>
-                    Open {names[provider]} <ExternalLink aria-hidden />
-                </a>
-            </div>
+                                upload the ZIP to a private bucket and copy its
+                                gs:// path.
+                            </>
+                        }>
+                        <a
+                            className={linkButton}
+                            href={
+                                "https://console.cloud.google.com/storage/browser?project=" +
+                                setup.project
+                            }
+                            target="_blank"
+                            rel="noreferrer">
+                            Open Cloud Storage <ExternalLink aria-hidden />
+                        </a>
+                    </Step>
+                )}
+                <Step
+                    n={provider === "gcp" ? 3 : 2}
+                    title={
+                        provider === "gcp" ? (
+                            <>
+                                Create a deployment from that path, with a
+                                service account that can manage access.
+                            </>
+                        ) : (
+                            <>
+                                Choose “Build your own template in the editor”,
+                                load the file and deploy it to resource group{" "}
+                                <strong>{setup.resourceGroup}</strong> in
+                                subscription{" "}
+                                <span className="break-all">
+                                    {setup.subscription}
+                                </span>
+                                . Then copy clientId from Outputs.
+                            </>
+                        )
+                    }>
+                    <a
+                        href={setup.consoleUrl}
+                        onClick={onOpen}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={linkButton}>
+                        Open {names[provider]} <ExternalLink aria-hidden />
+                    </a>
+                </Step>
+            </ol>
             {terminal && (
-                <div className={`space-y-3 border-t pt-4 ${stackSteps}`}>
+                <div className="space-y-3 border-t pt-3">
                     <button
                         type="button"
                         aria-expanded={cli}
-                        className="text-primary-light flex items-center gap-2 font-medium"
+                        className="text-text-secondary hover:text-text-primary flex items-center gap-2 font-medium"
                         onClick={() => setCli(!cli)}>
                         <Terminal size={14} aria-hidden />
                         Prefer the command line?
@@ -341,13 +437,90 @@ export function CloudAuthorization({
                             {terminal.commands.map((command) => (
                                 <CommandLine key={command} command={command} />
                             ))}
-                            {terminal.outro && <p>{terminal.outro}</p>}
                         </div>
                     )}
                 </div>
             )}
+        </>
+    );
+}
+
+export function CloudAuthorization({
+    setup,
+    clientId,
+    onClientId,
+    onOpen,
+    verified,
+    deployed = false,
+    waiting,
+}: {
+    setup: Setup;
+    clientId: string;
+    onClientId: (value: string) => void;
+    /** The person went to the cloud to deploy it. */
+    onOpen: () => void;
+    verified: boolean;
+    /** The stack exists already: the new template replaces it instead of creating one. */
+    deployed?: boolean;
+    /** Kodus is asking the cloud by itself, or gave up asking. */
+    waiting?: "checking" | "stopped";
+}) {
+    const { provider, consoleUrl } = setup;
+    if (!provider || !consoleUrl) return null;
+    return (
+        <section className="space-y-4">
+            <div className="space-y-2">
+                <h3 className="text-base font-medium">
+                    {deployed ? "Update the access" : "Give Kodus read access"}
+                </h3>
+                <p className="text-text-secondary leading-5">
+                    {deployed
+                        ? "This updates the read-only role you created for Kodus."
+                        : "This creates a read-only role for Kodus. No access key is stored."}{" "}
+                    You need to be {deployer[provider]}
+                    {setup.account && (
+                        <>
+                            {" "}
+                            (<strong>{setup.account}</strong>)
+                        </>
+                    )}
+                    .
+                </p>
+                {!!setup.modules?.length && (
+                    <p className="text-text-secondary leading-5">
+                        Kodus will read:{" "}
+                        {setup.modules
+                            .map((m) => moduleNames[m].toLowerCase())
+                            .join(", ")}
+                        .
+                    </p>
+                )}
+            </div>
+            {provider === "aws" ? (
+                <AwsAuthorization
+                    setup={setup}
+                    deployed={deployed}
+                    onOpen={onOpen}
+                />
+            ) : (
+                <ConsoleAuthorization
+                    setup={setup}
+                    provider={provider}
+                    onOpen={onOpen}
+                />
+            )}
+            <More title="See exactly what it creates">
+                <p className="text-text-secondary leading-5">
+                    {creates[provider]}
+                </p>
+                {setup.template && (
+                    <Code label="Template">
+                        {JSON.stringify(setup.template, null, 2)}
+                    </Code>
+                )}
+            </More>
             {provider === "azure" && !verified && (
-                <label className="flex flex-col gap-2">
+                <label className="flex flex-col gap-2 font-medium">
                     Deployment client ID
                     <Input
                         size="md"
@@ -357,14 +530,28 @@ export function CloudAuthorization({
                     />
                 </label>
             )}
+            {waiting && (
+                <p
+                    role="status"
+                    className="bg-card-lv1 flex items-center gap-2 rounded-lg border p-3">
+                    {waiting === "checking" ? (
+                        <>
+                            <LoaderCircle
+                                aria-hidden
+                                className="text-text-secondary size-4 shrink-0 animate-spin motion-reduce:animate-none"
+                            />
+                            Waiting for AWS. This updates by itself, usually
+                            within a minute or two.
+                        </>
+                    ) : (
+                        "Nothing from AWS yet. Use Test connection to see why."
+                    )}
+                </p>
+            )}
             {!verified && (
-                <p className="text-text-secondary text-xs leading-5">
-                    {provider === "azure"
-                        ? "Kodus checks access when you paste the ID."
-                        : "Kodus checks access when you return from the console."}{" "}
-                    You can retry while permissions propagate. Finish within 24
-                    hours: Kodus removes unverified connections, and their
-                    signing keys, after that.
+                <p className="text-text-tertiary text-xs leading-5">
+                    Not finished in 24 hours? Kodus removes this setup and you
+                    start again.
                 </p>
             )}
         </section>

@@ -2,6 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 
 import { CloudAuthorization, type Setup } from "./cloud-authorization";
+import { awsDeployCommand } from "./cloud-deploy-command";
 
 const setup: Setup = {
     id: "c_" + "a".repeat(32),
@@ -12,33 +13,57 @@ const setup: Setup = {
     template: { Resources: {} },
     terraform: 'resource "aws_iam_role" "kodus" {}',
 };
-const show = (s: Setup) =>
+const show = (s: Setup) => {
+    const onOpen = jest.fn();
     render(
         <CloudAuthorization
             setup={s}
             clientId=""
             onClientId={() => undefined}
-            onOpen={() => undefined}
+            onOpen={onOpen}
             verified={false}
         />,
     );
+    return onOpen;
+};
 
-it("offers a Terraform tab with its copy line and a copy button next to CloudFormation", () => {
-    show(setup);
-    expect(screen.getByRole("tab", { name: "CloudFormation" })).toBeTruthy();
-    const tab = screen.getByRole("tab", { name: "Terraform" });
-    fireEvent.mouseDown(tab);
-    fireEvent.click(tab);
+it("asks an AWS administrator for two steps, and keeps the rest behind a line", async () => {
+    const writeText = jest.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const onOpen = show({ ...setup, modules: ["posture", "keys"] });
     expect(
-        screen.getByText(
-            "Use this if you manage your AWS account with Terraform, so a second stack does not own the same role.",
-        ),
+        screen.getByText("Kodus will read: storage settings, leaked keys."),
     ).toBeTruthy();
-    expect(screen.getByText(setup.terraform!)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Copy Terraform/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+    await screen.findByText("Copied");
+    expect(writeText).toHaveBeenCalledWith(awsDeployCommand(setup));
+    expect(onOpen).toHaveBeenCalled();
+    expect(
+        screen
+            .getByRole("link", { name: "Open AWS terminal" })
+            .getAttribute("href"),
+    ).toContain("cloudshell/home?region=us-east-1");
+    const other = screen.getByText("Other ways").closest("details")!;
+    expect(other.open).toBe(false);
+    expect(other.textContent).toContain("Download template");
+    expect(
+        screen.getByText("See exactly what it creates").closest("details")!
+            .open,
+    ).toBe(false);
 });
 
-it("shows no tabs for a setup without Terraform", () => {
+it("has Terraform among the other ways", () => {
+    show(setup);
+    const tab = screen.getByRole("tab", { name: "Terraform", hidden: true });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    expect(screen.getByText(setup.terraform!)).toBeTruthy();
+    expect(screen.getByText("Copy Terraform")).toBeTruthy();
+});
+
+it("shows no Terraform tab for a setup without it", () => {
     show({ ...setup, terraform: undefined });
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(
+        screen.queryByRole("tab", { name: "Terraform", hidden: true }),
+    ).toBeNull();
 });

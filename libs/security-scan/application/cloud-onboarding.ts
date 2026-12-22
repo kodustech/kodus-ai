@@ -68,6 +68,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
         const prefix = issuer.slice('https://'.length);
         return {
             id,
+            modules: modulesOf(p),
             provider: p.provider,
             region: p.region,
             account: p.roleArn.split(':')[4],
@@ -137,6 +138,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
         );
         return {
             id,
+            modules: modulesOf(p),
             provider: p.provider,
             issuer,
             pool: name,
@@ -158,6 +160,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
         ')]';
     return {
         id,
+        modules: modulesOf(p),
         provider: p.provider,
         consoleUrl: 'https://portal.azure.com/#create/Microsoft.Template',
         resourceGroup: p.resourceGroup,
