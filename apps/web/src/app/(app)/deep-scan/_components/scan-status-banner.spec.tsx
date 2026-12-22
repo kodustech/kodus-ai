@@ -187,28 +187,40 @@ it("does not call a scan clean when the plan could not hold every file", () => {
     expect(screen.getByText(/could not map Go files/)).toBeTruthy();
 });
 
-it("says how much the code read when the scan stopped at the spending limit, without promising a continuation", () => {
+it("says a stopped scan in two lines: what was read of every file, and what to do", () => {
     const stopped = scan("a", "acme/api", "stopped_by_budget");
+    stopped.budget = { maxUsd: 3 };
+    stopped.outcome = { created: 0, stillOpen: 0, reopened: 0, resolved: 0 };
     stopped.coverage = {
         unitsTotal: 2028,
-        unitsDone: 6,
+        unitsDone: 0,
         unitsFailed: 0,
         unitsSkippedByBudget: 3,
         filesBeyondPlan: 3896,
+        forecast: FORECAST,
     };
-    render(<ScanStatusBanner scans={[stopped]} />);
+    const { container, rerender } = render(
+        <ScanStatusBanner scans={[stopped]} />,
+    );
+    const lines = () =>
+        [...container.querySelectorAll("p")].map((p) => p.textContent);
+    // Never "No findings" over files nobody read, nor the same count twice.
+    expect(lines()).toEqual([
+        "acme/api: 0 of 5,924 files read",
+        "Stopped at its spend limit, $0.50 of $3. Raise the limit to read more.",
+    ]);
+    expect(container.firstElementChild?.className).toContain("border-warning");
 
-    expect(
-        screen.getByText(
-            "Code: 6 of 2,028 files read in full. A next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
-        ),
-    ).toBeTruthy();
-    expect(
-        screen.getByText(
-            "3,896 more files fall past the plan limit and are not planned.",
-        ),
-    ).toBeTruthy();
-    expect(screen.queryByText(/run it again to continue/)).toBeNull();
+    rerender(
+        <ScanStatusBanner
+            scans={[
+                { ...stopped, outcome: { ...stopped.outcome, created: 2 } },
+            ]}
+        />,
+    );
+    expect(lines()[1]).toBe(
+        "Stopped at its spend limit, $0.50 of $3. Raise the limit to read more. 2 new.",
+    );
 });
 
 const FORECAST = {
@@ -221,56 +233,7 @@ const FORECAST = {
     basis: "last_scan",
 };
 
-describe("ScanStatusBanner forecast and stopped scans", () => {
-    it("says on a stopped scan how many files were read, how many were not examined and where the next run starts", () => {
-        const stopped = scan("s", "acme/api", "stopped_by_budget");
-        stopped.budget = { maxUsd: 3 };
-        stopped.coverage = {
-            unitsTotal: 2028,
-            unitsDone: 6,
-            unitsFailed: 0,
-            unitsSkippedByBudget: 3,
-            filesBeyondPlan: 3896,
-            forecast: FORECAST,
-        };
-        render(<ScanStatusBanner scans={[stopped]} />);
-
-        expect(
-            screen.getByText(
-                "Code: 6 of 2,028 files read in full. A next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
-            ),
-        ).toBeTruthy();
-        expect(
-            screen.getByText(
-                "3,896 more files fall past the plan limit and are not planned.",
-            ),
-        ).toBeTruthy();
-        expect(
-            screen.getByText(
-                "Forecast at this limit: about 7-10 files. Read in full: 6.",
-            ),
-        ).toBeTruthy();
-        expect(document.body.textContent).not.toMatch(
-            /run it again to continue/i,
-        );
-    });
-
-    it("puts the files read before the rest of the detail", () => {
-        const stopped = scan("s", "acme/api", "stopped_by_budget");
-        stopped.coverage = {
-            unitsTotal: 10,
-            unitsDone: 4,
-            unitsFailed: 0,
-            unitsSkippedByBudget: 6,
-        };
-        const { container } = render(<ScanStatusBanner scans={[stopped]} />);
-
-        const paragraphs = [...container.querySelectorAll("p")].map(
-            (p) => p.textContent,
-        );
-        expect(paragraphs[1]).toMatch(/^Code: 4 of 10 files read in full\./);
-    });
-
+describe("ScanStatusBanner forecast", () => {
     it("keeps the forecast behind the progress once the plan is made, as a range with its basis", () => {
         const running = scan("a", "acme/api", "running");
         running.budget = { maxUsd: 3 };
