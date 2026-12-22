@@ -75,10 +75,13 @@ features:
     deep-scan:
         name: "Deep scan"
         stage: alpha
-        audience: [cloud]
+        audience: [cloud, self-hosted]
         description: >-
             Scan a whole repository for exploitable vulnerabilities on demand,
             with findings, attack paths and reproduction tests in Kody Issues.
+            Reproduction tests run only on an E2B sandbox
+            (SANDBOX_PROVIDER=e2b); on another sandbox they are written, not
+            run.
 
     kodus-provider:
         name: "Kodus as a provider (prepaid credits)"
@@ -89,3 +92,21 @@ features:
             accounts — no API key to manage, usage billed from a prepaid
             credit balance you top up as you go.
         documentation_url: how_to_use/en/byok#kodus-credits
+
+    kody-runtime:
+        name: "Kody Runtime"
+        stage: alpha
+        audience: [cloud, self-hosted]
+        description: >-
+            Kody boots your app for a pull request, runs the changed entry
+            points against the base and the head, and reports what it saw
+            break on the PR instead of guessing from the diff.
+
+    ultra-review:
+        name: "Ultra review"
+        stage: alpha
+        audience: [cloud, self-hosted]
+        description: >-
+            Run the Heavy review on three of your own models and merge their
+            comments into one review, for the pull requests where a second and
+            third opinion are worth the extra model calls.

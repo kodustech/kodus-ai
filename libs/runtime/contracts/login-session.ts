@@ -1,0 +1,136 @@
+import { z } from 'zod';
+import { BrowserStepSchema, ProbeTargetSchema } from '@libs/runtime/probe/probe.schema';
+import { browserSelectorProblem } from './browser-exploration';
+
+// A test account's sign-in, learned once and replayed by the cell (docs/runtime/environment-login.md "Learned login").
+// The model and the worker only ever hold placeholders; the cell swaps them for the account's values inside the machine.
+
+export const LOGIN_ROLE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+/** The whole value of a fill step: the role's email or password, swapped by the cell. */
+export const LOGIN_PLACEHOLDER = /^\{\{kody:([a-z][a-z0-9_-]{0,31})\.(email|password)\}\}$/;
+/** Any placeholder-looking text: refused anywhere it is not the whole value of a fill. */
+export const LOGIN_PLACEHOLDER_ANYWHERE = /\{\{\s*kody:/i;
+
+export const LOGIN_SESSION_LIMITS = { steps: 12, timeoutMs: 45_000, runnerGraceMs: 10_000 } as const;
+
+export type LoginField = 'email' | 'password';
+
+export function loginPlaceholder(role: string, field: LoginField): string {
+    return `{{kody:${role}.${field}}}`;
+}
+
+/** The role and field a fill value names, or undefined when it is not exactly one placeholder. */
+export function placeholderOf(value: string): { role: string; field: LoginField } | undefined {
+    const m = LOGIN_PLACEHOLDER.exec(value);
+    return m ? { role: m[1], field: m[2] as LoginField } : undefined;
+}
+
+/** The steps a sign-in may use: navigation and form actions, no assertion, no capture. */
+export const LoginStepSchema = z.union([
+    BrowserStepSchema.options[0],
+    BrowserStepSchema.options[1],
+    BrowserStepSchema.options[2],
+    BrowserStepSchema.options[4],
+    BrowserStepSchema.options[5],
+]);
+export type LoginStep = z.infer<typeof LoginStepSchema>;
+
+const selectorOf = (step: LoginStep): string | undefined =>
+    'click' in step ? step.click : 'fill' in step ? step.fill[0] : 'waitFor' in step ? step.waitFor : undefined;
+
+/**
+ * Where each placeholder may stand: the whole value of a fill, naming the script's own role. Returns the first problem,
+ * or undefined. Mirrored by the cell (internal/browser login script check).
+ */
+export function loginScriptProblem(role: string, steps: readonly LoginStep[], signedIn: string): string | undefined {
+    if (!steps.length || !('goto' in steps[0])) return 'a sign-in starts with goto';
+    let email = false;
+    let password = false;
+    for (const [i, step] of steps.entries()) {
+        const selector = selectorOf(step);
+        if (selector !== undefined && (browserSelectorProblem(selector) || LOGIN_PLACEHOLDER_ANYWHERE.test(selector)))
+            return `step ${i}: a stable CSS selector with no placeholder`;
+        if ('fill' in step) {
+            const value = step.fill[1];
+            const named = placeholderOf(value);
+            if (named) {
+                if (named.role !== role) return `step ${i}: a placeholder of another role`;
+                if (named.field === 'email') email = true;
+                else password = true;
+            } else if (LOGIN_PLACEHOLDER_ANYWHERE.test(value)) return `step ${i}: a placeholder is the whole value of a fill`;
+        } else if ('goto' in step && LOGIN_PLACEHOLDER_ANYWHERE.test(step.goto)) return `step ${i}: no placeholder in a path`;
+        else if ('press' in step && LOGIN_PLACEHOLDER_ANYWHERE.test(step.press)) return `step ${i}: no placeholder in a key`;
+    }
+    if (!password) return 'a sign-in fills the password placeholder';
+    if (!email) return 'a sign-in fills the email placeholder';
+    if (browserSelectorProblem(signedIn) || LOGIN_PLACEHOLDER_ANYWHERE.test(signedIn)) return 'the signed-in selector is a stable CSS selector';
+    return undefined;
+}
+
+export const LoginScriptSchema = z
+    .strictObject({
+        steps: z.array(LoginStepSchema).min(2).max(LOGIN_SESSION_LIMITS.steps),
+        /** Visible only once signed in; the sign-in failed when it never shows. */
+        signedIn: z.string().min(1).max(1_024),
+    });
+export type LoginScript = z.infer<typeof LoginScriptSchema>;
+
+/** session.open: sign the claim in as a role with a script; the session stays in the cell. */
+export const SessionOpenRequestSchema = z
+    .strictObject({
+        role: z.string().regex(LOGIN_ROLE_PATTERN),
+        script: LoginScriptSchema,
+        /** The http expose the page loads from. Absent: the first http expose. */
+        target: ProbeTargetSchema.optional(),
+        viewport: z.strictObject({ width: z.number().int().min(200).max(4096), height: z.number().int().min(200).max(4096) }),
+        timeoutMs: z.number().int().min(1_000).max(LOGIN_SESSION_LIMITS.timeoutMs),
+    })
+    .superRefine((r, ctx) => {
+        // Mirrored by the Go decoder; refinements do not reach JSON Schema.
+        const problem = loginScriptProblem(r.role, r.script.steps, r.script.signedIn);
+        if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['script'] });
+    });
+export type SessionOpenRequest = z.infer<typeof SessionOpenRequestSchema>;
+
+/** Why a sign-in failed, closed: never the page's own text. */
+export const SESSION_FAILURE_CODES = [
+    'credential_unavailable',
+    'placeholder_refused',
+    'login_page',
+    'field_missing',
+    'not_a_password_field',
+    'step_failed',
+    'not_signed_in',
+    'timeout',
+    'runner_failed',
+    'unavailable',
+] as const;
+export type SessionFailureCode = (typeof SESSION_FAILURE_CODES)[number];
+
+/**
+ * The failures that come from the saved script or the login page itself: only these say the script no longer signs in, so
+ * only these send the next Run back to learning. A timeout, an unavailable runner or a credential the cell could not read
+ * says nothing about the script.
+ */
+export const LOGIN_PATH_FAILURE_CODES: readonly SessionFailureCode[] = ['login_page', 'field_missing', 'not_a_password_field', 'step_failed', 'not_signed_in'];
+export const isLoginPathFailure = (code: string): boolean => (LOGIN_PATH_FAILURE_CODES as readonly string[]).includes(code);
+
+export const SessionOpenResultSchema = z
+    .strictObject({
+        status: z.enum(['open', 'failed']),
+        /** What an open session carries for HTTP probes, as kinds only: never a value. */
+        carries: z.array(z.enum(['cookies', 'authorization'])).max(2).optional(),
+        /** Why a sign-in failed. */
+        code: z.enum(SESSION_FAILURE_CODES).optional(),
+        /** The index of the step that failed, when one did. */
+        step: z.number().int().min(0).max(LOGIN_SESSION_LIMITS.steps).optional(),
+        durationMs: z.number().int().min(0).max(120_000),
+    })
+    .superRefine((r, ctx) => {
+        // Mirrored by the Go side; refinements do not reach JSON Schema.
+        if (r.status === 'open' && (r.code !== undefined || r.step !== undefined))
+            ctx.addIssue({ code: 'custom', message: 'an open session names no failure', path: ['code'] });
+        if (r.status === 'failed' && (r.code === undefined || r.carries !== undefined))
+            ctx.addIssue({ code: 'custom', message: 'a failed sign-in names its code and carries nothing', path: ['code'] });
+    });
+export type SessionOpenResult = z.infer<typeof SessionOpenResultSchema>;

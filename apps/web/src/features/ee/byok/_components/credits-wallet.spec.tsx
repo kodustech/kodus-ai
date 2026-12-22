@@ -2,7 +2,13 @@
 import "@testing-library/jest-dom";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+    cleanup,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 
 import { CreditsWalletStrip } from "./credits-wallet";
 
@@ -163,6 +169,78 @@ describe("wallet pending-charge feedback", () => {
         expect(toast.mock.calls.some(([t]) => t.title === "Card removed")).toBe(
             false,
         );
+        client.clear();
+    });
+});
+
+describe("top-up quote", () => {
+    const original = { ...credits };
+    afterEach(() => Object.assign(credits, original));
+
+    function wallet() {
+        const client = new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+        });
+        render(
+            <QueryClientProvider client={client}>
+                <CreditsWalletStrip />
+            </QueryClientProvider>,
+        );
+        return client;
+    }
+
+    it("quotes the fee billing states", () => {
+        Object.assign(credits, { markupPct: 7, quoteLoading: false });
+        const client = wallet();
+        // default pack is $50 → $53.50 with billing's 7%
+        expect(
+            screen.getByRole("button", { name: "Top up $53.50" }),
+        ).toBeEnabled();
+        expect(
+            screen.getByText("Adds $50.00 in credits · 7% fee included"),
+        ).toBeInTheDocument();
+        client.clear();
+    });
+
+    it("quotes no fee and holds buying until billing states one (#3022)", () => {
+        Object.assign(credits, { markupPct: undefined, quoteLoading: true });
+        const client = wallet();
+        expect(screen.getByRole("button", { name: "Top up" })).toBeDisabled();
+        expect(screen.getByText("Loading price…")).toBeInTheDocument();
+        expect(screen.queryByText(/\d+% fee/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/\d+% platform fee/)).not.toBeInTheDocument();
+        client.clear();
+    });
+
+    it("shows the 'Kodus model is set up' banner only to orgs with one", () => {
+        Object.assign(credits, {
+            markupPct: 10,
+            quoteLoading: false,
+            neverFunded: true,
+            exhausted: true,
+            balanceUsd: 0,
+            usesKodusProvider: false,
+        });
+        const client = wallet();
+        expect(
+            screen.queryByTestId("kodus-credits-never-funded"),
+        ).not.toBeInTheDocument();
+        client.clear();
+        cleanup();
+
+        Object.assign(credits, { usesKodusProvider: true });
+        const again = wallet();
+        expect(
+            screen.getByTestId("kodus-credits-never-funded"),
+        ).toBeInTheDocument();
+        again.clear();
+    });
+
+    it("says the price is unavailable when billing answered without a fee", () => {
+        Object.assign(credits, { markupPct: undefined, quoteLoading: false });
+        const client = wallet();
+        expect(screen.getByRole("button", { name: "Top up" })).toBeDisabled();
+        expect(screen.getByText("Price unavailable")).toBeInTheDocument();
         client.clear();
     });
 });

@@ -108,6 +108,8 @@ API_DATABASE_DISABLE_SSL=true                 # disable SSL for local DBs
 
 API は `DATABASE_URL` と `MONGODB_URI` を受け付けます。インストーラーを使う場合は `API_PG_DB_PASSWORD` と `API_MG_DB_PASSWORD` も設定してください。両方とも必須で、Compose は同梱コンテナも起動します。
 
+PostgreSQL を PgBouncer などのコネクションプーラー越しに使う場合や、高可用性クラスターで運用する場合は、[コネクションプーラー越しの PostgreSQL](/ja/how_to_deploy/deploy_kodus/postgres_pooler) を参照してください。
+
 ### RabbitMQ の設定
 
 RabbitMQ は必須です。URI を、ユーザー、パスワード、仮想ホストと同期させてください。
@@ -124,7 +126,7 @@ API_RABBITMQ_URI=amqp://kodus:kodus@rabbitmq:5672/kodus-ai # RabbitMQ connection
 API_RABBITMQ_ENABLED=true                    # RabbitMQ is required
 ```
 
-仮想ホストは `kodus-ai` でなければなりません。独自のブローカーを使う場合は、`USE_LOCAL_RABBITMQ=false` を設定し、`rabbitmq_delayed_message_exchange` プラグインを有効にし、`kodus-ai` と `kodus-ast` の仮想ホストを作成し、`rabbitmq.conf` に `consumer_timeout = 7200000` を設定します。デフォルトの 30 分では、それより長く実行されるレビューのチャネルが閉じられてしまいます。
+仮想ホストは `kodus-ai` でなければなりません。独自のブローカーを使う場合は、`USE_LOCAL_RABBITMQ=false` を設定し、`kodus-ai` と `kodus-ast` の仮想ホストを作成し、`rabbitmq.conf` に `consumer_timeout = 7200000` を設定します。デフォルトの 30 分では、それより長く実行されるレビューのチャネルが閉じられてしまいます。ブローカーのプラグインは不要です。ただし Kodus 2.2.19 以前では `rabbitmq_delayed_message_exchange` プラグインも必要です。
 
 ### Worker の設定
 

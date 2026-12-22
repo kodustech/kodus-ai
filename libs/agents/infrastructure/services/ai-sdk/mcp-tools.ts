@@ -1,3 +1,4 @@
+import { cutAt } from '@libs/common/utils/tool-output/scan-prefix';
 import { createLogger } from '@libs/core/log/logger';
 import {
     createMCPAdapter,
@@ -10,6 +11,14 @@ import { jsonSchema, tool, type Tool } from 'ai';
 const logger = createLogger('connectMcpTools');
 
 export type { MCPServerConfig };
+
+/**
+ * Most characters one MCP tool answer hands the model. The native tools cut
+ * theirs (64k); an MCP answer used to reach the prompt and the context
+ * compressor as it came, and a 157 MB one held a worker's event loop 85s
+ * counting its tokens (2026-12-08).
+ */
+export const MAX_MCP_TOOL_RESULT_CHARS = 128_000;
 
 /**
  * What a tool declares about itself (MCP tool annotations). Carried beside the
@@ -64,9 +73,16 @@ export async function connectMcpTools(
         defaultTimeout?: number;
         maxRetries?: number;
         onError?: (error: Error, serverName: string) => void;
+        /** Who the tools run for: carried on the log of a cut answer. */
+        logContext?: { organizationId?: string; teamId?: string };
     } = {},
 ): Promise<ConnectedMcpTools> {
-    const { defaultTimeout = 60_000, maxRetries = 1, onError } = opts;
+    const {
+        defaultTimeout = 60_000,
+        maxRetries = 1,
+        onError,
+        logContext,
+    } = opts;
 
     const adapter = createMCPAdapter({
         servers,
@@ -128,10 +144,15 @@ export async function connectMcpTools(
                     }) as Record<string, unknown>,
                 ),
                 execute: async (args: unknown) =>
-                    normalizeToolResult(
-                        await adapter.executeTool(
-                            mcpTool.name,
-                            (args ?? {}) as Record<string, unknown>,
+                    boundToolResult(
+                        mcpTool.name,
+                        mcpTool.serverName,
+                        logContext,
+                        normalizeToolResult(
+                            await adapter.executeTool(
+                                mcpTool.name,
+                                (args ?? {}) as Record<string, unknown>,
+                            ),
                         ),
                     ),
             });
@@ -201,4 +222,33 @@ function normalizeToolResult(result: unknown): string {
         return result;
     }
     return JSON.stringify(result ?? null);
+}
+
+/**
+ * The answer cut to MAX_MCP_TOOL_RESULT_CHARS, with a note the model can act
+ * on, and a log naming the tool: nothing else says which one answered so long.
+ */
+function boundToolResult(
+    toolName: string,
+    serverName: string | undefined,
+    logContext: { organizationId?: string; teamId?: string } | undefined,
+    text: string,
+): string {
+    if (text.length <= MAX_MCP_TOOL_RESULT_CHARS) {
+        return text;
+    }
+    const shown = cutAt(text, MAX_MCP_TOOL_RESULT_CHARS);
+    logger.warn({
+        message: `[MCP-TOOLS] ${toolName} answer cut before the agent`,
+        context: 'connectMcpTools',
+        metadata: {
+            tool: toolName,
+            serverName,
+            organizationId: logContext?.organizationId,
+            teamId: logContext?.teamId,
+            outputChars: text.length,
+            shownChars: shown.length,
+        },
+    });
+    return `${shown}\n[output cut: ${text.length - shown.length} more characters not shown. Narrow the call: a filter, a smaller page or a shorter range.]`;
 }

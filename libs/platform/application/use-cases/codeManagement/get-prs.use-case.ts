@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Request } from 'express';
 
+import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -10,6 +11,10 @@ import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    IIntegrationService,
+    INTEGRATION_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrations/contracts/integration.service.contracts';
 import { PullRequest } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
@@ -23,6 +28,8 @@ export class GetPRsUseCase implements IUseCase {
         private readonly integrationConfigService: IIntegrationConfigService,
         @Inject(REQUEST)
         private readonly request: Request & { user },
+        @Inject(INTEGRATION_SERVICE_TOKEN)
+        private readonly integrationService: IIntegrationService,
     ) {}
 
     public async execute(params: {
@@ -76,12 +83,16 @@ export class GetPRsUseCase implements IUseCase {
                 url: params.url,
             };
 
-            const pullRequests =
-                await this.codeManagementService.getPullRequests({
-                    organizationAndTeamData,
-                    repository,
-                    filters: defaultFilter,
-                });
+            const pullRequests = repository
+                ? await this.codeManagementService.getPullRequests({
+                      organizationAndTeamData,
+                      repository,
+                      filters: defaultFilter,
+                  })
+                : await this.everyConnectionsPullRequests(
+                      organizationAndTeamData,
+                      defaultFilter,
+                  );
 
             if (!pullRequests?.length) {
                 return [];
@@ -106,6 +117,52 @@ export class GetPRsUseCase implements IUseCase {
             });
             return [];
         }
+    }
+
+    /**
+     * With no repository named, each Git connection lists its own pull
+     * requests: unnamed, a workspace with several has none to route to.
+     */
+    private async everyConnectionsPullRequests(
+        organizationAndTeamData: OrganizationAndTeamData,
+        filters: Parameters<
+            CodeManagementService['getPullRequests']
+        >[0]['filters'],
+    ): Promise<PullRequest[]> {
+        const connectionIds = (
+            (await this.integrationService.find({
+                organization: { uuid: organizationAndTeamData.organizationId },
+                team: { uuid: organizationAndTeamData.teamId },
+                integrationCategory: IntegrationCategory.CODE_MANAGEMENT,
+                status: true,
+            })) ?? []
+        ).map((connection) => connection.uuid);
+
+        const lists = await Promise.allSettled(
+            connectionIds.map((integrationId) =>
+                this.codeManagementService.getPullRequests({
+                    organizationAndTeamData: {
+                        ...organizationAndTeamData,
+                        integrationId,
+                    },
+                    filters,
+                }),
+            ),
+        );
+
+        return lists.flatMap((list, index) => {
+            if (list.status === 'fulfilled') return list.value ?? [];
+            this.logger.warn({
+                message: 'Could not list a Git connection’s pull requests',
+                context: GetPRsUseCase.name,
+                error: list.reason,
+                metadata: {
+                    ...organizationAndTeamData,
+                    integrationId: connectionIds[index],
+                },
+            });
+            return [];
+        });
     }
 
     private async resolveRepository(params: {
@@ -190,13 +247,17 @@ export class GetPRsUseCase implements IUseCase {
     private getLimitedPrsByRepo(pullRequests: PullRequest[]): PullRequest[] {
         const numberOfPRsPerRepo = 20;
 
+        // By id: two connections can each list a repository of one name.
         const groupedPRsByRepo = pullRequests?.reduce(
             (acc, pr) => {
-                if (!acc[pr.repositoryData.name]) {
-                    acc[pr.repositoryData.name] = [];
+                const key = String(
+                    pr.repositoryData.id ?? pr.repositoryData.name,
+                );
+                if (!acc[key]) {
+                    acc[key] = [];
                 }
 
-                acc[pr.repositoryData.name].push(pr);
+                acc[key].push(pr);
                 return acc;
             },
             {} as Record<string, PullRequest[]>,

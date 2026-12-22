@@ -38,11 +38,14 @@ import {
     CONVERSATION_DECISION_TOOL,
     buildDecisionTool,
     grantIfAuthorized,
-    readDecision,
+    readDecisions,
+    writeCallsSinceLastRetraction,
 } from './conversation-decision';
 import { withVerifiedOutcome } from './conversation-outcome';
 import {
     auditWriteTools,
+    decisionDivergence,
+    performedWrites,
     writeToolPredicate,
     type WriteToolEvent,
 } from './conversation-tool-audit';
@@ -52,10 +55,15 @@ import {
 } from './write-authorization';
 import { WriteGatePolicy } from './write-gate.policy';
 import { WriteTruthPolicy } from './write-truth.policy';
-import { conversationCompression } from './conversation-window';
+import { DecisionLoopPolicy } from './decision-loop.policy';
+import {
+    conversationAnswerTokens,
+    conversationMessageBudget,
+    conversationCompression,
+} from './conversation-window';
 import {
     buildSystemPrompt,
-    buildUserPrompt,
+    fitConversationPrompt,
     type ConversationThreadContext,
 } from './conversation-prompt';
 import {
@@ -71,6 +79,10 @@ import {
  * exploration, bounded so a stuck loop can't run away.
  */
 const CONVERSATION_MAX_STEPS = 12;
+
+/** Of the message budget, what the first prompt may take: the rest is for
+ *  the tool results of the steps after it. */
+const PROMPT_SHARE_OF_BUDGET = 0.75;
 
 /**
  * How many prior messages of the thread travel back into the prompt. Enough to
@@ -105,14 +117,6 @@ interface ConversationThread {
 @Injectable()
 export class ConversationAgentProvider {
     private readonly logger = createLogger(ConversationAgentProvider.name);
-
-    /**
-     * Task-level max-output fallback: LLM.run applies it only when the BYOK slot
-     * leaves `maxOutputTokens` unset (`slot ?? this`). Temperature is deliberately
-     * NOT set here — the slot owns it, and LLM.run withholds it for providers that
-     * reject a fixed value (e.g. Anthropic 4.7+, kimi-k2.7-code).
-     */
-    private readonly maxOutputTokensFallback = 20000;
 
     constructor(
         @Inject(PARAMETERS_SERVICE_TOKEN)
@@ -197,6 +201,7 @@ export class ConversationAgentProvider {
         // pass through both layers untouched — they read the checked-out repo,
         // never org state, so a grep is not an action the agent performed.
         const writeAuthorization = createWriteAuthorization();
+        const isWriteTool = writeToolPredicate(mcp.metadata);
 
         // The guard sits OUTSIDE the audit: a refused call must never reach the
         // audited execute, or a write that was stopped gets logged — and
@@ -237,13 +242,14 @@ export class ConversationAgentProvider {
                     })
                 ),
             ),
-            writeToolPredicate(mcp.metadata),
+            isWriteTool,
             writeAuthorization,
         );
         // Single runtime: the conversation runs as an AgentSpec on the harness
         // AiSdkAgentRunner. LLM.run (inside) resolves the model + prompt-cache +
         // reasoning from the slot and records the cost span; the spec carries only
         // the harness concerns + the cost labels. maxSteps applies the ReAct bound.
+        const answerTokens = conversationAnswerTokens(slot);
         const runner = new AiSdkAgentRunner(slot, {
             organizationId: organizationAndTeamData.organizationId?.toString(),
             reporter: this.byokErrorCounter
@@ -252,6 +258,13 @@ export class ConversationAgentProvider {
         });
         const systemPrompt = buildSystemPrompt(userLanguage);
         const registry = new AiSdkToolRegistry(tools);
+        const windowParams = {
+            slot,
+            systemPrompt,
+            // With their input schemas: what the provider is sent.
+            tools: registry.definitions(),
+            answerTokens,
+        };
         const spec: AgentSpec = {
             id: 'conversation',
             agentName: 'ConversationalAgent',
@@ -263,19 +276,21 @@ export class ConversationAgentProvider {
             resultToolName: CONVERSATION_DECISION_TOOL,
             policies: [
                 new WriteGatePolicy(prompt, writeAuthorization),
-                new WriteTruthPolicy(writeToolPredicate(mcp.metadata)),
+                // Only writes that reached the tool and returned: a refused
+                // call never reaches the audit, a failed one carries `error`.
+                new WriteTruthPolicy(() => performedWrites(writes)),
+                new DecisionLoopPolicy(),
                 // A PR diff a tool read is re-sent on every step: without
                 // this, one large PR overflowed the model's window (#2233).
-                await conversationCompression({
-                    slot,
-                    systemPrompt,
-                    tools: registry.list(),
-                    answerTokens: this.maxOutputTokensFallback,
-                }),
+                await conversationCompression(windowParams),
             ],
             maxSteps: CONVERSATION_MAX_STEPS,
-            // Conversation keeps its own max-output default when the slot omits one.
-            maxOutputTokens: this.maxOutputTokensFallback,
+            // Conversation keeps its own max-output default, sized to the
+            // slot's window (#2233): LLM.run applies it only when the slot
+            // leaves `maxOutputTokens` unset. Temperature is deliberately not
+            // set: the slot owns it, and LLM.run withholds it for providers
+            // that reject a fixed value (e.g. Anthropic 4.7+, kimi-k2.7-code).
+            maxOutputTokens: answerTokens,
         };
 
         // Standard run context: signal + hard timeout, same guarantee as the
@@ -290,16 +305,26 @@ export class ConversationAgentProvider {
             // Replay it — otherwise a bare "yes, do it" resolves to nothing.
             const seedMessages = await this.loadThreadHistory(thread);
 
-            const preparedPrompt = buildUserPrompt({
-                prompt,
-                userLanguage,
-                prepareContext,
-                organizationAndTeamData,
-                availableTools: Object.keys(tools),
-                toolMetadata: mcp.metadata,
-                hasSandbox: Boolean(openSandbox),
-                priorTurns: seedMessages,
-            });
+            // The developer's message goes whole; the context around it
+            // takes the cut, the PR description first. A quarter of the
+            // budget stays for what the tools read in later steps (#2793
+            // review).
+            const preparedPrompt = fitConversationPrompt(
+                {
+                    prompt,
+                    userLanguage,
+                    prepareContext,
+                    organizationAndTeamData,
+                    availableTools: Object.keys(tools),
+                    toolMetadata: mcp.metadata,
+                    hasSandbox: Boolean(openSandbox),
+                    priorTurns: seedMessages,
+                },
+                Math.floor(
+                    (await conversationMessageBudget(windowParams)) *
+                        PROMPT_SHARE_OF_BUDGET,
+                ),
+            );
 
             // withLangfuseTrace -> TRACE level (session/user): a thread is a
             // session, so every turn of the same conversation reads as one unit.
@@ -318,6 +343,8 @@ export class ConversationAgentProvider {
                         repositoryId:
                             prepareContext?.repository?.id?.toString(),
                     },
+                    // The developer's message, not the assembled context block.
+                    input: prompt,
                 },
                 () =>
                     runner.run(
@@ -335,6 +362,7 @@ export class ConversationAgentProvider {
                         },
                         ctx,
                     ),
+                (runState) => finalText(runState),
             );
 
             // Cost is recorded by LLM.run's span (inside the runner) — ONE place,
@@ -350,6 +378,11 @@ export class ConversationAgentProvider {
             this.reportDecisionDivergence(
                 state.steps,
                 writes,
+                // A tool the run offers that is not a write: the sandbox reads.
+                (name) =>
+                    Object.prototype.hasOwnProperty.call(tools, name) &&
+                    !isWriteTool(name),
+                isWriteTool,
                 organizationAndTeamData,
                 thread,
             );
@@ -389,6 +422,8 @@ export class ConversationAgentProvider {
                     userLanguage,
                     prompt,
                     ctx,
+                    answerTokens,
+                    prepareContext?.platformType,
                 );
             }
 
@@ -445,8 +480,15 @@ export class ConversationAgentProvider {
         userLanguage: string,
         prompt: string,
         ctx: ToolContext,
+        answerTokens: number,
+        platformType?: string,
     ): Promise<string | null> {
         try {
+            // The system prompt carries per-host rules (Forgejo); without
+            // the host the retry could state the wrong one.
+            const host = platformType
+                ? `\n\nThis thread is on ${platformType}.`
+                : '';
             const spec: AgentSpec = {
                 id: 'conversation-retry',
                 agentName: 'ConversationalAgent',
@@ -457,13 +499,13 @@ export class ConversationAgentProvider {
                 tools: new AiSdkToolRegistry({}),
                 policies: [],
                 maxSteps: 1,
-                maxOutputTokens: this.maxOutputTokensFallback,
+                maxOutputTokens: answerTokens,
             };
 
             const state = await runner.run(
                 spec,
                 {
-                    prompt: `Reply to the user's message below. Write your reply in ${userLanguage} — do NOT switch to the language the user wrote in:\n\n${prompt}`,
+                    prompt: `Reply to the user's message below. Write your reply in ${userLanguage} — do NOT switch to the language the user wrote in:${host}\n\n${prompt}`,
                 },
                 ctx,
             );
@@ -489,41 +531,75 @@ export class ConversationAgentProvider {
     private reportDecisionDivergence(
         steps: RunState['steps'],
         writes: readonly WriteToolEvent[],
+        isReadOnlyTool: (name: string) => boolean,
+        isWriteTool: (name: string) => boolean,
         organizationAndTeamData: OrganizationAndTeamData,
         thread: ConversationThread,
     ): void {
-        const decision = readDecision(steps);
-        const executed = writes.filter((w) => !w.error);
+        const decisions = readDecisions(steps);
+        const decision = decisions.at(-1);
+        const calledWriteTools = writeCallsSinceLastRetraction(
+            steps,
+            isWriteTool,
+        );
+        const divergence = decisionDivergence(
+            decisions,
+            writes,
+            isReadOnlyTool,
+            calledWriteTools,
+        );
+        if (!divergence) return;
 
-        if (decision?.intent === 'act' && executed.length === 0) {
+        const base = {
+            context: ConversationAgentProvider.name,
+            serviceName: ConversationAgentProvider.name,
+        };
+        const threadId = thread?.id?.toString();
+
+        if (divergence.kind === 'unperformed') {
             this.logger.error({
+                ...base,
                 message:
                     'Conversation agent declared an action it never performed',
-                context: ConversationAgentProvider.name,
-                serviceName: ConversationAgentProvider.name,
                 metadata: {
                     organizationAndTeamData,
-                    threadId: thread?.id?.toString(),
-                    intendedTool: decision.tool,
-                    authorizingQuote: decision.authorizingQuote,
+                    threadId,
+                    intendedTool: divergence.tool,
+                    authorizingQuote: decisions.find(
+                        (d) => d.intent === 'act' && d.tool === divergence.tool,
+                    )?.authorizingQuote,
                 },
             });
             return;
         }
 
-        if (decision?.intent !== 'act' && executed.length > 0) {
-            this.logger.error({
-                message: 'Conversation agent wrote without declaring an action',
-                context: ConversationAgentProvider.name,
-                serviceName: ConversationAgentProvider.name,
+        if (divergence.kind === 'failed') {
+            // The failed write is already logged as an error by the audit, and
+            // the agent saw it: this only ties it to the decision.
+            this.logger.warn({
+                ...base,
+                message:
+                    'Conversation agent declared an action whose write failed',
                 metadata: {
                     organizationAndTeamData,
-                    threadId: thread?.id?.toString(),
-                    intent: decision?.intent ?? 'none',
-                    tools: executed.map((w) => w.tool),
+                    threadId,
+                    intendedTool: decision?.tool,
+                    tools: divergence.tools,
                 },
             });
+            return;
         }
+
+        this.logger.error({
+            ...base,
+            message: 'Conversation agent wrote without declaring an action',
+            metadata: {
+                organizationAndTeamData,
+                threadId,
+                intent: decision?.intent ?? 'none',
+                tools: divergence.tools,
+            },
+        });
     }
 
     /**
@@ -650,6 +726,10 @@ export class ConversationAgentProvider {
         }
 
         return connectMcpTools(servers, {
+            logContext: {
+                organizationId: organizationAndTeamData?.organizationId,
+                teamId: organizationAndTeamData?.teamId,
+            },
             onError: (error, serverName) => {
                 this.logger.warn({
                     message: `ConversationAgent: MCP server '${serverName}' failed to connect, continuing.`,

@@ -27,6 +27,7 @@ import {
     withoutReviewInheritanceIntents,
 } from "../_utils/review-settings-inheritance";
 import {
+    CodeReviewSettingsBlockedError,
     CodeReviewSettingsConflictError,
     CodeReviewSettingsValidationError,
     expectedCustomAgentsRevisions,
@@ -40,6 +41,7 @@ type SavePreparationResult = {
 };
 
 type SaveOptions = {
+    canApplySavedValues?: () => boolean;
     prepare?: (
         formData: CodeReviewFormType,
     ) => Promise<SavePreparationResult> | SavePreparationResult;
@@ -174,7 +176,8 @@ export const useCodeReviewSettingsMutation = (params: {
             Object.keys(changedConfig).length === 0 &&
             inheritFields.length === 0
         ) {
-            form.reset(savedFormData);
+            if (options?.canApplySavedValues?.() !== false)
+                form.reset(savedFormData);
             invalidateRelatedQueries();
             return {};
         }
@@ -224,6 +227,10 @@ export const useCodeReviewSettingsMutation = (params: {
             );
         }
 
+        if ((result as { blocked?: boolean })?.blocked) {
+            throw new CodeReviewSettingsBlockedError();
+        }
+
         if ((result as { error?: string })?.error) {
             throw new Error(
                 `Failed to save settings: ${(result as { error: string }).error}`,
@@ -236,12 +243,14 @@ export const useCodeReviewSettingsMutation = (params: {
         const awaitConfigRefetch = expectedRevisions !== undefined;
 
         if (isCentralizedPrResponse(result)) {
-            form.reset(savedFormData);
+            if (options?.canApplySavedValues?.() !== false)
+                form.reset(savedFormData);
             await invalidateRelatedQueries(awaitConfigRefetch);
             return { centralizedPr: result };
         }
 
-        form.reset(savedFormData);
+        if (options?.canApplySavedValues?.() !== false)
+            form.reset(savedFormData);
         await invalidateRelatedQueries(awaitConfigRefetch);
 
         return {};

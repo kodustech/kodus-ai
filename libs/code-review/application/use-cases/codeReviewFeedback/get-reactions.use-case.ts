@@ -1,3 +1,4 @@
+import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 import pLimit from 'p-limit';
@@ -7,10 +8,16 @@ import {
     IPullRequestsService,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { IPullRequestWithDeliveredSuggestions } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
-import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncAbortedError,
+    ReactionSyncDeadlineError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { ICollectedReaction } from '@libs/code-review/domain/codeReviewFeedback/interfaces/codeReviewFeedback.interface';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
-import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import {
+    parsePlatformType,
+    PlatformType,
+} from '@libs/core/domain/enums/platform-type.enum';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
@@ -48,7 +55,7 @@ const RATE_LIMIT_FAILURES_BEFORE_ABORT = 3;
  * terms: the caller still receives what was collected and persists it, instead
  * of the work being dropped mid-flight.
  */
-const RUN_BUDGET_MS = 4 * 60 * 1000;
+export const RUN_BUDGET_MS = 4 * 60 * 1000;
 
 @Injectable()
 export class GetReactionsUseCase implements IUseCase {
@@ -70,37 +77,168 @@ export class GetReactionsUseCase implements IUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
         automationExecutionsPRs: number[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        deadline = Date.now() + RUN_BUDGET_MS,
     ): Promise<ICollectedReaction[]> {
         if (!automationExecutionsPRs?.length) {
             return [];
         }
 
-        const pullRequests =
-            await this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
-                organizationAndTeamData.organizationId,
-                automationExecutionsPRs,
-                [PullRequestState.MERGED, PullRequestState.CLOSED],
-                pullRequestRefs,
-            );
-
-        if (!pullRequests?.length) {
-            return [];
+        // The repository aggregates one project at a time. Interleave those
+        // reads with provider work so setup cannot consume a whole large run.
+        const byRepository = new Map<string, Set<number>>();
+        for (const ref of pullRequestRefs ?? []) {
+            const numbers =
+                byRepository.get(ref.repositoryId) ?? new Set<number>();
+            numbers.add(ref.number);
+            byRepository.set(ref.repositoryId, numbers);
         }
-
-        return await this.getReactions(pullRequests, organizationAndTeamData);
+        const pending = Array.from(byRepository, ([repositoryId, numbers]) =>
+            Array.from(numbers, (number) => ({ repositoryId, number })),
+        ).flat();
+        // A provider's rate window spans all repository batches in this run.
+        const breaker = {
+            throttled: new Set<IPullRequestWithDeliveredSuggestions>(),
+            resetAt: undefined as Date | undefined,
+        };
+        const collected: ICollectedReaction[] = [];
+        const failed: typeof pending = [];
+        let lookupError: unknown;
+        let offset = 0;
+        do {
+            const pullRequests: IPullRequestWithDeliveredSuggestions[] = [];
+            const limit = Math.min(offset + 50, pending.length);
+            // One aggregate per repository isolates failures. Pool successful
+            // results for concurrent provider reads every three lookups.
+            for (let i = 0; i < 3; i++) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    throw new ReactionSyncDeadlineError(
+                        collected,
+                        [
+                            ...failed,
+                            ...pullRequests.map((pr) => ({
+                                repositoryId: String(pr.repository?.id ?? ''),
+                                number: pr.number,
+                            })),
+                            ...pending.slice(offset),
+                        ],
+                        pending.length,
+                    );
+                }
+                let end = offset;
+                while (
+                    end < limit &&
+                    pending[end].repositoryId === pending[offset].repositoryId
+                )
+                    end++;
+                const refs = pending.length
+                    ? pending.slice(offset, end)
+                    : undefined;
+                const signal = AbortSignal.timeout(remaining);
+                try {
+                    const result = await raceWithAbortSignal(
+                        this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
+                            organizationAndTeamData.organizationId,
+                            refs
+                                ? refs.map((ref) => ref.number)
+                                : automationExecutionsPRs,
+                            [PullRequestState.MERGED, PullRequestState.CLOSED],
+                            refs,
+                            true,
+                            signal,
+                        ),
+                        signal,
+                    );
+                    if (result?.length) pullRequests.push(...result);
+                } catch (error) {
+                    if (!refs) {
+                        if (signal.aborted)
+                            throw new ReactionSyncDeadlineError(collected);
+                        throw error;
+                    }
+                    failed.push(...refs);
+                    if (!signal.aborted) lookupError ??= error;
+                }
+                offset = end;
+                if (offset >= limit) break;
+            }
+            if (!pullRequests?.length) continue;
+            try {
+                collected.push(
+                    ...(await this.getReactions(
+                        pullRequests,
+                        organizationAndTeamData,
+                        deadline,
+                        breaker,
+                    )),
+                );
+            } catch (error) {
+                if (error instanceof ReactionSyncDeadlineError) {
+                    throw new ReactionSyncDeadlineError(
+                        [...collected, ...error.partialReactions],
+                        [
+                            ...failed,
+                            ...error.unreadRefs,
+                            ...pending.slice(offset),
+                        ],
+                        pending.length || error.batchSize,
+                    );
+                }
+                if (error instanceof ReactionSyncAbortedError) {
+                    error.partialReactions.unshift(...collected);
+                    error.unreadRefs = [
+                        ...failed,
+                        ...error.unreadRefs,
+                        ...pending.slice(offset),
+                    ];
+                    error.batchSize = pending.length || error.batchSize;
+                }
+                throw error;
+            }
+        } while (offset < pending.length);
+        if (failed.length) {
+            throw new ReactionSyncDeadlineError(
+                collected,
+                failed,
+                pending.length,
+                lookupError,
+            );
+        }
+        return collected;
     }
 
     private async getReactions(
         pullRequests: IPullRequestWithDeliveredSuggestions[],
         organizationAndTeamData: OrganizationAndTeamData,
+        deadline: number,
+        breaker: {
+            throttled: Set<IPullRequestWithDeliveredSuggestions>;
+            resetAt?: Date;
+        },
     ): Promise<ICollectedReaction[]> {
         const limit = pLimit(PR_CONCURRENCY);
-        let rateLimitFailures = 0;
-        let aborted = false;
-        let resetAt: Date | undefined;
+        const isAborted = () =>
+            breaker.throttled.size >= RATE_LIMIT_FAILURES_BEFORE_ABORT;
 
-        const deadline = Date.now() + RUN_BUDGET_MS;
-        let prsSkippedByDeadline = 0;
+        const unread = new Set<IPullRequestWithDeliveredSuggestions>();
+        const withinBudget = async <T>(
+            original: IPullRequestWithDeliveredSuggestions,
+            read: (signal: AbortSignal) => Promise<T>,
+        ) => {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+                unread.add(original);
+                return undefined;
+            }
+            const signal = AbortSignal.timeout(remaining);
+            try {
+                return await raceWithAbortSignal(read(signal), signal);
+            } catch (error) {
+                if (!signal.aborted) throw error;
+                unread.add(original);
+                return undefined;
+            }
+        };
 
         // Observation only — these separate the three ways a PR can end up
         // with no reactions, which used to be indistinguishable in the logs:
@@ -128,21 +266,11 @@ export class GetReactionsUseCase implements IUseCase {
             },
         });
 
-        const reactionsPromises = pullRequests.map((pr) =>
-            limit(async (): Promise<ICollectedReaction[]> => {
-                if (aborted) {
-                    return [];
-                }
-
-                // Checked here rather than mid-PR so a PR is either processed
-                // whole or not started — a half-processed PR would report
-                // fewer reactions than it has and the caller would treat that
-                // as a real count.
-                if (Date.now() > deadline) {
-                    prsSkippedByDeadline += 1;
-                    return [];
-                }
-
+        const reactionsPromises = pullRequests.map((original) => {
+            const readBatch = async (
+                pr: IPullRequestWithDeliveredSuggestions,
+                separateSummary: boolean,
+            ): Promise<ICollectedReaction[]> => {
                 try {
                     if (!pr.suggestions?.length) {
                         return [];
@@ -152,16 +280,28 @@ export class GetReactionsUseCase implements IUseCase {
                         pr.suggestions.map((s) => [s.comment?.id, s]),
                     );
 
-                    const comments =
-                        await this.codeManagementService.getPullRequestReviewComment(
-                            {
-                                organizationAndTeamData,
-                                filters: {
-                                    repository: pr.repository,
-                                    pullRequestNumber: pr.number,
-                                },
-                            },
-                        );
+                    const comments = await withinBudget(original, (signal) =>
+                        separateSummary
+                            ? this.codeManagementService.getAllCommentsInPullRequest(
+                                  {
+                                      signal,
+                                      organizationAndTeamData,
+                                      repository: pr.repository,
+                                      prNumber: pr.number,
+                                      failOnError: true,
+                                  },
+                              )
+                            : this.codeManagementService.getPullRequestReviewComment(
+                                  {
+                                      signal,
+                                      organizationAndTeamData,
+                                      filters: {
+                                          repository: pr.repository,
+                                          pullRequestNumber: pr.number,
+                                      },
+                                  },
+                              ),
+                    );
 
                     const reactionCommentIdToSuggestion = new Map();
                     const linkSuggestion = (key: unknown, suggestion: any) => {
@@ -191,9 +331,7 @@ export class GetReactionsUseCase implements IUseCase {
                                       comment?.id,
                                   ];
                             const suggestion = candidateIds
-                                .filter(
-                                    (id) => id !== undefined && id !== null,
-                                )
+                                .filter((id) => id !== undefined && id !== null)
                                 .map((id) => suggestionsByCommentId.get(id))
                                 .find((found) => found !== undefined);
 
@@ -229,15 +367,26 @@ export class GetReactionsUseCase implements IUseCase {
                         return [];
                     }
 
-                    const reactionsInComments =
-                        await this.codeManagementService.countReactions({
+                    const count = (signal: AbortSignal) =>
+                        this.codeManagementService.countReactions({
+                            signal,
                             organizationAndTeamData,
                             comments: commentsLinkedToSuggestions,
+                            ...(separateSummary && { prLevel: true }),
+                            ...(pr.suggestions.some((s) => s.prLevel) && {
+                                summaryIds: pr.suggestions
+                                    .filter((s) => s.prLevel)
+                                    .map((s) => s.comment.id),
+                            }),
                             pr: {
                                 pull_number: pr.number,
                                 repository: pr.repository,
                             },
                         });
+                    const reactionsInComments = await withinBudget(
+                        original,
+                        count,
+                    );
 
                     totalReactionsFound += reactionsInComments?.length ?? 0;
 
@@ -290,11 +439,13 @@ export class GetReactionsUseCase implements IUseCase {
                         .filter((reaction) => reaction !== null);
                 } catch (error) {
                     if (isRateLimitError(error)) {
-                        rateLimitFailures += 1;
-                        resetAt = error.resetAt;
-                        aborted =
-                            rateLimitFailures >=
-                            RATE_LIMIT_FAILURES_BEFORE_ABORT;
+                        breaker.throttled.add(original);
+                        if (
+                            !breaker.resetAt ||
+                            error.resetAt > breaker.resetAt
+                        ) {
+                            breaker.resetAt = error.resetAt;
+                        }
 
                         this.logger.warn({
                             message:
@@ -307,10 +458,10 @@ export class GetReactionsUseCase implements IUseCase {
                                 teamId: organizationAndTeamData.teamId,
                                 prNumber: pr.number,
                                 repository: pr?.repository?.name,
-                                rateLimitFailures,
+                                rateLimitFailures: breaker.throttled.size,
                                 failuresBeforeAbort:
                                     RATE_LIMIT_FAILURES_BEFORE_ABORT,
-                                aborted,
+                                aborted: isAborted(),
                             },
                         });
 
@@ -332,14 +483,58 @@ export class GetReactionsUseCase implements IUseCase {
                     });
                     return [];
                 }
-            }),
-        );
+            };
+
+            return limit(async (): Promise<ICollectedReaction[]> => {
+                if (isAborted()) {
+                    unread.add(original);
+                    return [];
+                }
+
+                // Checked here rather than mid-PR so a PR is either processed
+                // whole or not started — a half-processed PR would report
+                // fewer reactions than it has and the caller would treat that
+                // as a real count.
+                if (Date.now() > deadline) {
+                    unread.add(original);
+                    return [];
+                }
+
+                // GitHub and Forgejo list issue and review comments separately.
+                // Their numeric ids can collide, so each list needs its own lookup.
+                const provider = parsePlatformType(original.provider);
+                if (
+                    (provider !== PlatformType.GITHUB &&
+                        provider !== PlatformType.FORGEJO) ||
+                    !original.suggestions?.some((s) => s.prLevel)
+                ) {
+                    return readBatch(original, false);
+                }
+                const inline = original.suggestions.filter((s) => !s.prLevel);
+                const summaries = original.suggestions.filter((s) => s.prLevel);
+                const results = await readBatch(
+                    { ...original, suggestions: inline },
+                    false,
+                );
+                if (isAborted()) {
+                    if (summaries.length) unread.add(original);
+                } else {
+                    results.push(
+                        ...(await readBatch(
+                            { ...original, suggestions: summaries },
+                            true,
+                        )),
+                    );
+                }
+                return results;
+            });
+        });
 
         const reactionsResults = await Promise.all(reactionsPromises);
         const flattenedReactions = reactionsResults.flat();
 
-        if (aborted) {
-            const abortResetAt = resetAt ?? new Date();
+        if (isAborted()) {
+            const abortResetAt = breaker.resetAt ?? new Date();
 
             // The caller's catch-all reports this as a generic save failure,
             // which reads as a bug rather than the deliberate backoff it is.
@@ -351,7 +546,7 @@ export class GetReactionsUseCase implements IUseCase {
                 metadata: {
                     organizationId: organizationAndTeamData.organizationId,
                     teamId: organizationAndTeamData.teamId,
-                    rateLimitFailures,
+                    rateLimitFailures: breaker.throttled.size,
                     totalPRs: pullRequests.length,
                     prsCompleted: reactionsResults.filter(
                         (result) => result.length > 0,
@@ -361,17 +556,49 @@ export class GetReactionsUseCase implements IUseCase {
                 },
             });
 
-            throw new ReactionSyncAbortedError({
+            const abort = new ReactionSyncAbortedError({
                 // The adapter derives this from the provider's rate-limit
                 // window; the handler adds its own safety buffer on top.
                 resetAt: abortResetAt,
-                message: `Reaction sync aborted after ${rateLimitFailures} rate-limited PRs`,
+                message: `Reaction sync aborted after ${breaker.throttled.size} rate-limited PRs`,
                 partialReactions: flattenedReactions,
                 context: {
                     organizationId: organizationAndTeamData.organizationId,
                     teamId: organizationAndTeamData.teamId,
                 },
             });
+            abort.unreadRefs = Array.from(
+                new Set([...breaker.throttled, ...unread]),
+                (pr) => ({
+                    repositoryId: String(pr.repository?.id ?? ''),
+                    number: pr.number,
+                }),
+            );
+            abort.batchSize = pullRequests.length;
+            throw abort;
+        }
+
+        if (unread.size > 0) {
+            this.logger.warn({
+                message: 'Reaction sync stopped on its own time budget',
+                context: GetReactionsUseCase.name,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: organizationAndTeamData.teamId,
+                    totalPRs: pullRequests.length,
+                    unreadPullRequests: unread.size,
+                    budgetMs: RUN_BUDGET_MS,
+                    collectedReactions: flattenedReactions.length,
+                },
+            });
+            throw new ReactionSyncDeadlineError(
+                flattenedReactions,
+                Array.from(unread, (pr) => ({
+                    repositoryId: String(pr.repository?.id ?? ''),
+                    number: pr.number,
+                })),
+                pullRequests.length,
+            );
         }
 
         const prsWithoutReactions = pullRequests.filter((pr, index) => {
@@ -406,21 +633,6 @@ export class GetReactionsUseCase implements IUseCase {
                             suggestionsCount: pr.suggestions?.length || 0,
                         }),
                     ),
-                },
-            });
-        }
-
-        if (prsSkippedByDeadline > 0) {
-            this.logger.warn({
-                message: 'Reaction sync stopped on its own time budget',
-                context: GetReactionsUseCase.name,
-                metadata: {
-                    organizationId: organizationAndTeamData.organizationId,
-                    teamId: organizationAndTeamData.teamId,
-                    totalPRs: pullRequests.length,
-                    prsSkippedByDeadline,
-                    budgetMs: RUN_BUDGET_MS,
-                    collectedReactions: flattenedReactions.length,
                 },
             });
         }

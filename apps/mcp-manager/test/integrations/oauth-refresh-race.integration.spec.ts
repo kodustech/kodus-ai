@@ -19,6 +19,7 @@ jest.mock('@libs/mcp-server/mcp-adapter', () => ({
 import * as http from 'http';
 import { AddressInfo } from 'net';
 import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { credentialFingerprint } from '@libs/mcp-server/credential-fingerprint';
 
@@ -34,6 +35,21 @@ import {
     MCPConnectionStatus,
 } from '../../src/modules/mcp/entities/mcp-connection.entity';
 import { McpService } from '../../src/modules/mcp/mcp.service';
+
+// The servers this suite starts on loopback are its own: allowed the way an
+// operator allows its private hosts (API_ALLOWED_PRIVATE_HOSTS,
+// libs/llm/gateway-address-guard.ts), which cloud mode otherwise refuses.
+const savedAllowedPrivateHosts = process.env.API_ALLOWED_PRIVATE_HOSTS;
+beforeAll(() => {
+    process.env.API_ALLOWED_PRIVATE_HOSTS = '127.0.0.1,localhost';
+});
+afterAll(() => {
+    if (savedAllowedPrivateHosts === undefined) {
+        delete process.env.API_ALLOWED_PRIVATE_HOSTS;
+    } else {
+        process.env.API_ALLOWED_PRIVATE_HOSTS = savedAllowedPrivateHosts;
+    }
+});
 
 const PG = {
     host: process.env.TEST_PG_HOST ?? 'localhost',
@@ -109,7 +125,7 @@ function rotatingTokenEndpoint() {
 }
 
 async function postgresReachable(): Promise<boolean> {
-    const probe = new DataSource({ type: 'postgres', ...PG });
+    const probe = new KodusDataSource({ type: 'postgres', ...PG });
     try {
         await probe.initialize();
         await probe.destroy();
@@ -130,7 +146,7 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
         let tokenUrl: string;
 
         const pod = async (poolMax?: number) => {
-            const ds = new DataSource({
+            const ds = new KodusDataSource({
                 type: 'postgres',
                 ...PG,
                 database: TEST_DB,
@@ -153,6 +169,7 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             );
             return { ds, oauth, mcp };
         };
+        type Pod = Awaited<ReturnType<typeof pod>>;
 
         const connectionStatus = async (ds: DataSource) =>
             (
@@ -169,10 +186,10 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
                 if (process.env.CI) throw new Error('Postgres unreachable');
                 return;
             }
-            admin = new DataSource({ type: 'postgres', ...PG });
+            admin = new KodusDataSource({ type: 'postgres', ...PG });
             await admin.initialize();
             await admin.query(`CREATE DATABASE "${TEST_DB}"`);
-            const setup = new DataSource({
+            const setup = new KodusDataSource({
                 type: 'postgres',
                 ...PG,
                 database: TEST_DB,
@@ -180,7 +197,7 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             await setup.initialize();
             await setup.query('CREATE SCHEMA "mcp-manager"');
             await setup.destroy();
-            const schema = new DataSource({
+            const schema = new KodusDataSource({
                 type: 'postgres',
                 ...PG,
                 database: TEST_DB,
@@ -204,7 +221,7 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             await new Promise((resolve) => endpoint.server.close(resolve));
             await Promise.all(pods.splice(0).map((ds) => ds.destroy()));
             if (admin) {
-                const ds = new DataSource({
+                const ds = new KodusDataSource({
                     type: 'postgres',
                     ...PG,
                     database: TEST_DB,
@@ -226,10 +243,7 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             await admin.destroy();
         });
 
-        const seed = async (
-            pod: Awaited<ReturnType<typeof pod>>,
-            tokens: Record<string, unknown>,
-        ) => {
+        const seed = async (pod: Pod, tokens: Record<string, unknown>) => {
             await pod.oauth.saveOAuthState(
                 ORG,
                 INT,

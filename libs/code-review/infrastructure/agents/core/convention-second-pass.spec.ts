@@ -39,7 +39,9 @@ import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/i
 
 import {
     AstGrepOutputLog,
+    ReadFileOutputLog,
     recordAstGrepOutputs,
+    recordReadFileOutputs,
 } from '@libs/code-review/infrastructure/agents/core/convention-check';
 import {
     buildFinderAgentSpec,
@@ -150,6 +152,16 @@ let conventionPrompts: string[] = [];
 let submitted: { reasoning: string; suggestions: unknown[] } = FINDINGS;
 /** Finder steps so far — module level: a fresh mock model is built per call. */
 let finderStep = 0;
+type ScriptedCall = { name: string; input: Record<string, unknown> };
+const AST_GREP_CALL: ScriptedCall = {
+    name: 'astGrep',
+    input: { rule: 'no-bare-boolean' },
+};
+/** Tool calls the finder makes before it submits; a test may swap them. */
+let finderCalls: ScriptedCall[] = [AST_GREP_CALL];
+/** Tool calls the synthesis rescue makes before it submits. */
+let rescueCalls: ScriptedCall[] = [];
+let rescueStep = 0;
 
 /** One model drives the finder and both judges on the same runner.
  *  - finder: astGrep(...) then submitResult(FINDINGS)
@@ -178,12 +190,18 @@ function model() {
                       }
                     : { keep: true, rationale: 'confirmed' },
             };
-        } else if (finderStep++ === 0) {
-            tc = {
-                id: 'ag',
-                name: 'astGrep',
-                input: { rule: 'no-bare-boolean' },
-            };
+        } else if (
+            all.includes('AlreadyInspectedFiles') &&
+            rescueStep < rescueCalls.length
+        ) {
+            const call = rescueCalls[rescueStep++];
+            tc = { id: `r${rescueStep}`, ...call };
+        } else if (
+            !all.includes('AlreadyInspectedFiles') &&
+            finderStep < finderCalls.length
+        ) {
+            const call = finderCalls[finderStep++];
+            tc = { id: `t${finderStep}`, ...call };
         } else {
             tc = { id: 'f', name: 'submitResult', input: submitted };
         }
@@ -209,6 +227,9 @@ beforeEach(() => {
     submitted = FINDINGS;
     conventionPrompts = [];
     finderStep = 0;
+    finderCalls = [AST_GREP_CALL];
+    rescueCalls = [];
+    rescueStep = 0;
     mockResolve.mockReset();
     mockResolve.mockImplementation(() => ({
         model: model(),
@@ -701,6 +722,158 @@ describe('convention findings quoting a repository instruction file the review l
 
         expect(r.droppedByQuoteCheck.map((q) => tagOf(q.finding))).toEqual([
             'CONV-AGENTS',
+        ]);
+    });
+});
+
+describe('convention findings quoting a spec the pull request implements (#2921)', () => {
+    // Fixture: a spec-driven team keeps each change's contract under
+    // openspec/changes/<change>/. Nothing there is loaded into the prompt;
+    // the agent reads the spec of this pull request and quotes it.
+    const SPEC = 'openspec/changes/add-drain-lock/specs/valves/spec.md';
+    const SPEC_TEXT = `# Valves
+
+## Requirement: Drain takes the zone lock
+
+Every drain SHALL take the zone lock before it opens the outlet.
+
+#### Scenario: concurrent drain
+- WHEN two drains start for one zone
+- THEN the second waits for the lock
+`;
+    const numbered = (text: string, from = 1, to?: number) =>
+        text
+            .split('\n')
+            .slice(from - 1, to)
+            .map((line, i) => `${from + i}: ${line}`)
+            .join('\n');
+    const SPEC_FINDING = {
+        relevantFile: 'src/valves/drain-valve.handler.ts',
+        suggestionContent:
+            'SPEC-LOCK: drain opens the outlet without taking the zone lock.',
+        existingCode: 'await valve.drain(zone);',
+        improvedCode: 'await withZoneLock(zone, () => valve.drain(zone));',
+        oneSentenceSummary: 'Take the zone lock before draining',
+        kind: 'convention',
+        source: {
+            file: SPEC,
+            section: 'Requirement: Drain takes the zone lock',
+            quote: 'Every drain SHALL take the zone lock before it opens the outlet.',
+        },
+    };
+    const READ_SPEC: ScriptedCall = {
+        name: 'readFile',
+        input: { path: SPEC },
+    };
+
+    async function runWithSpecs(
+        pullRequestFiles: string[] = [SPEC],
+        // The synthesis rescue is a heavy pass: off unless a test needs it.
+        skipHeavyPasses = true,
+    ) {
+        submitted = {
+            reasoning: 'one spec requirement',
+            suggestions: [SPEC_FINDING, BUG],
+        };
+        const astGrepLog = new AstGrepOutputLog();
+        const readFileLog = new ReadFileOutputLog();
+        const registry = recordReadFileOutputs(
+            recordAstGrepOutputs(
+                new InMemoryToolRegistry([
+                    ...tools().list(),
+                    {
+                        name: 'readFile',
+                        description: 'read a file of the PR head',
+                        inputSchema: {
+                            type: 'object',
+                            properties: { path: { type: 'string' } },
+                        },
+                        execute: async (args: { path?: string }) =>
+                            args.path === SPEC
+                                ? { output: numbered(SPEC_TEXT) }
+                                : { output: `File not found: ${args.path}` },
+                    },
+                ]),
+                astGrepLog,
+            ),
+            readFileLog,
+        );
+        const finderSpec = buildFinderAgentSpec({
+            systemPrompt: 'review valves against the spec of this change',
+            modelId: 'mock',
+            tools: registry,
+            coverageLedger: ledger,
+            acceptsConventions: true,
+        });
+        const readGuide = jest.fn(async () => null);
+        const r = await runFinderWithVerify(
+            {
+                runner: new AiSdkAgentRunner(undefined),
+                finderSpec,
+                modelId: 'mock',
+                tools: registry,
+                skipHeavyPasses,
+                conventionCheck: {
+                    readGuide,
+                    guideFiles: [],
+                    astGrepLog,
+                    specs: {
+                        patterns: ['openspec/changes/**'],
+                        reads: readFileLog,
+                        pullRequest: {
+                            files: pullRequestFiles,
+                            text: 'Drain takes the zone lock',
+                        },
+                    },
+                },
+            },
+            { prompt: 'review' },
+            ctx,
+        );
+        return { r, readGuide };
+    }
+
+    it('takes a quote of the spec the agent read to the convention judge', async () => {
+        finderCalls = [READ_SPEC];
+        const { r, readGuide } = await runWithSpecs();
+
+        expect(r.droppedByQuoteCheck).toEqual([]);
+        expect(r.kept.map(tagOf)).toEqual(['SPEC-LOCK', 'BUG']);
+        expect(r.kept[0].source?.file).toBe(SPEC);
+        // The judge sees the requirement as it was read, nothing more.
+        expect(conventionPrompts.join('\n')).toContain(
+            'Every drain SHALL take the zone lock',
+        );
+        expect(readGuide).not.toHaveBeenCalled();
+    });
+
+    it('drops a quote of a spec the agent never read', async () => {
+        finderCalls = [];
+        const { r } = await runWithSpecs();
+
+        expect(r.kept.map(tagOf)).toEqual(['BUG']);
+        expect(r.droppedByQuoteCheck.map((q) => q.detail)).toEqual([
+            `${SPEC} matches a linked spec but was not read in this run`,
+        ]);
+        expect(conventionPrompts).toEqual([]);
+    });
+
+    it('counts a read the synthesis rescue made', async () => {
+        finderCalls = [];
+        rescueCalls = [READ_SPEC];
+        const { r } = await runWithSpecs([SPEC], false);
+
+        expect(r.droppedByQuoteCheck).toEqual([]);
+        expect(r.kept.map(tagOf)).toContain('SPEC-LOCK');
+    });
+
+    it('drops a spec of another change, read or not', async () => {
+        finderCalls = [READ_SPEC];
+        const { r } = await runWithSpecs(['src/valves/drain-valve.handler.ts']);
+
+        expect(r.kept.map(tagOf)).toEqual(['BUG']);
+        expect(r.droppedByQuoteCheck.map((q) => q.detail)).toEqual([
+            `${SPEC} matches a linked spec but is not part of this pull request`,
         ]);
     });
 });

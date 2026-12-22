@@ -1,6 +1,7 @@
 import pLimit from 'p-limit';
 import type {
     UpdateSuggestionOptions,
+    KodyChangeRequestFinding,
     KodyChangeRequestRecord,
 } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { Injectable } from '@nestjs/common';
@@ -27,6 +28,8 @@ import {
     BulkApplyResult,
     FileBulkOp,
     IPullRequestsRepository,
+    OpenPullRequestToReconcile,
+    StoredPullRequestLifecycle,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import {
     IApprovalReasonDeliveryFailure,
@@ -171,6 +174,39 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         return this.pullRequestsModel.db.collection('pullRequests');
     }
 
+    async findSuggestionCommentId(scope: {
+        organizationId: string;
+        repositoryId: string;
+        prNumber: number;
+        suggestionId: string;
+    }): Promise<number | null> {
+        const pr = (await this.getNativeCollection().findOne(
+            {
+                'number': scope.prNumber,
+                'organizationId': scope.organizationId,
+                'repository.id': scope.repositoryId,
+                'files.suggestions.id': scope.suggestionId,
+            },
+            {
+                projection: {
+                    '_id': 0,
+                    'files.suggestions.id': 1,
+                    'files.suggestions.comment.id': 1,
+                },
+            },
+        )) as {
+            files?: Array<{
+                suggestions?: Array<{ id?: string; comment?: { id?: number } }>;
+            }>;
+        } | null;
+        const commentId = pr?.files
+            ?.flatMap((f) => f.suggestions ?? [])
+            .find((s) => s.id === scope.suggestionId)?.comment?.id;
+        return typeof commentId === 'number' && Number.isSafeInteger(commentId)
+            ? commentId
+            : null;
+    }
+
     async findCustomAgentSuggestionRows(
         scope: CustomAgentFindingsScope,
     ): Promise<CustomAgentSuggestionRow[]> {
@@ -295,12 +331,35 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                     'kodyChangeRequest.commentIds': {
                         $each: request.commentIds,
                     },
-                    ...(request.summaryCommentId
-                        ? {
-                              'kodyChangeRequest.summaryCommentIds':
-                                  request.summaryCommentId,
-                          }
-                        : {}),
+                    'kodyChangeRequest.suggestionIds': {
+                        $each: request.suggestionIds,
+                    },
+                    'kodyChangeRequest.findingComments': {
+                        $each: request.findingComments,
+                    },
+                },
+            },
+        );
+        return result.matchedCount > 0;
+    }
+
+    async addKodyChangeRequestSummary(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        requestedAt: string,
+        summaryCommentId: string,
+    ): Promise<boolean> {
+        const result = await this.pullRequestsModel.updateOne(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': prNumber,
+                'kodyChangeRequest.requestedAt': requestedAt,
+            },
+            {
+                $addToSet: {
+                    'kodyChangeRequest.summaryCommentIds': summaryCommentId,
                 },
             },
         );
@@ -325,6 +384,113 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             { $unset: { kodyChangeRequest: '' } },
         );
         return result.modifiedCount > 0;
+    }
+
+    async findOpenPullRequestsToReconcile(
+        organizationId: string,
+        repositoryIds: string[],
+        checkedBefore: Date,
+        limit: number,
+    ): Promise<OpenPullRequestToReconcile[]> {
+        if (!repositoryIds.length || limit <= 0) {
+            return [];
+        }
+
+        // The open-PR index reaches the organization's open slice; the rest
+        // filters and sorts that slice, which is small.
+        const rows = await this.withIndexHint(OPEN_PULL_REQUESTS_INDEX, () =>
+            this.pullRequestsModel
+                .find(
+                    {
+                        organizationId,
+                        ...OPEN_PULL_REQUEST_MATCH,
+                        'repository.id': { $in: repositoryIds },
+                        '$or': [
+                            { stateCheckedAt: { $exists: false } },
+                            { stateCheckedAt: null },
+                            { stateCheckedAt: { $lt: checkedBefore } },
+                        ],
+                    },
+                    {
+                        '_id': 0,
+                        'number': 1,
+                        'repository.id': 1,
+                        'updatedAt': 1,
+                    },
+                )
+                .sort({ stateCheckedAt: 1 })
+                .limit(limit)
+                .lean(),
+        );
+
+        return rows
+            .filter((row: any) => row?.number != null && row?.repository?.id)
+            .map((row: any) => ({
+                number: row.number as number,
+                repositoryId: String(row.repository.id),
+                ...(row.updatedAt instanceof Date && {
+                    observedUpdatedAt: row.updatedAt,
+                }),
+            }));
+    }
+
+    async closeReconciledPullRequest(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        state: {
+            merged: boolean;
+            closedAt: string;
+            checkedAt: Date;
+            observedUpdatedAt?: Date;
+        },
+    ): Promise<boolean> {
+        // Matching open and unchanged since read: a close a webhook stored
+        // meanwhile stays as it is, and so does a reopen stored after the
+        // provider answered. `updatedAt` moves, so readers that follow it
+        // (the analytics ingestion) see the close.
+        const result = await this.pullRequestsModel.updateOne(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': prNumber,
+                ...OPEN_PULL_REQUEST_MATCH,
+                ...(state.observedUpdatedAt && {
+                    updatedAt: state.observedUpdatedAt,
+                }),
+            },
+            {
+                $set: {
+                    status: PullRequestState.CLOSED,
+                    merged: state.merged,
+                    closedAt: state.closedAt,
+                    stateCheckedAt: state.checkedAt,
+                },
+            },
+        );
+        return result.modifiedCount > 0;
+    }
+
+    async markPullRequestStateChecked(
+        organizationId: string,
+        repositoryId: string,
+        prNumbers: number[],
+        checkedAt: Date,
+    ): Promise<void> {
+        if (!prNumbers.length) {
+            return;
+        }
+        // Nothing about the PR changed: `updatedAt` stays, or every check
+        // would send the PR through the analytics ingestion again.
+        await this.pullRequestsModel.updateMany(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': { $in: prNumbers },
+            },
+            { $set: { stateCheckedAt: checkedAt } },
+            { timestamps: false },
+        );
     }
 
     async hasOpenKodyChangeRequest(
@@ -365,6 +531,41 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 )
                 .lean<IPullRequestWithKodyChangeRequest[]>(),
         );
+    }
+
+    async findKodyChangeRequestFindings(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        suggestionIds: string[],
+    ): Promise<KodyChangeRequestFinding[]> {
+        if (!suggestionIds.length) return [];
+        return this.pullRequestsModel
+            .aggregate<KodyChangeRequestFinding>([
+                {
+                    $match: {
+                        organizationId,
+                        'repository.id': repositoryId,
+                        'number': prNumber,
+                    },
+                },
+                { $unwind: '$files' },
+                { $unwind: '$files.suggestions' },
+                { $match: { 'files.suggestions.id': { $in: suggestionIds } } },
+                {
+                    $project: {
+                        _id: 0,
+                        suggestionId: '$files.suggestions.id',
+                        commentId: {
+                            $toString: '$files.suggestions.comment.id',
+                        },
+                        implementationStatus:
+                            '$files.suggestions.implementationStatus',
+                    },
+                },
+            ])
+            .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
+            .exec();
     }
 
     //#region Create
@@ -1899,11 +2100,14 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         prNumbers: number[],
         status: string | string[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        includeAgentComments = false,
+        signal?: AbortSignal,
     ): Promise<IPullRequestWithDeliveredSuggestions[]> {
         const statusFilter = Array.isArray(status) ? { $in: status } : status;
 
-        const read = (match: Record<string, unknown>) =>
-            this.pullRequestsModel
+        const read = (match: Record<string, unknown>) => {
+            signal?.throwIfAborted();
+            return this.pullRequestsModel
                 .aggregate([
                     { $match: { ...match, status: statusFilter } },
                     // Keep only what the stages below read before unwinding: each
@@ -1919,12 +2123,62 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                             'url': 1,
                             'repository.id': 1,
                             'repository.name': 1,
+                            ...(includeAgentComments && {
+                                'prLevelSuggestions.id': 1,
+                                'prLevelSuggestions.comment': 1,
+                                'prLevelSuggestions.deliveryStatus': 1,
+                                'prLevelSuggestions.customAgent.id': 1,
+                            }),
                             'files.suggestions.id': 1,
                             'files.suggestions.deliveryStatus': 1,
                             'files.suggestions.comment': 1,
+                            'files.suggestions.implementationStatus': 1,
                             'approvalReasonDeliveryFailure': 1,
                         },
                     },
+                    // A summary is one reaction target, even with N file findings.
+                    // Keep it out of the approval reader that shares this query.
+                    ...(includeAgentComments
+                        ? [
+                              {
+                                  $set: {
+                                      files: {
+                                          $concatArrays: [
+                                              { $ifNull: ['$files', []] },
+                                              [
+                                                  {
+                                                      suggestions: {
+                                                          $filter: {
+                                                              input: {
+                                                                  $ifNull: [
+                                                                      '$prLevelSuggestions',
+                                                                      [],
+                                                                  ],
+                                                              },
+                                                              as: 'summary',
+                                                              cond: {
+                                                                  $ne: [
+                                                                      {
+                                                                          $ifNull:
+                                                                              [
+                                                                                  '$$summary.customAgent.id',
+                                                                                  null,
+                                                                              ],
+                                                                      },
+                                                                      null,
+                                                                  ],
+                                                              },
+                                                          },
+                                                      },
+                                                  },
+                                              ],
+                                          ],
+                                      },
+                                      prLevelSuggestions: '$$REMOVE',
+                                  },
+                              },
+                          ]
+                        : []),
                     {
                         $unwind: '$files',
                     },
@@ -1960,7 +2214,23 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                                     id: '$files.suggestions.id',
                                     deliveryStatus:
                                         '$files.suggestions.deliveryStatus',
+                                    ...(includeAgentComments && {
+                                        // Only the PR projection above includes customAgent.
+                                        prLevel: {
+                                            $ne: [
+                                                {
+                                                    $ifNull: [
+                                                        '$files.suggestions.customAgent.id',
+                                                        null,
+                                                    ],
+                                                },
+                                                null,
+                                            ],
+                                        },
+                                    }),
                                     comment: '$files.suggestions.comment',
+                                    implementationStatus:
+                                        '$files.suggestions.implementationStatus',
                                 },
                             },
                         },
@@ -1982,8 +2252,12 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     },
                 ])
-                .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
+                .option({
+                    maxTimeMS: MONGO_QUERY_MAX_TIME_MS,
+                    ...(signal && { signal }),
+                })
                 .exec() as Promise<IPullRequestWithDeliveredSuggestions[]>;
+        };
 
         // A PR number alone also matches every other repository's PR with
         // that number, each one a whole document fetched and unwound for
@@ -2358,7 +2632,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: 'after',
                 },
             )
             .exec();
@@ -2752,7 +3026,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         'files.$.suggestions': suggestionWithId,
                     },
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -2800,12 +3074,60 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 filter,
                 { $set: updateData },
                 {
-                    new: true,
+                    returnDocument: 'after',
                     projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
                 },
             )
             .lean();
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    async updateIfLifecycleUnchanged(
+        pullRequest: PullRequestsEntity,
+        expected: StoredPullRequestLifecycle,
+        updateData: Omit<Partial<IPullRequests>, 'uuid' | 'id'>,
+    ): Promise<PullRequestsEntity | null> {
+        // A missing field reads as its empty value, so either matches it.
+        const same = (value: unknown, empty: unknown) =>
+            value === undefined || value === null || value === empty
+                ? { $in: [empty, null] }
+                : value;
+        const filter: Record<string, unknown> = {
+            _id: pullRequest.uuid,
+            status: same(expected.status, ''),
+            merged: same(expected.merged, false),
+            closedAt: same(expected.closedAt, ''),
+        };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOneAndUpdate(
+                filter,
+                { $set: updateData },
+                {
+                    returnDocument: 'after',
+                    projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
+                },
+            )
+            .lean();
+        return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    async findLifecycle(
+        pullRequest: PullRequestsEntity,
+    ): Promise<StoredPullRequestLifecycle | null> {
+        const filter: Record<string, unknown> = { _id: pullRequest.uuid };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOne(filter, { status: 1, merged: 1, closedAt: 1 })
+            .lean<StoredPullRequestLifecycle>()
+            .exec();
+        return doc
+            ? { status: doc.status, merged: doc.merged, closedAt: doc.closedAt }
+            : null;
     }
 
     async appendPrLevelSuggestions(
@@ -2827,7 +3149,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 $push: { prLevelSuggestions: { $each: suggestions } },
                 $set: { updatedAt: new Date().toISOString() },
             },
-            { new: true },
+            { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
     }
@@ -2857,7 +3179,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     ),
                 },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -2999,7 +3321,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                               { 'file.suggestions.id': suggestionId },
                               { 'suggestion.id': suggestionId },
                           ],
-                    new: true,
+                    returnDocument: 'after',
                     // Callers that only need to know a suggestion was written
                     // skip the whole PR document coming back. Paths asked for
                     // win: dropping them would hand back only the id.

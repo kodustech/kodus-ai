@@ -3,8 +3,11 @@ import { Schema } from 'mongoose';
 import { AgentSessionSchema } from '@libs/agents/infrastructure/persistence/schemas/agent-session.model';
 import { KodusCreditChargeModelSchema } from '@libs/analytics/infrastructure/adapters/repositories/schemas/kodusCreditCharge.model';
 import { IssuesSchema } from '@libs/issues/infrastructure/adapters/repositories/schemas/issues.model';
+import { KodyRuleAutoPauseSchema } from '@libs/kodyRules/infrastructure/adapters/repositories/schemas/kodyRuleAutoPause.model';
 import { PullRequestsSchema } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
 import { SecurityScanSchema } from '@libs/security-scan/infrastructure/security-scan.model';
+import { SecurityScanCoverageSchema } from '@libs/security-scan/infrastructure/security-scan-coverage.model';
+import { SecurityScanScheduleSchema } from '@libs/security-scan/infrastructure/security-scan-schedule.model';
 
 import { RELEASE_INDEXES } from './ensure-release-indexes';
 
@@ -16,8 +19,11 @@ const SCHEMAS: Schema[] = [
     AgentSessionSchema,
     KodusCreditChargeModelSchema,
     IssuesSchema,
+    KodyRuleAutoPauseSchema,
     PullRequestsSchema,
     SecurityScanSchema,
+    SecurityScanCoverageSchema,
+    SecurityScanScheduleSchema,
 ];
 
 // The rules each index exists to enforce, written out: the schemas and the
@@ -39,6 +45,14 @@ const EXPECTED_RULES: Record<string, Record<string, unknown>> = {
         unique: true,
         partialFilterExpression: { activeKey: { $exists: true } },
     },
+    repository_file_class_unique: { unique: true },
+    organization_fingerprint_aliases: {
+        partialFilterExpression: { fingerprintAliases: { $exists: true } },
+    },
+    enabled_next_run: {},
+    one_schedule_per_repository: { unique: true },
+    organization_rule_paused_at_unique: { unique: true },
+    organization_paused_at: {},
 };
 
 describe('RELEASE_INDEXES', () => {

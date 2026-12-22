@@ -1,11 +1,8 @@
-import type { NormalizedModel } from '@libs/llm/byok-config';
-
 import { IPullRequestMessages } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { ISuggestionByPR } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import {
     CodeReviewConfig,
-    CodeSuggestion,
     Comment,
     CommentResult,
     FallbackSuggestionsBySeverity,
@@ -29,6 +26,12 @@ export interface ApprovalReasonOptions {
     };
 }
 
+export interface StatusCommentIds {
+    commentId: number;
+    noteId: number;
+    threadId?: number;
+}
+
 export interface ICommentManagerService {
     postApprovalReason(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -48,7 +51,7 @@ export interface ICommentManagerService {
         codeReviewConfig?: CodeReviewConfig,
         pullRequestMessages?: IPullRequestMessages,
         previousGitlabNote?: { commentId: number; noteId: number },
-    ): Promise<{ commentId: number; noteId: number; threadId?: number }>;
+    ): Promise<StatusCommentIds>;
 
     processEndReviewMessageTemplate(
         template: string,
@@ -99,7 +102,14 @@ export interface ICommentManagerService {
         singleAgentRun?: boolean,
         approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
         extraLine?: string,
-    ): Promise<void>;
+        prLevelCommentResults?: Array<CommentResult>,
+        /**
+         * Agent named on lastReviewError, or every primary reviewer that
+         * shares its quota failure.
+         */
+        reviewErrorAgentName?: string | readonly string[],
+        hideNewComment?: boolean,
+    ): Promise<StatusCommentIds | undefined>;
 
     updateSummarizationInPR(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -124,17 +134,6 @@ export interface ICommentManagerService {
         commits: any[];
         commentResults: Array<CommentResult>;
     }>;
-
-    repeatedCodeReviewSuggestionClustering(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        suggestions: any[],
-        byokConfig?: NormalizedModel,
-    ): Promise<any>;
-
-    enrichParentSuggestionsWithRelated(
-        suggestions: CodeSuggestion[],
-    ): Promise<CodeSuggestion[]>;
 
     createPrLevelReviewComments(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -179,6 +178,8 @@ export interface ICommentManagerService {
         reviewErrorCustomMessage?: string,
         reviewWarnings?: import('@libs/code-review/infrastructure/agents/engine/review-warnings').ReviewWarning[],
         approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
         extraLine?: string,
     ): Promise<void>;
 }

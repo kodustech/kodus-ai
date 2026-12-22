@@ -41,9 +41,9 @@ describe('BYOKConcurrencyLimiter — abort handling', () => {
         const reason = new Error('caller cancelled the run');
         ac.abort(reason);
 
-        await expect(
-            limiter.run('t', jest.fn(), ac.signal),
-        ).rejects.toBe(reason);
+        await expect(limiter.run('t', jest.fn(), ac.signal)).rejects.toBe(
+            reason,
+        );
     });
 
     it('aborting a QUEUED task rejects it, never runs it, and frees the slot for the next task', async () => {
@@ -108,4 +108,18 @@ describe('BYOKConcurrencyLimiter — abort handling', () => {
             jest.useRealTimers();
         }
     });
+});
+
+it('keeps each queued call in its own billing context', async () => {
+    const { AsyncLocalStorage } = await import('node:async_hooks');
+    const store = new AsyncLocalStorage<number>();
+    const limiter = new BYOKConcurrencyLimiter(1);
+    const results = await Promise.all(
+        [1, 2, 3, 4].map((id) =>
+            store.run(id, () =>
+                limiter.run('review', async () => store.getStore()),
+            ),
+        ),
+    );
+    expect(results).toEqual([1, 2, 3, 4]);
 });

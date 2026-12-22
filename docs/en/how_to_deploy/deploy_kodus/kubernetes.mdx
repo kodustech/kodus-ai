@@ -67,11 +67,14 @@ Each store (`postgres`, `mongodb`, `rabbitmq`) has an independent `mode`:
 
 For production, prefer `external` or `operator`: they hand database operation to
 something purpose-built. An external PostgreSQL needs the `vector` extension, and an
-external RabbitMQ needs the delayed message exchange plugin, the `kodus-ai` and
-`kodus-ast` virtual hosts and `consumer_timeout = 7200000`. The charts README lists the
+external RabbitMQ needs the `kodus-ai` and `kodus-ast` virtual hosts and
+`consumer_timeout = 7200000` (Kodus 2.2.19 and earlier also need the delayed message
+exchange plugin). The charts README lists the
 prerequisites for each store.
 
 For external Postgres that requires TLS, set `global.config.API_DATABASE_DISABLE_SSL` to `"false"`.
+
+Running PostgreSQL behind PgBouncer, or the CloudNativePG `Pooler` from `operator` mode? See [PostgreSQL behind a connection pooler](/en/how_to_deploy/deploy_kodus/postgres_pooler).
 
 ## OpenShift
 

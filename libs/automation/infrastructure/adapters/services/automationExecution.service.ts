@@ -5,11 +5,16 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
     AUTOMATION_EXECUTION_REPOSITORY_TOKEN,
+    type LatestExecutionOptions,
     IAutomationExecutionRepository,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import { IAutomationExecutionService } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
+import {
+    CheckRunRecord,
+    UnconcludedCheckFilter,
+} from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
 import {
     CODE_REVIEW_EXECUTION_SERVICE,
     ICodeReviewExecutionService,
@@ -43,6 +48,7 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 this.eventEmitter.emit(PR_EXECUTION_UPDATED_EVENT, {
                     organizationId: orgId,
                     executionUuid: execution.uuid,
+                    repositoryId: execution.repositoryId,
                     status: execution.status,
                     timestamp: new Date().toISOString(),
                 });
@@ -54,11 +60,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
 
     findLatestExecutionByFilters(
         filters?: Partial<any>,
-        options?: { rethrow?: boolean },
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null> {
         return this.automationExecutionRepository.findLatestExecutionByFilters(
             filters,
             options,
+        );
+    }
+
+    findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null> {
+        return this.automationExecutionRepository.findPreviousPullRequestExecution(
+            params,
         );
     }
 
@@ -136,6 +154,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             limit,
             options,
         );
+    }
+
+    findUnconcludedChecks(
+        filter: UnconcludedCheckFilter,
+    ): Promise<AutomationExecutionEntity[]> {
+        return this.automationExecutionRepository.findUnconcludedChecks(filter);
+    }
+
+    isCheckRunSuperseded(uuid: string): Promise<boolean> {
+        return this.automationExecutionRepository.isCheckRunSuperseded(uuid);
+    }
+
+    mergeCheckRun(
+        uuid: string,
+        patch: Partial<CheckRunRecord>,
+    ): Promise<boolean> {
+        return this.automationExecutionRepository.mergeCheckRun(uuid, patch);
     }
 
     findById(uuid: string): Promise<AutomationExecutionEntity> {
@@ -216,6 +251,16 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         );
     }
 
+    findStandingApprovalDecisions(
+        params: Parameters<
+            IAutomationExecutionRepository['findStandingApprovalDecisions']
+        >[0],
+    ) {
+        return this.automationExecutionRepository.findStandingApprovalDecisions(
+            params,
+        );
+    }
+
     findByPeriodAndTeamAutomationId(
         startDate: Date,
         endDate: Date,
@@ -239,6 +284,8 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             repositoryId: string;
             pullRequestNumber: number;
             mayAllowNoComments: boolean;
+            /** A run in the window recorded an approval of Kody's own (#3101). */
+            kodyApproved: boolean;
         }>
     > {
         return this.automationExecutionRepository.findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId(
@@ -460,6 +507,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 metadata: { uuid, data },
             });
         }
+    }
+
+    /** The execution's finished stage rows of one name, newest first. */
+    async findSuccessfulStageLogs(
+        executionId: string,
+        stageName: string,
+    ): Promise<CodeReviewExecutionEntity<IAutomationExecution>[]> {
+        const found = await this.codeReviewExecutionService.find({
+            automationExecution: { uuid: executionId } as any,
+            stageName,
+            status: AutomationStatus.SUCCESS,
+        });
+        return [...(found ?? [])].sort(
+            (a, b) =>
+                new Date(b.createdAt).getTime() -
+                new Date(a.createdAt).getTime(),
+        );
     }
 
     async findLatestStageLog(

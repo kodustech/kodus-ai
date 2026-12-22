@@ -1,4 +1,5 @@
 import {
+    requiresAppendOnlyHistory,
     normalizeAnthropicModelName,
     resolveAnthropicModelTraits,
     supportsSamplingParams,
@@ -200,5 +201,64 @@ describe('supportsSamplingParams', () => {
         // on temperature, while dropping it only costs determinism.
         expect(supportsSamplingParams(true, undefined)).toBe(false);
         expect(supportsSamplingParams(true, 'claude-something-new')).toBe(false);
+    });
+});
+
+describe('requiresAppendOnlyHistory', () => {
+    it.each([
+        // Fable / Mythos 5.1+ (5.2 on every account)
+        'claude-fable-5-2',
+        'claude-mythos-5-2',
+        'claude-fable-5-1',
+        'claude-mythos-5-1',
+        // Opus / Sonnet / Haiku 5.5+ (some accounts)
+        'claude-opus-5-5',
+        'claude-sonnet-5-5',
+        'claude-haiku-5-5',
+        // later releases of the same lines
+        'claude-opus-5-6',
+        'claude-sonnet-6',
+        'claude-fable-6',
+        // host decorations
+        'anthropic:claude-opus-5-5',
+        'anthropic.claude-sonnet-5-5',
+        'global.anthropic.claude-fable-5-2',
+        'us.anthropic.claude-mythos-5-2',
+        'us.anthropic.claude-opus-5-5-20260901-v1:0',
+        'claude-opus-5-5@20260901',
+        'claude-haiku-5-5-20261001',
+        'anthropic/claude-opus-5.5',
+        'anthropic/claude-sonnet-5.5:thinking',
+        'anthropic/claude-fable-5-2',
+        'publishers/anthropic/models/claude-opus-5-5',
+        'claude-opus-5-5-fast',
+        '  Claude-Opus-5-5  ',
+    ])('holds for %s', (id) => {
+        expect(requiresAppendOnlyHistory(id)).toBe(true);
+    });
+
+    it.each([
+        'claude-opus-5',
+        'claude-sonnet-5',
+        'claude-fable-5',
+        'claude-mythos-5',
+        'claude-haiku-4-5',
+        'claude-opus-4-8',
+        'claude-opus-4-7',
+        'claude-sonnet-4-6',
+        'claude-sonnet-4-5-20250929',
+        'claude-opus-5-20260101',
+        'us.anthropic.claude-opus-5-v1:0',
+        'anthropic/claude-opus-5',
+        'anthropic/claude-sonnet-4.5',
+        'claude-3-5-sonnet-20241022',
+        'claude-3-7-sonnet',
+        'gpt-6.3-astra',
+        'kimi-k2.7-code',
+        'deepseek-v4-flash',
+        '',
+        undefined,
+    ])('does not hold for %s', (id) => {
+        expect(requiresAppendOnlyHistory(id)).toBe(false);
     });
 });

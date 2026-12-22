@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { CreateRepositoriesUseCase } from '../create-repositories';
@@ -31,6 +32,7 @@ const build = (
                 ? (overrides.selection ?? null)
                 : (overrides.persistedRepoIds ?? []),
         ),
+        findByOrganizationAndConfigKey: jest.fn().mockResolvedValue([]),
     };
 
     const repositoryConnectionService = {
@@ -57,6 +59,15 @@ const build = (
         {
             repositoryConnected: jest.fn(),
             repositoriesSelected: jest.fn(),
+        } as any,
+        {
+            // The workspace's only Git connection.
+            resolveCodeManagementConnection: jest.fn().mockResolvedValue({
+                integration: { uuid: 'conn-1', platform: 'GITHUB' },
+                platform: 'GITHUB',
+                ambiguous: false,
+            }),
+            find: jest.fn().mockResolvedValue([]),
         } as any,
     );
 
@@ -96,6 +107,7 @@ describe('CreateRepositoriesUseCase', () => {
             organizationAndTeamData: {
                 organizationId: 'org-1',
                 teamId: 'team-1',
+                integrationId: 'conn-1',
             },
             type: 'replace',
         });
@@ -140,7 +152,11 @@ describe('CreateRepositoriesUseCase', () => {
             teamId: 'team-1',
             type: 'replace',
             repositories: [
-                { id: 'repo-existing', name: 'alpha', organizationName: 'kodus' },
+                {
+                    id: 'repo-existing',
+                    name: 'alpha',
+                    organizationName: 'kodus',
+                },
                 { id: 'repo-new', name: 'beta', organizationName: 'kodus' },
             ],
         });
@@ -163,7 +179,11 @@ describe('CreateRepositoriesUseCase', () => {
             teamId: 'team-1',
             type: 'replace',
             repositories: [
-                { id: 'repo-existing', name: 'alpha', organizationName: 'kodus' },
+                {
+                    id: 'repo-existing',
+                    name: 'alpha',
+                    organizationName: 'kodus',
+                },
             ],
         });
 
@@ -194,15 +214,76 @@ describe('CreateRepositoriesUseCase', () => {
                 organizationAndTeamData: {
                     organizationId: 'org-1',
                     teamId: 'team-1',
+                    integrationId: 'conn-1',
                 },
                 platform: 'github',
             }),
         );
-        expect(repositoryConnectionService.enqueueAstBuild).toHaveBeenCalledTimes(
-            2,
-        );
+        expect(
+            repositoryConnectionService.enqueueAstBuild,
+        ).toHaveBeenCalledTimes(2);
     });
 
+    it('removes one ID across pages and guards the write with the full previous selection', async () => {
+        const persistedRepoIds = Array.from({ length: 5000 }, (_, id) => ({
+            id,
+        }));
+        const { useCase, codeManagementService, repositoryConnectionService } =
+            build({ persistedRepoIds });
+        await useCase.execute(
+            { organizationId: 'org-1', teamId: 'team-1' },
+            '4998',
+        );
+        const save =
+            codeManagementService.createOrUpdateIntegrationConfig.mock
+                .calls[0][0];
+        await flushSetImmediate();
+        expect(
+            repositoryConnectionService.registerRepositoryRecords,
+        ).not.toHaveBeenCalled();
+        expect(
+            repositoryConnectionService.startHistoricalBackfill,
+        ).not.toHaveBeenCalled();
+        expect(save.expectedRepositories).toEqual(persistedRepoIds);
+        expect(save.configValue).toEqual([
+            ...persistedRepoIds.slice(0, 4998),
+            persistedRepoIds[4999],
+        ]);
+    });
+    it('explains why the only remaining repository cannot be removed', async () => {
+        const { useCase } = build({ persistedRepoIds: [{ id: 'a' }] });
+        await expect(
+            useCase.execute({ organizationId: 'org-1', teamId: 'team-1' }, 'a'),
+        ).rejects.toMatchObject({
+            constructor: ConflictException,
+            message: 'Cannot remove the last repository.',
+        });
+    });
+    it.each(
+        [
+            [{ id: 'a' }, { id: 'a' }],
+            [{ id: 'b' }, { id: 'c' }],
+        ].map((persistedRepoIds) => ({ persistedRepoIds })),
+    )(
+        'rejects missing or ambiguous repositories: %j',
+        async ({ persistedRepoIds }) => {
+            const { useCase, codeManagementService } = build({
+                persistedRepoIds,
+            });
+            await expect(
+                useCase.execute(
+                    { organizationId: 'org-1', teamId: 'team-1' },
+                    'a',
+                ),
+            ).rejects.toMatchObject({
+                constructor: ConflictException,
+                message: 'Repository selection changed. Reload and try again.',
+            });
+            expect(
+                codeManagementService.createOrUpdateIntegrationConfig,
+            ).not.toHaveBeenCalled();
+        },
+    );
     describe('when the team reviews all repositories', () => {
         it('rejects a save that would remove a repository', async () => {
             const { useCase, codeManagementService } = build({

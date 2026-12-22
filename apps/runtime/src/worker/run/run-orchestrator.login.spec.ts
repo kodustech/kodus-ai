@@ -1,0 +1,173 @@
+import { ConfiguredLoginsSchema, type ConfiguredLogins } from '@libs/runtime/contracts/environment-bindings';
+import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
+import { shopRunRequest } from '../../e2e/fixtures';
+import type { LoginModelLoop } from '../agent/login-learner';
+import { runRuntimeRun } from './run-orchestrator';
+import type { LoginScripts } from './pg-login-scripts';
+import { inMemoryRunDeps } from './testing';
+
+const script = {
+    steps: [{ goto: '/login' }, { fill: ['#e', loginPlaceholder('admin', 'email')] }, { fill: ['#p', loginPlaceholder('admin', 'password')] }, { click: 'button' }],
+    signedIn: '#avatar',
+};
+// The real shape: parsed by the contract's own schema (sealed pointers, no email).
+const logins: ConfiguredLogins = ConfiguredLoginsSchema.parse({ admin: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } });
+
+async function planWithRole(roleOn: 'probe' | 'given' = 'probe') {
+    const first = inMemoryRunDeps();
+    const asked: any[] = [];
+    first.deps.pastPlans = { find: async (q: any) => void asked.push(q) } as never;
+    const made = jest.spyOn(first.deps.agent, 'plan');
+    const a = shopRunRequest();
+    await first.projection.upsert(a.runId, { runId: a.runId } as never).catch(() => undefined);
+    await runRuntimeRun(a, first.deps);
+    const plan = (await made.mock.results[0].value) as any;
+    plan.probes = plan.probes.map((p: any) => {
+        if (p.probe.spec.kind !== 'http') return p;
+        if (roleOn === 'given') return { ...p, given: [{ method: 'GET', path: '/seed', role: 'admin' }] };
+        return { ...p, probe: { ...p.probe, spec: { ...p.probe.spec, role: 'admin' } } };
+    });
+    return { plan, key: asked[0]?.key as string };
+}
+
+async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form', pullRequest: Record<string, unknown> = {}, seeded = false, roleOn: 'probe' | 'given' = 'probe', tweak?: (h: ReturnType<typeof inMemoryRunDeps>) => void) {
+    const { plan, key } = await planWithRole(roleOn);
+    const h = inMemoryRunDeps();
+    h.deps.pastPlans = { find: async () => ({ runId: 'x', plan: { ...plan, reuseKey: key } }) } as never;
+    const store = new Map<string, unknown>();
+    if (seeded) store.set('admin', script);
+    const marked: unknown[] = [];
+    h.deps.loginScripts = { get: async (s) => store.get(s.role) as never, saveLearned: async (s, _d, sc) => void store.set(s.role, sc), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async (_s, _d, f) => void marked.push(f) } as LoginScripts;
+    h.deps.loginLoop = () => loop;
+    const sides: string[] = [];
+    const base = shopRunRequest({ configuredLogins: logins });
+    const req = { ...base, pullRequest: { ...base.pullRequest, ...pullRequest } };
+    const canary = h.deps.canaries.forRun(req)[0].value;
+    const exploreClaims: string[] = [];
+    h.deps.env.exploreBrowser = async (claimId: string) => (exploreClaims.push(claimId), { status: 'observed', snapshot: snapshotOf(canary), candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }) as never;
+    h.deps.env.openSession = async (claimId: string) => {
+        sides.push(claimId);
+        return (openResults.shift() === 'open' ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'not_signed_in', step: 2, durationMs: 1 }) as never;
+    };
+    // The cells name loginSessions (the hub reports it on the claim), as every Kodus cell of this release does.
+    const acquire = h.deps.env.acquire.bind(h.deps.env);
+    h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => {
+        const c = await acquire(...a);
+        return 'claimId' in c ? { ...c, capabilities: { ...c.capabilities, loginSessions: 'v1' as const } } : c;
+    };
+    tweak?.(h);
+    await h.projection.upsert(req.runId, { runId: req.runId } as never).catch(() => undefined);
+    const result = await runRuntimeRun(req, h.deps).catch((e) => ({ error: e }));
+    return { result, store, marked, sides, h, req, exploreClaims };
+}
+
+describe('learned login in a Run', () => {
+    it('learns a role with no script on base, stores it, then opens it on both sides', async () => {
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open']);
+        expect(out.store.get('admin')).toEqual(script);
+        expect(out.sides.length).toBeGreaterThanOrEqual(3);
+        expect(new Set(out.sides).size).toBe(2);
+    });
+    it('a role only a given request names is learned and opened on both sides too', async () => {
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, {}, false, 'given');
+        expect(out.store.get('admin')).toEqual(script);
+        expect(new Set(out.sides).size).toBe(2);
+    });
+    it('the PR side never learns: exploration and the learning open run on the base claim only', async () => {
+        const out = await run(async (_p, handle) => { await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 }); await handle('save_login', script); }, ['open', 'open', 'open']);
+        const base = out.sides[0];
+        expect(out.exploreClaims.length).toBeGreaterThan(0);
+        expect(new Set(out.exploreClaims)).toEqual(new Set([base]));
+        expect(new Set(out.sides).size).toBe(2);
+    });
+    it('a failed learning withholds the role on both sides; the Run still finishes', async () => {
+        const out = await run(async (_p, handle) => { await handle('save_login', script); await handle('save_login', script); }, ['fail', 'fail']);
+        expect(out.store.has('admin')).toBe(false);
+        expect(out.marked.length).toBeGreaterThan(0);
+        const report = JSON.stringify([out.result, await out.h.projection.get(out.req.runId)]);
+        expect(report).toContain('login of role');
+        expect(out.result).toBeDefined();
+    });
+    it('a canary in what the cell returns from an exploration stops the learning: nothing is stored as learned', async () => {
+        const seen: string[] = [];
+        const out = await run(async (_p, handle) => { seen.push(await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })); await handle('save_login', script); }, ['open', 'open', 'open'], (c) => `page ${c}`);
+        expect(out.store.has('admin')).toBe(false);
+        // The model reads a fixed stop, never the canary nor the error: the SDK would hand a thrown error back to the model.
+        expect(seen).toEqual(['Stopped: the login cannot go on.']);
+        // The Run halts on it as on a canary anywhere else: a security event, no probe after it.
+        expect(out.result).toMatchObject({ state: 'halted' });
+        expect(await out.h.projection.get(out.req.runId)).toMatchObject({ state: 'halted', securityEvent: { kind: 'canary', where: 'llm_prompt' } });
+    });
+    it('the learning runs under the Run\'s stop and deadline: its loop gets a signal, and a stopped Run learns nothing', async () => {
+        const signals: Array<AbortSignal | undefined> = [];
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const loop = h.deps.loginLoop!;
+            h.deps.loginLoop = (a) => (signals.push(a.signal), loop(a));
+        });
+        expect(out.store.get('admin')).toEqual(script);
+        expect(signals).toHaveLength(1);
+        expect(signals[0]).toBeInstanceOf(AbortSignal);
+        expect(signals[0]!.aborted).toBe(false);
+
+        let called = false;
+        const stop = new AbortController();
+        const stopped = await run(async () => void (called = true), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const step = h.deps.step;
+            // The Run is stopped once testing starts: learning comes after planning, so it reads the signal stopped.
+            h.deps.cancellationSignal = () => stop.signal;
+            h.deps.step = (async (name: string, fn: () => Promise<unknown>) => {
+                if (name === 'testing:at') stop.abort();
+                return step(name as never, fn as never);
+            }) as never;
+        });
+        expect(called).toBe(false);
+        expect(stopped.store.has('admin')).toBe(false);
+    });
+    it('the Run\'s stop is read inside a step, where the engine sets it: a Run stopped before learning learns nothing', async () => {
+        let called = false;
+        let stop = new AbortController();
+        const stopped = await run(async () => void (called = true), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const step = h.deps.step;
+            let depth = 0;
+            // As DBOS: the workflow's cancel signal exists only while a step runs (DBOS.stepStatus), never between steps.
+            h.deps.cancellationSignal = () => (depth > 0 ? stop.signal : undefined);
+            // The stop covers the learning only: the first script read after it (the learner's, or the precheck's) lets the
+            // replay go on, so this case looks at the learning alone.
+            const get = h.deps.loginScripts!.get;
+            h.deps.loginScripts!.get = async (...a) => {
+                if (stop.signal.aborted) stop = new AbortController();
+                return get(...a);
+            };
+            h.deps.step = (async (name: string, fn: () => Promise<unknown>) => {
+                if (name === 'testing:at') stop.abort();
+                depth += 1;
+                try {
+                    return await step(name as never, fn as never);
+                } finally {
+                    depth -= 1;
+                }
+            }) as never;
+        });
+        expect(called).toBe(false);
+        expect(stopped.store.has('admin')).toBe(false);
+    });
+    it('a base cell that does not name loginSessions learns nothing: no exploration, no model turn, nothing marked', async () => {
+        let called = false;
+        const out = await run(async () => void (called = true), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const acquire = h.deps.env.acquire.bind(h.deps.env);
+            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => {
+                const c = await acquire(...a);
+                return 'claimId' in c ? { ...c, capabilities: { browserExplore: 'v1' as const } } : c;
+            };
+        });
+        expect(called).toBe(false);
+        expect(out.exploreClaims).toEqual([]);
+        expect(out.store.has('admin')).toBe(false);
+        expect(out.marked).toEqual([]);
+    });
+    it.each([['a fork', { fork: true }], ['a bot author', { authorIsBot: true }]])('%s: no session open on either side, even with a login configured and a script stored', async (_n, pr) => {
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, pr, true);
+        expect(out.exploreClaims).toEqual([]);
+        expect(out.sides).toEqual([]);
+    });
+});

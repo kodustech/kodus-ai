@@ -5,18 +5,42 @@ const ORG = { organizationId: 'org-1', teamId: 'team-1' } as any;
 describe('GetSpendLimitConfigUseCase', () => {
     let useCase: GetSpendLimitConfigUseCase;
     let configService: { getConfig: jest.Mock };
-    let getOrgByokModels: { execute: jest.Mock };
+    let getOrgByokModels: { pricingScope: jest.Mock };
     let pricingResolver: { resolveMany: jest.Mock };
 
     beforeEach(() => {
         configService = { getConfig: jest.fn().mockResolvedValue(null) };
-        getOrgByokModels = { execute: jest.fn().mockResolvedValue([]) };
+        getOrgByokModels = {
+            pricingScope: jest
+                .fn()
+                .mockResolvedValue({
+                    editable: [],
+                    gatewayOnly: new Set(),
+                    kodus: [],
+                }),
+        };
         pricingResolver = { resolveMany: jest.fn().mockResolvedValue([]) };
         useCase = new GetSpendLimitConfigUseCase(
             configService as any,
             getOrgByokModels as any,
             pricingResolver as any,
         );
+    });
+
+    it('ignores manual prices for gateway-only models', async () => {
+        configService.getConfig.mockResolvedValue({
+            modelPricing: { gateway: { input: 42 } },
+        });
+        getOrgByokModels.pricingScope.mockResolvedValue({
+            editable: [],
+            gatewayOnly: new Set(['gateway']),
+            kodus: [{ model: 'gateway', priced: false, kodus: true }],
+        });
+        expect(await useCase.execute(ORG)).toMatchObject({
+            modelPricing: {},
+            priceable: false,
+            models: [{ kodus: true }],
+        });
     });
 
     it('returns safe defaults and priceable=true when nothing is configured', async () => {
@@ -64,7 +88,11 @@ describe('GetSpendLimitConfigUseCase', () => {
             monthlyLimitUsd: 1000,
             modelPricing,
         });
-        getOrgByokModels.execute.mockResolvedValue(['gpt-x', 'custom']);
+        getOrgByokModels.pricingScope.mockResolvedValue({
+            editable: ['gpt-x', 'custom'],
+            gatewayOnly: new Set(),
+            kodus: [],
+        });
         pricingResolver.resolveMany.mockResolvedValue([
             { model: 'gpt-x', source: 'catalog', priced: true, rates: {} },
             { model: 'custom', source: 'manual', priced: true, rates: {} },
@@ -84,7 +112,11 @@ describe('GetSpendLimitConfigUseCase', () => {
     });
 
     it('attaches catalog rates (from a catalog-only resolve) for reverting overrides', async () => {
-        getOrgByokModels.execute.mockResolvedValue(["custom"]);
+        getOrgByokModels.pricingScope.mockResolvedValue({
+            editable: ['custom'],
+            gatewayOnly: new Set(),
+            kodus: [],
+        });
         const catalogRates = {
             input: { default: 2e-6 },
             output: { default: 12e-6 },
@@ -95,8 +127,8 @@ describe('GetSpendLimitConfigUseCase', () => {
             // 1st call: with the org's overrides — "custom" is a manual price.
             .mockResolvedValueOnce([
                 {
-                    model: "custom",
-                    source: "manual",
+                    model: 'custom',
+                    source: 'manual',
                     priced: true,
                     rates: {
                         input: { default: 5e-6 },
@@ -108,25 +140,34 @@ describe('GetSpendLimitConfigUseCase', () => {
             ])
             // 2nd call: catalog only — "custom" resolves to its catalog price.
             .mockResolvedValueOnce([
-                { model: "custom", source: "catalog", priced: true, rates: catalogRates },
+                {
+                    model: 'custom',
+                    source: 'catalog',
+                    priced: true,
+                    rates: catalogRates,
+                },
             ]);
 
         const result = await useCase.execute(ORG);
 
-        expect(result.models[0].source).toBe("manual");
+        expect(result.models[0].source).toBe('manual');
         expect(result.models[0].catalogRates).toEqual(catalogRates);
         expect(pricingResolver.resolveMany).toHaveBeenNthCalledWith(
             1,
-            ["custom"],
+            ['custom'],
             undefined,
         );
         expect(pricingResolver.resolveMany).toHaveBeenNthCalledWith(2, [
-            "custom",
+            'custom',
         ]);
     });
 
     it('flags priceable=false when any model has no price', async () => {
-        getOrgByokModels.execute.mockResolvedValue(['gpt-x', 'mystery']);
+        getOrgByokModels.pricingScope.mockResolvedValue({
+            editable: ['gpt-x', 'mystery'],
+            gatewayOnly: new Set(),
+            kodus: [],
+        });
         pricingResolver.resolveMany.mockResolvedValue([
             { model: 'gpt-x', source: 'catalog', priced: true, rates: {} },
             { model: 'mystery', source: 'none', priced: false, rates: {} },

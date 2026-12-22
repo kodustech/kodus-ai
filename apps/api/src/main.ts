@@ -36,6 +36,11 @@ import { environment } from '@libs/ee/configs/environment';
 import { initPyroscope } from '@libs/core/infrastructure/config/profiling/pyroscope';
 import { reportExceptionToSentry } from '@libs/core/infrastructure/config/log/sentry';
 import { configureLongFetchTimeouts } from '@libs/core/infrastructure/http/fetch-timeouts';
+import { applyServerKeepAlive } from '@libs/core/infrastructure/http/server-keep-alive';
+import {
+    NEST_APP_OPTIONS,
+    NEST_HTTP_ROUTING_OPTIONS,
+} from '@libs/core/infrastructure/nest/nest-app-options';
 
 // Bump undici HTTP timeouts before any fetch() happens so long-running
 // LLM calls don't get aborted by the HTTP layer's default 5-minute
@@ -45,12 +50,17 @@ configureLongFetchTimeouts();
 // Initialize profiling early (before NestJS bootstrap)
 initPyroscope({ appName: 'kodus-api' });
 
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as bodyParser from 'body-parser';
+import { runtimeA2AJsonParser } from '@libs/runtime/api/infrastructure/a2a/a2a-body-parser';
+import {
+    runtimeModelTurnJsonParser,
+    runtimePlannerSourceJsonParser,
+} from '@libs/runtime/api/infrastructure/worker-rpc-body-parser';
 import * as compression from 'compression';
 import { useContainer } from 'class-validator';
 import expressRateLimit from 'express-rate-limit';
@@ -70,6 +80,7 @@ import {
     createDocsBasicAuthMiddleware,
 } from './docs/docs-guard';
 import { ApiErrorDto } from './dtos/api-error.dto';
+import { createApiValidationPipe } from './utils/api-validation-pipe';
 import { startDoctorListener } from './doctor/doctor-listener';
 import { SelfHostedDoctorService } from './doctor/self-hosted-doctor.service';
 
@@ -86,14 +97,10 @@ async function bootstrap() {
     process.env.COMPONENT_TYPE = 'api';
 
     console.log('[BOOTSTRAP] calling NestFactory.create...');
-    // NOTE: `snapshot: true` was removed here. That flag requires
-    // `@nestjs/devtools-integration` (not installed in this repo). It
-    // used to be a silent no-op, but after the @nestjs/core 11.1.19 →
-    // 11.1.21 bump it began to hang NestFactory.create() forever — no
-    // throw, no log — which on ECS surfaced as a 46s-silent container
-    // killed by the health check. Do not re-add without also adding
-    // the devtools package.
-    const app = await NestFactory.create<NestExpressApplication>(ApiModule);
+    const app = await NestFactory.create<NestExpressApplication>(ApiModule, {
+        ...NEST_APP_OPTIONS,
+        ...NEST_HTTP_ROUTING_OPTIONS,
+    });
 
     console.log('[BOOTSTRAP] NestFactory.create returned, wiring app...');
 
@@ -110,16 +117,7 @@ async function bootstrap() {
         const config = configService.get<HttpServerConfiguration>('server');
         const { host, port, rateLimit } = config;
 
-        app.useGlobalPipes(
-            new ValidationPipe({
-                transform: true,
-                whitelist: true,
-                forbidNonWhitelisted: true,
-                transformOptions: {
-                    enableImplicitConversion: true,
-                },
-            }),
-        );
+        app.useGlobalPipes(createApiValidationPipe());
 
         app.enableVersioning();
         app.enableCors({
@@ -198,6 +196,9 @@ async function bootstrap() {
                 }),
             );
         }
+        app.use('/runtime/a2a', ...runtimeA2AJsonParser());
+        app.use('/internal/runtime/model-turn', ...runtimeModelTurnJsonParser());
+        app.use('/internal/runtime/planner-source', ...runtimePlannerSourceJsonParser());
         app.use(bodyParser.json({ limit: '25mb' }));
         app.use(bodyParser.urlencoded({ limit: '25mb', extended: true }));
         app.set('trust proxy', 1);
@@ -307,6 +308,8 @@ async function bootstrap() {
         console.log(
             `[API] - Running in ${environment.API_CLOUD_MODE ? 'CLOUD' : 'SELF-HOSTED'} mode`,
         );
+        // Idle connections must outlive the load balancer's (server-keep-alive.ts).
+        applyServerKeepAlive(app.getHttpServer());
         await app.listen(apiPort, host, () => {
             console.log(`[API] - Ready on http://${host}:${apiPort}`);
         });

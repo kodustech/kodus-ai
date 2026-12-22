@@ -1,4 +1,10 @@
 import { forwardRef, Module } from '@nestjs/common';
+import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
+import { LinkedRabbitContracts } from './application/linked-rabbit-contracts';
+import { LicenseModule } from '@libs/ee/license/license.module';
+import { UserCoreModule } from '@libs/identity/modules/user-core.module';
+import { PermissionsModule } from '@libs/identity/modules/permissions.module';
+import { ParametersModule } from '@libs/organization/modules/parameters.module';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { JOB_QUEUE_SERVICE_TOKEN } from '@libs/core/workflow/domain/contracts/job-queue.service.contract';
@@ -17,6 +23,14 @@ import {
     SecurityScanSchema,
 } from './infrastructure/security-scan.model';
 import {
+    SecurityScanCoverageModel,
+    SecurityScanCoverageSchema,
+} from './infrastructure/security-scan-coverage.model';
+import {
+    SecurityScanScheduleModel,
+    SecurityScanScheduleSchema,
+} from './infrastructure/security-scan-schedule.model';
+import {
     SECURITY_SCAN_REPOSITORY_TOKEN,
     SecurityScanRepository,
 } from './infrastructure/security-scan.repository';
@@ -25,6 +39,11 @@ import { StartSecurityScanUseCase } from './application/start-security-scan.use-
 import { GetSecurityScansUseCase } from './application/get-security-scans.use-case';
 import { CancelSecurityScanUseCase } from './application/cancel-security-scan.use-case';
 import { DeepScanGate } from './application/deep-scan.gate';
+import { SecurityScanSchedulesUseCase } from './application/security-scan-schedules.use-case';
+import {
+    SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN,
+    SecurityScanScheduleRepository,
+} from './infrastructure/security-scan-schedule.repository';
 import {
     SECURITY_SCAN_QUEUE_PROBE_TOKEN,
     SecurityScanQueueProbe,
@@ -34,8 +53,21 @@ import {
     imports: [
         MongooseModule.forFeature([
             { name: SecurityScanModel.name, schema: SecurityScanSchema },
+            {
+                name: SecurityScanCoverageModel.name,
+                schema: SecurityScanCoverageSchema,
+            },
+            {
+                name: SecurityScanScheduleModel.name,
+                schema: SecurityScanScheduleSchema,
+            },
         ]),
         SandboxModule,
+        UserCoreModule,
+        forwardRef(() => CodebaseModule),
+        forwardRef(() => PermissionsModule),
+        forwardRef(() => ParametersModule),
+        forwardRef(() => LicenseModule),
         forwardRef(() => PlatformModule),
         forwardRef(() => PermissionValidationModule),
         AnalyticsModule,
@@ -57,6 +89,7 @@ import {
             provide: JOB_QUEUE_SERVICE_TOKEN,
             useClass: WorkflowJobQueueService,
         },
+        LinkedRabbitContracts,
         SecurityScanJobProcessor,
         {
             provide: SECURITY_SCAN_QUEUE_PROBE_TOKEN,
@@ -66,6 +99,11 @@ import {
         GetSecurityScansUseCase,
         CancelSecurityScanUseCase,
         DeepScanGate,
+        {
+            provide: SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN,
+            useClass: SecurityScanScheduleRepository,
+        },
+        SecurityScanSchedulesUseCase,
     ],
     exports: [
         SECURITY_SCAN_REPOSITORY_TOKEN,
@@ -74,6 +112,7 @@ import {
         GetSecurityScansUseCase,
         CancelSecurityScanUseCase,
         DeepScanGate,
+        SecurityScanSchedulesUseCase,
     ],
 })
 export class SecurityScanModule {}

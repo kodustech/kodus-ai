@@ -9,6 +9,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { integrationGuardedFetch } from '@libs/llm/gateway-address-guard';
 
 import {
     CallToolResult,
@@ -683,6 +684,16 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
         } catch (error) {
             this.metricsCollector.recordConnection(false);
 
+            // A transport whose start failed is still alive: the SSE one keeps
+            // re-dialing the server on a timer until it is closed.
+            const failedTransport = this.transport;
+            this.transport = null;
+            try {
+                await failedTransport?.close();
+            } catch {
+                /* best-effort: the connect error is the one to report */
+            }
+
             this.auditLogger.log({
                 event: 'connection_failed',
                 success: false,
@@ -695,7 +706,9 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
 
     async disconnect(): Promise<void> {
         if (!this.connected) {
-            // The session manager is created in connect(); nothing to release.
+            // The session manager is created in connect(); the metrics timer starts in the
+            // constructor, so a client whose connect failed must still stop it.
+            this.stopMetricsCollection();
             return;
         }
 
@@ -1191,10 +1204,11 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
             // rather than throwing. Surface them as exceptions so callers don't
             // mistake error messages (e.g. "MCP error -32602 ...") for real data.
             if (result?.isError) {
-                const errorText = result.content
-                    ?.filter((item: any) => item.type === 'text')
-                    ?.map((item: any) => item.text)
-                    ?.join('\n') || 'Tool execution failed';
+                const errorText =
+                    result.content
+                        ?.filter((item: any) => item.type === 'text')
+                        ?.map((item: any) => item.text)
+                        ?.join('\n') || 'Tool execution failed';
 
                 throw new Error(`Tool ${name} failed: ${errorText}`);
             }
@@ -1670,6 +1684,13 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
 
     private createTransport(): Transport {
         const { transport } = this.config;
+        // A URL an org typed is dialed through the address check: every
+        // connection, and every redirect hop, judged by what it resolves to
+        // then. Only a first-party endpoint from the platform's configuration
+        // skips it.
+        const fetchVia = transport.trusted
+            ? {}
+            : { fetch: integrationGuardedFetch() };
 
         switch (transport.type) {
             case 'http':
@@ -1682,6 +1703,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
                         requestInit: {
                             headers: transport.headers,
                         },
+                        ...fetchVia,
                     },
                 );
 
@@ -1693,6 +1715,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
                     requestInit: {
                         headers: transport.headers,
                     },
+                    ...fetchVia,
                 });
 
             default:
@@ -1704,6 +1727,13 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
         // TODO: Implement proper notification handlers using specific schemas
         // For now, we'll handle cache invalidation manually when needed
         // The MCP SDK requires specific notification schemas for setNotificationHandler
+    }
+
+    private stopMetricsCollection(): void {
+        if (this.metricsIntervalId) {
+            clearInterval(this.metricsIntervalId);
+            this.metricsIntervalId = undefined;
+        }
     }
 
     private setupMetricsCollection(): void {
@@ -1752,10 +1782,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
         this.serverCapabilities = null;
         this.transport = null;
 
-        if (this.metricsIntervalId) {
-            clearInterval(this.metricsIntervalId);
-            this.metricsIntervalId = undefined;
-        }
+        this.stopMetricsCollection();
         this.sessionManager?.destroy();
         this.sessionManager = undefined;
 

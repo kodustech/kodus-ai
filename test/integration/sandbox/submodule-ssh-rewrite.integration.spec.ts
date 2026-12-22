@@ -40,7 +40,8 @@ const git = (args: string[], cwd?: string) =>
     execFileAsync('git', args, {
         cwd,
         env: { ...scrubbedGitEnv(), ...GIT_ENV },
-    } as any);
+        encoding: 'utf8',
+    });
 
 const maybe =
     process.env.SKIP_INTEGRATION === 'true' ? describe.skip : describe;

@@ -183,7 +183,7 @@ describe('KodyIssuesManagementService', () => {
     // #2097: a finding the repeat check kept off the PR is stored not sent,
     // with the schema's default implementationStatus; the earlier comment
     // already tracks it, so it never becomes an issue.
-    it.each([PriorityStatus.DISCARDED_BY_REPEAT, PriorityStatus.WITHHELD_BY_REPEAT_CHECK])('leaves a %s suggestion out of the issues', async (priorityStatus) => {
+    it.each([PriorityStatus.DISCARDED_BY_REPEAT, PriorityStatus.DISCARDED_BY_REVERSAL, PriorityStatus.WITHHELD_BY_REPEAT_CHECK])('leaves a %s suggestion out of the issues', async (priorityStatus) => {
         const valid = await (
             service as any
         ).filterValidSuggestionsFromPrByStatus([
@@ -196,6 +196,28 @@ describe('KodyIssuesManagementService', () => {
                         id: 'suggestion-repeat',
                         deliveryStatus: DeliveryStatus.NOT_SENT,
                         priorityStatus,
+                    },
+                ],
+            },
+        ]);
+
+        expect(valid.map((s: { id: string }) => s.id)).toEqual([
+            'suggestion-1',
+        ]);
+    });
+
+    it('leaves the findings of a single-comment agent out of the issues', async () => {
+        const valid = await (
+            service as any
+        ).filterValidSuggestionsFromPrByStatus([
+            {
+                path: 'src/main.ts',
+                suggestions: [
+                    mockSuggestion,
+                    {
+                        ...mockSuggestion,
+                        id: 'single-comment-finding',
+                        singleCommentId: 'pr-level-1',
                     },
                 ],
             },

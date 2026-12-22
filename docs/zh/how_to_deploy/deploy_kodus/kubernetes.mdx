@@ -67,11 +67,14 @@ Chart 版本独立于 Kodus 镜像版本。默认情况下，包括迁移 Job �
 
 对于生产环境，建议使用 `external` 或 `operator`：它们把数据库运维交给
 专门构建的组件。外部 PostgreSQL 需要 `vector` 扩展，外部
-RabbitMQ 需要 delayed message exchange 插件、`kodus-ai` 和
-`kodus-ast` 虚拟主机以及 `consumer_timeout = 7200000`。Chart 的 README 列出了
+RabbitMQ 需要 `kodus-ai` 和 `kodus-ast` 虚拟主机以及
+`consumer_timeout = 7200000`（Kodus 2.2.19 及更早版本还需要 delayed message exchange
+插件）。Chart 的 README 列出了
 每个存储的先决条件。
 
 如果外部 PostgreSQL 要求 TLS，请将 `global.config.API_DATABASE_DISABLE_SSL` 设为 `"false"`。
+
+通过 PgBouncer 访问 PostgreSQL,或在 `operator` 模式下使用 CloudNativePG 的 `Pooler`?请参阅[连接池后面的 PostgreSQL](/zh/how_to_deploy/deploy_kodus/postgres_pooler)。
 
 ## OpenShift
 

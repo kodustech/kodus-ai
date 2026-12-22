@@ -1,12 +1,14 @@
 "use client";
 
-import { DataTableColumnHeader } from "@components/ui/data-table";
-import type { ColumnDef } from "@tanstack/react-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 
 import type { RepositoryHealthRow } from "../../_services/analytics/review/fetch";
 import { ImplRateBar } from "./impl-rate-bar";
 
-export const repositoriesColumns: ColumnDef<RepositoryHealthRow>[] = [
+export const repositoriesColumns: DataTableColumnDef<RepositoryHealthRow>[] = [
     {
         accessorKey: "repository",
         header: ({ column }) => (

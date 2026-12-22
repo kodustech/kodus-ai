@@ -14,6 +14,10 @@
  * so we pull the REAL pure helpers via requireActual — importing them does not
  * spin up pino's worker transport (getPinoLogger is lazy).
  */
+
+// A module, not a script: these specs share helper names at top level.
+export {};
+
 const { deepSanitize } = jest.requireActual('@libs/core/log/logger') as {
     deepSanitize: (obj: any) => any;
 };

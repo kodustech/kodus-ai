@@ -39,6 +39,10 @@ import {
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import {
+    BillingManagersReadEveryConnection,
+    FullConnectionAccessGuard,
+} from '@libs/identity/infrastructure/adapters/services/permissions/full-connection-access.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import {
     ApiBearerAuth,
@@ -74,6 +78,7 @@ import {
         resource: ResourceType.TokenUsage,
     }),
 )
+@BillingManagersReadEveryConnection()
 @Controller({ path: 'usage', scope: Scope.REQUEST })
 export class TokenUsageController {
     constructor(
@@ -92,6 +97,7 @@ export class TokenUsageController {
     ) {}
 
     @Get('tokens/summary')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage summary',
         description:
@@ -119,10 +125,15 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.execute(
             mapped,
             config?.modelPricing,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
     @Get('tokens/overview')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage overview (single request)',
         description:
@@ -146,10 +157,15 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.executeOverview(
             mapped,
             config?.modelPricing,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
     @Get('tokens/daily')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get daily token usage',
         description: 'Return daily token usage for the selected period.',
@@ -166,11 +182,12 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return this.tokenUsageService.getDailyUsage(mapped);
     }
 
     @Get('tokens/by-pr')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by PR',
         description: 'Return token usage aggregated by pull request.',
@@ -187,11 +204,12 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByPr(mapped);
     }
 
     @Get('tokens/daily-by-pr')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get daily token usage by PR',
         description: 'Return daily token usage aggregated by pull request.',
@@ -208,11 +226,12 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getDailyUsageByPr(mapped);
     }
 
     @Get('tokens/by-review')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by review run',
         description:
@@ -230,11 +249,12 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByReview(mapped);
     }
 
     @Get('tokens/by-area')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by process area',
         description:
@@ -252,11 +272,12 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByArea(mapped);
     }
 
     @Get('tokens/by-developer')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by developer',
         description: 'Return token usage aggregated by developer.',
@@ -273,11 +294,12 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokensByDeveloperUseCase.execute(mapped, false);
     }
 
     @Get('tokens/daily-by-developer')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get daily token usage by developer',
         description: 'Return daily token usage aggregated by developer.',
@@ -294,7 +316,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokensByDeveloperUseCase.execute(mapped, true);
     }
 
@@ -355,6 +377,7 @@ export class TokenUsageController {
     }
 
     @Get('cost-estimate')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get cost estimate',
         description: 'Return estimated token costs for the organization.',
@@ -370,6 +393,20 @@ export class TokenUsageController {
         }
 
         return await this.costEstimateUseCase.execute(organizationId);
+    }
+
+    private async reportQuery(
+        query: TokenUsageQueryDto,
+        organizationId: string,
+    ) {
+        const mapped = await this.mapDtoToContract(query, organizationId);
+        const { gatewayIds } =
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            });
+        mapped.gatewayIds = gatewayIds;
+        return mapped;
     }
 
     private async mapDtoToContract(

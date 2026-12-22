@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import axios, { AxiosResponse } from 'axios';
+import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
 import { createHash, randomBytes } from 'crypto';
 
 /** The provider refused to refresh the grant: the user has to connect again. */
@@ -56,10 +57,13 @@ const logger = new Logger('OAuthDiscovery');
 
 export async function discoverOAuth(baseUrl: string) {
     let rsMetadataUrl = buildWellKnownUrl(baseUrl, 'oauth-protected-resource');
+    // Every URL below comes from the org's server or from what it answered:
+    // each request is judged by the address it dials (integrationRequestGuard).
     let rsResp = await axios.get<OAuthProtectedResourceMetadata>(
         rsMetadataUrl,
         {
             validateStatus: () => true,
+            ...integrationRequestGuard(rsMetadataUrl),
         },
     );
     if (rsResp.status >= 400) {
@@ -74,6 +78,7 @@ export async function discoverOAuth(baseUrl: string) {
 
         rsResp = await axios.get(rsMetadataUrl, {
             validateStatus: () => true,
+            ...integrationRequestGuard(rsMetadataUrl),
         });
 
         if (rsResp.status >= 400) {
@@ -107,6 +112,7 @@ export async function discoverOAuth(baseUrl: string) {
     for (const url of issuers.flatMap(authorizationServerMetadataUrls)) {
         const resp = await axios.get<OAuthAuthorizationServerMetadata>(url, {
             validateStatus: () => true,
+            ...integrationRequestGuard(url),
         });
         if (resp.status < 400) {
             asResp = resp;
@@ -147,6 +153,7 @@ export async function registerOauthClient(
     const regResp = await axios.post(registrationEndpoint, registrationBody, {
         headers: { 'Content-Type': 'application/json' },
         validateStatus: () => true,
+        ...integrationRequestGuard(registrationEndpoint),
     });
 
     if (regResp.status >= 400) {
@@ -164,6 +171,29 @@ export async function registerOauthClient(
     }
 
     return { clientId, clientSecret };
+}
+
+/** Microsoft Entra sign-in hosts: global, US Government and China clouds. */
+const ENTRA_HOSTS = new Set([
+    'login.microsoftonline.com',
+    'login.microsoftonline.us',
+    'login.partner.microsoftonline.cn',
+    'login.chinacloudapi.cn',
+]);
+
+/**
+ * Microsoft Entra's v2.0 endpoints take the resource from the scopes and
+ * refuse an authorization request whose `resource` is not exactly the host
+ * the scopes name (AADSTS9010010: `https://mcp.dev.azure.com/{org}` against
+ * `https://mcp.dev.azure.com/.default`), before the user signs in. The v1
+ * endpoints (`/oauth2/authorize`) still need `resource`.
+ */
+function takesResourceFromScopes(endpoint: string): boolean {
+    const url = new URL(endpoint);
+    return (
+        ENTRA_HOSTS.has(url.hostname.toLowerCase()) &&
+        url.pathname.includes('/oauth2/v2.0/')
+    );
 }
 
 export function buildAuthorizationUrl(params: {
@@ -192,7 +222,7 @@ export function buildAuthorizationUrl(params: {
         redirect_uri: redirectUri,
         code_challenge: challenge,
         code_challenge_method: 'S256',
-        resource,
+        ...(takesResourceFromScopes(authorizationEndpoint) ? {} : { resource }),
         state,
         ...(oauthScopes?.length > 0 ? { scope: oauthScopes.join(' ') } : {}),
     });
@@ -320,6 +350,7 @@ export async function exchangeCodeForTokens(
                     'Content-Type': 'application/x-www-form-urlencoded',
                 },
                 validateStatus: () => true,
+                ...integrationRequestGuard(endpoint),
             },
         );
 
@@ -398,6 +429,7 @@ export async function checkAndRefreshOAuth(
             },
             timeout: OAUTH_REFRESH_TIMEOUT_MS,
             validateStatus: () => true,
+            ...integrationRequestGuard(endpoint),
         });
 
         // RFC 6749 §5.2: `invalid_grant` is the answer for a refresh token that

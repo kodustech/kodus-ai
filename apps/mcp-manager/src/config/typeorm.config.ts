@@ -1,6 +1,9 @@
 import * as dotenv from 'dotenv';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
-import { DataSource, DataSourceOptions } from 'typeorm';
+import { DataSourceOptions } from 'typeorm';
+
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
+import { sortedMigrationFiles } from '@libs/core/infrastructure/database/typeorm/migration-files';
 
 import { MCPConnectionEntity } from '../modules/mcp/entities/mcp-connection.entity';
 import { MCPIntegrationEntity } from '../modules/integrations/entities/mcp-integration.entity';
@@ -51,7 +54,7 @@ const dataSourceConfig: DataSourceOptions = {
         MCPIntegrationEntity,
         MCPIntegrationOAuthEntity,
     ],
-    migrations: [__dirname + '/../database/migrations/*{.ts,.js}'],
+    migrations: sortedMigrationFiles(__dirname + '/../database/migrations'),
     migrationsTableName: 'migrations',
     synchronize: false,
     ssl: sslConfig,
@@ -65,4 +68,4 @@ const dataSourceConfig: DataSourceOptions = {
 
 export const getTypeOrmConfig = (): TypeOrmModuleOptions => dataSourceConfig;
 
-export default new DataSource(dataSourceConfig);
+export default new KodusDataSource(dataSourceConfig);

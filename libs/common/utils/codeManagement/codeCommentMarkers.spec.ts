@@ -12,11 +12,13 @@ import {
     parseReviewDirective,
     normalizeReviewDirective,
     isReviewCommand,
+    isRuntimeCommand,
+    isRuntimeAllCommand,
     isForceReviewCommand,
     isHeavyReviewCommand,
     isKodyMentionNonReview,
     requestedReviewModeOf,
-} from './codeCommentMarkers';
+    withoutLeadingQuote, runtimeCommandEnvironments, runtimeCommandOptions, runtimeEnvironmentNameKey } from './codeCommentMarkers';
 
 describe('isReviewCommand', () => {
     it('matches review/start-review at the start, with whitespace, any case and trailing text', () => {
@@ -71,6 +73,59 @@ describe('isReviewCommand', () => {
             expect(isReviewCommand('@MyBot review', 'mybot')).toBe(true);
             expect(isReviewCommand('@MYBOT REVIEW', 'mybot')).toBe(true);
         });
+    });
+});
+
+describe('Runtime commands alongside review flags', () => {
+    it.each([
+        '@kody proof',
+        '@kody proof --force',
+        '@kody runtime',
+        '@kody runtime --force',
+        '@kody runtime --balanced',
+    ])('keeps %s out of the review path', (text) => {
+        expect(isRuntimeCommand(text)).toBe(true);
+        expect(isReviewCommand(text)).toBe(false);
+        expect(isForceReviewCommand(text)).toBe(false);
+        expect(requestedReviewModeOf(text)).toBeUndefined();
+        expect(parseReviewDirective(text)).toBeUndefined();
+    });
+
+    // Only a handler that knows the org has the Runtime takes it away from the chat.
+    it('is still a chat mention as far as the markers can tell', () => {
+        expect(isKodyMentionNonReview('@kody runtime please')).toBe(true);
+    });
+});
+
+describe('@kody proof --all', () => {
+    it.each(['@kody proof --all', '@kody runtime --all', '@kody proof --force --all', '  @KODY proof --all please'])('asks for Proof Flows too on %s', (text) => {
+        expect(isRuntimeCommand(text)).toBe(true);
+        expect(isRuntimeAllCommand(text)).toBe(true);
+    });
+
+    it.each(['@kody proof', '@kody proof --allx', '@kody proof --all-the-things', '@kody review --all', 'see --all\n@kody proof', '@kody proofs --all'])('does not on %s', (text) => {
+        expect(isRuntimeAllCommand(text)).toBe(false);
+    });
+});
+
+describe('hasKodyMarker and the Kody Runtime', () => {
+    it.each([
+        '@kody runtime',
+        '  @kody runtime --again',
+        '### Kody Runtime · No regressions\n\n<!-- kody-runtime:comment -->',
+        '### 🟢 Kody Proof · No regressions in what was tested\n\n<!-- kody-runtime:comment -->',
+        'body\n<!-- kody-runtime:comment env=staging -->',
+        'reply\n<!-- kody-runtime:skipped:0123456789abcdef01234567 -->',
+    ])('marks the command and the Runtime own comments: %j', (text) => {
+        expect(hasKodyMarker(text)).toBe(true);
+    });
+
+    it.each([
+        'Kody Runtime flagged this race, can you look?',
+        'as @kody runtime said above, the retry is wrong',
+        'I think kody runtime is right here',
+    ])('keeps a human thread that only mentions it: %j', (text) => {
+        expect(hasKodyMarker(text)).toBe(false);
     });
 });
 
@@ -157,6 +212,110 @@ describe('isKodyMentionNonReview', () => {
         expect(
             isKodyMentionNonReview('@kody what do you think?', 'mybot'),
         ).toBe(true);
+    });
+});
+
+describe('a mention after a quote (GitHub "Quote reply")', () => {
+    const quoted = '> Only teachers can download the export\n>\n> second line';
+
+    it('reads the mention that follows the quote block', () => {
+        expect(
+            isKodyMentionNonReview(
+                `${quoted}\n\n@kody this is in roles.guard.ts`,
+            ),
+        ).toBe(true);
+        expect(isKodyMentionNonReview(`${quoted}\r\n\r\n@kody done`)).toBe(
+            true,
+        );
+        expect(isKodyMentionNonReview(`  > a\n\n@mybot done`, 'mybot')).toBe(
+            true,
+        );
+    });
+
+    it('is not a mention when only the quote names Kody, or after the quote comes a review command', () => {
+        expect(isKodyMentionNonReview('> @kody said this\n\nthanks')).toBe(
+            false,
+        );
+        expect(isKodyMentionNonReview(`${quoted}\n\n@kody review`)).toBe(false);
+        expect(isKodyMentionNonReview(`${quoted}\n\nhey @kody done`)).toBe(
+            false,
+        );
+        expect(isKodyMentionNonReview('> only a quote')).toBe(false);
+    });
+
+    it('leaves a comment that does not open with a quote as it is', () => {
+        expect(withoutLeadingQuote('@kody a\n> b')).toBe('@kody a\n> b');
+        expect(withoutLeadingQuote('> a\n\n@kody b\n> c')).toBe('@kody b\n> c');
+    });
+
+    it('keeps a line typed right under a quoted line inside the quote, as it renders', () => {
+        expect(isKodyMentionNonReview('> Only teachers\n@kody done')).toBe(
+            false,
+        );
+        expect(isKodyMentionNonReview('> a\nb\n@kody done')).toBe(false);
+        expect(isKodyMentionNonReview('> a\n>\n@kody done')).toBe(true);
+        expect(isKodyMentionNonReview('> a\nb\n\n@kody done')).toBe(true);
+    });
+
+    it('ends the quote where a heading, list or code block starts, as it renders', () => {
+        expect(isKodyMentionNonReview('> a\n- item\n\n@kody done')).toBe(false);
+        expect(isKodyMentionNonReview('> a\n# title\n\n@kody done')).toBe(
+            false,
+        );
+        expect(
+            isKodyMentionNonReview('> ```\n> code line\n> ```\n@kody done'),
+        ).toBe(true);
+        expect(isKodyMentionNonReview('> ```\n> code line\n@kody done')).toBe(
+            true,
+        );
+        expect(isKodyMentionNonReview('    > code\n\n@kody done')).toBe(false);
+    });
+
+    it('ends the quote after a table, a `===` heading or indented code it holds', () => {
+        expect(
+            isKodyMentionNonReview(
+                '> | a | b |\n> |---|---|\n> | 1 | 2 |\n@kody hi',
+            ),
+        ).toBe(true);
+        expect(isKodyMentionNonReview('> title\n> ===\n@kody hi')).toBe(true);
+        expect(isKodyMentionNonReview('>     code\n@kody hi')).toBe(true);
+        expect(
+            isKodyMentionNonReview('> one cell\n> |---|---|\n@kody hi'),
+        ).toBe(false);
+        expect(isKodyMentionNonReview('> - item\n> ===\n@kody hi')).toBe(false);
+        expect(isKodyMentionNonReview('> a\n\u00a0\n@kody hi')).toBe(false);
+    });
+
+    it('stays fast on a long table-like line under a quote', () => {
+        const body = `> a\n> |-${' '.repeat(256_000)}x\n\n@kody help`;
+        const started = Date.now();
+        expect(isKodyMentionNonReview(body)).toBe(true);
+        expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    it('reads a GitLab `>>>` quote as one block, mention inside or after it', () => {
+        expect(
+            isKodyMentionNonReview(
+                '>>>\n@kody please check AC 3\n>>>\n\nthanks',
+            ),
+        ).toBe(false);
+        expect(
+            isKodyMentionNonReview(
+                '>>>\r\nOnly teachers\r\n\r\nsecond paragraph\r\n>>>\r\n\r\n@kody done',
+            ),
+        ).toBe(true);
+        expect(isKodyMentionNonReview('>>>\nquoted\n>>>\n@kody done')).toBe(
+            true,
+        );
+        expect(isKodyMentionNonReview('>>>\n@kody unclosed')).toBe(false);
+        expect(
+            isKodyMentionNonReview('>>>>\nq\n>>>\n@kody inner\n>>>>\n\nthanks'),
+        ).toBe(false);
+        expect(isKodyMentionNonReview('>>>>\nq\n>>>\n\n@kody hi')).toBe(false);
+        expect(isKodyMentionNonReview('>>>\nq\n>>>>\n\n@kody hi')).toBe(true);
+        expect(isKodyMentionNonReview('> a\n\n>>>\nb\n>>>\n\n@kody done')).toBe(
+            true,
+        );
     });
 });
 
@@ -531,5 +690,28 @@ describe('--ultra', () => {
             parseReviewDirective('@kody review --ultra --force the auth flow'),
         ).toBe('the auth flow');
         expect(isForceReviewCommand('@kody review --ultra --force')).toBe(true);
+    });
+});
+
+describe('runtimeCommandEnvironments (`@kody proof <environment>`)', () => {
+    it('reads the environments named on the command line, lower case, flags left out', () => {
+        expect(runtimeCommandEnvironments('@kody proof legacy')).toEqual(['legacy']);
+        expect(runtimeCommandEnvironments('@kody proof Legacy, mobile-apps --all')).toEqual(['legacy', 'mobile-apps']);
+        expect(runtimeCommandEnvironments('@kody runtime self-hosted')).toEqual(['self-hosted']);
+        expect(runtimeCommandOptions('@kody proof --all backend')).toEqual({ flows: true, environments: ['backend'] });
+    });
+
+    it('names nothing for the plain command, a sentence, or text on the next lines', () => {
+        expect(runtimeCommandEnvironments('@kody proof')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof --all')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof\nplease check the checkout')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof please check the checkout flow on the dashboard and the mobile app now')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof what about "this"?')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody review legacy')).toBeUndefined();
+        expect(runtimeCommandOptions('@kody proof')).toEqual({});
+    });
+
+    it('writes an environment name the way a comment does', () => {
+        expect(runtimeEnvironmentNameKey(' Mobile  apps ')).toBe('mobile-apps');
     });
 });

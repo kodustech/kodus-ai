@@ -9,6 +9,10 @@ import type {
     BusinessLogicTestResult,
     RequirementState,
 } from "@services/business-logic/types";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { cn } from "src/core/utils/components";
 
 const SOURCE: Record<string, string> = {
@@ -38,8 +42,10 @@ const LOOKUP: Record<string, { label: string; tone: string }> = {
 };
 
 export const errorMessage = (error: unknown) =>
-    (error as { body?: { message?: string } })?.body?.message ??
-    "Couldn't run the test. Check the link and try again.";
+    isBlockedBeforeApi(error)
+        ? BLOCKED_BEFORE_API_MESSAGE
+        : ((error as { body?: { message?: string } })?.body?.message ??
+          "Couldn't run the test. Check the link and try again.");
 
 const Step = ({
     n,

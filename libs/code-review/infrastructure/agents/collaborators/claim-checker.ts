@@ -27,7 +27,7 @@
  * without a sandbox.
  */
 import type { LogArguments } from '@libs/core/log/logger';
-import { GREP_NO_MATCHES, toRepoPath } from './repo-lookup';
+import { GREP_NO_MATCHES, grepWasTruncated, toRepoPath } from './repo-lookup';
 import type { RepoLookup } from './repo-lookup';
 import { SHARD_CONCURRENCY_DEFAULT } from './kody-rules-sharded.judge';
 import type { ShardViolation } from './kody-rules-sharded.judge';
@@ -134,15 +134,26 @@ interface GrepMatch {
     text: string;
 }
 
+interface GrepResult {
+    matches: GrepMatch[];
+    /** The provider cut the answer at its output cap: matches after the
+     *  prefix were dropped, so absence in it proves nothing. */
+    truncated: boolean;
+}
+
 /**
  * Parse `rg --no-heading -n` output (`path:line:content`). A transport failure
  * comes back as an `Error: …` string rather than a throw, and reading that as
- * "no matches" would confirm an `unused` claim with a broken grep — the exact
- * silence this feature exists to remove — so it raises instead.
+ * "no matches" would confirm an `unused` claim with a broken grep - the exact
+ * silence this feature exists to remove - so it raises instead. An answer cut
+ * at the output cap is flagged: its matches are real, its silence is not
+ * evidence.
  */
-function parseGrep(output: string): GrepMatch[] {
+function parseGrep(output: string): GrepResult {
     const text = output?.trim() ?? '';
-    if (!text || text === NO_MATCHES) return [];
+    if (!text || text === NO_MATCHES) {
+        return { matches: [], truncated: false };
+    }
     if (text.startsWith('Error:')) {
         throw new UnverifiableClaimError(text);
     }
@@ -157,7 +168,7 @@ function parseGrep(output: string): GrepMatch[] {
             });
         }
     }
-    return matches;
+    return { matches, truncated: grepWasTruncated(output) };
 }
 
 /** The lines of each finding of a group: `[start, end]` per sibling. */
@@ -765,6 +776,7 @@ async function judgeImport(
     symbol: string,
     matches: GrepMatch[],
     lookup: ClaimCheckInput['lookup'],
+    truncated: boolean,
 ): Promise<string | null | undefined> {
     const shown = real.text.trim().replace(/\s+/g, ' ');
     const onImport = (m: GrepMatch) =>
@@ -795,18 +807,17 @@ async function judgeImport(
         );
     }
     const others = names.filter((name) => name !== symbol);
-    const hits = others.length
-        ? [
-              ...matches,
-              ...parseGrep(
-                  await lookup.grep(
-                      others.map(escapeRegex).join('|'),
-                      '.',
-                      `/${globEscape(file)}`,
-                  ),
+    const extra = others.length
+        ? parseGrep(
+              await lookup.grep(
+                  others.map(escapeRegex).join('|'),
+                  '.',
+                  `/${globEscape(file)}`,
               ),
-          ]
-        : matches;
+          )
+        : { matches: [], truncated: false };
+    const hits = [...matches, ...extra.matches];
+    const capped = truncated || extra.truncated;
     // Anywhere in the file but the import's own lines. Any other line counts,
     // an import-looking one too (`using var`, Kotlin's `require(…)`, a trait
     // `use`): code in some languages, and taking one for an import would
@@ -843,9 +854,13 @@ async function judgeImport(
     // The claim names the binding (or the name it renames): nothing in the
     // file uses it. Otherwise the claim is about a module path segment or a
     // Python `from` path, and is judged as main does, by a use in any file.
-    return names.includes(symbol) || renamed.includes(symbol)
-        ? null
-        : undefined;
+    if (!names.includes(symbol) && !renamed.includes(symbol)) return undefined;
+    if (capped) {
+        throw new UnverifiableClaimError(
+            `the grep stopped at the output cap, so a use of "${shown}" past it was not seen`,
+        );
+    }
+    return null;
 }
 
 /** A path as a literal ripgrep glob. */
@@ -937,7 +952,9 @@ async function refute(
         }
     }
 
-    const matches = parseGrep(await lookup.grep(escapeRegex(claim.symbol!)));
+    const { matches, truncated } = parseGrep(
+        await lookup.grep(escapeRegex(claim.symbol!)),
+    );
     const elsewhere = matches.filter((m) => isElsewhere(m, violation, ranges));
 
     if (claim.kind === 'unused') {
@@ -995,10 +1012,18 @@ async function refute(
                 claim.symbol!,
                 matches,
                 lookup,
+                truncated,
             );
             if (verdict !== undefined) return verdict;
         }
-        if (elsewhere.length === 0) return null;
+        if (elsewhere.length === 0) {
+            if (truncated) {
+                throw new UnverifiableClaimError(
+                    `the grep for "${claim.symbol}" stopped at the output cap, so a match past it was not seen and "unused" cannot be confirmed`,
+                );
+            }
+            return null;
+        }
         const where = elsewhere
             .slice(0, 3)
             .map((m) => `${m.file}:${m.line}`)
@@ -1014,6 +1039,11 @@ async function refute(
     // duplicate — confirming the claim with the claim. `elsewhere` is the same
     // notion `unused` already uses, at the opposite polarity.
     if (elsewhere.length === 0) {
+        if (truncated) {
+            throw new UnverifiableClaimError(
+                `the grep for "${claim.symbol}" stopped at the output cap, so a duplicate past it was not seen`,
+            );
+        }
         return `claimed "${claim.symbol}" already exists, but it exists nowhere else in the repository`;
     }
     return null;

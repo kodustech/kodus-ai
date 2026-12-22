@@ -637,6 +637,78 @@ describe('D. input variants — assembly invariants', () => {
     });
 });
 
+describe('append-only history (preserved thinking)', () => {
+    const narrow: AgentPolicy = {
+        name: 'narrow',
+        prepareStep: async () => ({
+            activeTools: [RESULT_TOOL],
+            injectNote: { role: 'user', content: 'finish now' },
+        }),
+    };
+
+    it('passes activeTools through by default', async () => {
+        const { req } = await runOnce({ spec: { policies: [narrow] } });
+        const out = await req.loop.prepareStep({ stepNumber: 1, messages: [] });
+        expect(out.activeTools).toEqual([RESULT_TOOL]);
+    });
+
+    it('drops activeTools and keeps the note when the spec asks for it', async () => {
+        const { req, state } = await runOnce({
+            spec: { policies: [narrow], appendOnlyHistory: true },
+            events: [toolCallEvent({ findings: [] })],
+        });
+        const out = await req.loop.prepareStep({ stepNumber: 1, messages: [] });
+        expect(out.activeTools).toBeUndefined();
+        expect(out.messages).toEqual([{ role: 'user', content: 'finish now' }]);
+        expect(
+            state.trace.some((e: any) => e.kind === 'active-tools-ignored'),
+        ).toBe(true);
+    });
+
+    it('drops an empty activeTools too (the verifier last step)', async () => {
+        const noTools: AgentPolicy = {
+            name: 'no-tools',
+            prepareStep: async () => ({ activeTools: [] }),
+        };
+        const { req } = await runOnce({
+            spec: { policies: [noTools], appendOnlyHistory: true },
+        });
+        const out = await req.loop.prepareStep({ stepNumber: 5, messages: [] });
+        expect(out.activeTools).toBeUndefined();
+    });
+
+    it('derives it from the slot model when the spec does not say', async () => {
+        const { req } = await runOnce({
+            spec: { policies: [narrow] },
+            slot: { provider: 'anthropic', model: 'claude-opus-5-5' },
+        });
+        const out = await req.loop.prepareStep({ stepNumber: 1, messages: [] });
+        expect(out.activeTools).toBeUndefined();
+    });
+
+    it('derives it from the slot fallback model too', async () => {
+        const { req } = await runOnce({
+            spec: { policies: [narrow] },
+            slot: {
+                provider: 'openai',
+                model: 'gpt-6-sol',
+                fallback: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+            },
+        });
+        const out = await req.loop.prepareStep({ stepNumber: 1, messages: [] });
+        expect(out.activeTools).toBeUndefined();
+    });
+
+    it('keeps narrowing for a slot model without the check', async () => {
+        const { req } = await runOnce({
+            spec: { policies: [narrow] },
+            slot: { provider: 'anthropic', model: 'claude-opus-5' },
+        });
+        const out = await req.loop.prepareStep({ stepNumber: 1, messages: [] });
+        expect(out.activeTools).toEqual([RESULT_TOOL]);
+    });
+});
+
 // ───────────────────────────────────────────────────────────────────────────
 // RETURN-SHAPE GUARANTEE — the boundary ALWAYS returns its declared RunState,
 // across the completed / stopped / budget-exhausted / error branches.

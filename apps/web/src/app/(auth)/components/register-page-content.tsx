@@ -1,7 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@components/ui/button";
+import { Card, CardHeader } from "@components/ui/card";
 import { FormControl } from "@components/ui/form-control";
 import { Heading } from "@components/ui/heading";
 import { Input } from "@components/ui/input";
@@ -10,6 +12,13 @@ import { MultiStep, useMultiStep } from "@components/ui/multi-step";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
 import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
+import {
+    AlertTriangleIcon,
     ArrowLeft,
     ArrowRight,
     CheckIcon,
@@ -17,7 +26,6 @@ import {
     EyeClosed,
     LogInIcon,
 } from "lucide-react";
-import { isAxiosError } from "axios";
 import { signIn } from "next-auth/react";
 import {
     Controller,
@@ -30,7 +38,8 @@ import {
 import type { TODO } from "src/core/types";
 import { cn } from "src/core/utils/components";
 import { readFirstTouchFromDocument } from "src/lib/attribution/first-touch";
-import { checkForEmailExistence, registerUser } from "src/lib/auth/fetchers";
+import { registerUser } from "src/lib/auth/fetchers";
+import { SIGNUP_INVITE_ONLY_ERROR_KEY } from "src/lib/auth/types";
 import { z } from "zod";
 
 import { OAuthButtons } from "./oauth";
@@ -38,11 +47,15 @@ import { OAuthButtons } from "./oauth";
 // Shared between the zod schema and the Sign up button's synchronous validity
 // check, so the two can't drift.
 const NAME_REGEX = /^[\p{L}\s'-]+$/u;
-const PASSWORD_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/;
+const DISPOSABLE_EMAIL_MESSAGE =
+    "Disposable email addresses cannot be used to sign up. Use your work email.";
 
 const GetStarted = () => {
     const multiStep = useMultiStep();
     const form = useFormContext<z.infer<typeof formSchema>>();
+    // A GitHub/GitLab/Google sign-up refused for a disposable address comes
+    // back here from the OAuth callback with the reason.
+    const refusedReason = useSearchParams().get("reason");
     // Subscribe this component to the email field's state. The input is
     // uncontrolled (value={undefined} + defaultValue), so typing never
     // re-renders React on its own — setValue updates the RHF store silently.
@@ -75,6 +88,15 @@ const GetStarted = () => {
                     sprint!
                 </p>
             </div>
+
+            {refusedReason === "disposable-email" && (
+                <Card className="bg-danger/10 text-sm">
+                    <CardHeader className="flex-row items-center gap-4">
+                        <AlertTriangleIcon className="text-danger size-5" />
+                        <span>{DISPOSABLE_EMAIL_MESSAGE}</span>
+                    </CardHeader>
+                </Card>
+            )}
 
             <OAuthButtons isSignUp />
 
@@ -180,23 +202,23 @@ const WithEmail = () => {
             },
             hasUppercaseLetter: {
                 text: "1 uppercase letter",
-                valid: /[A-Z]/.test(password),
+                valid: PASSWORD_UPPERCASE.test(password),
             },
             hasNumber: {
                 text: "1 number",
-                valid: /\d/.test(password),
+                valid: PASSWORD_NUMBER.test(password),
             },
             hasSymbol: {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password),
+                valid: PASSWORD_SYMBOL.test(password),
             },
         }),
         [password],
     );
 
     // Compute the button's validity synchronously from the watched values.
-    // handleSubmit still runs the full async validation (incl. the email
-    // existence check) on click, so this only gates the enabled state.
+    // handleSubmit still runs the full validation on click, so this only
+    // gates the enabled state.
     const { isSubmitting: isFormSubmitting } = useFormState({
         control: form.control,
     });
@@ -205,7 +227,7 @@ const WithEmail = () => {
         !!name?.trim() &&
         NAME_REGEX.test(name.trim()) &&
         (password?.length ?? 0) >= 8 &&
-        PASSWORD_REGEX.test(password ?? "") &&
+        isAccountPassword(password ?? "") &&
         !!confirmPassword &&
         password === confirmPassword;
 
@@ -227,13 +249,37 @@ const WithEmail = () => {
                 redirectTo: "/setup",
             });
         } catch (err: TODO) {
+            if (
+                err?.response?.data?.error_key === SIGNUP_INVITE_ONLY_ERROR_KEY
+            ) {
+                form.setError("password", {
+                    message:
+                        "Sign-up on this instance is by invitation only. Ask an admin of your organization for an invite.",
+                });
+                return;
+            }
             if (err?.response?.status === 409) {
                 if (err?.response?.data?.error_key === "DUPLICATE_USER_EMAIL") {
                     form.setError("email", {
                         message:
                             "An account using this email address is already registered.",
                     });
+                    // The email field is on the first step; this one does not
+                    // show it.
+                    multiStep.back();
                 }
+            }
+            // Fixed text, never the response body. Only when the field still
+            // holds the address that was refused: a late answer must not mark
+            // an email the user has since changed.
+            if (
+                err?.response?.data?.error_key === "DISPOSABLE_EMAIL" &&
+                form.getValues("email") === data.email
+            ) {
+                form.setError("email", {
+                    message: DISPOSABLE_EMAIL_MESSAGE,
+                });
+                multiStep.back();
             }
         }
     });
@@ -483,22 +529,7 @@ const formSchema = z
                 {
                     error: "Please use a corporate email address",
                 },
-            )
-            .refine(async (email) => {
-                try {
-                    await checkForEmailExistence(email);
-                    return true;
-                } catch (error) {
-                    // Only a 409 means the email is genuinely taken. Any other
-                    // failure (timeout, 5xx, network) must not lock the user out
-                    // of sign-up, so treat it as available and let submit surface
-                    // a real error if needed.
-                    if (isAxiosError(error) && error.response?.status === 409) {
-                        return false;
-                    }
-                    return true;
-                }
-            }, "The email is already in use"),
+            ),
         password: z
             .string({
                 error: (issue) =>
@@ -507,7 +538,7 @@ const formSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(PASSWORD_REGEX, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -528,7 +559,9 @@ const formSchema = z
 
 export const RegisterPageContent = () => {
     const form = useForm<z.infer<typeof formSchema>>({
-        resolver: zodResolver(formSchema, { async: true }, { mode: "async" }),
+        // Zod 4's parseAsync always runs with `async: true`; resolvers 7 types the
+        // second argument as Zod 4's ParseContext, which has no `async` key.
+        resolver: zodResolver(formSchema, undefined, { mode: "async" }),
         mode: "all",
         defaultValues: {
             name: "",
@@ -537,6 +570,65 @@ export const RegisterPageContent = () => {
             confirmPassword: "",
         },
     });
+
+    // When an on-screen keyboard opens, the focused field can end up behind
+    // it. iOS Safari and Chrome for Android shrink only the visual viewport,
+    // so scrollIntoView() sees nothing clipped; scroll the form's scroll
+    // column by however far the field sits outside the visible area instead
+    // (below it, or above it when the browser's own reveal overshoots).
+    // Only on a shrink, so a later URL-bar or rotation resize does not snap
+    // the column back to a field that still has focus.
+    useEffect(() => {
+        const viewport = window.visualViewport;
+        const target = viewport ?? window;
+        const visibleTop = () => (viewport ? viewport.offsetTop : 0);
+        const visibleBottom = () =>
+            viewport
+                ? viewport.offsetTop + viewport.height
+                : window.innerHeight;
+        let previousBottom = visibleBottom();
+
+        const onResize = () => {
+            const bottom = visibleBottom();
+            const shrank = bottom < previousBottom;
+            previousBottom = bottom;
+            if (!shrank) return;
+
+            const active = document.activeElement;
+            if (!(active instanceof HTMLInputElement)) return;
+
+            let scroller = active.parentElement;
+            while (
+                scroller &&
+                !(
+                    /auto|scroll/.test(getComputedStyle(scroller).overflowY) &&
+                    scroller.scrollHeight > scroller.clientHeight
+                )
+            ) {
+                scroller = scroller.parentElement;
+            }
+            if (!scroller) return;
+
+            // Measure against the part of the scroll column that is actually
+            // on screen: the column can end before the viewport edge (page
+            // padding), so measuring against the viewport alone left the
+            // field's bottom border clipped by the column.
+            const columnRect = scroller.getBoundingClientRect();
+            const bandTop = Math.max(visibleTop(), columnRect.top);
+            const bandBottom = Math.min(bottom, columnRect.bottom);
+
+            // Positive scrolls the column down, negative up; 16px of margin
+            // either way so the field is not flush with the edge.
+            const rect = active.getBoundingClientRect();
+            const below = rect.bottom - bandBottom;
+            const above = rect.top - bandTop;
+            if (below <= 0 && above >= 0) return;
+            scroller.scrollTop += below > 0 ? below + 16 : above - 16;
+        };
+
+        target.addEventListener("resize", onResize);
+        return () => target.removeEventListener("resize", onResize);
+    }, []);
 
     return (
         <FormProvider {...form}>

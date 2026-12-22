@@ -23,6 +23,26 @@ export const createOrUpdateOrganizationParameter = async (
     );
 };
 
+/**
+ * Saves one Git connection's PR author lists, or the organization's when no
+ * connection is named; nothing else stored with them is sent or replaced.
+ */
+export const updateAuthorFilters = async (params: {
+    connectionId?: string;
+    ignoredUsers: string[];
+    allowedUsers: string[];
+}) =>
+    axiosAuthorized.post<void>(
+        ORGANIZATION_PARAMETERS_PATHS.UPDATE_AUTHOR_FILTERS,
+        {
+            ...(params.connectionId
+                ? { connectionId: params.connectionId }
+                : {}),
+            ignoredUsers: params.ignoredUsers,
+            allowedUsers: params.allowedUsers,
+        },
+    );
+
 const routingReadSignal = (signal?: AbortSignal) =>
     signal
         ? AbortSignal.any([signal, AbortSignal.timeout(8_000)])
@@ -392,6 +412,9 @@ export type ModelUiCapabilities = {
      *  function of (provider, model) and the toggle never refetches. */
     temperatureWhenReasoningOff?: TemperaturePolicy;
     supportsReasoning: boolean;
+    /** It always reasons, and no level can be set for it on this endpoint.
+     *  The API sends it only when true; absent means the model does not. */
+    reasoningAlwaysOn?: boolean;
     reasoningOptions: Array<"low" | "medium" | "high">;
     /** Provider-owned example for the "Custom" reasoning-override textarea. */
     reasoningOverrideExample?: string;

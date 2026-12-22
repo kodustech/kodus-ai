@@ -7,6 +7,8 @@ export interface IUser<TOrg = any, TTeamMember = any> {
     password: string;
     email: string;
     status: STATUS;
+    /** When the account proved it owns `email`; null when it never did. */
+    emailVerifiedAt?: Date | null;
     role: Role;
     organization?: Partial<TOrg> | null;
     teamMember?: Partial<TTeamMember>[] | null;

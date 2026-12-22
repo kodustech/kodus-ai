@@ -17,7 +17,7 @@ Analytics worker 是**仅限 Enterprise** 的附加组件。它运行摄取 cron
 - **摄取**（`ANALYTICS_INGESTION_CRON`，默认每 30 分钟） — 从 Mongo + OLTP Postgres 读取
   pull request 和审查会话，并将它们投影到 `analytics` schema 中。容器启动时也会运行一次。
 - **分类器**（`ANALYTICS_CLASSIFIER_CRON`，默认每 30 分钟） — 调用
-  LLM 为每个 PR 标记类型（feature/bugfix/refactor 等）。它使用通过环境变量配置的模型（请参阅 [LLM 提供商配置](/zh/how_to_deploy/deploy_kodus/generic_vm#llm-提供商配置)），而不是在 **AI providers** 页面连接的模型。
+  LLM 为每个 PR 标记类型（feature/bugfix/refactor 等）。它使用在 **AI providers** 页面为代码审查设置的模型；如果没有，则使用通过环境变量配置的模型（请参阅 [LLM 提供商配置](/zh/how_to_deploy/deploy_kodus/generic_vm#llm-提供商配置)）。
 
 把它与主 `worker` 隔离，可以让 code review 的事件循环
 不受长时间运行的摄取查询影响。

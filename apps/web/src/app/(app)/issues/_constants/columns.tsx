@@ -4,15 +4,46 @@ import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level
 import { DataTableColumnHeader } from "@components/ui/data-table";
 import { Markdown } from "@components/ui/markdown";
 import type { IssueListItem } from "@services/issues/types";
-import { ColumnDef } from "@tanstack/react-table";
+import {
+    columnSizingFeature,
+    columnVisibilityFeature,
+    metaHelper,
+    rowSortingFeature,
+    tableFeatures,
+    type ColumnDef,
+} from "@tanstack/react-table";
 import { formatDistanceToNow } from "date-fns";
 import { useQueryState } from "nuqs";
 import { cn } from "src/core/utils/components";
+import type { Operator } from "src/core/utils/filtering";
 
 import { SecurityScanBadge } from "../_components/security-scan/security-scan-badge";
 import { StatusBadge } from "../_components/status-badge";
 
 type Row = IssueListItem;
+
+/** Column `meta`: the table reads `align`, the filter bar the rest. */
+export type IssuesColumnMeta = {
+    align?: "left" | "center" | "right";
+    name?: string;
+    filters?: Partial<Record<Operator, boolean>>;
+    filtersValueInputType?: "text" | "options";
+    /** Fixed options, instead of the values found in the issues. */
+    filtersValueOptions?: string[];
+    filtersValueLabels?: Record<string, string>;
+};
+
+/**
+ * The issues list only renders rows: sizes, visible cells and the sortable
+ * header component (every column here has sorting off). No sorted, filtered
+ * or paginated row model; filtering happens before the data reaches it.
+ */
+export const issuesTableFeatures = tableFeatures({
+    rowSortingFeature,
+    columnVisibilityFeature,
+    columnSizingFeature,
+    columnMeta: metaHelper<IssuesColumnMeta>(),
+});
 
 const TableLink = ({
     id,
@@ -35,7 +66,7 @@ const TableLink = ({
     );
 };
 
-export const columns: ColumnDef<Row>[] = [
+export const columns: ColumnDef<typeof issuesTableFeatures, Row>[] = [
     // getSelectableColumn<Row>(),
     {
         id: "status",

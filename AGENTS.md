@@ -9,22 +9,28 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
 - `apps/worker/` - RabbitMQ consumer (webhook processing, code review execution, suggestion checks, monitoring crons)
 - `apps/webhooks/` - Webhook ingestion (GitHub, GitLab, Azure Repos, Bitbucket, Forgejo). Fire-and-forget with outbox pattern
 - `libs/` - 20 NestJS domain modules (core, code-review, ai-engine, agents, integrations, platform, identity, organization, etc.)
+- Kody Runtime (boots the customer's app for a PR's base and head, runs probes, a deterministic gate decides, the result goes to the PR). Read the area's `README.md` before changing it, and its `AGENTS.md` for the rules:
+    - `apps/runtime/` - control plane: `runtime-hub` (cell identity, WS + mTLS gateway, claims) and `runtime-worker` (DBOS workflows for Runs and environment setup). To run its dev stack on agent37 hosts: `scripts/runtime/dev-up.sh`, see `apps/runtime/AGENTS.md`
+    - `apps/runtime-cell/` - the cell, in Go: agent, drivers (local-docker dev only, docker-gvisor, microvm), egress proxy, resolver, credential injector, observer
+    - `libs/runtime/` - contracts, cell protocol (zod; the Go types are generated from it), gate, probes, entry points, run state, and the product-side module (`libs/runtime/api`: PR trigger, LLM gateway, settings)
+    - `libs/runtime-publish/` - publishes a Run's result to the PR (one comment per PR, check run)
+    - Start any Runtime task with the `kody-runtime` skill (`.claude/skills/kody-runtime/`): the docs index with each doc's status (`docs/runtime/README.md`), a Run step by step with the proof of each step (`docs/runtime/run-path.md`), every knob and its default (`docs/runtime/knobs.md`), and `scripts/runtime/run-trace.sh` to see where a Run stopped
 - `libs/llm/` - In-repo LLM/BYOK layer (replaced the old `@kodus/kodus-common/llm` package). One format: a stored `BYOKConfig` routes to one resolved slot (`NormalizedModel`), and every call goes through the single `LLM.run` door. Providers: OpenAI, Anthropic, Gemini, Vertex AI, OpenAI-compatible. Full model in `libs/llm/README.md`
 
 ## Stack
 
-- Node.js 22, TypeScript (ES2022), Yarn workspaces
+- Node.js 24, TypeScript 7 for `tsc` (`@typescript/native`), with `typescript` installed as `@typescript/typescript6` for tools that need the compiler API (Nest CLI, ts-node), pnpm workspaces
 - Backend: NestJS with `@golevelup/nestjs-rabbitmq`
 - Frontend: Next.js 15 (App Router + Turbopack), Radix UI + TailwindCSS 4, React Query v5
 - Databases: PostgreSQL (TypeORM) + MongoDB (Mongoose)
-- Queue: RabbitMQ with delayed message exchange plugin (quorum queues)
+- Queue: RabbitMQ 4.3 (quorum queues); delayed retries wait in TTL quorum queues, no plugin
 - Auth: JWT + refresh tokens, OAuth (GitHub/GitLab), SAML SSO, Team CLI keys (`kodus_*` prefix)
 - Observability: OpenTelemetry, Pyroscope profiling, BetterStack heartbeats, Sentry
 - LLM Providers: Anthropic, OpenAI, Google Gemini, Vertex AI, Novita (with BYOK support)
 
 ## Getting Started
 
-- Node.js 22.23.4 required (`.nvmrc` at root). Run `nvm use` if you get version errors
+- Node.js 24.23.0 required (`.nvmrc` at root). Run `nvm use` if you get version errors
 - `pnpm run setup` - First-time project setup
 
 ## Commands
@@ -46,7 +52,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - `pnpm run test` - Jest test suite (API_NODE_ENV=test)
 - `pnpm run build:apps` - Build all apps in parallel
 - `pnpm run migration:generate` - Generate TypeORM migrations
-- `pnpm run lint` - ESLint with auto-fix
+- `pnpm run lint` - oxlint with auto-fix (`.oxlintrc.json`)
 - `pnpm run format` - Prettier
 
 ## Architecture Patterns
@@ -58,6 +64,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - Idempotency via inbox pattern with claim/release mechanism
 - Retry with exponential backoff + dead letter queues (max 5 retries)
 - Permission system: RBAC with `@CheckPolicies()` decorator + `PolicyGuard`
+- The cloud WAF answers 403 before the API to any body that looks like a SQL injection, except on the free-text write routes listed in kodus-infra `stacks/aws/waf/main.tf`. A new route whose body carries user-written text (instructions, prompts, code, YAML, shell commands) needs an entry there, with and without the `/api/proxy/api` prefix
 
 ## Key Concepts
 
@@ -68,6 +75,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - Git integrations: GitHub, GitLab, Bitbucket, Azure Repos, Forgejo
 - Project management integrations: Jira, Linear, Azure Boards
 - "Dry Run" is a preview mode to test code review rules before enabling
+- "Business Logic" ("Delivered as asked") checks a PR against the task it names, beside the review; every view (Cockpit, PR page, settings card) reads its run records. How it flows, and where each definition lives, in `libs/agents/business-validation/README.md`
 - CLI reviews via team API keys (`x-team-key` header or `Bearer kodus_*`)
 
 ## Issues

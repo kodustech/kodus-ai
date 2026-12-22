@@ -143,9 +143,6 @@ export class McpIntegrationDetailsDto extends McpIntegrationDto {
     @ApiProperty({ type: [McpRequiredParamDto] })
     requiredParams: McpRequiredParamDto[];
 
-    @ApiPropertyOptional({ example: true })
-    isConnected?: boolean;
-
     @ApiPropertyOptional({ example: 'ACTIVE' })
     connectionStatus?: string;
 }

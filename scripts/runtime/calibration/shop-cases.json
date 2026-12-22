@@ -1,0 +1,20 @@
+{
+    "about": "The shop test app (Express + Postgres + a static orders page). Each PR has a known outcome: planted bugs that must be found, and described changes that must not be called regressions. See docs/runtime/calibration.md.",
+    "cases": [
+        {
+            "pr": 50,
+            "name": "feature: coupons, stock limit (409) and order status, all described",
+            "expect": { "regressions": [] }
+        },
+        {
+            "pr": 51,
+            "name": "refactor with no behavior change intended: two planted bugs and one real",
+            "expect": { "regressions": ["POST /carts/:id/items", "DELETE /carts/:id/items/:productId", "GET /orders/:id"] }
+        },
+        {
+            "pr": 52,
+            "name": "orders page: newest first, with the list visibility inverted",
+            "expect": { "regressions": ["GET /"] }
+        }
+    ]
+}

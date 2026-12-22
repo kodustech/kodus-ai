@@ -49,6 +49,12 @@ export interface ModelCapabilities {
      *  place that answers, and `kernel/temperature.ts` is the only place that
      *  reads it. */
     supportsReasoning: boolean;
+    /** The model always reasons and refuses to have it turned off (#2036):
+     *  the form must not call it a model without reasoning, nor offer Off.
+     *  With a `reasoningConfig` its level can still be picked (MiniMax M3.1
+     *  on the Anthropic protocol); without one, no level can be sent. Set
+     *  only when true. */
+    reasoningAlwaysOn?: boolean;
     reasoningConfig?: ReasoningConfig;
     defaultMaxTokens?: number;
 }

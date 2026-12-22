@@ -42,6 +42,7 @@ export interface LlmObservability {
         traced?: boolean;
         attrs?: Record<string, any>;
         exec: () => Promise<T>;
+        signal?: AbortSignal;
         /** On a throw, the usage the caller measured itself (an agent loop's
          *  finished steps), recorded when it covers more than the error's own. */
         usageOnError?: () => AiSdkUsageInput;

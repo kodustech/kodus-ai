@@ -6,6 +6,7 @@ import { Model } from 'mongoose';
 import { DataSource } from 'typeorm';
 
 import { ObservabilityService } from '@libs/core/log/observability.service';
+import type { NormalizedModel } from '@libs/llm/byok-config';
 import { PullRequestsModel } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
 
 import { ANALYTICS_DATA_SOURCE } from '../schema.constant';
@@ -25,7 +26,16 @@ interface ClassifierRunOptions {
     batchSize?: number;
     /** Scope a run to one org (manual/debug). Default: all orgs. */
     organizationId?: string;
+    /**
+     * The org's BYOK model for a batch. Set on self-hosted only; absent, or
+     * resolving to undefined, the batch runs on the env/managed default.
+     */
+    resolveModel?: ClassifierModelResolver;
 }
+
+export type ClassifierModelResolver = (
+    organizationId: string,
+) => Promise<NormalizedModel | undefined>;
 
 interface ClassifierRunResult {
     scanned: number;
@@ -116,7 +126,10 @@ export class PullRequestClassifierService {
             const batch = pending.slice(i, i + batchSize);
             batches += 1;
             try {
-                const results = await this.classifyBatch(batch);
+                const results = await this.classifyBatch(
+                    batch,
+                    options.resolveModel,
+                );
                 const written = await this.writeClassifications(batch, results);
                 classified += written;
                 failed += batch.length - written;
@@ -199,26 +212,24 @@ export class PullRequestClassifierService {
 
     private async classifyBatch(
         batch: Required<PendingRow>[],
+        resolveModel?: ClassifierModelResolver,
     ): Promise<Map<string, PRType>> {
         const payload = batch.map((row) => ({
             pullRequestId: row.id,
             title: row.title,
         }));
 
-        // Migrated off the legacy LangChain PromptRunner path onto the AI
-        // SDK path (REQ-NOLC-01). byokConfig is undefined here →
-        // runStructuredReviewCall resolves the managed review default; the previous
-        // GEMINI_3_1_FLASH_LITE_PREVIEW/NOVITA_DEEPSEEK_V3_0324 provider pin
-        // is intentionally dropped (RESEARCH Pattern 1 — consolidation to the
-        // managed default). This is a cost/latency profile change for a high-volume
-        // batch job; it is flagged, reversible, and re-optimized by Phase 4 routing.
-        // Parity is proven on the parsed classifications[] → Map<string, PRType>.
+        // Cloud: no resolver, a batch mixes orgs, and the call runs on the
+        // managed key. Self-hosted has a single org, so the batch runs on that
+        // org's BYOK model, or on the env model when it has none.
+        const byokConfig = await this.resolveBatchModel(batch, resolveModel);
+
         const result = await LLM.run({
             schema: classificationBatchSchema,
             system: prompt_ClassifyPRTypesSystem,
             user: prompt_ClassifyPRTypesUser(payload),
             runName: 'analytics.pr-type-classifier',
-            byokConfig: undefined,
+            byokConfig,
         });
 
         const classifications = result?.classifications ?? [];
@@ -232,6 +243,33 @@ export class PullRequestClassifierService {
             }
         }
         return map;
+    }
+
+    private async resolveBatchModel(
+        batch: Required<PendingRow>[],
+        resolveModel?: ClassifierModelResolver,
+    ): Promise<NormalizedModel | undefined> {
+        if (!resolveModel) return undefined;
+        const organizationId = batch[0]?.organizationId;
+        // One org's key never classifies another org's titles.
+        if (
+            !organizationId ||
+            batch.some((row) => row.organizationId !== organizationId)
+        ) {
+            return undefined;
+        }
+        try {
+            return await resolveModel(organizationId);
+        } catch (err) {
+            // Only the error class: a BYOK read can fail with key material in
+            // the message.
+            this.logger.warn(
+                `classifier could not read the BYOK model for org ${organizationId}; using the env model (${
+                    err instanceof Error ? err.name : typeof err
+                })`,
+            );
+            return undefined;
+        }
     }
 
     private async writeClassifications(

@@ -16,6 +16,8 @@ import {
     AutomationStatus,
 } from '@libs/automation/domain/automation/enum/automation-status';
 import { ConfigLevel } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
+import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
+import { PlatformType } from '@libs/core/domain/enums';
 
 /**
  * Input-contract spec for ResolveConfigStage — the stage that resolves the
@@ -32,6 +34,7 @@ describe('ResolveConfigStage — input contract', () => {
     let prMessages: { findOne: jest.Mock };
     let parameters: { findByKey: jest.Mock };
     let moduleRef: { resolve: jest.Mock };
+    let credentialAlert: { report: jest.Mock };
 
     const ORG = { organizationId: 'org-1', teamId: 'team-1' };
     const REPO = { id: 'repo-1', name: 'tiny-url' };
@@ -58,6 +61,7 @@ describe('ResolveConfigStage — input contract', () => {
         prMessages = { findOne: jest.fn().mockResolvedValue(null) };
         parameters = { findByKey: jest.fn().mockResolvedValue(null) };
         moduleRef = { resolve: jest.fn() };
+        credentialAlert = { report: jest.fn().mockResolvedValue(undefined) };
 
         const module: TestingModule = await Test.createTestingModule({
             providers: [
@@ -76,6 +80,10 @@ describe('ResolveConfigStage — input contract', () => {
                 },
                 { provide: PARAMETERS_SERVICE_TOKEN, useValue: parameters },
                 { provide: ModuleRef, useValue: moduleRef },
+                {
+                    provide: CodeHostCredentialAlertService,
+                    useValue: credentialAlert,
+                },
             ],
         }).compile();
 
@@ -125,11 +133,46 @@ describe('ResolveConfigStage — input contract', () => {
         expect(codeBaseConfig.getConfig).not.toHaveBeenCalled();
     });
 
+    it('skips with the credential reason when the host refuses a read, instead of blaming the config (#2107)', async () => {
+        prManager.getChangedFilesMetadata.mockRejectedValue(
+            Object.assign(new Error('Bad credentials'), {
+                status: 401,
+                request: {},
+            }),
+        );
+        const context = buildContext({
+            platformType: PlatformType.GITHUB,
+        } as any);
+
+        const result = await stage.execute(context);
+
+        expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
+        expect(result.statusInfo.message).toBe(
+            StageMessageHelper.skippedWithReason(
+                PipelineReasons.CODE_HOST.CREDENTIAL_REJECTED,
+                'GitHub answered HTTP 401 to a read of the pull request',
+            ),
+        );
+        expect(result.statusInfo.message).not.toBe(
+            AutomationMessage.FAILED_RESOLVE_CONFIG,
+        );
+        expect(codeBaseConfig.getConfig).not.toHaveBeenCalled();
+        expect(credentialAlert.report).toHaveBeenCalledWith({
+            organizationAndTeamData: ORG,
+            platformType: PlatformType.GITHUB,
+            status: 401,
+            repository: { id: 'repo-1', name: 'tiny-url' },
+            prNumber: 42,
+            stage: 'ResolveConfigStage',
+        });
+    });
+
     it('threads org + repo + PR into getChangedFilesMetadata with the last analyzed commit as base, and builds the config from those files', async () => {
         const context = buildContext({
             lastExecution: {
                 lastAnalyzedCommit: 'sha-prev',
                 reviewedBaseBranch: 'develop',
+                reviewedBaseSha: 'base-at-review',
             },
         } as any);
 
@@ -140,7 +183,7 @@ describe('ResolveConfigStage — input contract', () => {
             REPO,
             PR,
             'sha-prev',
-            'develop',
+            { branch: 'develop', sha: 'base-at-review' },
         );
         // The config the LLM review runs on is built from the resolved inputs.
         expect(codeBaseConfig.getConfig).toHaveBeenCalledWith(ORG, REPO, FILES);

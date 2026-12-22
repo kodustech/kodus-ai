@@ -46,6 +46,31 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
         private readonly sweepStateModel: Model<KodusCreditSweepStateModel>,
     ) {}
 
+    // Migrations can finish after a refused build. Do not cache success:
+    // a dropped index must suspend billing until operators restore uniqueness.
+    private async requireSpanIndex(): Promise<void> {
+        const indexes = await this.chargeModel.collection.indexes();
+        const index = indexes.find(
+            (candidate) =>
+                candidate.unique === true &&
+                !candidate.partialFilterExpression &&
+                !candidate.sparse &&
+                !candidate.hidden &&
+                !candidate.buildUUID &&
+                Object.keys(candidate.key).length === 1 &&
+                candidate.key.spanId === 1,
+        );
+        if (!index?.name) {
+            throw new Error('Kodus credits require a unique spanId index');
+        }
+        // MongoDB can list a unique index before the build commits. A
+        // point read with an explicit hint fails until it is usable.
+        await this.chargeModel.collection.findOne(
+            { spanId: '__index_readiness__' },
+            { hint: index.name, projection: { _id: 1 } },
+        );
+    }
+
     async getSweepCursor(organizationId: string): Promise<Date | undefined> {
         const state = await this.sweepStateModel
             .findOne({ organizationId })
@@ -69,23 +94,83 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
     async findKodusRoutedSpans(params: {
         organizationId: string;
         after: Date;
+        publishedAfter?: Date;
         upTo: Date;
         limit: number;
     }): Promise<KodusRoutedSpan[]> {
+        await this.requireSpanIndex();
         // An aggregation, not `find()`: the pipeline is handed to the driver
         // untouched (no schema casting of `$expr` / the undeclared
         // `timestamp` path), as every other telemetry read in libs/analytics.
+        const routed = {
+            'attributes.organizationId': params.organizationId,
+            'attributes.tu.total': { $gt: 0 },
+            '$expr': KODUS_ROUTED_SPAN_EXPR,
+        };
+        const published = params.publishedAfter;
         return (await this.telemetryModel
             .aggregate([
                 {
                     $match: {
-                        'attributes.organizationId': params.organizationId,
-                        'timestamp': { $gt: params.after, $lte: params.upTo },
-                        'attributes.tu.total': { $gt: 0 },
-                        '$expr': KODUS_ROUTED_SPAN_EXPR,
+                        ...routed,
+                        timestamp: { $gt: params.after, $lte: params.upTo },
                     },
                 },
+                ...(published
+                    ? [
+                          {
+                              $match: {
+                                  $or: [
+                                      { kodusPublishedAt: { $gt: published } },
+                                      { kodusPublishedAt: null },
+                                      { timestamp: { $gt: published } },
+                                  ],
+                              },
+                          },
+                          // Disjoint event windows let the late branch use the
+                          // publication index without widening the normal cursor.
+                          {
+                              $unionWith: {
+                                  coll: this.telemetryModel.collection.name,
+                                  pipeline: [
+                                      {
+                                          $match: {
+                                              ...routed,
+                                              kodusPublishedAt: {
+                                                  $gt: published,
+                                              },
+                                              timestamp: {
+                                                  $gt: new Date(
+                                                      published.getTime() -
+                                                          24 * 60 * 60 * 1000,
+                                                  ),
+                                                  $lte: new Date(
+                                                      Math.min(
+                                                          params.after.getTime(),
+                                                          params.upTo.getTime(),
+                                                      ),
+                                                  ),
+                                              },
+                                          },
+                                      },
+                                  ],
+                              },
+                          },
+                      ]
+                    : []),
                 { $sort: { timestamp: 1 } },
+                // An overlap can contain a full page of already journaled
+                // spans. Apply the cap only after the unique spanId lookup.
+                { $set: { journalId: { $toString: '$_id' } } },
+                {
+                    $lookup: {
+                        from: this.chargeModel.collection.name,
+                        localField: 'journalId',
+                        foreignField: 'spanId',
+                        as: 'charges',
+                    },
+                },
+                { $match: { 'charges.0': { $exists: false } } },
                 { $limit: params.limit },
                 {
                     $project: {
@@ -95,6 +180,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
                         'attributes.teamId': 1,
                         'attributes.prNumber': 1,
                         'attributes.tu': 1,
+                        'attributes.kodusReceipt': 1,
                     },
                 },
             ])
@@ -105,6 +191,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
     async journalCharges(
         entries: KodusCreditChargeEntry[],
     ): Promise<JournalResult> {
+        await this.requireSpanIndex();
         // Unordered, one upsert per span: the journal is idempotent on
         // spanId, so a re-read of an overlap window inserts nothing.
         return (await this.chargeModel.bulkWrite(
@@ -123,6 +210,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
         organizationId: string,
         limit: number,
     ): Promise<KodusCreditCharge[]> {
+        await this.requireSpanIndex();
         return (await this.chargeModel
             .find({ organizationId, status: 'pending' })
             .sort({ spanAt: 1 })

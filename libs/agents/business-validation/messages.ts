@@ -1,8 +1,13 @@
 import type {
+    JudgeTimeout,
+    NotJudgedTask,
     ResolutionAttempt,
     Task,
     TaskReference,
 } from './business-validation.types';
+
+export type { JudgeTimeout };
+import { judgeTimeoutText, notJudgedText, unreadNote } from './render';
 import { referenceLabel } from './task-references';
 
 /**
@@ -12,15 +17,20 @@ import { referenceLabel } from './task-references';
 
 const RERUN = '`@kody -v business-logic`';
 
-export function taskTooThinMessage(tasks: Task[]): string {
+export function taskTooThinMessage(
+    tasks: Task[],
+    notJudged: NotJudgedTask[] = [],
+): string {
     const task = tasks[0];
     const others = tasks.slice(1).map((t) => `**${t.id}**`);
+    // Criteria may live in a document Kody didn't read (#2724).
+    const unread = tasks.map(unreadNote).filter(Boolean).join('');
     return `## 🤔 ${task.id} ${task.description?.trim() ? 'says too little to check against' : 'has only a title'}
 
 I read **${task.id}** in ${task.tracker}${task.title ? ` (“${task.title}”)` : ''}, but it doesn't say what "done" means, so there is nothing to compare this pull request with.${others.length ? ` The same goes for ${others.join(', ')}.` : ''}
 
 ### 💡 Next step
-Add acceptance criteria to ${task.id} (for example: what the feature must do, which cases it covers, what it must not change) and comment ${RERUN}.`;
+Add acceptance criteria to ${task.id} (for example: what the feature must do, which cases it covers, what it must not change) and comment ${RERUN}.${unread}${notJudged.map((item) => `\n\n${notJudgedText(item)}`).join('')}`;
 }
 
 export function tooManyReferencesMessage(count: number): string {
@@ -176,6 +186,14 @@ The model that checks business logic is set to write up to ${answerTokens} token
     return `## 🤔 Too large for the model
 
 The task, the pull request description and this PR's changes don't fit the input window of the model that checks business logic (${contextWindowTokens} tokens): not one changed file fits beside the task. Nothing was checked. A model with a larger window in the Business Logic settings, or a shorter task, lets Kody read the code.`;
+}
+
+/** The judge's model that ran out of time, and the limit it had (#2747). */
+
+export function judgeTimeoutMessage(timeout: JudgeTimeout): string {
+    return `## ⏱️ The model didn't answer in time
+
+${judgeTimeoutText(timeout, "this PR wasn't checked against its task")}`;
 }
 
 export function judgeFailedMessage(): string {

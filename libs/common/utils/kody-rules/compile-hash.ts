@@ -1,7 +1,41 @@
 import { createHash } from 'crypto';
+import type { IKodyRuleCompileAttempt } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import { DETECTOR_COMPILER_VERSION } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-detector.compiler-version';
+import { isCosmeticRule, mentionsFormatting } from './is-cosmetic-rule';
+
+type CompileInput = { rule?: string; examples?: unknown[] };
+type AttemptedRule = CompileInput & {
+    title?: string;
+    detector?: unknown;
+    compileAttempt?: Partial<IKodyRuleCompileAttempt>;
+};
+
+function needsCosmeticRecheck(rule: AttemptedRule): boolean {
+    // Older gates declined any mention of formatting. Revisit an unexplained
+    // decline once. A completed model recheck settles it for subsequent saves.
+    return (
+        rule.compileAttempt?.declineReason === 'cosmetic' &&
+        rule.compileAttempt.cosmeticSource !== 'model' &&
+        !isCosmeticRule(rule)
+    );
+}
+
+function hashCompileInput(
+    rule: CompileInput,
+    exampleFields?: string[],
+    version: number = DETECTOR_COMPILER_VERSION,
+): string {
+    const examples = JSON.stringify(rule?.examples ?? [], exampleFields);
+    // Version 1 has no salt: hashes stored before the version existed match.
+    const salt = version === 1 ? '' : `v${version} `;
+    return createHash('sha256')
+        .update(`${salt}${rule?.rule ?? ''} ${examples}`)
+        .digest('hex');
+}
 
 /**
- * The fingerprint of everything the detector compiler's DECISION depends on.
+ * The compiler's fingerprint for rule text and examples. A rename that
+ * changes cosmetic eligibility invalidates the stored attempt on save.
  *
  * Why this exists (and why it is not just the rule text): the nightly sweep
  * decided what to compile by asking "does this rule have a detector yet?", and
@@ -17,17 +51,38 @@ import { createHash } from 'crypto';
  *
  * It covers the rule text AND the examples because the examples are the compile
  * gate: the same text with a different `incorrect` snippet can flip a rule from
- * compiled to declined. Same shape as `atomsHashOf` in the summary service, and
- * for the same reason — deliberately identical so the two cannot drift into
- * disagreeing about what "this rule changed" means.
+ * compiled to declined. Use the web DTO's field order for every example so an
+ * equivalent CLI payload also matches attempts already stored by web saves.
+ *
+ * It also covers DETECTOR_COMPILER_VERSION, so a compiler change can reach
+ * rules nobody edits. The org's BYOK model is deliberately left out: changing
+ * models would recompile every rule on the customer's key.
  */
-export function ruleCompileHash(rule: {
-    rule?: string;
-    examples?: unknown[];
-}): string {
-    return createHash('sha256')
-        .update(`${rule?.rule ?? ''} ${JSON.stringify(rule?.examples ?? [])}`)
-        .digest('hex');
+export function ruleCompileHash(rule: CompileInput): string {
+    return hashCompileInput(rule, ['snippet', 'isCorrect']);
+}
+
+function attemptMatchesInput(
+    rule: AttemptedRule,
+    version: number = DETECTOR_COMPILER_VERSION,
+): boolean {
+    const stored = rule?.compileAttempt?.sourceHash;
+    // Older CLI attempts used the field order persisted on that rule.
+    return (
+        !!stored &&
+        (stored === hashCompileInput(rule, ['snippet', 'isCorrect'], version) ||
+            stored === hashCompileInput(rule, undefined, version))
+    );
+}
+
+export function wasDeclinedByLegacyCosmeticGate(rule: AttemptedRule): boolean {
+    // The legacy gate predates the compiler version, so its declines carry a
+    // version-1 hash. A bump makes them stale, not any less legacy.
+    return (
+        rule.compileAttempt?.declineReason === 'cosmetic' &&
+        !rule.compileAttempt.cosmeticSource &&
+        (attemptMatchesInput(rule, 1) || attemptMatchesInput(rule))
+    );
 }
 
 /**
@@ -37,13 +92,24 @@ export function ruleCompileHash(rule: {
  * A rule whose attempt ERRORED is not recorded at all (see the compiler
  * service), so a transient failure never freezes a rule out of compilation.
  */
-export function compileAttemptIsCurrent(rule: {
-    rule?: string;
-    examples?: unknown[];
-    compileAttempt?: { sourceHash?: string };
-}): boolean {
-    const stored = rule?.compileAttempt?.sourceHash;
-    return !!stored && stored === ruleCompileHash(rule);
+export function compileAttemptIsCurrent(rule: AttemptedRule): boolean {
+    return (
+        attemptMatchesInput(rule) &&
+        !(rule.detector && isCosmeticRule(rule)) &&
+        !needsCosmeticRecheck(rule) &&
+        !armedWithoutCosmeticVerdict(rule)
+    );
+}
+
+function armedWithoutCosmeticVerdict(rule: AttemptedRule): boolean {
+    // Detectors compiled before the explicit verdict was required. One
+    // recompile asks the model; its answer is stored either way. Only the
+    // body counts here, so a rename never costs a call.
+    return (
+        !!rule.detector &&
+        mentionsFormatting({ rule: rule.rule }) &&
+        rule.compileAttempt?.cosmeticSource !== 'model'
+    );
 }
 
 /**
@@ -99,12 +165,22 @@ export function ruleContextNeedHash(rule: { rule?: string }): string {
  * An `author` need is current by definition: the rule's owner outranks the
  * classifier, and a prompt version has no business overriding a human.
  */
-export function contextNeedIsCurrent(rule: {
-    rule?: string;
-    contextNeed?: { sourceHash?: string; source?: string };
-}): boolean {
+export function contextNeedIsCurrent(
+    rule: AttemptedRule & {
+        contextNeed?: { sourceHash?: string; source?: string; need?: string };
+    },
+): boolean {
     const stored = rule?.contextNeed;
     if (!stored) return false;
     if (stored.source === 'author') return true;
-    return !!stored.sourceHash && stored.sourceHash === ruleContextNeedHash(rule);
+    // A local decline used to store diff-only without consulting the model.
+    if (
+        stored.need === 'diff-only' &&
+        rule.compileAttempt?.declineReason === 'cosmetic' &&
+        !rule.compileAttempt.cosmeticSource
+    )
+        return false;
+    return (
+        !!stored.sourceHash && stored.sourceHash === ruleContextNeedHash(rule)
+    );
 }

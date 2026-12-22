@@ -198,18 +198,20 @@ export class RabbitMQConnectionLoggerService
                 });
             };
 
-            const onError = (err: Error, info?: { name?: string }) => {
+            const onError = (err: unknown, info?: { name?: string }) => {
+                const error =
+                    err instanceof Error ? err : new Error(String(err));
                 this.logger.error({
-                    message: `RabbitMQ channel "${name}" error: ${err?.message}`,
+                    message: `RabbitMQ channel "${name}" error: ${error.message}`,
                     context: RabbitMQConnectionLoggerService.name,
-                    error: err,
+                    error,
                     metadata: {
                         component: this.componentType,
                         instanceId: this.instanceId,
                         channel: name,
                         channelInfo: info,
-                        errorName: err?.name,
-                        errorMessage: err?.message,
+                        errorName: error.name,
+                        errorMessage: error.message,
                         connectionAlive:
                             this.amqpConnection?.connected ?? false,
                     },

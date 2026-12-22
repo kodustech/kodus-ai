@@ -209,6 +209,87 @@ describe('KodyRulesRepository.markAutoPausesDigested', () => {
     });
 });
 
+describe('KodyRulesRepository.recordRuleActivity', () => {
+    const at = new Date('2026-12-04T12:00:00Z');
+    const dayBefore = new Date('2026-12-03T12:00:00Z');
+
+    const buildRepo = () => {
+        const exec = jest.fn().mockResolvedValue({ modifiedCount: 1 });
+        const updateOne = jest.fn().mockReturnValue({ exec });
+        const repo = new KodyRulesRepository({ updateOne } as any, {} as any);
+        return { repo, updateOne };
+    };
+
+    it('stamps evaluated and fired rules at most once a day, and starts tracking once', async () => {
+        const { repo, updateOne } = buildRepo();
+
+        await repo.recordRuleActivity(
+            'org-1',
+            { evaluated: ['rule-1', 'rule-2'], fired: ['rule-2'] },
+            at,
+        );
+
+        expect(updateOne).toHaveBeenCalledWith(
+            { organizationId: 'org-1' },
+            {
+                $set: {
+                    'rules.$[evaluated].lastEvaluatedAt': at,
+                    'rules.$[tracked].activityTrackedSince': at,
+                    'rules.$[fired].lastFiredAt': at,
+                },
+            },
+            {
+                arrayFilters: [
+                    {
+                        'evaluated.uuid': { $in: ['rule-1', 'rule-2'] },
+                        'evaluated.lastEvaluatedAt': {
+                            $not: { $gte: dayBefore },
+                        },
+                    },
+                    {
+                        'tracked.uuid': { $in: ['rule-1', 'rule-2'] },
+                        'tracked.activityTrackedSince': null,
+                    },
+                    {
+                        'fired.uuid': { $in: ['rule-2'] },
+                        'fired.lastFiredAt': { $not: { $gte: dayBefore } },
+                    },
+                ],
+            },
+        );
+    });
+
+    it('leaves out the fired filter when nothing fired', async () => {
+        // Mongo rejects an array filter the update does not use.
+        const { repo, updateOne } = buildRepo();
+
+        await repo.recordRuleActivity(
+            'org-1',
+            { evaluated: ['rule-1'], fired: [] },
+            at,
+        );
+
+        const [, update, options] = updateOne.mock.calls[0];
+        expect(Object.keys(update.$set)).toEqual([
+            'rules.$[evaluated].lastEvaluatedAt',
+            'rules.$[tracked].activityTrackedSince',
+        ]);
+        expect(options.arrayFilters).toHaveLength(2);
+    });
+
+    it('writes nothing when no rule was evaluated', async () => {
+        const { repo, updateOne } = buildRepo();
+
+        await repo.recordRuleActivity(
+            'org-1',
+            { evaluated: [], fired: [] },
+            at,
+        );
+
+        expect(updateOne).not.toHaveBeenCalled();
+    });
+});
+
 describe('KodyRulesModel schema indexes', () => {
     // findById() looks rules up by embedded `rules.uuid` with no org prefix;
     // without this multikey index it is a full collection scan across every

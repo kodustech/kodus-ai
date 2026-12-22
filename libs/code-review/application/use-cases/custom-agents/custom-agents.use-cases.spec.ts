@@ -1193,6 +1193,7 @@ describe('TryCustomAgentUseCase', () => {
     // with BETA_FEATURES=true, whatever its plan (#2425).
     describe('on a self-hosted install', () => {
         const betaFeatures = process.env.BETA_FEATURES;
+        const alphaFeatures = process.env.ALPHA_FEATURES;
         const tryIt = (runner: { runCustomAgentOnPullRequest: jest.Mock }) =>
             new TryCustomAgentUseCase(
                 parametersService(storedConfig()) as any,
@@ -1208,6 +1209,8 @@ describe('TryCustomAgentUseCase', () => {
         beforeEach(() => {
             environment.API_CLOUD_MODE = false;
             delete process.env.BETA_FEATURES;
+            // ALPHA_FEATURES also opens betas: one from the shell must not leak in.
+            delete process.env.ALPHA_FEATURES;
         });
 
         afterEach(() => {
@@ -1216,6 +1219,11 @@ describe('TryCustomAgentUseCase', () => {
                 delete process.env.BETA_FEATURES;
             } else {
                 process.env.BETA_FEATURES = betaFeatures;
+            }
+            if (alphaFeatures === undefined) {
+                delete process.env.ALPHA_FEATURES;
+            } else {
+                process.env.ALPHA_FEATURES = alphaFeatures;
             }
         });
 

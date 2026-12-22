@@ -58,18 +58,7 @@ export class WebhookContextService {
         private readonly automationService: IAutomationService,
     ) {}
 
-    /**
-     * Retrieves the organization, team, and active automation context.
-     */
-    async getContext(
-        platformType: PlatformType,
-        repositoryId: string,
-        disambiguator?: WebhookDisambiguator,
-    ): Promise<{
-        organizationAndTeamData: OrganizationAndTeamData;
-        teamAutomationId: string;
-        botUsername?: string;
-    } | null> {
+    private async connectedConfigs(platformType: PlatformType, repositoryId: string, disambiguator?: WebhookDisambiguator) {
         const configs =
             await this.integrationConfigService.findIntegrationConfigWithTeams(
                 IntegrationConfigKey.REPOSITORIES,
@@ -78,7 +67,7 @@ export class WebhookContextService {
             );
 
         if (!configs?.length) {
-            return null;
+            return [];
         }
 
         const candidates =
@@ -122,8 +111,37 @@ export class WebhookContextService {
                     })),
                 },
             });
-            return null;
+            return [];
         }
+
+        return candidates;
+    }
+
+    /** A configuration repository needs a connection, independently of code review automation. */
+    async getRuntimePushContext(platformType: PlatformType, repositoryId: string, disambiguator?: WebhookDisambiguator) {
+        const candidates = await this.connectedConfigs(platformType, repositoryId, disambiguator);
+        if (candidates.length !== 1) return null;
+        const { team, integration } = candidates[0];
+        if (!team?.organization?.uuid || !team.uuid || !integration?.uuid) return null;
+        return { organizationAndTeamData: {
+            organizationId: team.organization.uuid, teamId: team.uuid, integrationId: integration.uuid,
+        } };
+    }
+
+    /**
+     * Retrieves the organization, team, and active automation context.
+     */
+    async getContext(
+        platformType: PlatformType,
+        repositoryId: string,
+        disambiguator?: WebhookDisambiguator,
+    ): Promise<{
+        organizationAndTeamData: OrganizationAndTeamData;
+        teamAutomationId: string;
+        botUsername?: string;
+    } | null> {
+        const candidates = await this.connectedConfigs(platformType, repositoryId, disambiguator);
+        if (!candidates.length) return null;
 
         const automations = await this.automationService.find({
             automationType: AutomationType.AUTOMATION_CODE_REVIEW,
@@ -143,6 +161,7 @@ export class WebhookContextService {
         }
 
         const candidateTeamIds: string[] = [];
+        const reviewDisabledConnectionIds: string[] = [];
 
         for (const config of candidates) {
             if (!config?.team?.organization?.uuid || !config?.team?.uuid) {
@@ -150,6 +169,11 @@ export class WebhookContextService {
             }
 
             candidateTeamIds.push(config.team.uuid);
+
+            if (config?.integration?.reviewEnabled === false) {
+                reviewDisabledConnectionIds.push(config.integration.uuid);
+                continue;
+            }
 
             const teamAutomations = await this.teamAutomationService.find({
                 automation: { uuid: automation.uuid },
@@ -162,6 +186,7 @@ export class WebhookContextService {
                     organizationAndTeamData: {
                         organizationId: config.team.organization.uuid,
                         teamId: config.team.uuid,
+                        integrationId: config?.integration?.uuid,
                     },
                     teamAutomationId: teamAutomations[0].uuid,
                     botUsername:
@@ -180,7 +205,12 @@ export class WebhookContextService {
             message:
                 'Webhook ignored: repository is connected but no team has an active code review automation',
             context: WebhookContextService.name,
-            metadata: { platformType, repositoryId, candidateTeamIds },
+            metadata: {
+                platformType,
+                repositoryId,
+                candidateTeamIds,
+                reviewDisabledConnectionIds,
+            },
         });
 
         return null;

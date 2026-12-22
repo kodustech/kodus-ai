@@ -12,6 +12,8 @@ import { CreatePrLevelCommentsStage } from './stages/create-pr-level-comments.st
 import { FetchChangedFilesStage } from './stages/fetch-changed-files.stage';
 import { UpdateCommentsAndGenerateSummaryStage } from './stages/finish-comments.stage';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
+import { IntegrationCoreModule } from '@libs/integrations/modules/integrations-core.module';
+import { CodeHostCredentialAlertService } from '../infrastructure/adapters/services/code-host-credential-alert.service';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
 
 import { RequestChangesOrApproveStage } from './stages/finish-process-review.stage';
@@ -25,9 +27,13 @@ import { ConditionalApprovalAccessService } from '@libs/code-review/infrastructu
 import { CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN } from '@libs/code-review/domain/approval/conditional-approval-access.contract';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
 import { InitialCommentStage } from './stages/initial-comment.stage';
-import { BusinessLogicValidationStage } from './stages/business-logic-validation.stage';
+import {
+    AwaitBusinessLogicValidationStage,
+    BusinessLogicValidationStage,
+} from './stages/business-logic-validation.stage';
 import { ResolveConfigStage } from './stages/resolve-config.stage';
 import { ValidateConfigStage } from './stages/validate-config.stage';
+import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
 import { ValidateNewCommitsStage } from './stages/validate-new-commits.stage';
 import { ValidatePrerequisitesStage } from './stages/validate-prerequisites.stage';
 
@@ -87,6 +93,7 @@ import { ANALYZER_TOOLS_TOKEN } from '@libs/code-review/infrastructure/analyzers
 import { SecretScanTool } from '@libs/code-review/infrastructure/analyzers/tools/secret-scan.tool';
 import { DependencyScanTool } from '@libs/code-review/infrastructure/analyzers/tools/dependency-scan.tool';
 import { AgentReviewStage } from './stages/agent-review.stage';
+import { KodyRulesReuseService } from './services/kody-rules-reuse.service';
 import { BugAgentProvider } from '../infrastructure/agents/providers/bug-agent.provider';
 import { SecurityAgentProvider } from '../infrastructure/agents/providers/security-agent.provider';
 import { PerformanceAgentProvider } from '../infrastructure/agents/providers/performance-agent.provider';
@@ -131,6 +138,8 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         WorkflowCoreModule,
         SandboxModule,
         NotificationModule,
+        // CodeHostCredentialAlertService resolves the refused connection.
+        forwardRef(() => IntegrationCoreModule),
         UserCoreModule,
         // Owns and exports the single LoadExternalContextStage instance,
         // including its Trace decision reader dependency.
@@ -145,6 +154,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         },
         // Strategy
         CodeReviewPipelineStrategy,
+        KodyRulesReuseService,
 
         // Job Processor
         CodeReviewJobProcessorService,
@@ -164,15 +174,18 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
 
         // Services
         CloneParamsResolverService,
+        CodeHostCredentialAlertService,
 
         // Stages
         ValidateNewCommitsStage,
         ValidatePrerequisitesStage,
         ResolveConfigStage,
         ValidateConfigStage,
+        UltraReviewGate,
         FetchChangedFilesStage,
         InitialCommentStage,
         BusinessLogicValidationStage,
+        AwaitBusinessLogicValidationStage,
         SandboxSyntaxValidator,
         GraphContentFormatter,
         SuggestionLLMValidator,
@@ -246,6 +259,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         CreatePrLevelCommentsStage,
         UpdateCommentsAndGenerateSummaryStage,
         BusinessLogicValidationStage,
+        AwaitBusinessLogicValidationStage,
         ResolveConfigStage,
         ValidateConfigStage,
         ValidateNewCommitsStage,

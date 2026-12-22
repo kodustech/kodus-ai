@@ -110,6 +110,8 @@ export interface BusinessValidationVerdict {
     status:
         | 'compliant'
         | 'issues_found'
+        /** Every checked task passed, but another wasn't checked: too thin or not judged. */
+        | 'incomplete'
         | 'skipped'
         | 'task_too_thin'
         | 'task_missing'
@@ -118,6 +120,10 @@ export interface BusinessValidationVerdict {
     reason?: string;
     message?: string;
     tasks: Array<Record<string, unknown>>;
+    /** Tasks the model failed or ran out of time on: not checked. */
+    notJudged?: Array<Record<string, unknown>>;
+    /** Tasks beside checked ones with no criteria to check against. */
+    thinTasks?: Array<Record<string, unknown>>;
 }
 
 export interface ReviewConfig {

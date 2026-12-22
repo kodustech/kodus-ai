@@ -86,6 +86,8 @@ const TASK_CAPABILITY_REQUIREMENTS: Record<LlmTask, CapabilityRequirement> = {
     customAgent: TOOL_CALLING_REQUIREMENT,
     // The deep scan's lenses read the repository with tools.
     securityScan: TOOL_CALLING_REQUIREMENT,
+    // The Kody Runtime agent answers in JSON the worker parses (plan / intent).
+    runtime: STRUCTURED_OUTPUT_REQUIREMENT,
 };
 
 /** One candidate the precedence chain will try, in order. */
@@ -240,9 +242,9 @@ export class StaticTaskStrategy implements RoutingStrategy {
         const candidates: Candidate[] = [];
 
         // The task's routing target: its own override, else the override of the
-        // task it inherits from (TASK_ROUTING_FALLBACK — e.g. kodyRulesReview
-        // borrows codeReview's model when unset), else the org default. Also the
-        // base slot a legacy NAME override applies onto.
+        // task it inherits from (TASK_ROUTING_FALLBACK, empty today, so no task
+        // inherits), else the org default. Also the base slot a legacy NAME
+        // override applies onto.
         const inheritedTask = TASK_ROUTING_FALLBACK[task];
         const ownOverrideId = routing.taskOverrides?.[task];
         const inheritedOverrideId = inheritedTask

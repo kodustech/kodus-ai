@@ -181,10 +181,15 @@ export const ByokAdvancedSettings = ({
     // rejects.
     const reasoningUnsupported = !!caps && !caps.supportsReasoning;
     const allowedLevels = caps?.reasoningOptions ?? [];
+    // Always reasons and cannot be turned off: Off is not a choice. With
+    // levels (MiniMax M3.1 on the Anthropic protocol) they are offered; with
+    // none, there is nothing to pick (#2036).
+    const alwaysOn = !!caps?.reasoningAlwaysOn;
+    const showsLevels = !alwaysOn || allowedLevels.length > 0;
     const isLevelAllowed = (value: string) =>
-        value === "none" ||
+        (value === "none" && !alwaysOn) ||
         value === "custom" ||
-        allowedLevels.length === 0 ||
+        (value !== "none" && allowedLevels.length === 0) ||
         allowedLevels.includes(value as "low" | "medium" | "high");
     useEffect(() => {
         if (!caps) return;
@@ -194,11 +199,12 @@ export const ByokAdvancedSettings = ({
             return;
         }
         // A saved level the model no longer accepts (e.g. "low" on a gpt-5) →
-        // back to Off. Custom is a free-form override, left untouched.
+        // back to Off; an Off on a model that cannot be turned off → unset,
+        // its own default. Custom is a free-form override, left untouched.
         if (
             currentEffort &&
-            currentEffort !== "none" &&
             currentEffort !== "custom" &&
+            (currentEffort !== "none" || alwaysOn) &&
             !isLevelAllowed(currentEffort)
         ) {
             setValue("reasoningEffort", null, { shouldDirty: true });
@@ -233,54 +239,99 @@ export const ByokAdvancedSettings = ({
                             </span>
                         </div>
 
-                        <Controller
-                            name="reasoningEffort"
-                            control={control}
-                            render={({ field }) => (
-                                <ToggleGroup.Root
-                                    type="single"
-                                    className="bg-card-lv2 grid grid-cols-5 gap-px overflow-hidden rounded-lg p-0.5"
-                                    value={
-                                        field.value ??
-                                        (configOverride ? "custom" : "none")
-                                    }
-                                    onValueChange={(value) => {
-                                        if (!value) return;
-                                        // "Off" MUST persist as the explicit
-                                        // 'none' effort — mapping it to null made
-                                        // it indistinguishable from "unset", which
-                                        // the read resolves to the catalog default
-                                        // (medium), so Off could never be saved.
-                                        field.onChange(value);
-                                    }}>
-                                    {THINKING_OPTIONS.map((opt) => {
-                                        // Off is always available; every other
-                                        // option is gated by the model's declared
-                                        // reasoning support + valid levels.
-                                        const disabled =
-                                            opt.value !== "none" &&
-                                            (reasoningUnsupported ||
-                                                !isLevelAllowed(opt.value));
-                                        return (
-                                            <ToggleGroup.Item
-                                                key={opt.value}
-                                                value={opt.value}
-                                                disabled={disabled}
-                                                className="text-text-secondary hover:text-text-primary data-[state=on]:bg-background data-[state=on]:text-primary data-[state=on]:ring-primary/40 disabled:hover:text-text-secondary rounded-md px-2 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 data-[state=on]:shadow-sm data-[state=on]:ring-1">
-                                                {opt.label}
-                                            </ToggleGroup.Item>
-                                        );
-                                    })}
-                                </ToggleGroup.Root>
-                            )}
-                        />
+                        {/* A model that always reasons with no level to send
+                            has nothing to pick: a toggle would show Off
+                            selected over "always reasons". The copy below
+                            says what happens instead. */}
+                        {showsLevels && (
+                            <Controller
+                                name="reasoningEffort"
+                                control={control}
+                                render={({ field }) => (
+                                    <ToggleGroup.Root
+                                        type="single"
+                                        className="bg-card-lv2 grid grid-cols-5 gap-px overflow-hidden rounded-lg p-0.5"
+                                        value={
+                                            field.value ??
+                                            (configOverride
+                                                ? "custom"
+                                                : alwaysOn
+                                                  ? ""
+                                                  : "none")
+                                        }
+                                        onValueChange={(value) => {
+                                            // Clicking the picked level again
+                                            // unpicks it. With Off locked, that
+                                            // is the only way back to the
+                                            // model's default (#2795 review);
+                                            // elsewhere Off is the way back.
+                                            // Custom stays: unpicked, its JSON
+                                            // box would go and the next save
+                                            // would delete the override.
+                                            if (!value) {
+                                                if (
+                                                    alwaysOn &&
+                                                    field.value !== "custom"
+                                                ) {
+                                                    field.onChange(null);
+                                                }
+                                                return;
+                                            }
+                                            // "Off" MUST persist as the explicit
+                                            // 'none' effort — mapping it to null made
+                                            // it indistinguishable from "unset", which
+                                            // the read resolves to the catalog default
+                                            // (medium), so Off could never be saved.
+                                            field.onChange(value);
+                                        }}>
+                                        {THINKING_OPTIONS.map((opt) => {
+                                            // Off is available unless the model
+                                            // always reasons; every other option is
+                                            // gated by the model's declared
+                                            // reasoning support + valid levels.
+                                            const disabled =
+                                                opt.value === "none"
+                                                    ? alwaysOn
+                                                    : reasoningUnsupported ||
+                                                      !isLevelAllowed(
+                                                          opt.value,
+                                                      );
+                                            return (
+                                                <ToggleGroup.Item
+                                                    key={opt.value}
+                                                    value={opt.value}
+                                                    disabled={disabled}
+                                                    className="text-text-secondary hover:text-text-primary data-[state=on]:bg-background data-[state=on]:text-primary data-[state=on]:ring-primary/40 disabled:hover:text-text-secondary rounded-md px-2 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 data-[state=on]:shadow-sm data-[state=on]:ring-1">
+                                                    {opt.label}
+                                                </ToggleGroup.Item>
+                                            );
+                                        })}
+                                    </ToggleGroup.Root>
+                                )}
+                            />
+                        )}
 
-                        {reasoningUnsupported && (
+                        {alwaysOn && !reasoningUnsupported && (
                             <p className="text-text-tertiary text-xs">
-                                This model doesn&apos;t support reasoning — it
-                                always runs without a thinking budget.
+                                This model always reasons, so it can&apos;t be
+                                turned off. With no level picked, it runs at the
+                                model&apos;s own default.
                             </p>
                         )}
+
+                        {reasoningUnsupported &&
+                            (caps?.reasoningAlwaysOn ? (
+                                <p className="text-text-tertiary text-xs">
+                                    This model always reasons. Its level
+                                    can&apos;t be set on this endpoint, so it
+                                    runs at the model&apos;s own default.
+                                </p>
+                            ) : (
+                                <p className="text-text-tertiary text-xs">
+                                    This model doesn&apos;t support reasoning —
+                                    it always runs without a thinking budget.
+                                </p>
+                            ))}
 
                         {isCustom && (
                             <Controller
@@ -385,12 +436,12 @@ export const ByokAdvancedSettings = ({
 
                     {temperatureUnsupported && (
                         <p className="text-text-tertiary text-xs text-pretty">
-                            This model doesn&apos;t accept a temperature, so
-                            the field is hidden rather than ignored. Some
-                            providers reject the request outright (Claude 4.7+,
-                            OpenAI GPT-5 / o-series); others fix the value and
-                            discard whatever is sent (Kimi k2.6, k2.7-code).
-                            Steer it with the thinking level above instead.
+                            This model doesn&apos;t accept a temperature, so the
+                            field is hidden rather than ignored. Some providers
+                            reject the request outright (Claude 4.7+, OpenAI
+                            GPT-5 / o-series); others fix the value and discard
+                            whatever is sent (Kimi k2.6, k2.7-code). Steer it
+                            with the thinking level above instead.
                         </p>
                     )}
 

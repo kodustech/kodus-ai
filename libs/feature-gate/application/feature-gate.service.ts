@@ -12,9 +12,13 @@ import {
 import {
     cloudFallbackOnPosthogError,
     evaluateCatalogGate,
+    isAlphaFeaturesEnabled,
     isBetaFeaturesEnabled,
 } from '../domain/decision';
-import { FEATURE_KEYS, type FeatureKey } from '../domain/feature-keys';
+import {
+    isReleaseTrackOnlyFeature,
+    type FeatureKey,
+} from '../domain/feature-keys';
 import type { ReleaseTrack } from '../domain/release-track';
 import type { FeaturesSnapshot } from '../domain/snapshot.types';
 import { loadSnapshot } from '../infrastructure/feature-snapshot.loader';
@@ -51,7 +55,7 @@ export interface IFeatureGateService {
  * `libs/feature-gate/domain/decision.ts`. Loads the snapshot, decides
  * cloud vs self-hosted from `environment.API_CLOUD_MODE`, then either
  * uses the release track for cloud beta, PostHog for cloud alpha/GA/legacy,
- * and the catalog plus BETA_FEATURES for self-hosted.
+ * and the catalog plus BETA_FEATURES / ALPHA_FEATURES for self-hosted.
  *
  * The web mirror at `apps/web/src/core/feature-gate/resolver.ts` calls
  * the same `evaluateCatalogGate` — there's exactly one source of gate
@@ -75,12 +79,12 @@ export class FeatureGateService implements IFeatureGateService {
     ): Promise<boolean> {
         const entry = this.snapshot.features[feature];
         const audience = environment.API_CLOUD_MODE ? 'cloud' : 'self-hosted';
-        const releaseTrackBeta = feature === FEATURE_KEYS.conditionalPrApproval;
+        const releaseTrackOnly = isReleaseTrackOnlyFeature(feature);
         const decision = evaluateCatalogGate({
             entry,
             audience,
             track:
-                entry?.stage === 'beta' && !releaseTrackBeta
+                entry?.stage === 'beta' && !releaseTrackOnly
                     ? 'beta'
                     : ctx.releaseTrack,
             // Self-hosted beta stays behind BETA_FEATURES whatever the
@@ -93,6 +97,9 @@ export class FeatureGateService implements IFeatureGateService {
             selfHostedBetaEnabled: isBetaFeaturesEnabled(
                 process.env.BETA_FEATURES,
             ),
+            selfHostedAlphaEnabled: isAlphaFeaturesEnabled(
+                process.env.ALPHA_FEATURES,
+            ),
         });
 
         if (decision === 'deny') return false;
@@ -103,7 +110,7 @@ export class FeatureGateService implements IFeatureGateService {
 
         // Beta is controlled by the release track in the catalog. PostHog
         // remains available for private alpha and legacy rollout flags.
-        if (entry?.stage === 'beta' && releaseTrackBeta) return true;
+        if (entry && releaseTrackOnly) return true;
 
         const evaluationContext: FeatureEvaluationContext | undefined =
             ctx.groups ? { groups: ctx.groups } : undefined;

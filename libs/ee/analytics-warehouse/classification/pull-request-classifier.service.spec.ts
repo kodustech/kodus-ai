@@ -39,6 +39,7 @@ jest.mock('@libs/core/log/langfuse', () => ({
 import { PullRequestClassifierService } from './pull-request-classifier.service';
 import { setLlmObservability } from '@libs/llm/llm-observability';
 import { tracedGenerateText } from '@libs/llm/llm-call';
+import { buildModelFromSlot } from '@libs/llm/byok-to-vercel';
 
 const mockGenerate = tracedGenerateText as unknown as jest.Mock;
 
@@ -548,7 +549,7 @@ describe('run — D. input variants: the boundary invariant holds across the inp
     });
 });
 
-describe('classifyBatch — request assembly + E. model policy is delegated (byokConfig always undefined → managed default)', () => {
+describe('classifyBatch — request assembly (no resolver → managed/env default)', () => {
     beforeEach(resetLlm);
 
     it('threads the exact schema / system / user / runName / byokConfig=undefined into the LLM.run call', async () => {
@@ -566,5 +567,96 @@ describe('classifyBatch — request assembly + E. model policy is delegated (byo
         expect(genArg.prompt).toContain('pr-1');
         expect(genArg.prompt).toContain('fix: null deref in parser');
         expect(genArg.output).toBeDefined(); // Output.object structured mode
+    });
+});
+
+describe('classifyBatch — the self-hosted org\'s BYOK model', () => {
+    const buildModel = buildModelFromSlot as unknown as jest.Mock;
+    const slot = {
+        provider: 'anthropic',
+        model: 'claude-sonnet-5',
+        apiKey: 'enc',
+    } as any;
+
+    beforeEach(() => {
+        resetLlm();
+        buildModel.mockClear();
+        resolveOutput({ classifications: [] });
+    });
+
+    const slotUsed = () => buildModel.mock.calls[0][0];
+
+    it('no resolver (cloud) → no slot, the managed default', async () => {
+        await (buildService() as any).classifyBatch(batch);
+        expect(slotUsed()).toBeUndefined();
+    });
+
+    it('a resolver returning the org slot → the call runs on it', async () => {
+        const resolveModel = jest.fn().mockResolvedValue(slot);
+        await (buildService() as any).classifyBatch(batch, resolveModel);
+        expect(resolveModel).toHaveBeenCalledWith('org-1');
+        expect(slotUsed()).toBe(slot);
+    });
+
+    it('an org with no BYOK → the env model', async () => {
+        const resolveModel = jest.fn().mockResolvedValue(undefined);
+        await (buildService() as any).classifyBatch(batch, resolveModel);
+        expect(slotUsed()).toBeUndefined();
+    });
+
+    it('a failed BYOK read → the env model, the batch still classifies, and the log carries no error text', async () => {
+        resolveOutput({
+            classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }],
+        });
+        const canary = 'sk-canary-3166';
+        const resolveModel = jest
+            .fn()
+            .mockRejectedValue(new Error(`decrypt failed for ${canary}`));
+        const svc = buildService();
+        const warn = jest
+            .spyOn((svc as any).logger, 'warn')
+            .mockImplementation(() => undefined);
+
+        const out = await (svc as any).classifyBatch(batch, resolveModel);
+
+        expect(slotUsed()).toBeUndefined();
+        expect(out.get('pr-1')).toBe('Bug Fix');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(canary);
+    });
+
+    it('a batch with titles from two orgs never runs on one org\'s key', async () => {
+        const resolveModel = jest.fn().mockResolvedValue(slot);
+        await (buildService() as any).classifyBatch(
+            [batch[0], { ...batch[1], organizationId: 'org-2' }],
+            resolveModel,
+        );
+        expect(resolveModel).not.toHaveBeenCalled();
+        expect(slotUsed()).toBeUndefined();
+    });
+
+    it('run() passes the resolver down to every batch', async () => {
+        const svc = buildService();
+        jest.spyOn(svc as any, 'fetchPending').mockResolvedValue([
+            { id: 'pr-1', organizationId: 'org-1' },
+            { id: 'pr-2', organizationId: 'org-1' },
+        ]);
+        jest.spyOn(svc as any, 'fetchTitlesFromMongo').mockResolvedValue(
+            new Map([
+                ['pr-1', 'fix: x'],
+                ['pr-2', 'feat: y'],
+            ]),
+        );
+        jest.spyOn(svc as any, 'writeClassifications').mockResolvedValue(0);
+        const resolveModel = jest.fn().mockResolvedValue(slot);
+
+        const res = await svc.run({ resolveModel, batchSize: 1 });
+
+        expect(res.batches).toBe(2);
+        expect(resolveModel.mock.calls).toEqual([['org-1'], ['org-1']]);
+        expect(buildModel.mock.calls.map((call) => call[0])).toEqual([
+            slot,
+            slot,
+        ]);
     });
 });

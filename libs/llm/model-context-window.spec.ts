@@ -5,6 +5,12 @@ import {
 } from './model-context-window';
 
 describe('model-context-window', () => {
+    it('plans Flash 1214 reviews against the window shared by both routes', () => {
+        expect(getModelContextWindow('deepseek-v4.1-flash-1214')).toBe(
+            1_048_576,
+        );
+    });
+
     describe('getModelContextWindow — input guards', () => {
         it('returns the default for undefined', () => {
             expect(getModelContextWindow(undefined)).toBe(128_000);

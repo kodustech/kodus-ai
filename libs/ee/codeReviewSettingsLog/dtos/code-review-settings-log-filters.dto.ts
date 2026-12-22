@@ -48,4 +48,12 @@ export class CodeReviewSettingsLogFiltersDto extends PaginationDto {
     @Transform(({ value }) => new Date(value))
     @ApiPropertyOptional()
     endDate?: Date;
+
+    @IsOptional()
+    @IsString()
+    @ApiPropertyOptional({
+        description:
+            'Case-insensitive text to find in the user email, the change description or the action description',
+    })
+    search?: string;
 }
