@@ -332,6 +332,11 @@ export const CONTAINER_RULES: RuleCopy = {
         source: 'One leak or traffic spike can take memory from everything else on the node',
         fix: 'Set resources.limits.memory (and requests) from what the container uses today, with some headroom.',
     },
+    'container-ai-server-open': {
+        title: 'AI server open to anyone who can reach it',
+        source: 'It can be used without signing in: your models, your machine and what the server can read. Attackers look for open AI servers all the time',
+        fix: 'Kodus read this file, not your firewall, so check first who can reach the port. If only this machine uses it, publish it on 127.0.0.1 (in Compose, 127.0.0.1:11434:11434). If only other containers use it, remove the published port: they reach it by its service name. If people outside need it, put a proxy that asks for sign-in in front of it and publish only the proxy.',
+    },
     'dockerfile-remote-script': {
         title: 'Build runs a script downloaded from the internet',
         source: 'Whoever controls that URL runs code in your build and your image',
@@ -381,6 +386,7 @@ export const STANDARDS: Record<string, string[]> = {
     'container-privilege-escalation': ['CWE-250'],
     'container-runs-as-root': ['CWE-250'],
     'container-no-limits': ['CWE-770'],
+    'container-ai-server-open': ['CWE-306'],
     'dockerfile-remote-script': ['CWE-494'],
     'dockerfile-add-url': ['CWE-494'],
     'repository-secret': ['CWE-798'],
@@ -390,6 +396,7 @@ export const STANDARDS: Record<string, string[]> = {
     'image': ['CWE-829'],
     'tf-admin-port-open': ['CWE-1327', 'CIS AWS 5.2'],
     'tf-all-ports-open': ['CWE-1327'],
+    'tf-ai-port-open': ['CWE-306'],
     'tf-storage-public': ['CWE-732', 'CIS AWS 2.1.4'],
     'tf-database-public': ['CWE-732', 'CIS AWS 2.3.3'],
     'tf-database-unencrypted': ['CWE-312', 'CIS AWS 2.3.1'],
@@ -1272,6 +1279,11 @@ export const TERRAFORM_RULES: RuleCopy = {
         title: 'Every port open to the internet',
         source: 'Any service on these machines, including ones not meant to be public, can be reached from anywhere',
         fix: 'Open only the ports the service needs, and only to the ranges that need them.',
+    },
+    'tf-ai-port-open': {
+        title: 'AI model server port open to the internet',
+        source: 'Port 11434 is the default of Ollama, which has no sign-in of its own: whoever reaches it uses your models and your machine',
+        fix: 'Kodus did not check what listens on this port. If it is Ollama and only your own services call it, allow only their range. If people outside need it, put a proxy that asks for sign-in in front of it and open only the proxy.',
     },
     'tf-storage-public': {
         title: 'Storage readable by anyone',

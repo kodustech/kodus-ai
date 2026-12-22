@@ -1,4 +1,5 @@
 import * as yaml from 'js-yaml';
+import { aiServer, type AiServer } from './ai-servers';
 import { isDevPlace } from './dev-place';
 
 /**
@@ -16,6 +17,7 @@ export type ContainerRule =
     | 'container-privilege-escalation'
     | 'container-runs-as-root'
     | 'container-no-limits'
+    | 'container-ai-server-open'
     | 'dockerfile-remote-script'
     | 'dockerfile-add-url';
 
@@ -167,6 +169,7 @@ export function containerRisks(
                 start = m.index + m[0].length;
             }
             docs.push({ text: body.slice(start), offset: start });
+            const net: Exposure = { workloads: [], services: [] };
             for (const { text, offset } of docs.slice(0, 200)) {
                 let doc: any;
                 try {
@@ -181,8 +184,9 @@ export function containerRisks(
                 };
                 if (COMPOSE.test(path) && doc?.services)
                     compose(path, doc, text, at, out);
-                else manifest(path, doc, text, at, out, 0);
+                else manifest(path, doc, text, at, out, 0, net);
             }
+            openWorkloads(path, net, out.risks);
         }
     } catch {
         // A file that does not parse tells nothing; the inventory names it.
@@ -285,6 +289,81 @@ function dockerfile(path: string, body: string, risks: ContainerRisk[]) {
 
 type At = (needle: RegExp, from?: number, to?: number) => number | undefined;
 type Out = { risks: ContainerRisk[]; images: ImageUse[] };
+/** AI servers a manifest runs and the Services of the same file. */
+type Exposure = {
+    workloads: {
+        ai: AiServer;
+        labels: Record<string, unknown>;
+        namespace: unknown;
+        name: string;
+        line?: number;
+        /** Opened on the node by the pod itself. */
+        onNode?: string;
+    }[];
+    services: any[];
+};
+
+/**
+ * Whether a Compose port is published on every network interface. A bind
+ * address that is a variable with no default is not known, so it is not said.
+ */
+function publishedEverywhere(port: unknown): boolean {
+    const everywhere = (ip: string) => /^(0\.0\.0\.0|\[?::\]?|)$/.test(ip);
+    if (typeof port === 'number') return true;
+    if (port && typeof port === 'object') {
+        const { target, host_ip: ip = '' } = port as Record<string, unknown>;
+        return target !== undefined && everywhere(withDefaults(String(ip)));
+    }
+    if (typeof port !== 'string') return false;
+    // [ip:][host:]container[/protocol]; the last two never hold an address.
+    const m = /^(?:(.*):)?([^:]*):([^:]+)$/.exec(withDefaults(port));
+    return m ? everywhere(m[1] ?? '') : /^[\d-]+(\/\w+)?$/.test(port);
+}
+const withDefaults = (s: string) =>
+    s.replace(/\$\{\w+:?-([^}]*)\}/g, '$1').trim();
+
+function openWorkloads(path: string, net: Exposure, risks: ContainerRisk[]) {
+    for (const w of net.workloads) {
+        const reached = net.services.find((s) => {
+            const selector = Object.entries(s.spec?.selector ?? {});
+            return (
+                selector.length > 0 &&
+                (s.metadata?.namespace ?? 'default') ===
+                    (w.namespace ?? 'default') &&
+                selector.every(([k, v]) => w.labels[k] === v) &&
+                (s.spec.type === 'NodePort' || publicLoadBalancer(s))
+            );
+        });
+        const balanced = reached?.spec.type === 'LoadBalancer';
+        const how = reached
+            ? balanced
+                ? 'a load balancer sends outside traffic to it'
+                : 'a NodePort opens it on every node'
+            : w.onNode;
+        if (!how) continue;
+        risks.push({
+            rule: 'container-ai-server-open',
+            severity: isDevPlace(path) ? 'low' : balanced ? 'high' : 'medium',
+            path,
+            line: w.line,
+            name: w.name,
+            facts: [w.ai.product, how, w.ai.why],
+        });
+    }
+}
+
+/** A LoadBalancer Service with nothing in it that keeps it private. */
+function publicLoadBalancer(s: any): boolean {
+    if (s.spec?.type !== 'LoadBalancer') return false;
+    const ranges = s.spec.loadBalancerSourceRanges;
+    if (Array.isArray(ranges) && ranges.length)
+        return ranges.some((r: unknown) => r === '0.0.0.0/0' || r === '::/0');
+    return !Object.entries(s.metadata?.annotations ?? {}).some(
+        ([k, v]) =>
+            /internal/i.test(k + ' ' + String(v)) &&
+            !/^(false|internet-facing)$/i.test(String(v)),
+    );
+}
 
 /**
  * js-yaml 5 leaves a `<<` merge key as a plain key, so a service that
@@ -348,6 +427,31 @@ function compose(path: string, doc: any, text: string, at: At, out: Out) {
             svc.pull_policy === 'build';
         if (typeof svc.image === 'string' && named(svc.image) && !builtHere)
             out.images.push({ name: svc.image, line: line('image') });
+        const ai = aiServer({
+            image: svc.image,
+            args: [svc.entrypoint, svc.command],
+            env: svc.environment,
+            moreEnv: svc.env_file !== undefined,
+        });
+        const shared = svc.network_mode === 'host';
+        if (
+            ai &&
+            (shared ||
+                (Array.isArray(svc.ports) &&
+                    svc.ports.some(publishedEverywhere)))
+        )
+            push(
+                'container-ai-server-open',
+                isDevPlace(path) ? 'low' : 'medium',
+                shared ? 'network_mode' : 'ports',
+                [
+                    ai.product,
+                    shared
+                        ? "it uses the host's network"
+                        : 'its port is published on every network interface',
+                    ai.why,
+                ],
+            );
         if (svc.privileged === true)
             push('container-privileged', 'high', 'privileged');
         for (const key of ['network_mode', 'pid', 'ipc'])
@@ -404,11 +508,16 @@ function manifest(
     at: At,
     out: Out,
     depth: number,
+    net: Exposure,
 ) {
     if (!doc || typeof doc !== 'object' || depth > 2) return;
     if (doc.kind === 'List' && Array.isArray(doc.items)) {
         for (const item of doc.items.slice(0, 200))
-            manifest(path, item, text, at, out, depth + 1);
+            manifest(path, item, text, at, out, depth + 1, net);
+        return;
+    }
+    if (doc.kind === 'Service') {
+        net.services.push(doc);
         return;
     }
     if (!WORKLOADS.has(doc.kind)) return;
@@ -490,6 +599,30 @@ function manifest(
         const from = found < 0 ? start : found;
         if (typeof c.image === 'string' && named(c.image))
             out.images.push({ name: c.image, line: key('image', from) });
+        const ai = aiServer({
+            image: c.image,
+            args: [c.command, c.args],
+            env: c.env,
+            moreEnv: c.envFrom !== undefined,
+        });
+        if (ai)
+            net.workloads.push({
+                ai,
+                labels:
+                    (doc.kind === 'Pod'
+                        ? doc.metadata?.labels
+                        : doc.spec?.template?.metadata?.labels) ?? {},
+                namespace: doc.metadata?.namespace,
+                name,
+                line: key('image', from),
+                onNode:
+                    pod.hostNetwork === true
+                        ? "it uses the node's network"
+                        : Array.isArray(c.ports) &&
+                            c.ports.some((p: any) => p?.hostPort)
+                          ? 'a hostPort opens it on the node'
+                          : undefined,
+            });
         const sc = c.securityContext ?? {};
         if (sc.privileged === true)
             push(

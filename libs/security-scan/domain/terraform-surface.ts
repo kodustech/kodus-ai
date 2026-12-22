@@ -7,6 +7,7 @@
 export type TerraformRule =
     | 'tf-admin-port-open'
     | 'tf-all-ports-open'
+    | 'tf-ai-port-open'
     | 'tf-storage-public'
     | 'tf-database-public'
     | 'tf-database-unencrypted'
@@ -30,6 +31,13 @@ const named = (s: unknown): string | undefined =>
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ANYWHERE = new Set(['0.0.0.0/0', '::/0', '*', 'Internet', 'Any']);
 const ADMIN_PORTS = [22, 3389];
+/**
+ * Ollama's own default port, opened by itself: it has no sign-in. Other AI
+ * servers use ports many services share, and a wide range names none.
+ */
+const AI_PORT = 11434;
+const isAiPort = (from: unknown, to: unknown) =>
+    num(from) === AI_PORT && (num(to) ?? AI_PORT) === AI_PORT;
 
 const list = (v: unknown): unknown[] =>
     Array.isArray(v) ? v : v === undefined || v === null ? [] : [v];
@@ -153,6 +161,10 @@ export function terraformRisks(
                         ' from ' +
                         open.join(' and '),
                 ]);
+            if (isAiPort(from, to))
+                add('tf-ai-port-open', 'high', kind, label, [
+                    'port ' + AI_PORT + ' from ' + open.join(' and '),
+                ]);
             void rule;
         };
         if (kind === 'aws_security_group')
@@ -189,6 +201,10 @@ export function terraformRisks(
             );
             for (const allow of list(v.allow) as Record<string, any>[]) {
                 if (!open.length) break;
+                if (strings(allow.ports).includes(String(AI_PORT)))
+                    add('tf-ai-port-open', 'high', kind, label, [
+                        'port ' + AI_PORT + ' from ' + open.join(' and '),
+                    ]);
                 if (allow.protocol === 'all') {
                     add('tf-all-ports-open', 'high', kind, label, [
                         'every port, from ' + open.join(' and '),
@@ -225,6 +241,16 @@ export function terraformRisks(
                 ...strings(r.source_address_prefixes),
             ].filter((c) => ANYWHERE.has(c));
             const ports = azurePorts(r);
+            if (
+                sources.length &&
+                [
+                    ...strings(r.destination_port_range),
+                    ...strings(r.destination_port_ranges),
+                ].includes(String(AI_PORT))
+            )
+                add('tf-ai-port-open', 'high', kind, label, [
+                    'port ' + AI_PORT + ' from ' + sources.join(' and '),
+                ]);
             if (sources.length && ports.length)
                 add('tf-admin-port-open', 'high', kind, label, [
                     'port ' +
