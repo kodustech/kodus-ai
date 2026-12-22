@@ -773,6 +773,48 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         ]);
     });
 
+    it('writes the unmeasured outcome field by field when another check replaced the null record first', async () => {
+        aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
+            verdicts: [],
+            unmeasured: [{ id: 's-1', reason: 'llm_error' }],
+        });
+        pullRequestService.updateSuggestion
+            .mockRejectedValueOnce(
+                Object.assign(new Error('path not viable'), {
+                    name: 'MongoServerError',
+                    code: 28,
+                }),
+            )
+            // The guarded replace matches nothing: the record is no longer null.
+            .mockResolvedValueOnce(null);
+
+        await check(
+            [sent('s-1', 'app/a.rb', { implementationCheck: null })],
+            [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+        );
+
+        expect(writesFor('s-1')).toEqual([
+            [
+                's-1',
+                unmeasuredFields('llm_error'),
+                org,
+                { returnDocument: false },
+            ],
+            [
+                's-1',
+                { implementationCheck: unmeasuredRecord('llm_error') },
+                org,
+                { returnDocument: false, implementationCheckIsNull: true },
+            ],
+            [
+                's-1',
+                unmeasuredFields('llm_error'),
+                org,
+                { returnDocument: false },
+            ],
+        ]);
+    });
+
     it('leaves the stored verdict alone when a later check cannot decide', async () => {
         aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
             verdicts: [],

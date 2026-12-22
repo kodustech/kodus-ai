@@ -836,7 +836,7 @@ export class SuggestionService implements ISuggestionService {
                             // A record stored as null holds no verdict to
                             // keep: it is replaced whole, but only while it is
                             // still null, so one another check wrote stays.
-                            await write(
+                            const replaced = await write(
                                 id,
                                 {
                                     implementationCheck: {
@@ -848,6 +848,11 @@ export class SuggestionService implements ISuggestionService {
                                 },
                                 { implementationCheckIsNull: true },
                             );
+                            // Another check wrote a record in between: this
+                            // outcome goes on top of it, field by field.
+                            if (!replaced) {
+                                await write(id, unmeasuredFields(reason));
+                            }
                         }
                     }),
                 ),
