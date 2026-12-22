@@ -142,25 +142,25 @@ export class PgEnvironmentSetupReader implements RuntimeEnvironmentSetupReader {
     }
 
     /**
-     * The typed columns only, and the progress time of a setup still running:
-     * the record (steps, recipe, learn) is not read, so a screen can poll this
+     * The typed columns only, the progress time of a setup still running and the
+     * request that yielded to it: the rest of the record (steps, recipe, learn) is not read, so a screen can poll this
      * while a setup runs.
      */
     async statuses(organizationId: string, environmentIds: readonly string[]): Promise<EnvironmentSetupStatus[]> {
         const ids = [...new Set(environmentIds)];
         if (!organizationId || !ids.length) return [];
         const res = await this.db.query(
-            `SELECT environment_id, state, requested_at, updated_at, finished_at,
+            `SELECT environment_id, state, requested_at, updated_at, record->>'yieldedRequestedAt' AS yielded_requested_at,
                     CASE WHEN state = 'setting_up' THEN record->'progress'->>'updatedAt' END AS progress_at
              FROM ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} WHERE organization_id = $1 AND environment_id = ANY($2::text[])`,
             [organizationId, ids],
         );
-        return (res.rows as Array<{ environment_id: string; state: string; requested_at: string | Date; updated_at: string | Date; finished_at: string | Date | null; progress_at: string | null }>).map((r) => ({
+        return (res.rows as Array<{ environment_id: string; state: string; requested_at: string | Date; updated_at: string | Date; yielded_requested_at: string | null; progress_at: string | null }>).map((r) => ({
             environmentId: String(r.environment_id),
             state: r.state as EnvironmentSetupStatus['state'],
             requestedAt: new Date(r.requested_at).toISOString(),
             updatedAt: new Date(r.updated_at).toISOString(),
-            ...(r.finished_at ? { finishedAt: new Date(r.finished_at).toISOString() } : {}),
+            ...(r.yielded_requested_at ? { yieldedRequestedAt: r.yielded_requested_at } : {}),
             ...(r.progress_at ? { progressAt: r.progress_at } : {}),
         }));
     }

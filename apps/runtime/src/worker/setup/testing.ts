@@ -20,7 +20,11 @@ export class InMemoryEnvironmentSetupStore implements EnvironmentSetupStore {
         const row = this.byId.get(record.environmentId);
         // A setup requested before the one the row holds is dropped.
         if (row?.requestedAt && copy.requestedAt && Date.parse(copy.requestedAt) < Date.parse(row.requestedAt)) return;
-        if (opts.yieldToRunning && row?.state === 'setting_up' && row.key !== copy.key) return;
+        if (opts.yieldToRunning && row?.state === 'setting_up' && row.key !== copy.key) {
+            if (copy.state !== 'setting_up') row.yieldedRequestedAt = copy.requestedAt;
+            return;
+        }
+        if (row?.key === copy.key && row.yieldedRequestedAt) copy.yieldedRequestedAt = row.yieldedRequestedAt;
         this.byId.set(record.environmentId, copy);
     }
 

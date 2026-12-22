@@ -239,6 +239,12 @@ export interface EnvironmentSetupRecord {
     requestedAt: string;
     updatedAt: string;
     finishedAt?: string;
+    /**
+     * When a later setup was requested that ended without a record of its own: it waited past its limit for this one
+     * (`setup:turn_timeout`) and never replaces it while it runs. This record is then the answer to that request too.
+     * Written by the store alone (PgEnvironmentSetupStore.save, `yieldToRunning`).
+     */
+    yieldedRequestedAt?: string;
 }
 
 /**

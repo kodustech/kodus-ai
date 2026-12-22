@@ -1110,8 +1110,8 @@ export interface EnvironmentSetupStatus {
     state: EnvironmentSetupRecord['state'];
     requestedAt: string;
     updatedAt: string;
-    /** When the setup ended (the record's finishedAt); absent while it runs. */
-    finishedAt?: string;
+    /** The latest request whose setup ended without a record of its own (the record's yieldedRequestedAt). */
+    yieldedRequestedAt?: string;
     /** The live progress' own time (the worker saves it without touching updatedAt); only while setting up. */
     progressAt?: string;
 }
