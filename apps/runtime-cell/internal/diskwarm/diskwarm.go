@@ -8,7 +8,8 @@
 // 112 to 261 s to answer on a fresh host and 84 s once its blocks were there.
 //
 // So the host an environment's template is saved from records which blocks its
-// own boot reads (Recorder: it starts the app with nothing in memory), and
+// build's steps read of the disk it was itself restored from, and which its
+// app's boot reads (Recorder: the app starts with nothing in memory), and
 // leaves the list on the disk it saves. Every host made from that disk reads
 // the list first (Read), while its claim's code downloads. The list names
 // positions on the disk, never contents. Without one, or off Linux, nothing
@@ -32,6 +33,9 @@ const (
 	maxBlocks = 8 << 30 / Block
 	// maxRun is the longest range one read takes, in blocks (1 MiB).
 	maxRun = 8
+	// buildBlocks is what a setup's build may take of the list: whatever it
+	// reads, the app's boot keeps its half.
+	buildBlocks = maxBlocks / 2
 	// phase is how many blocks, in the order they were first read, are read
 	// back before the next ones: within it they are read in disk order, in
 	// long runs.
@@ -49,6 +53,8 @@ type Range struct{ Start, Count int64 }
 type recorded struct {
 	seen  map[int64]struct{}
 	order []int64
+	// limit is how many blocks it takes; zero: maxBlocks.
+	limit int
 }
 
 // add records a read of n bytes at off.
@@ -59,7 +65,11 @@ func (r *recorded) add(off, n int64) {
 	if r.seen == nil {
 		r.seen = map[int64]struct{}{}
 	}
-	for b := off / Block; b <= (off+n-1)/Block && len(r.order) < maxBlocks; b++ {
+	limit := r.limit
+	if limit == 0 {
+		limit = maxBlocks
+	}
+	for b := off / Block; b <= (off+n-1)/Block && len(r.order) < limit; b++ {
 		if _, ok := r.seen[b]; !ok {
 			r.seen[b] = struct{}{}
 			r.order = append(r.order, b)

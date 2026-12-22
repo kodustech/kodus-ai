@@ -16,6 +16,12 @@ type Recorder struct{}
 // NewRecorder is a Recorder that records nothing.
 func NewRecorder(*slog.Logger, string, string) *Recorder { return &Recorder{} }
 
+// Build does nothing off Linux.
+func (r *Recorder) Build() {}
+
+// Pause does nothing off Linux.
+func (r *Recorder) Pause(bool) {}
+
 // Record does nothing off Linux.
 func (r *Recorder) Record(context.Context) {}
 

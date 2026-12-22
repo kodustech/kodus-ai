@@ -55,6 +55,10 @@ func (d *Driver) upProject(ctx context.Context, req driver.UpRequest, sp *spareS
 			d.startPRPush(b.ref)
 		}
 	}()
+	if b.records() {
+		d.cfg.DiskRecorder.Build()
+		// What a boot that stops early leaves recording, the seal ends.
+	}
 	for _, step := range []func() error{
 		b.timed(PhaseSandbox, b.sandbox),   // the claim's network, limits and decoy: what compose is rewritten with
 		b.build,                            // the project's images, and which data volumes it has (timed by its builds' phases)
@@ -84,10 +88,15 @@ func (d *Driver) upProject(ctx context.Context, req driver.UpRequest, sp *spareS
 // is saved from its host): its images are built and pulled, so what follows is
 // what a host made from the template does first (diskwarm).
 func (b *projectBoot) recordDisk() error {
-	if b.d.cfg.DiskRecorder != nil && b.sp == nil && b.d.peek(b.ref.MachineID).setup {
+	if b.records() {
 		b.d.cfg.DiskRecorder.Record(b.ctx)
 	}
 	return nil
+}
+
+// records: this boot is the setup a template is saved from.
+func (b *projectBoot) records() bool {
+	return b.d.cfg.DiskRecorder != nil && b.sp == nil && b.d.peek(b.ref.MachineID).setup
 }
 
 // Phase names of the boot's own steps (the builds' are in build.go).

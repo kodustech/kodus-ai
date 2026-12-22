@@ -59,3 +59,17 @@ func TestAListIsReadBackAsWritten(t *testing.T) {
 		}
 	}
 }
+
+// Whatever a build reads, the app's boot keeps its half of the list.
+func TestABuildLeavesRoomForTheApp(t *testing.T) {
+	r := recorded{limit: buildBlocks}
+	r.add(0, (buildBlocks+100)*Block)
+	if len(r.order) != buildBlocks {
+		t.Fatalf("a build took %d blocks, want at most %d", len(r.order), buildBlocks)
+	}
+	r.limit = maxBlocks
+	r.add(100<<30, Block)
+	if len(r.order) != buildBlocks+1 {
+		t.Fatal("the app's read found no room")
+	}
+}

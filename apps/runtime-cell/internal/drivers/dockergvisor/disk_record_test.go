@@ -2,15 +2,19 @@ package dockergvisor
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
 type fakeDiskRecorder struct{ calls []string }
 
 func (f *fakeDiskRecorder) Record(context.Context) { f.calls = append(f.calls, "record") }
+func (f *fakeDiskRecorder) Build()                 { f.calls = append(f.calls, "build") }
+func (f *fakeDiskRecorder) Pause(on bool)          { f.calls = append(f.calls, fmt.Sprint("pause ", on)) }
 func (f *fakeDiskRecorder) Save()                  { f.calls = append(f.calls, "save") }
 
 // Only the setup a template is saved from records its boot, and the seal
@@ -40,5 +44,26 @@ func TestOnlyASetupsBootIsRecorded(t *testing.T) {
 	}
 	if !slices.Equal(rec.calls, []string{"record", "save"}) {
 		t.Fatalf("calls %v", rec.calls)
+	}
+}
+
+// A setup's builds are recorded up to their export, which reads every layer
+// whole; a pull request's build touches no recording.
+func TestASetupsBuildIsRecordedUpToItsExport(t *testing.T) {
+	d, docker, _ := statefulDriver(t)
+	rec := &fakeDiskRecorder{}
+	d.cfg.DiskRecorder = rec
+	docker.buildOutput = []string{"#6 [2/2] RUN npm ci", "#6 DONE 1.0s", "#7 exporting to image", "#7 exporting layers"}
+	build := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
+	setup := machine("claim-setup", bakeEnv)
+	asSetup(d, setup, true)
+	boot(t, d, setup, build)
+	if !slices.Equal(rec.calls, []string{"pause false", "pause true"}) {
+		t.Fatalf("calls %v", rec.calls)
+	}
+	rec.calls = nil
+	boot(t, d, machine("claim-pr", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+	if len(rec.calls) != 0 {
+		t.Fatalf("a pull request's build: %v", rec.calls)
 	}
 }

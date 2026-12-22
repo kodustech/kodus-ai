@@ -1136,7 +1136,20 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	// line: the time to the first one is the builder's start.
 	var firstLine atomic.Int64
 	bootAt := d.clock.Now()
-	mark := func(string) { firstLine.CompareAndSwap(0, d.clock.Now().UnixNano()) }
+	exporting := false
+	pausing := d.cfg.DiskRecorder != nil && d.peek(ref.MachineID).setup
+	if pausing {
+		d.cfg.DiskRecorder.Pause(false)
+	}
+	mark := func(string) {
+		firstLine.CompareAndSwap(0, d.clock.Now().UnixNano())
+		// A setup's export reads every layer whole: none of it is what a build needs of the disk. What follows (the
+		// image's pull) is left out too, until the app starts (recordDisk).
+		if pausing && !exporting && a.steps.ExportRunning() {
+			exporting = true
+			d.cfg.DiskRecorder.Pause(true)
+		}
+	}
 	// The registry cache the claim's grant allows: main's cache when no local one starts the build, and
 	// the seeding setup's export (cache_grant.go).
 	stopGrant := d.attachRemoteCache(ctx, ref, b.Service, &a.run, importsRemoteCache(a.cacheInput, d.peek(ref.MachineID).setup))
