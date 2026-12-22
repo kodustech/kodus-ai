@@ -62,6 +62,7 @@ describe('the Terraform role', () => {
         });
         expect(marked(terraform, 'role')).toEqual({
             name: res.Role.Properties.RoleName,
+            permissions_boundary: res.Role.Properties.PermissionsBoundary,
         });
         const trust = marked(terraform, 'trust');
         expect(trust.Statement[0].Principal.Federated).toBe(arn);
@@ -124,5 +125,46 @@ describe('the Terraform role', () => {
             },
         });
         expect(terraform).toMatch(/Terraform AWS provider 5\.81 or newer/);
+    });
+});
+
+describe('the AWS role ceiling', () => {
+    // The reads of AWS ReadOnlyAccess (v193) that cover what the modules use.
+    const readOnly = [
+        /^s3:Get/,
+        /^s3:List/,
+        /^securityhub:Get/,
+        /^guardduty:Get/,
+        /^guardduty:List/,
+        /^iam:Get/,
+        /^iam:List/,
+        /^sts:GetAccessKeyInfo$/,
+    ];
+    const every = config({
+        modules: { posture: true, threats: true, governance: true, keys: true },
+    });
+
+    it('puts the role under ReadOnlyAccess in the template and in Terraform', async () => {
+        const { template, terraform } = await aws(every);
+        expect(template.Resources.Role.Properties.PermissionsBoundary).toBe(
+            'arn:aws:iam::aws:policy/ReadOnlyAccess',
+        );
+        expect(marked(terraform, 'role').permissions_boundary).toBe(
+            'arn:aws:iam::aws:policy/ReadOnlyAccess',
+        );
+        expect(terraform).toMatch(
+            /permissions_boundary = local\.kodus_role\.permissions_boundary/,
+        );
+    });
+
+    it('grants only actions the ceiling allows, so no module loses a read', async () => {
+        const granted = awsPolicies(every).flatMap((p) =>
+            allowed(p.PolicyDocument),
+        );
+        expect(granted.length).toBeGreaterThan(10);
+        for (const a of granted)
+            expect(readOnly.some((r) => r.test(a)) ? a : 'outside: ' + a).toBe(
+                a,
+            );
     });
 });

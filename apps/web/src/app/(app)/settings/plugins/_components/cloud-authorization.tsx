@@ -35,7 +35,7 @@ const names = {
 };
 /** Who can deploy it: the template creates identities and grants, which ordinary users cannot. */
 const deployer = {
-    aws: "Deploy it signed in as an administrator of this account. It lets Kodus sign in without a stored key and gives it a read-only role; nothing else changes. (It creates an IAM OIDC identity provider and a role: iam:CreateOpenIDConnectProvider, iam:CreateRole, iam:PutRolePolicy.)",
+    aws: "Deploy it signed in as an administrator of this account. It lets Kodus sign in without a stored key and gives it a read-only role, capped by the AWS ReadOnlyAccess policy so it can never do more than read; nothing else changes. (It creates an IAM OIDC identity provider and a role: iam:CreateOpenIDConnectProvider, iam:CreateRole, iam:PutRolePolicy, iam:PutRolePermissionsBoundary.)",
     gcp: "Deploy it signed in as someone who can manage access in this project. It lets Kodus sign in without a stored key and gives it a read-only role. (It creates a workload identity pool, a custom role and IAM bindings.)",
     azure: "Deploy it signed in as an Owner or User Access Administrator of this resource group. It gives Kodus its own read-only identity, with no stored key. (It creates a managed identity and a role assignment.)",
 };

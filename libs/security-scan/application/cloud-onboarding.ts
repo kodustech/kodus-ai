@@ -52,6 +52,15 @@ export function guidedConfig(input: unknown, id: string) {
     });
 }
 
+/**
+ * The ceiling of the Kodus role: whatever its own policies say, it can never
+ * do more than read. It also lets a team whose deploy role may only create
+ * roles under a boundary deploy the stack as it comes. Every action the
+ * modules grant is a read this policy allows (checked against version v193).
+ */
+export const AWS_PERMISSIONS_BOUNDARY =
+    'arn:aws:iam::aws:policy/ReadOnlyAccess';
+
 export async function onboarding(id: string, issuer: string, p: CloudConfig) {
     const aud = audience(p);
     const name = 'kodus-' + id.slice(2, 22);
@@ -83,6 +92,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
                         Type: 'AWS::IAM::Role',
                         Properties: {
                             RoleName: name,
+                            PermissionsBoundary: AWS_PERMISSIONS_BOUNDARY,
                             AssumeRolePolicyDocument: {
                                 Version: '2012-10-17',
                                 Statement: [
@@ -259,7 +269,7 @@ export function terraformFor(id: string, issuer: string, p: AwsConfig) {
         '  )',
         '  kodus_role = (',
         '# kodus:begin role',
-        json({ name }),
+        json({ name, permissions_boundary: AWS_PERMISSIONS_BOUNDARY }),
         '# kodus:end role',
         '  )',
         '}',
@@ -271,6 +281,7 @@ export function terraformFor(id: string, issuer: string, p: AwsConfig) {
         '',
         'resource "aws_iam_role" "kodus" {',
         '  name = local.kodus_role.name',
+        '  permissions_boundary = local.kodus_role.permissions_boundary',
         '  assume_role_policy = jsonencode(',
         '# kodus:begin trust',
         json(trust),
