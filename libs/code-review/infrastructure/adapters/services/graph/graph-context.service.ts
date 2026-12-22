@@ -24,6 +24,8 @@ const BASE_GRAPH_PATH = `${GRAPH_DIR}/base-graph.json`;
  */
 const MAX_BASELINE_NAMES = 500;
 const MAX_BASELINE_NAMED_NODES = 2000;
+/** Names of the changed files sent to rank those definitions (a query parameter). */
+const MAX_PREFERRED_TYPES = 5000;
 
 /**
  * Reserved words of the languages kodus-graph parses that no function,
@@ -458,11 +460,7 @@ export class GraphContextService {
         // use, from every file: kodus-graph then resolves those calls as it
         // would against the whole base graph, whatever the language and
         // import form, and a name defined in several files stays ambiguous.
-        const {
-            names,
-            total: namesInDiff,
-            constructed,
-        } = namesInAddedLines(fileChanges);
+        const { names, total: namesInDiff } = namesInAddedLines(fileChanges);
         let namedNodes = 0;
         if (names.length > 0) {
             // A renamed file's old path is a file this PR deletes: its base
@@ -476,21 +474,20 @@ export class GraphContextService {
                 ]),
             ];
             // Files the changed code imports or already calls into on base,
-            // and types its functions take or return (a constructor's
-            // FooUseCase) or its added lines construct: their definitions
-            // are the ones a DI or imported call resolves to, so they go
-            // first in each name's share. An import of a barrel (index.ts,
-            // __init__.py) names a file that defines none of the class's
-            // methods; the base calls (kodus-graph resolved `new Foo()`
-            // through the barrel to foo.ts) and the types reach it.
+            // and types it names, wherever it does (an import, a parameter,
+            // an instance at module level): their definitions are the ones
+            // a DI or imported call resolves to, so they go first in each
+            // name's share. An import of a barrel (index.ts, __init__.py)
+            // names a file that defines none of the class's methods; the
+            // class's own name in the changed file reaches it.
             const changed = new Set(changedFiles);
             const headGraph = await this.readGraphJson(sandbox);
             const preferTypes = [
                 ...new Set([
                     ...typesNamedIn(headGraph?.nodes ?? []),
-                    ...constructed,
+                    ...namesInFiles(fileChanges),
                 ]),
-            ];
+            ].slice(0, MAX_PREFERRED_TYPES);
             const subgraph = JSON.parse(jsonStr);
             const fileOf = new Map<string, string>(
                 (subgraph.nodes ?? []).map((n: any) => [
@@ -516,8 +513,8 @@ export class GraphContextService {
                     ),
                 ),
             ];
-            // A class instantiated at a file's top level has no CALLS edge to
-            // follow: the barrel's directory is then the only lead to it.
+            // The lead left when the file's content was not fetched and its
+            // patch does not name the class: the barrel's directory.
             const preferDirs = [
                 ...new Set<string>(
                     importedFiles
@@ -799,7 +796,8 @@ function withoutHashComment(
     line: string,
     interpolation: Interpolation,
 ): string {
-    const comment = interpolation === '#{' ? /#(?!\{)/ : /#/;
+    // `##{n}` is a number sign and an interpolation.
+    const comment = interpolation === '#{' ? /#(?!#*\{)/ : /#/;
     let from = 0;
     for (const literal of line.matchAll(STRING_LITERAL)) {
         const hash = line.slice(from, literal.index).search(comment);
@@ -850,19 +848,32 @@ function typesNamedIn(nodes: any[]): string[] {
 }
 
 /**
+ * The identifiers of the changed files (of the patch when a file's content was
+ * not fetched), keywords left out, the capitalized ones first: a class a call
+ * can resolve to has its name in one of them.
+ */
+function namesInFiles(changedFiles: FileChange[]): string[] {
+    const types = new Set<string>();
+    const others = new Set<string>();
+    for (const file of changedFiles || []) {
+        const text = file.fileContent || unifiedPatchBody(file);
+        for (const [name] of text.matchAll(IDENTIFIER))
+            if (name.length > 1 && !NOT_A_NAME.has(name))
+                (/^[A-Z]/.test(name) ? types : others).add(name);
+    }
+    return [...types, ...others];
+}
+
+/**
  * The identifiers the PR's added lines use, at most MAX_BASELINE_NAMES of
  * them; `total` counts them all. Comments, string literals, keywords and
  * one-letter names are left out. The cap keeps what resolves calls first:
  * names called in non-test files, then the other names of non-test files,
  * then the same two for test files, each in the order they first appear.
- * `constructed` holds the classes the added lines construct: `new Foo` and
- * a call to a capitalized name that is not a method (`OrderService()` in
- * Python).
  */
 export function namesInAddedLines(changedFiles: FileChange[]): {
     names: string[];
     total: number;
-    constructed: string[];
 } {
     // tiers[0]: called, non-test; [1]: other, non-test; [2], [3]: same for tests
     const tiers = [
@@ -871,7 +882,6 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
         new Set<string>(),
         new Set<string>(),
     ];
-    const constructed = new Set<string>();
     const keep = (tier: Set<string>, name: string | undefined) => {
         if (name && name.length > 1 && !NOT_A_NAME.has(name)) tier.add(name);
     };
@@ -888,16 +898,8 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
             if (!line.startsWith('+') || line.startsWith('+++')) continue;
             const code = codeOfAddedLine(line.slice(1), hash, interpolation);
             if (!code.trim()) continue;
-            for (const m of code.matchAll(CALLED)) {
+            for (const m of code.matchAll(CALLED))
                 keep(tiers[base], m[1] ?? m[2]);
-                // A capitalized method call (C#/Go `svc.Save(`) constructs nothing.
-                if (
-                    m[2] ||
-                    (/^[A-Z]/.test(m[1]) &&
-                        !/\.\s*$/.test(code.slice(0, m.index)))
-                )
-                    keep(constructed, m[1] ?? m[2]);
-            }
             for (const [name] of code.matchAll(IDENTIFIER))
                 keep(tiers[base + 1], name);
         }
@@ -906,6 +908,5 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
     return {
         names: ordered.slice(0, MAX_BASELINE_NAMES),
         total: ordered.length,
-        constructed: [...constructed],
     };
 }
