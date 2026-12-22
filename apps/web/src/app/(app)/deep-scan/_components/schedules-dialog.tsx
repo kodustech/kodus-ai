@@ -41,7 +41,7 @@ import {
     setSecurityScanScheduleEnabled,
 } from "@services/security-scans/fetch";
 import { useSecurityScanSchedules } from "@services/security-scans/hooks";
-import { usePackageCheckChoice } from "@services/security-scans/package-check";
+import { useDependenciesChoice } from "@services/security-scans/package-check";
 import {
     analysisLabel,
     type ScanCadence,
@@ -63,19 +63,14 @@ import {
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
 import { PanelClose } from "../../issues/_components/security-scan/panel";
-import { useAnalysisSelection } from "./application-context";
+import { NEW_SCAN, useAnalysisSelection } from "./application-context";
 import {
     BusinessPolicies,
     policyError,
     policyLines,
 } from "./custom-instructions";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
-import {
-    PackageCheckOption,
-    useScanTarget,
-    WhatToCheck,
-    WhichAccount,
-} from "./scan-choices";
+import { useScanTarget, WhatToCheck, WhichAccount } from "./scan-choices";
 import { useScanModels } from "./use-scan-models";
 
 const ROUTING_MODEL = "__routing";
@@ -478,7 +473,16 @@ const Composer = ({
     const [mode, setMode] = useState<SecurityScanMode>(
         schedule?.mode ?? "incremental",
     );
-    const choice = useAnalysisSelection(schedule);
+    const owner = schedule?.teamId ?? teamId;
+    const dependencies = useDependenciesChoice(
+        useAnalysisSelection(schedule ?? NEW_SCAN),
+        {
+            teamId: owner,
+            repositoryId: repositoryId || undefined,
+            keep: !!schedule,
+        },
+    );
+    const { choice } = dependencies;
     const target = useScanTarget(choice);
     const { cloudOnly } = target;
     // A saved schedule keeps what it runs on: anything else is another one.
@@ -509,17 +513,13 @@ const Composer = ({
             : `$${limit}`;
     const [openedAt] = useState(() => new Date());
     const firstRun = nextRunAt(cadence, openedAt);
-    const owner = schedule?.teamId ?? teamId;
-    const packageCheck = usePackageCheckChoice(
-        owner,
-        needsRepository ? repositoryId : undefined,
-    );
     const ready =
         !policyError(businessPolicies) &&
         !!owner &&
         (!needsRepository || !!repositoryId) &&
         !movedTarget &&
         choice.valid &&
+        !dependencies.loading &&
         limit !== undefined &&
         !limitError;
 
@@ -528,7 +528,7 @@ const Composer = ({
         setSaving(true);
         setError(undefined);
         try {
-            if (choice.analyses.includes("supply")) await packageCheck.commit();
+            await dependencies.commit();
             await saveSecurityScanSchedule({
                 teamId: owner,
                 businessPolicies,
@@ -623,17 +623,13 @@ const Composer = ({
                 )}
             </div>
 
-            <WhatToCheck
-                choice={choice}
-                disabled={saving}
-                packageCheck={
-                    <PackageCheckOption
-                        choice={packageCheck}
-                        repositoryId={repositoryId}
-                        disabled={saving}
-                    />
-                }
-            />
+            <WhatToCheck choice={choice} disabled={saving} />
+            {schedule && dependencies.firstTime && (
+                <p role="note" className="text-warning text-xs">
+                    Until now this schedule only listed the packages. Once
+                    saved, it also checks them on OSV.dev.
+                </p>
+            )}
             {choice.cloud && (
                 <WhichAccount
                     teamId={owner}

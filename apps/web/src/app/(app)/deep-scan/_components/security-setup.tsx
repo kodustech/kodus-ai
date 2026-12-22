@@ -155,8 +155,7 @@ const VulnerabilityAlerts = ({ repositoryId }: { repositoryId?: string }) => {
                     {saved?.check && !saved.alerts && (
                         <p className="text-text-secondary">
                             Deep scans still check its packages on OSV.dev when
-                            they run. To stop that, uncheck “Check for known
-                            vulnerabilities” when you run one.
+                            you run them with Dependencies.
                         </p>
                     )}
                     <AlertsHelp />

@@ -42,6 +42,14 @@ export const cloudSelection = (value: string) =>
 /** What a new scan starts with: all a repository can be checked for. */
 const REPOSITORY_ANALYSES: Analysis[] = ["code", "supply", "infrastructure"];
 
+/**
+ * What a new scan starts with. Dependencies send package names out, so they
+ * join from the repository's saved choice: see useDependenciesChoice.
+ */
+export const NEW_SCAN: { analyses: Analysis[] } = {
+    analyses: ["code", "infrastructure"],
+};
+
 export function useAnalysisSelection(initial?: {
     analyses?: Analysis[];
     contextProfile?: string;

@@ -63,7 +63,7 @@ it('tells the check being off apart from OSV not answering, since the fix differ
         readGaps({ partial: false, catalog: false, sources: [unchecked] }),
     ).toEqual(['alerts-off']);
     expect(READ_GAP_TEXT['alerts-off']).toMatch(
-        /“Check for known vulnerabilities” on/,
+        /Check now/,
     );
     expect(
         readGaps({

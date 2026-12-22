@@ -34,7 +34,7 @@ import {
     startSecurityScan,
 } from "@services/security-scans/fetch";
 import { useSecurityScanSchedules } from "@services/security-scans/hooks";
-import { usePackageCheckChoice } from "@services/security-scans/package-check";
+import { useDependenciesChoice } from "@services/security-scans/package-check";
 import {
     analysisLabel,
     type ScanCadence,
@@ -50,7 +50,10 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { extractRejectionMessage } from "src/core/utils/extract-error-message";
 import { hasPermission } from "src/core/utils/permission-map";
 
-import { useAnalysisSelection } from "../../../deep-scan/_components/application-context";
+import {
+    NEW_SCAN,
+    useAnalysisSelection,
+} from "../../../deep-scan/_components/application-context";
 import {
     BusinessPolicies,
     policyError,
@@ -59,7 +62,6 @@ import {
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import {
-    PackageCheckOption,
     useScanTarget,
     WhatToCheck,
     WhichAccount,
@@ -167,9 +169,11 @@ const RunSecurityScanDialog = ({
         ? pickedRepositoryId
         : "";
     const [mode, setMode] = useState<SecurityScanMode>("incremental");
-    const choice = useAnalysisSelection(
-        cloud ? { analyses: ["cloud"] } : undefined,
+    const dependencies = useDependenciesChoice(
+        useAnalysisSelection(cloud ? { analyses: ["cloud"] } : NEW_SCAN),
+        { teamId, repositoryId: repositoryId || undefined, keep: cloud },
     );
+    const { choice } = dependencies;
     const { needsRepository, cloudOnly } = useScanTarget(choice);
     // The questions, or the settings behind "More options".
     const [showOptions, setShowOptions] = useState(false);
@@ -185,10 +189,6 @@ const RunSecurityScanDialog = ({
     const [noLimit, setNoLimit] = useState(false);
     const [policies, setPolicies] = useState("");
     const businessPolicies = policyLines(policies);
-    const packageCheck = usePackageCheckChoice(
-        teamId,
-        needsRepository ? repositoryId : undefined,
-    );
     const [repeat, setRepeat] = useState<"never" | ScanCadence>("never");
     const schedules = useSecurityScanSchedules();
     // One schedule per repository: saving another here would replace it.
@@ -216,15 +216,17 @@ const RunSecurityScanDialog = ({
         ? "Choose what to check."
         : needsRepository && !repositoryId
           ? "Choose a repository."
-          : !choice.valid
-            ? "Choose a cloud account."
-            : !limitChosen || limitError
-              ? "Set where the scan stops, under More options."
-              : repeats && noLimit
-                ? "A scan that repeats needs a limit. Set it under More options."
-                : policyError(businessPolicies)
-                  ? "Fix the business policies, under More options."
-                  : undefined;
+          : dependencies.loading
+            ? "Loading this repository’s choices."
+            : !choice.valid
+              ? "Choose a cloud account."
+              : !limitChosen || limitError
+                ? "Set where the scan stops, under More options."
+                : repeats && noLimit
+                  ? "A scan that repeats needs a limit. Set it under More options."
+                  : policyError(businessPolicies)
+                    ? "Fix the business policies, under More options."
+                    : undefined;
 
     const canSubmit = !!teamId && !blockedBecause && !submitting;
 
@@ -235,8 +237,7 @@ const RunSecurityScanDialog = ({
         setApiError(undefined);
 
         try {
-            // Before the scan: it reads the choice when it lists the packages.
-            if (choice.analyses.includes("supply")) await packageCheck.commit();
+            await dependencies.commit();
             const payload = {
                 ...(businessPolicies.length && { businessPolicies }),
                 teamId,
@@ -583,13 +584,6 @@ const RunSecurityScanDialog = ({
                             <WhatToCheck
                                 choice={choice}
                                 disabled={submitting}
-                                packageCheck={
-                                    <PackageCheckOption
-                                        choice={packageCheck}
-                                        repositoryId={repositoryId}
-                                        disabled={submitting}
-                                    />
-                                }
                             />
                             {needsRepository && (
                                 <div className="flex flex-col gap-2">

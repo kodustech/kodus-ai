@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { packageCheckRequest } from "./fetch";
-import type { PackageCheck } from "./types";
+import type { Analysis, PackageCheck } from "./types";
 
 const keyOf = (teamId?: string, repositoryId?: string) => [
     "security-scans",
@@ -36,25 +36,68 @@ export function usePackageCheck(teamId?: string, repositoryId?: string) {
     };
 }
 
+type Areas = {
+    analyses: Analysis[];
+    setAnalyses: (next: Analysis[]) => void;
+};
+
 /**
- * The choice as a form holds it: the saved one until someone changes it here,
- * and written only when the form is sent. A change made for one repository is
- * never carried to another.
+ * Dependencies in a form. Checking them sends package names out, so a
+ * repository starts without them until someone ticks the row, and that choice
+ * is saved with the repository when the form is sent. A tick made for one
+ * repository is never carried to another.
  */
-export function usePackageCheckChoice(teamId?: string, repositoryId?: string) {
+export function useDependenciesChoice<T extends Areas>(
+    choice: T,
+    {
+        teamId,
+        repositoryId,
+        keep = false,
+    }: {
+        teamId?: string;
+        repositoryId?: string;
+        /** What is ticked was already decided: a saved schedule, or Cloud alone. */
+        keep?: boolean;
+    },
+) {
     const { saved, isError, save } = usePackageCheck(teamId, repositoryId);
     const [picked, setPicked] = useState<{ of?: string; on: boolean }>();
-    const mine = picked && picked.of === repositoryId ? picked.on : undefined;
+    const { analyses, setAnalyses } = choice;
+    const ticked = analyses.includes("supply");
+    // Ticked before any repository was chosen: it is for the first one.
+    const mine =
+        picked && (!picked.of || picked.of === repositoryId)
+            ? picked.on
+            : undefined;
+    const wanted = mine ?? (keep && !picked ? ticked : !!saved?.check);
+    useEffect(() => {
+        if (picked && !picked.of && repositoryId)
+            setPicked({ of: repositoryId, on: picked.on });
+        if (wanted !== ticked)
+            setAnalyses(
+                wanted
+                    ? [...analyses, "supply"]
+                    : analyses.filter((a) => a !== "supply"),
+            );
+    }, [picked, repositoryId, wanted, ticked, analyses, setAnalyses]);
     return {
-        checked: mine ?? saved?.check ?? false,
-        setChecked: (on: boolean) => setPicked({ of: repositoryId, on }),
-        ready: !!saved,
-        isError,
-        /** Leaving it unchecked turns off alerts that are on. */
-        stopsAlerts: mine === false && !!saved?.alerts,
+        choice: {
+            ...choice,
+            setAnalyses: (next: Analysis[]) => {
+                const on = next.includes("supply");
+                if (on !== ticked) setPicked({ of: repositoryId, on });
+                setAnalyses(next);
+            },
+        },
+        /** The saved choice is on its way: sending now could leave them out. */
+        loading:
+            !!repositoryId && !saved && !isError && mine === undefined && !keep,
+        /** Ticked, and the repository's packages were never sent before. */
+        firstTime: ticked && !!saved && !saved.check,
+        /** Before the scan: it reads this when it lists the packages. */
         commit: async () => {
-            if (mine !== undefined && saved && mine !== saved.check)
-                await save({ check: mine });
+            if (ticked && repositoryId && !saved?.check)
+                await save({ check: true });
         },
     };
 }

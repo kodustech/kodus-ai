@@ -301,7 +301,7 @@ export const READ_GAP_TEXT: Record<ViewGap, string> = {
     'advisories':
         'packages were not checked for vulnerabilities: the advisory lookup did not answer, run the scan again',
     'alerts-off':
-        'packages were not checked for vulnerabilities: run the scan again with “Check for known vulnerabilities” on',
+        'packages were not checked for vulnerabilities: use Check now in Coverage, Dependencies',
     'packages':
         'the package list is incomplete: some packages or lockfiles were not listed or read',
     'containers':
