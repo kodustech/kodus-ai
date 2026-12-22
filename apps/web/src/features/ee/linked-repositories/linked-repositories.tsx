@@ -55,6 +55,7 @@ import {
     addLinkedRepository,
     MAX_LINKED_REPOSITORIES_UI,
     normalizeLinkedRepositories,
+    REVIEWED_LINKED_REPOSITORIES_UI,
 } from "./linked-repositories-state";
 
 export { MAX_LINKED_REPOSITORIES_UI };
@@ -174,6 +175,8 @@ export const LinkedRepositories = () => {
                         <p className="text-text-secondary mb-3 text-sm">
                             Sibling repos Kody uses as read-only context when
                             reviewing this repository.
+                            {links.length > REVIEWED_LINKED_REPOSITORIES_UI &&
+                                ` Code reviews read the first ${REVIEWED_LINKED_REPOSITORIES_UI}. Security scans can read all of them.`}
                         </p>
 
                         {links.length === 0 ? (
@@ -247,6 +250,15 @@ export const LinkedRepositories = () => {
                                                                 </div>
                                                             )}
                                                     </div>
+                                                    {index >=
+                                                        REVIEWED_LINKED_REPOSITORIES_UI && (
+                                                        <Badge
+                                                            variant="secondary"
+                                                            size="xs"
+                                                            className="shrink-0">
+                                                            Security scans only
+                                                        </Badge>
+                                                    )}
                                                     <span className="text-text-secondary flex shrink-0 items-center gap-1 text-xs">
                                                         <GitBranchIcon className="size-3" />
                                                         {refLabel}

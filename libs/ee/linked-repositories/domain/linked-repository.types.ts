@@ -17,6 +17,13 @@
 export const MAX_LINKED_REPOSITORIES = 3;
 
 /**
+ * Most linked repos one repository can declare, and what a security scan
+ * reads. A scan has no reviewer waiting on it; a review reads the first
+ * MAX_LINKED_REPOSITORIES of them.
+ */
+export const MAX_SCAN_LINKED_REPOSITORIES = 10;
+
+/**
  * One entry from code-review config (file or settings). Relationships are
  * directional: they apply to reviews of the declaring repo only.
  */
@@ -30,11 +37,7 @@ export type LinkedRepositoryConfig = {
 };
 
 /** Status of a single linked-repo resolution / clone. */
-export type LinkedRepositoryStatus =
-    | 'pending'
-    | 'ready'
-    | 'skipped'
-    | 'failed';
+export type LinkedRepositoryStatus = 'pending' | 'ready' | 'skipped' | 'failed';
 
 /**
  * One candidate in the CodeRabbit-style ref cascade.

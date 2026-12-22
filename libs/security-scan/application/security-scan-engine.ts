@@ -1187,7 +1187,7 @@ export class SecurityScanEngine {
                     unitHits,
                     existingFiles,
                     signal,
-                    [...known, ...(params.reported ?? []), ...findings],
+                    () => [...known, ...(params.reported ?? []), ...findings],
                     reproduceOneAtATime,
                     progress.get(unit.id),
                 ).catch((error) => {
@@ -1871,16 +1871,18 @@ export class SecurityScanEngine {
         hits: SurfaceHit[],
         files: ReadonlySet<string>,
         signal: AbortSignal,
-        /** What earlier units of this scan already reported. */
-        earlier: ScanReportedFinding[] = [],
+        /**
+         * The open issues of earlier scans and what this scan reported so
+         * far. Read when it is used: units run at once, and one that ends
+         * while this one runs spares it a second check of the same flaw.
+         */
+        earlier: () => ScanReportedFinding[] = () => [],
         /** Units share one sandbox: reproduction tests run one at a time. */
         oneAtATime: Serial = serially(),
         /** Where an earlier slice left this unit, if it did. */
         resume?: ScanUnitProgress,
     ): Promise<AuditResult> {
         const findings: ScanFinding[] = [];
-        // The lens that reported each finding: its class may be another.
-        const lensOf = new Map<ScanFinding, VulnClass>();
         // Findings the independent check refuted: never reported.
         const refuted: RefutedFinding[] = [];
         let failures = 0;
@@ -1930,7 +1932,7 @@ export class SecurityScanEngine {
             params,
             unit,
         )) {
-            const repeats = duplicatesOf(earlier, finding);
+            const repeats = duplicatesOf(earlier(), finding);
             if (
                 isDuplicate(findings, finding) ||
                 (repeats.length && !this.mayRefresh(finding, repeats))
@@ -1981,16 +1983,8 @@ export class SecurityScanEngine {
                     vulnClass,
                     hits,
                     signal,
+                    this.reportedIn(unit, [...earlier(), ...findings]),
                 );
-                // What this lens reported, whatever class each was filed under.
-                const already = findings.filter(
-                    (f) => lensOf.get(f) === vulnClass,
-                );
-                if (pass > 0 && already.length) {
-                    input.userPrompt += `\n\nAlready reported in these files by an earlier reading (do not report these again; look for the others):\n${already
-                        .map((f) => `- ${f.filePath}:${f.startLine} ${f.title}`)
-                        .join('\n')}`;
-                }
                 const run = async () => {
                     this.gate.inFlight++;
                     try {
@@ -2147,7 +2141,7 @@ export class SecurityScanEngine {
                     if (!finding) {
                         continue;
                     }
-                    const repeats = duplicatesOf(earlier, finding);
+                    const repeats = duplicatesOf(earlier(), finding);
                     // Kept only when it is no duplicate of this unit's own:
                     // then new, or stored as the open issue it repeats.
                     // Dropped, what it repeats is still found again.
@@ -2222,7 +2216,6 @@ export class SecurityScanEngine {
                             verdict.rationale,
                         );
                         findings.push(finding);
-                        lensOf.set(finding, vulnClass);
                         recordReportedStep(this.trace, {
                             vulnerabilityClass: vulnClass,
                             step: output.steps ?? 0,
@@ -2376,12 +2369,44 @@ export class SecurityScanEngine {
         return guard;
     }
 
+    /**
+     * What this scan already reported on the unit's files, told to its lenses
+     * so they do not report it, and pay for its checks, again. An open issue
+     * of an earlier scan is never told: finding it again is what keeps it
+     * open. Nor is a finding of the same kind as an open issue in the unit's
+     * own file, which only this unit's lenses can find again.
+     */
+    private reportedIn(
+        unit: ScanUnit,
+        reported: ScanReportedFinding[],
+    ): ScanReportedFinding[] {
+        const files = new Set([unit.file, ...unit.relatedFiles]);
+        const openHere = [...this.known].filter(
+            (k) =>
+                k.filePath === unit.file ||
+                // Where its other places are is not stored: any file may hold one.
+                !!k.places?.length,
+        );
+        return reported.filter(
+            (f) =>
+                !this.known.has(f) &&
+                (files.has(f.filePath) ||
+                    f.attackPath?.some((step) => files.has(step.file))) &&
+                !openHere.some(
+                    (k) =>
+                        sameKind(k, f) ||
+                        k.vulnerabilityClass === f.vulnerabilityClass,
+                ),
+        );
+    }
+
     private lensInput(
         params: SecurityScanEngineParams,
         unit: ScanUnit,
         vulnClass: VulnClass,
         hits: SurfaceHit[],
         signal: AbortSignal,
+        reported: ScanReportedFinding[] = [],
     ): AgentLoopInput {
         const m = params.model;
         return {
@@ -2401,6 +2426,7 @@ export class SecurityScanEngine {
                 ]),
                 skills: stackSkillLines(params.stacks ?? [], vulnClass),
                 linked: linkedLines(params.linkedRepoAccess),
+                reported,
             }),
             agentName: `security-scan-${vulnClass}`,
             usageRunName: `${SCAN_RUN_NAME}-${vulnClass}`,

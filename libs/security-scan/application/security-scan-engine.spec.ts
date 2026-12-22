@@ -458,6 +458,66 @@ describe('SecurityScanEngine', () => {
         });
     });
 
+    describe('what this scan already reported', () => {
+        const TOLD = 'Already reported by this scan';
+        const promptsWith = async (extra: object = {}) => {
+            const runLens = fakeLens((_file, cls) =>
+                cls === 'authz' ? [IDOR] : [],
+            );
+            await new SecurityScanEngine({
+                runLens,
+                llm: fakeLlm({
+                    units: [
+                        {
+                            file: 'src/orders/orders.controller.ts',
+                            relatedFiles: [],
+                            classes: ['authz', 'injection'],
+                            priority: 90,
+                            reason: '',
+                        },
+                    ],
+                }),
+                collectSurface: jest.fn(async () => SURFACE),
+            }).run({
+                ...baseParams(),
+                maxUnits: 1,
+                sandbox: fakeSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+                ...extra,
+            } as any);
+            return runLens.mock.calls.map(([input]) => input.userPrompt);
+        };
+
+        it('is told to the next lens on the same files, with its place', async () => {
+            const [first, second] = await promptsWith();
+            expect(first).not.toContain(TOLD);
+            expect(second).toContain(TOLD);
+            expect(second).toContain('src/orders/orders.controller.ts:7');
+        });
+
+        it('is not told of an open issue, which only being found again keeps open', async () => {
+            const known = {
+                vulnerabilityClass: 'authz',
+                cwe: 'CWE-639',
+                title: 'Stored issue',
+                description: '',
+                severity: 'high',
+                filePath: 'src/orders/orders.controller.ts',
+                startLine: 40,
+                endLine: 41,
+                fingerprint: 'fp-1',
+            };
+            const prompts = await promptsWith({ known: [known] });
+            expect(prompts).toHaveLength(2);
+            for (const prompt of prompts) {
+                expect(prompt).not.toContain('Stored issue');
+                // Nor of a finding like it: a lens told to skip it could
+                // skip the open issue too, and the scan would close it.
+                expect(prompt).not.toContain(TOLD);
+            }
+        });
+    });
+
     it('audits units at once and folds them in the order of the plan', async () => {
         let running = 0;
         let most = 0;
