@@ -71,11 +71,17 @@ function securityTab(view: string) {
 export default function DeepScanPage() {
     const permissions = usePermissions();
     const { organizationId } = useAuth();
-    const { data: issues, isLoading, isError: issuesError } = useIssues();
+    const {
+        data: issues,
+        isLoading,
+        isLoadingError: issuesError,
+        isRefetchError: issuesStale,
+    } = useIssues();
     const {
         data: recentScans,
         isFetched: recentFetched,
-        isError: recentError,
+        isLoadingError: recentError,
+        isRefetchError: recentStale,
     } = useSecurityScans();
     const { data: scannedRepositories } = useScannedRepositories();
     const allScans = useMemo(
@@ -150,8 +156,12 @@ export default function DeepScanPage() {
         ? repositoryScans.isFetched && !repositoryScans.isPlaceholderData
         : recentFetched;
     const scansError = selectedRepository
-        ? repositoryScans.isError
+        ? repositoryScans.isLoadingError
         : recentError;
+    // Loaded once, and the last refresh failed: what is on screen stays.
+    const scansStale = selectedRepository
+        ? repositoryScans.isRefetchError
+        : recentStale;
 
     // The whole page reads one repository once it is picked: the scans
     // running on it, its open findings per severity, the list.
@@ -266,6 +276,14 @@ export default function DeepScanPage() {
                         className="min-w-0 gap-6 pt-5">
                         {scansError && (
                             <p role="alert">Could not load recent scans.</p>
+                        )}
+                        {(scansStale || issuesStale) && (
+                            <p
+                                role="alert"
+                                className="text-text-secondary text-sm">
+                                Could not refresh. This is what loaded last, and
+                                it may be out of date.
+                            </p>
                         )}
                         {view === "overview" && (
                             <>

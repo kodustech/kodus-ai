@@ -21,11 +21,12 @@ jest.mock("src/core/utils/permission-map", () => ({
 }));
 let mockScans: unknown[] = [];
 const mockAsked: unknown[] = [];
+let mockScansQuery = {};
 let mockScannedRepositories: unknown[] = [];
 jest.mock("@services/security-scans/hooks", () => ({
     useSecurityScans: (repository?: unknown) => {
         mockAsked.push(repository);
-        return { data: mockScans, isFetched: true };
+        return { data: mockScans, isFetched: true, ...mockScansQuery };
     },
     useScannedRepositories: () => ({ data: mockScannedRepositories }),
 }));
@@ -383,5 +384,24 @@ it("asks for the picked repository's own scans, one outside the recent list incl
         ).toBeTruthy();
     } finally {
         mockScannedRepositories = [];
+    }
+});
+
+it("keeps what loaded when a refresh fails, and says it may be old", () => {
+    mockScans = [anyRepositoryScan("shop", "completed")];
+    // What react-query reports once data is held and the next read fails.
+    mockScansQuery = { isError: true, isRefetchError: true };
+    try {
+        render(
+            <NuqsTestingAdapter hasMemory>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        expect(screen.getByText("queue navigate")).toBeTruthy();
+        expect(screen.getByText(/Could not refresh/)).toBeTruthy();
+        expect(screen.queryByText("Could not load recent scans.")).toBeNull();
+    } finally {
+        mockScansQuery = {};
+        mockScans = [];
     }
 });
