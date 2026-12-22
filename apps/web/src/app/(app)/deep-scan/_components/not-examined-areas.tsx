@@ -14,7 +14,7 @@ export function NotExaminedAreas({ scan }: { scan: SecurityScan }) {
     return (
         <details className="border-card-lv3 col-span-full min-w-0 rounded-xl border p-3 text-sm">
             <summary className="cursor-pointer font-medium">
-                Not read to the end · {total} {total === 1 ? "area" : "areas"}
+                Not read to the end · {total} {total === 1 ? "file" : "files"}
             </summary>
             <div className="text-text-secondary mt-3 space-y-3">
                 <p className="text-text-tertiary text-xs">

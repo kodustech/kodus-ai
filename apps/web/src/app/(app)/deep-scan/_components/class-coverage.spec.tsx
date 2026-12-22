@@ -109,10 +109,10 @@ it("does not say where the next run starts for a completed scan with failed area
         />,
     );
 
-    expect(
-        screen.getByText("Code: 8 of 10 files read in full."),
-    ).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/carries on with the files not yet read/);
+    expect(screen.getByText("Code: 8 of 10 files read in full.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(
+        /carries on with the files not yet read/,
+    );
 });
 
 it("reconciles files read in full, in part, not read and the checks in one block", () => {
@@ -143,7 +143,9 @@ it("reconciles files read in full, in part, not read and the checks in one block
         />,
     );
     expect(
-        screen.getByText(/^Code: 4 of 2,028 files read in full, 9 more read in part, 2,015 not read\./),
+        screen.getByText(
+            /^Code: 4 of 2,028 files read in full, 9 more read in part, 2,015 not read\./,
+        ),
     ).toBeTruthy();
     expect(
         screen.getByText(
@@ -151,9 +153,7 @@ it("reconciles files read in full, in part, not read and the checks in one block
         ),
     ).toBeTruthy();
     expect(screen.getByText("Read in part: 8 of 1,749 files")).toBeTruthy();
-    expect(
-        screen.getByText("Files the findings could cite: 4."),
-    ).toBeTruthy();
+    expect(screen.getByText("Files the findings could cite: 4.")).toBeTruthy();
 });
 
 it("tells the cost per lens run after a scan that read its whole plan", () => {
@@ -183,7 +183,7 @@ it("tells the cost per lens run after a scan that read its whole plan", () => {
     );
     expect(
         screen.getByText(
-            "Cost: 0.0763 USD per lens run (36 runs, 2.75 USD). Forecast: 0.0420 to 0.0580.",
+            "Cost: 0.0763 USD per check (36 checks, 2.75 USD). Forecast: 0.0420 to 0.0580.",
         ),
     ).toBeTruthy();
     expect(screen.getByText(/This was above the forecast/)).toBeTruthy();

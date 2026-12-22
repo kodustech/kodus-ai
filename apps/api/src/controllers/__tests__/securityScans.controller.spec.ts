@@ -654,3 +654,57 @@ describe('SecurityScansController decisions', () => {
         );
     });
 });
+
+describe('SecurityScansController.list', () => {
+    const setup = () => {
+        const getSecurityScans = {
+            list: jest.fn(async () => []),
+            scannedRepositories: jest.fn(async () => []),
+        };
+        const controller = new SecurityScansController(
+            { user: { uuid: 'u-1', organization: { uuid: 'org-1' } } } as any,
+            {} as any,
+            getSecurityScans as any,
+            {} as any,
+            {
+                getRepositoryScope: jest.fn(async () => ['repo-allowed']),
+                check: jest.fn(async () => false),
+            } as any,
+            { isEnabledFor: jest.fn(async () => true) } as any,
+            {} as any,
+        );
+        return { controller, getSecurityScans };
+    };
+
+    it("lists one repository's scans, within what the caller may see", async () => {
+        const { controller, getSecurityScans } = setup();
+        await controller.list('20', 'repo-other', 'GITHUB', 'github.com');
+        expect(getSecurityScans.list).toHaveBeenCalledWith(
+            'org-1',
+            ['repo-allowed'],
+            20,
+            ['repo-allowed'],
+            {
+                cloudAccounts: false,
+                repository: {
+                    id: 'repo-other',
+                    platform: 'GITHUB',
+                    host: 'github.com',
+                },
+            },
+        );
+        await controller.scannedRepositories();
+        expect(getSecurityScans.scannedRepositories).toHaveBeenCalledWith(
+            'org-1',
+            ['repo-allowed'],
+        );
+    });
+
+    it('takes the repository as text only', async () => {
+        const { controller, getSecurityScans } = setup();
+        await controller.list('20', { $ne: '' }, ['GITHUB'], undefined);
+        expect((getSecurityScans.list.mock.calls as any)[0][4]).toEqual({
+            cloudAccounts: false,
+        });
+    });
+});

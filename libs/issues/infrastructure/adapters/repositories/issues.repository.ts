@@ -981,13 +981,15 @@ export class IssuesRepository implements IIssuesRepository {
                     'evidence.attackPath': 1,
                     'symbol': 1,
                     'fingerprintAliases': 1,
+                    'occurrences.fingerprint': 1,
+                    'occurrences.cwe': 1,
                     'consolidatedAt': 1,
                     'lastSeenAt': 1,
                 },
             )
             .lean()
             .exec();
-        return (docs as Array<Partial<IIssue>>)
+        return (docs as unknown as Array<Partial<IIssue>>)
             .filter((d) => d.fingerprint && d.filePath && d.vulnerabilityClass)
             .map((d) => ({
                 fingerprint: d.fingerprint,
@@ -1002,6 +1004,10 @@ export class IssuesRepository implements IIssuesRepository {
                 attackPath: d.evidence?.attackPath,
                 symbol: d.symbol,
                 fingerprintAliases: d.fingerprintAliases,
+                places: d.occurrences?.map(({ fingerprint, cwe }) => ({
+                    fingerprint,
+                    cwe,
+                })),
                 consolidatedAt: d.consolidatedAt,
                 lastSeenAt: d.lastSeenAt,
             }));

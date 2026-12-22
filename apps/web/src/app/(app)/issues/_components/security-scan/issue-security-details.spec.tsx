@@ -446,11 +446,9 @@ describe("what a finding needs on line one", () => {
         ).toBe(true);
     });
 
-    it("falls back to the assumption, then to the entry point, never a placeholder", () => {
+    it("tells the assumption once, else the entry point, never a placeholder", () => {
         const { unmount } = show({ assumption: "port 9000 is public" });
-        expect(screen.getByTestId("finding-needs").textContent).toBe(
-            "Needs: port 9000 is public",
-        );
+        expect(screen.getAllByText(/port 9000 is public/)).toHaveLength(1);
         unmount();
         show({});
         expect(screen.getByTestId("finding-needs").textContent).toBe(

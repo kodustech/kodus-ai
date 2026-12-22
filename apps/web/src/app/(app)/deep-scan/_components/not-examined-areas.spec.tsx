@@ -34,7 +34,7 @@ describe("NotExaminedAreas", () => {
             />,
         );
 
-        expect(screen.getByText(/Not read to the end · 30 areas/)).toBeTruthy();
+        expect(screen.getByText(/Not read to the end · 30 files/)).toBeTruthy();
         expect(screen.getByText("src/orders.ts")).toBeTruthy();
         expect(
             screen.getByText(

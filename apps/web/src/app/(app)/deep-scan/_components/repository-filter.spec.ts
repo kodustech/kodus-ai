@@ -1,4 +1,8 @@
-import { repositoryFilter, repositoryKey } from "./repository-filter";
+import {
+    repositoryFilter,
+    repositoryKey,
+    repositoryOfKey,
+} from "./repository-filter";
 
 const github = {
     id: "7",
@@ -57,4 +61,15 @@ it("restores a link saved with the earlier host-less composite key", () => {
         value: key,
         options: [{ id: key, fullName: "legacy" }],
     });
+});
+
+it("names the repository of a filter key, for its own scans", () => {
+    const repository = { platform: "GITHUB", host: "github.com", id: "7" };
+    expect(repositoryOfKey(repositoryKey(repository))).toEqual(repository);
+    // No instance known, or an older link: the id alone.
+    expect(
+        repositoryOfKey(JSON.stringify(["unknown-instance", "a", "7"])),
+    ).toEqual({ id: "7" });
+    expect(repositoryOfKey("7")).toEqual({ id: "7" });
+    expect(repositoryOfKey("")).toBeUndefined();
 });

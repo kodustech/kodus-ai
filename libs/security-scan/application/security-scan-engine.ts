@@ -5,6 +5,8 @@
  * into findings. The job processor persists what this returns; the eval runs
  * this same engine and scores its findings, so both see one code path.
  */
+import { createHash } from 'crypto';
+
 import {
     detectStacks,
     stackSkillLines,
@@ -31,7 +33,7 @@ import {
 } from '@libs/llm/error-classifier';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { runWithUsageMeter, type UsageMeter } from '@libs/llm/usage-meter';
-import { cweFamily, cweId } from '@libs/issues/domain/scan-fingerprint';
+import { cweId } from '@libs/issues/domain/scan-fingerprint';
 import { findingClass } from '../domain/cwe-class';
 import { isPlaceholderTest } from '@libs/issues/domain/reproduction';
 import { stampOf } from '../domain/proof-age';
@@ -1537,7 +1539,8 @@ export class SecurityScanEngine {
      * scan and the repository's open issues already hold that it could share
      * a cause with, and one the model ties to another becomes one more place
      * of that issue (`occurrenceOf`). A place an issue already folded in is
-     * that issue again without asking. A failed comparison, or one the cap
+     * that issue again without asking, unless it was another weakness of the
+     * same function. A failed comparison, or one the cap
      * refuses, keeps the finding as its own issue: a duplicate costs less
      * than a miss.
      */
@@ -1575,10 +1578,11 @@ export class SecurityScanEngine {
                 continue;
             }
             const own = identify(finding);
+            const clash = heldByAnotherWeakness(pool, finding, own);
             const holder = pool.find((p) =>
                 p.fingerprintAliases?.includes(own),
             );
-            if (holder?.fingerprint && holder.fingerprint !== own) {
+            if (!clash && holder?.fingerprint && holder.fingerprint !== own) {
                 finding.occurrenceOf = holder.fingerprint;
                 continue;
             }
@@ -1587,6 +1591,11 @@ export class SecurityScanEngine {
                 const same = await sameRootCause(call, finding, pool);
                 if (same?.match.fingerprint && same.match.fingerprint !== own) {
                     finding.occurrenceOf = same.match.fingerprint;
+                    continue;
+                }
+                if (same) {
+                    // The issue already stored under its own identity.
+                    pool.push({ ...finding, fingerprint: own });
                     continue;
                 }
             } catch (error) {
@@ -1604,7 +1613,8 @@ export class SecurityScanEngine {
                     });
                 }
             }
-            pool.push({ ...finding, fingerprint: own });
+            if (clash) finding.storedAs = separateIdentity(finding, own);
+            pool.push({ ...finding, fingerprint: finding.storedAs ?? own });
         }
         return fresh;
     }
@@ -1641,7 +1651,10 @@ export class SecurityScanEngine {
                 finding.occurrenceOf = match.fingerprint;
                 continue;
             }
-            pool.push({ ...finding, fingerprint: own });
+            if (!match && heldByAnotherWeakness(pool, finding, own)) {
+                finding.storedAs = separateIdentity(finding, own);
+            }
+            pool.push({ ...finding, fingerprint: finding.storedAs ?? own });
         }
     }
 
@@ -3237,12 +3250,12 @@ function shellQuote(value: string): string {
 }
 
 /**
- * Two lenses, two passes or two units reporting the same weakness on the same
+ * Two lenses, two passes or two units reporting the same CWE on the same
  * lines are one finding, and so are the route, the handler and the query of
- * one missing check (one sits on the other's attack path). Two different
- * weaknesses on neighbouring lines, a SQL injection and an XSS in one handler,
- * stay two: the root-cause comparison that runs next judges what text alone
- * shows is one bug.
+ * one missing check (one sits on the other's attack path). Anything less is
+ * two findings here: a role header and a tenant header read on neighbouring
+ * lines of one auth helper are both access bugs, and every route's path runs
+ * through them. The root-cause comparison that runs next judges those.
  */
 function isDuplicate(
     existing: ScanReportedFinding[],
@@ -3267,11 +3280,45 @@ function duplicatesOf(
     );
 }
 
-/** Same kind of weakness: the CWE's family when both have one, else the lens. */
+/** Same kind of weakness: the CWE when both have one, else the lens. */
 function sameKind(a: ScanReportedFinding, b: ScanReportedFinding): boolean {
-    const fa = cweFamily(a.cwe);
-    const fb = cweFamily(b.cwe);
-    return fa && fb ? fa === fb : a.vulnerabilityClass === b.vulnerabilityClass;
+    const ca = cweId(a.cwe);
+    const cb = cweId(b.cwe);
+    return ca !== null && cb !== null
+        ? ca === cb
+        : a.vulnerabilityClass === b.vulnerabilityClass;
+}
+
+/**
+ * Whether the identity `own` is already held only by findings of another CWE.
+ * An identity is a function and a family of weakness, so two different bugs
+ * of one function share it: stored under it, the second would overwrite the
+ * first.
+ */
+function heldByAnotherWeakness(
+    pool: readonly ScanReportedFinding[],
+    finding: ScanFinding,
+    own: string,
+): boolean {
+    const cwe = cweId(finding.cwe);
+    if (cwe === null) return false;
+    const held = pool.flatMap((p) => [
+        ...(p.fingerprint === own ? [p.cwe] : []),
+        ...(p.places ?? [])
+            .filter((place) => place.fingerprint === own)
+            .map((place) => place.cwe),
+    ]);
+    return (
+        held.length > 0 &&
+        held.every((h) => cweId(h) !== null && cweId(h) !== cwe)
+    );
+}
+
+/** An identity of its own for a finding whose usual one another bug holds. */
+function separateIdentity(finding: ScanFinding, own: string): string {
+    return createHash('sha256')
+        .update(`${own}\u0000cwe-${cweId(finding.cwe)}`)
+        .digest('hex');
 }
 
 /** Whether `finding`'s location is a step of `path`'s attack path. */
@@ -3282,8 +3329,8 @@ function onAttackPath(
     return (path.attackPath ?? []).some(
         (step) =>
             step.file === finding.filePath &&
-            step.line >= finding.startLine - 2 &&
-            step.line <= finding.endLine + 2,
+            step.line >= finding.startLine &&
+            step.line <= finding.endLine,
     );
 }
 

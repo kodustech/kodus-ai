@@ -6,7 +6,10 @@ import { Page } from "@components/ui/page";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { useSecurityScans } from "@services/security-scans/hooks";
+import {
+    useScannedRepositories,
+    useSecurityScans,
+} from "@services/security-scans/hooks";
 import { coverageHeadline } from "@services/security-scans/read-gaps";
 import { isSecurityScanActive } from "@services/security-scans/types";
 import { ArrowRight, FolderIcon } from "lucide-react";
@@ -34,6 +37,7 @@ import { RepositoryCombobox } from "./_components/repository-combobox";
 import {
     repositoryFilter,
     repositoryKey,
+    repositoryOfKey,
 } from "./_components/repository-filter";
 import { LinkedScanSheet, ScanHistory } from "./_components/scan-history";
 import { ScanStatusBanner } from "./_components/scan-status-banner";
@@ -70,9 +74,10 @@ export default function DeepScanPage() {
     const { data: issues, isLoading, isError: issuesError } = useIssues();
     const {
         data: recentScans,
-        isFetched,
-        isError: scansError,
+        isFetched: recentFetched,
+        isError: recentError,
     } = useSecurityScans();
+    const { data: scannedRepositories } = useScannedRepositories();
     const allScans = useMemo(
         () =>
             recentScans.filter(
@@ -80,7 +85,7 @@ export default function DeepScanPage() {
             ),
         [recentScans, organizationId],
     );
-    useRefreshIssuesAsScansProgress(allScans, isFetched);
+    useRefreshIssuesAsScansProgress(allScans, recentFetched);
 
     const [viewParam, setViewParam] = useQueryState("view", {
         defaultValue: "overview",
@@ -127,24 +132,39 @@ export default function DeepScanPage() {
         () =>
             repositoryFilter(
                 [
+                    ...scannedRepositories,
                     ...allScans.map((scan) => scan.repository),
                     ...allFindings.map((finding) => finding.repository),
                 ],
                 repositoryId,
             ),
-        [allScans, allFindings, repositoryId],
+        [scannedRepositories, allScans, allFindings, repositoryId],
     );
+
+    // One repository's own history: the recent list holds the organization's
+    // latest scans only, and other repositories push this one out of it.
+    const repositoryScans = useSecurityScans(
+        repositoryOfKey(selectedRepository),
+    );
+    const isFetched = selectedRepository
+        ? repositoryScans.isFetched && !repositoryScans.isPlaceholderData
+        : recentFetched;
+    const scansError = selectedRepository
+        ? repositoryScans.isError
+        : recentError;
 
     // The whole page reads one repository once it is picked: the scans
     // running on it, its open findings per severity, the list.
     const scans = useMemo(
         () =>
             selectedRepository
-                ? allScans.filter(
-                      (s) => repositoryKey(s.repository) === selectedRepository,
+                ? repositoryScans.data.filter(
+                      (s) =>
+                          s.organizationId === organizationId &&
+                          repositoryKey(s.repository) === selectedRepository,
                   )
                 : allScans,
-        [allScans, selectedRepository],
+        [allScans, repositoryScans.data, selectedRepository, organizationId],
     );
     const findings = useMemo(
         () =>
@@ -198,6 +218,21 @@ export default function DeepScanPage() {
             className="w-full max-w-full sm:w-72"
         />
     );
+    const showBanner =
+        scans.some(isSecurityScanActive) ||
+        scans[0]?.status === "stopped_by_budget" ||
+        scans[0]?.status === "failed" ||
+        // Nothing scanned yet: say so, and where to start.
+        (scans.length === 0 && isFetched && !scansError);
+    // Across repositories, how the last scan of one of them ended is no
+    // headline for all: what to fix comes first.
+    const bannerLast =
+        !selectedRepository &&
+        scans.length > 0 &&
+        !scans.some(isSecurityScanActive);
+    const banner = showBanner && (
+        <ScanStatusBanner scans={scans} filtered={!!selectedRepository} />
+    );
     return (
         <Page.Root>
             <Page.Header>
@@ -232,18 +267,7 @@ export default function DeepScanPage() {
                         )}
                         {view === "overview" && (
                             <>
-                                {(scans.some(isSecurityScanActive) ||
-                                    scans[0]?.status === "stopped_by_budget" ||
-                                    scans[0]?.status === "failed" ||
-                                    // Nothing scanned yet: say so, and where to start.
-                                    (scans.length === 0 &&
-                                        isFetched &&
-                                        !scansError)) && (
-                                    <ScanStatusBanner
-                                        scans={scans}
-                                        filtered={!!selectedRepository}
-                                    />
-                                )}
+                                {!bannerLast && banner}
                                 <section className="bg-card-lv1 border-card-lv3/60 flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5">
                                     <div className="flex flex-col gap-2">
                                         <h2 className="text-base font-semibold sm:text-lg">
@@ -287,6 +311,7 @@ export default function DeepScanPage() {
                                         navigate={navigate}
                                     />
                                 )}
+                                {bannerLast && banner}
                                 {!scansError &&
                                     (isFetched ? (
                                         <SecurityOverview
@@ -396,6 +421,10 @@ export default function DeepScanPage() {
                                         ? scans.find((s) => s.teamId)
                                         : undefined
                                 }
+                                repositories={
+                                    selectedRepository ? [] : repositories
+                                }
+                                onPick={setRepositoryId}
                             />
                         )}
                         {view === "scans" && isFetched && !scansError && (

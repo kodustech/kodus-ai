@@ -20,6 +20,8 @@ import {
 } from "@services/security-scans/threat-model";
 import type { SecurityScan } from "@services/security-scans/types";
 
+import type { RepositoryOption } from "./repository-combobox";
+
 const exposures = {
     public: "Reachable from the internet",
     internal: "Internal only",
@@ -51,16 +53,49 @@ export function markSummary(team: TeamMark) {
  * points, auth checks, dangerous operations) and the team's marks. A mark
  * makes scans look at the area first and tells the auditors about it.
  */
-export function ThreatModel({ scan }: { scan?: SecurityScan }) {
+export function ThreatModel({
+    scan,
+    repositories = [],
+    onPick,
+}: {
+    scan?: SecurityScan;
+    /** With no repository picked yet: the ones to pick from. */
+    repositories?: RepositoryOption[];
+    onPick?: (repository: string) => void;
+}) {
     const { areas, loading, failed, mark } = useThreatModel(
         scan?.teamId,
         scan?.repository?.id,
     );
     const [adding, setAdding] = useState(false);
     if (!scan)
-        return (
+        return repositories.length && onPick ? (
+            <section aria-label="Threat model" className="space-y-3 text-sm">
+                <header className="space-y-1">
+                    <h3 className="font-medium">Pick a repository</h3>
+                    <p className="text-text-secondary text-xs">
+                        Each repository has its own threat model: the files that
+                        take outside input, and which of them matter most to
+                        you.
+                    </p>
+                </header>
+                <ul className="divide-y rounded-lg border">
+                    {repositories.map((repository) => (
+                        <li key={repository.id}>
+                            <button
+                                type="button"
+                                className="hover:bg-card-lv2 w-full px-4 py-3 text-left break-all"
+                                onClick={() => onPick(repository.id)}>
+                                {repository.fullName}
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            </section>
+        ) : (
             <p className="text-text-secondary text-sm">
-                Pick a scanned repository to see its threat model.
+                No scan of this repository yet. Run a deep scan with Code
+                Security to build its threat model.
             </p>
         );
     if (loading) return <p role="status">Loading the threat model…</p>;

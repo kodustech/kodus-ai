@@ -3,7 +3,7 @@ import { getSecurityScan } from "@services/security-scans/fetch";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 
-import { LinkedScanSheet } from "./scan-history";
+import { LinkedScanSheet, ScanHistory } from "./scan-history";
 
 jest.mock("./schedules-dialog", () => ({ SchedulesButton: () => null }));
 jest.mock("nuqs", () => ({
@@ -37,4 +37,40 @@ it("does not substitute another scan when access has been revoked", async () => 
     jest.mocked(getSecurityScan).mockRejectedValueOnce(new Error("Forbidden"));
     openLink();
     expect(await screen.findByText(/no longer have access/)).toBeTruthy();
+});
+it("keeps a scan to one line, and says when its code was only partly read", () => {
+    const { container } = render(
+        <QueryClientProvider client={new QueryClient()}>
+            <ScanHistory
+                scans={
+                    [
+                        {
+                            uuid: "s1",
+                            repository: { fullName: "acme/api" },
+                            status: "completed",
+                            analyses: ["code"],
+                            budget: {},
+                            createdAt: new Date().toISOString(),
+                            coverage: {
+                                unitsTotal: 5,
+                                unitsDone: 4,
+                                unitsFailed: 1,
+                                unitsSkippedByBudget: 0,
+                            },
+                            spend: {
+                                inputTokens: 0,
+                                outputTokens: 0,
+                                requests: 0,
+                            },
+                        },
+                    ] as never
+                }
+            />
+        </QueryClientProvider>,
+    );
+    expect(container.textContent).toContain("code partly read");
+    expect(
+        screen.getByText("What was read and what was not").closest("details")!
+            .open,
+    ).toBe(false);
 });

@@ -556,6 +556,11 @@ describe('SecurityScanJobProcessor', () => {
                 outputTokens: 6_010,
             }),
             'job-1',
+            // Really spent so far: the request in flight is not in it.
+            expect.objectContaining({
+                inputTokens: 4_000,
+                outputTokens: 6_000,
+            }),
         );
     });
 

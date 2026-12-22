@@ -627,7 +627,12 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             // On record before each request leaves: a worker that dies with
             // requests in flight leaves them charged to the next slice.
             meter.beforeEachRequest((committed) =>
-                this.scans.raiseCommittedSpend(scan.uuid, committed, jobId),
+                this.scans.raiseCommittedSpend(
+                    scan.uuid,
+                    committed,
+                    jobId,
+                    meter.snapshot(),
+                ),
             );
             onMeter(meter);
             recorder.setModel(providerHost(model.slot), model.modelName);
@@ -1595,7 +1600,12 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             model.contextWindowTokens,
         );
         foldingMeter.beforeEachRequest((committed) =>
-            this.scans.raiseCommittedSpend(scan.uuid, committed, jobId),
+            this.scans.raiseCommittedSpend(
+                scan.uuid,
+                committed,
+                jobId,
+                foldingMeter.snapshot(),
+            ),
         );
         onMeter(foldingMeter);
         counts.consolidated =

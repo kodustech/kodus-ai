@@ -116,6 +116,8 @@ export interface OpenScanFinding extends OpenScanFindingArea {
     symbol?: string;
     /** Places folded into this issue: found again, they are this issue. */
     fingerprintAliases?: string[];
+    /** The weakness found at each of those places. */
+    places?: { fingerprint: string; cwe?: string }[];
     /** Last compared with the other open issues for a shared root cause. */
     consolidatedAt?: string;
     lastSeenAt?: string;

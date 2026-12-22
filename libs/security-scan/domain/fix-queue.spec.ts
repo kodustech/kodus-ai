@@ -869,3 +869,14 @@ describe('when a refuted finding is worth reading again', () => {
         );
     });
 });
+
+it('cuts a long assumption at a word, and shows it was cut', () => {
+    const needs = findingNeeds({
+        assumption: 'the gateway forwards the header unchanged '.repeat(10),
+    })!;
+    expect(needs.length).toBeLessThanOrEqual('Needs: '.length + 200);
+    expect(needs).toMatch(/ (the|gateway|forwards|header|unchanged)…$/);
+    expect(findingNeeds({ assumption: 'port 9000 is public' })).toBe(
+        'Needs: port 9000 is public',
+    );
+});

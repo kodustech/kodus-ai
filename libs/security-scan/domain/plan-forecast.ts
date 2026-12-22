@@ -293,13 +293,13 @@ const BASIS_TEXT: Record<ForecastBasis, string> = {
     last_scan: 'Based on the last scan of this repository.',
     default:
         'Based on a typical scan at your model price, not on this repository.',
-    running_mean: 'Updated from the first lens runs of this scan.',
+    running_mean: 'Updated from the first checks of this scan.',
     none: 'The model has no known price, so there is no cost estimate.',
 };
 
 export function forecastBasisText(forecast: PlanForecast): string {
     return forecast.basis === 'running_mean' && forecast.refinedAfter
-        ? `Updated from the first ${forecast.refinedAfter} lens runs of this scan${forecast.refinedWithLastScans ? ', and the last scans of this model' : ''}.`
+        ? `Updated from the first ${forecast.refinedAfter} checks of this scan${forecast.refinedWithLastScans ? ', and the last scans of this model' : ''}.`
         : BASIS_TEXT[forecast.basis];
 }
 
@@ -328,7 +328,7 @@ export function forecastLines(
         lines.push(
             cost
                 ? `The ${n(forecast.hitBearing)} files with a route, check or risky call need about ${usdRangeText(cost)}. The rest have no such hit and are read last.`
-                : `The plan holds ${n(forecast.plan)} files; ${n(forecast.hitBearing)} have a route, check or risky call (${n(forecast.hitBearingLensRuns)} lens runs). The rest have no such hit and are read last.`,
+                : `The plan holds ${n(forecast.plan)} files; ${n(forecast.hitBearing)} have a route, check or risky call (${n(forecast.hitBearingLensRuns)} checks). The rest have no such hit and are read last.`,
         );
     } else {
         lines.push(`The plan holds ${n(forecast.plan)} files.`);
@@ -400,7 +400,7 @@ export function actualCostLines(forecast?: PlanForecast): string[] {
     const perRun = actual.usd / actual.lensRuns;
     const range = forecast.usdPerLensRun;
     const lines = [
-        `Cost: ${price(perRun)} USD per lens run (${n(actual.lensRuns)} runs, ${actual.usd.toFixed(2)} USD).` +
+        `Cost: ${price(perRun)} USD per check (${n(actual.lensRuns)} checks, ${actual.usd.toFixed(2)} USD).` +
             (range
                 ? ` Forecast: ${price(range.low)} to ${price(range.high)}.`
                 : ''),

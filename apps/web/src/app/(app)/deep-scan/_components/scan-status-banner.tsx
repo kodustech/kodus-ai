@@ -1,6 +1,11 @@
 "use client";
 
-import { useState, type PropsWithChildren, type ReactNode } from "react";
+import {
+    useEffect,
+    useState,
+    type PropsWithChildren,
+    type ReactNode,
+} from "react";
 import { signInText } from "@services/security-scans/cloud-sign-in";
 import {
     coverageSummaryLines,
@@ -47,23 +52,20 @@ export const ScanStatusBanner = ({
     filtered = false,
 }: {
     scans: SecurityScan[];
-    /** `scans` holds one repository's share of the recent scans only. */
+    /** `scans` holds one repository's scans only. */
     filtered?: boolean;
 }) => {
     const running = scans.filter(isSecurityScanActive);
     const last = scans[0];
 
-    // The list holds the most recent scans only: an older scan of this
-    // repository may exist, so it is not "never scanned".
     if (!last && filtered) {
         return (
             <Banner tone="neutral" icon={<ShieldIcon />}>
                 <p className="text-text-primary text-sm font-medium">
-                    No recent scan of this repository
+                    No scan of this repository yet
                 </p>
                 <p className="text-text-secondary text-sm">
-                    Its findings are listed below. Run a deep scan to look at it
-                    again.
+                    Run a deep scan to look for vulnerabilities in it.
                 </p>
             </Banner>
         );
@@ -180,7 +182,7 @@ export const ScanStatusBanner = ({
                         !coverageLines.length &&
                         codeCoverageText(last.status, last.coverage),
                     failedAreas > 0
-                        ? `${failedAreas} ${failedAreas === 1 ? "area" : "areas"} failed; run it again to retry`
+                        ? `${failedAreas} ${failedAreas === 1 ? "file was" : "files were"} not read to the end; run it again to retry`
                         : "",
                     ...planGaps,
                 ]
@@ -239,6 +241,23 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
     const total = scan.coverage?.unitsTotal ?? 0;
     const done =
         (scan.coverage?.unitsDone ?? 0) + (scan.coverage?.unitsFailed ?? 0);
+    // A file ends only after all its checks, and the first take minutes:
+    // the checks done so far say the scan is moving.
+    const forecast = scan.coverage?.forecast;
+    const checks = Math.min(
+        forecast?.refinedAfter ?? 0,
+        forecast?.lensRuns ?? 0,
+    );
+    const progress = Math.max(
+        total ? done / total : 0,
+        forecast?.lensRuns ? checks / forecast.lensRuns : 0,
+    );
+    // The scan's data may not change for minutes: the elapsed time still does.
+    const [, tick] = useState(0);
+    useEffect(() => {
+        const timer = setInterval(() => tick((n) => n + 1), 30_000);
+        return () => clearInterval(timer);
+    }, []);
 
     return (
         <li className="flex items-start gap-3 py-2 first:pt-0 last:pb-0">
@@ -255,7 +274,11 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                             scan.analyses?.includes("code") === false
                                 ? "Analyzing inventory"
                                 : total
-                                  ? `${done} of ${total} areas`
+                                  ? `${done} of ${total} ${total === 1 ? "file" : "files"} finished${
+                                        !done && checks
+                                            ? `, at least ${checks} of ${forecast!.lensRuns} checks done`
+                                            : ""
+                                    }`
                                   : "mapping the repository",
                             analysisLabel(scan),
                             formatScanSpend(scan),
@@ -270,7 +293,7 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                 <ScanProgressBar
                     percent={
                         total
-                            ? Math.min(100, Math.round((done / total) * 100))
+                            ? Math.min(100, Math.round(progress * 100))
                             : undefined
                     }
                 />

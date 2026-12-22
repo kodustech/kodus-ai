@@ -1418,7 +1418,7 @@ describe('SecurityScanEngine', () => {
     it('keeps one finding for the route and the query of one missing check', async () => {
         // The service unit's `serviceClass` lens reports a finding whose attack
         // path runs through the controller's flagged line.
-        const run = (serviceClass: string) =>
+        const run = (serviceClass: string, rootCause?: RootCauseAnswer) =>
             new SecurityScanEngine({
                 runLens: fakeLens((file, cls) =>
                     file.endsWith('orders.controller.ts')
@@ -1437,24 +1437,27 @@ describe('SecurityScanEngine', () => {
                             ]
                           : [],
                 ),
-                llm: fakeLlm({
-                    units: [
-                        {
-                            file: 'src/orders/orders.controller.ts',
-                            relatedFiles: [],
-                            classes: ['authz'],
-                            priority: 90,
-                            reason: '',
-                        },
-                        {
-                            file: 'src/orders/orders.service.ts',
-                            relatedFiles: [],
-                            classes: [serviceClass],
-                            priority: 80,
-                            reason: '',
-                        },
-                    ],
-                }),
+                llm: fakeLlm(
+                    {
+                        units: [
+                            {
+                                file: 'src/orders/orders.controller.ts',
+                                relatedFiles: [],
+                                classes: ['authz'],
+                                priority: 90,
+                                reason: '',
+                            },
+                            {
+                                file: 'src/orders/orders.service.ts',
+                                relatedFiles: [],
+                                classes: [serviceClass],
+                                priority: 80,
+                                reason: '',
+                            },
+                        ],
+                    },
+                    rootCause,
+                ),
                 collectSurface: jest.fn(async () => SURFACE),
             }).run({
                 ...baseParams(),
@@ -1463,10 +1466,17 @@ describe('SecurityScanEngine', () => {
                 meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
             } as any);
 
-        const same = await run('authz');
-        expect(same.findings.map((f) => f.filePath)).toEqual([
-            'src/orders/orders.controller.ts',
-        ]);
+        // A line on the other's path is a hint, not a verdict: the comparison
+        // that reads both says it is one missing check.
+        const same = await run('authz', () => ({
+            sameAs: 'c1',
+            reason: 'the route never checks who owns the order',
+        }));
+        const [route, query] = ['controller', 'service'].map((f) =>
+            same.findings.find((s) => s.filePath.includes(f)),
+        );
+        expect(route!.occurrenceOf).toBeUndefined();
+        expect(query!.occurrenceOf).toBe(identify(route!));
 
         // Another class on the same path is another bug.
         const other = await run('data_exposure');
@@ -2956,6 +2966,133 @@ describe('SecurityScanEngine: across slices and units', () => {
                 ([req]: any) => req.runName === 'security-scan-root-cause',
             ),
         ).toBe(false);
+    });
+
+    // One auth helper reads the tenant and the role on neighbouring lines, so
+    // each bug sits on the other's attack path and both are access bugs.
+    describe('two different bugs of one auth helper', () => {
+        const helper = 'src/orders/orders.service.ts';
+        const scan = async (known: any[], sameAs = '') => {
+            const llm = fakeLlm(
+                {
+                    units: [
+                        {
+                            file: helper,
+                            relatedFiles: [],
+                            classes: ['authz'],
+                            priority: 80,
+                            reason: '',
+                        },
+                    ],
+                },
+                () => ({ sameAs, reason: '' }),
+            );
+            const answer = llm.getMockImplementation()!;
+            llm.mockImplementation(async (req: any) => {
+                const out: any = await answer(req);
+                return req.runName.endsWith('-finalize')
+                    ? { ...out, cwe: 'CWE-863' }
+                    : out;
+            });
+            const engine = new SecurityScanEngine({
+                runLens: fakeLens((file, cls) =>
+                    file === helper && cls === 'authz'
+                        ? [
+                              {
+                                  ...IDOR,
+                                  relevantFile: helper,
+                                  relevantLinesStart: 3,
+                                  relevantLinesEnd: 3,
+                              },
+                          ]
+                        : [],
+                ),
+                llm,
+                collectSurface: jest.fn(async () => SURFACE),
+            });
+            return engine.run({
+                ...baseParams(),
+                identify: () => 'fp-helper-access',
+                sandbox: fakeSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+                maxUnits: 1,
+                known,
+            } as any);
+        };
+        const tenant = {
+            vulnerabilityClass: 'authz',
+            cwe: 'CWE-639',
+            title: "Any user reads other tenants' orders",
+            description: 'The tenant comes from a header.',
+            severity: 'high',
+        };
+
+        it('never stores one over the open issue of the other', async () => {
+            const result = await scan([
+                {
+                    ...tenant,
+                    filePath: 'src/orders/orders.controller.ts',
+                    startLine: 7,
+                    endLine: 7,
+                    fingerprint: 'fp-tenant',
+                    attackPath: [{ file: helper, line: 2, note: 'tenant' }],
+                },
+            ]);
+
+            expect(result.findings).toHaveLength(1);
+            expect((result.findings[0] as any).storedAs).toBeUndefined();
+            expect((result.findings[0] as any).occurrenceOf).toBeUndefined();
+        });
+
+        it.each([
+            ['the issue', { fingerprint: 'fp-helper-access' }],
+            [
+                'a place of the issue',
+                {
+                    fingerprint: 'fp-tenant',
+                    fingerprintAliases: ['fp-helper-access'],
+                    places: [
+                        { fingerprint: 'fp-helper-access', cwe: 'CWE-639' },
+                    ],
+                },
+            ],
+        ])(
+            'gives the second an identity of its own when %s holds the usual one',
+            async (_, held) => {
+                const result = await scan([
+                    {
+                        ...tenant,
+                        filePath: helper,
+                        startLine: 2,
+                        endLine: 3,
+                        ...held,
+                    },
+                ]);
+
+                const [finding] = result.findings as any[];
+                expect(result.findings).toHaveLength(1);
+                expect(finding.occurrenceOf).toBeUndefined();
+                expect(finding.storedAs).toMatch(/^[0-9a-f]{64}$/);
+            },
+        );
+
+        it('keeps the identity when the model says it is the same bug under another CWE', async () => {
+            const result = await scan(
+                [
+                    {
+                        ...tenant,
+                        filePath: helper,
+                        startLine: 2,
+                        endLine: 3,
+                        fingerprint: 'fp-helper-access',
+                    },
+                ],
+                'c1',
+            );
+
+            expect(result.findings).toHaveLength(1);
+            expect((result.findings[0] as any).storedAs).toBeUndefined();
+        });
     });
 
     it('records a fresh finding as one more place of the carried-on issue the model ties it to', async () => {
@@ -4840,9 +4977,7 @@ describe('SecurityScanEngine: the reader check', () => {
         );
         expect(lens).toHaveLength(1);
         expect(lens[0].readerCheck).toBeUndefined();
-        expect(lens[0].suggestedFix).toBe(
-            'Set httpOnly: true on the cookie.',
-        );
+        expect(lens[0].suggestedFix).toBe('Set httpOnly: true on the cookie.');
     });
 });
 
@@ -4960,7 +5095,10 @@ describe('SecurityScanEngine: a cookie that carries a credential, read from the 
             'a Set-Cookie header',
             "    res.setHeader('Set-Cookie', `sid=${sid}; Path=/; Secure`);",
         ],
-        ['a cookie named by a constant', '    res.cookie(SESSION_COOKIE, sid);'],
+        [
+            'a cookie named by a constant',
+            '    res.cookie(SESSION_COOKIE, sid);',
+        ],
     ])(
         'does not claim a reader search it could not make: %s',
         async (_what, line) => {

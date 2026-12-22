@@ -376,6 +376,8 @@ export type ScanReportedFinding = Pick<
          * a finding found again at one of them is that occurrence again.
          */
         fingerprintAliases?: string[];
+        /** The weakness found at each of those places. */
+        places?: { fingerprint: string; cwe?: string }[];
     };
 
 /** One cloud account's outcome while its scan runs. */

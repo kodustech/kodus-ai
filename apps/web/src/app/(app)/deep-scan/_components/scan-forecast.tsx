@@ -42,7 +42,7 @@ export const ScanPlanLine = ({
     repositoryId: string;
     mode?: "incremental" | "full";
 }) => {
-    const { data: scans } = useSecurityScans();
+    const { data: scans } = useSecurityScans({ id: repositoryId });
     if (!scans.some((scan) => scan.repository.id === repositoryId))
         return (
             <p className="text-text-secondary text-xs" data-testid="scan-plan">
@@ -85,7 +85,7 @@ export const ScanForecast = ({
     /** The new run's mode: only a full run has the last scan's plan. */
     mode?: "incremental" | "full";
 }) => {
-    const { data: scans } = useSecurityScans();
+    const { data: scans } = useSecurityScans({ id: repositoryId });
     const last = lastPlanScan(scans, repositoryId, modelId ?? null);
     if (mode === "incremental" || !last?.coverage?.forecast) return null;
 

@@ -57,7 +57,7 @@ export const formatScanSpend = ({
 };
 
 /**
- * "38/40 areas examined · 2 skipped at the limit · 1 failed", and what the
+ * "38 of 40 files read in full · 2 not read at the limit", and what the
  * plan could not hold: files past its limit, languages it could not map.
  */
 export const formatScanCoverage = (
@@ -66,13 +66,15 @@ export const formatScanCoverage = (
     if (!coverage || coverage.unitsTotal === 0) return undefined;
 
     const parts = [
-        `${coverage.unitsDone}/${coverage.unitsTotal} areas examined`,
+        `${coverage.unitsDone} of ${coverage.unitsTotal} ${coverage.unitsTotal === 1 ? "file" : "files"} read in full`,
     ];
     if (coverage.unitsSkippedByBudget > 0) {
-        parts.push(`${coverage.unitsSkippedByBudget} skipped at the limit`);
+        parts.push(
+            `${coverage.unitsSkippedByBudget} not finished at the limit`,
+        );
     }
     if (coverage.unitsFailed > 0) {
-        parts.push(`${coverage.unitsFailed} failed`);
+        parts.push(`${coverage.unitsFailed} not read to the end`);
     }
     if (coverage.unchangedFiles) {
         parts.push(
@@ -81,7 +83,7 @@ export const formatScanCoverage = (
     }
     if (coverage.filesBeyondPlan) {
         parts.push(
-            `${coverage.filesBeyondPlan} ${coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not examined`,
+            `${coverage.filesBeyondPlan} ${coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not read`,
         );
     }
     if (coverage.mapFailedLanguages?.length) {

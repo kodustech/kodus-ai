@@ -9,6 +9,7 @@ import {
     SheetTitle,
 } from "@components/ui/sheet";
 import { getSecurityScan } from "@services/security-scans/fetch";
+import { codeReadGap } from "@services/security-scans/read-gaps";
 import {
     analysisLabel,
     type SecurityScan,
@@ -33,9 +34,9 @@ import {
 } from "../../issues/_components/security-scan/format";
 import { ScanReport } from "./application-context";
 import { CancelScanButton } from "./cancel-scan-button";
+import { ClassCoverage } from "./class-coverage";
 import { DependencyAdvisories } from "./dependency-advisories";
 import { InstructionReview } from "./instruction-review";
-import { ClassCoverage } from "./class-coverage";
 import { NotExaminedAreas } from "./not-examined-areas";
 import { RefutedFindings } from "./refuted-findings";
 import { SchedulesButton } from "./schedules-dialog";
@@ -48,6 +49,12 @@ const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
     failed: <XCircleIcon className="text-danger" />,
     cancelled: <CircleSlashIcon className="text-text-tertiary" />,
 };
+
+const ENDED: SecurityScanStatus[] = [
+    "completed",
+    "stopped_by_budget",
+    "failed",
+];
 
 export function ScanHistory({ scans }: { scans: SecurityScan[] }) {
     return (
@@ -104,6 +111,7 @@ export const LinkedScanSheet = () => {
                                 key={scanId}
                                 scan={linked.data}
                                 showReport={false}
+                                open
                             />
                             {linked.data.applicationReport?.monitoring
                                 ?.enabled && (
@@ -136,9 +144,12 @@ export const LinkedScanSheet = () => {
 const ScanRow = ({
     scan,
     showReport = true,
+    open = false,
 }: {
     scan: SecurityScan;
     showReport?: boolean;
+    /** Shows the details from the start: the row is all there is to see. */
+    open?: boolean;
 }) => (
     <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 px-6 py-3">
         <span
@@ -152,6 +163,10 @@ const ScanRow = ({
                 <span className="text-text-tertiary">
                     {" "}
                     · {SCAN_STATUS_LABEL[scan.status]}
+                    {scan.status === "completed" &&
+                        scan.analyses?.includes("code") !== false &&
+                        codeReadGap(scan.coverage) &&
+                        ", code partly read"}
                 </span>
             </span>
             <span
@@ -181,18 +196,29 @@ const ScanRow = ({
             </span>
             <CancelScanButton scan={scan} size="xs" />
         </span>
-        <NotExaminedAreas scan={scan} />
-        <ClassCoverage scan={scan} />
-        <RefutedFindings scan={scan} />
-        <InstructionReview scan={scan} />
-        {showReport &&
-            scan.contextProfile &&
-            ["completed", "stopped_by_budget", "failed"].includes(
-                scan.status,
-            ) && (
-                <div className="col-span-full min-w-0 text-sm">
-                    <ScanReport scan={scan} view="overview" compact />
+        {(ENDED.includes(scan.status) || scan.instructionReview) && (
+            <details className="col-span-full min-w-0 pl-7" open={open}>
+                <summary className="text-primary-light w-fit cursor-pointer py-1 text-xs font-medium">
+                    What was read and what was not
+                </summary>
+                <div className="flex flex-col gap-3 pt-2">
+                    <NotExaminedAreas scan={scan} />
+                    <ClassCoverage scan={scan} />
+                    <RefutedFindings scan={scan} />
+                    <InstructionReview scan={scan} />
+                    {showReport &&
+                        scan.contextProfile &&
+                        ENDED.includes(scan.status) && (
+                            <div className="min-w-0 text-sm">
+                                <ScanReport
+                                    scan={scan}
+                                    view="overview"
+                                    compact
+                                />
+                            </div>
+                        )}
                 </div>
-            )}
+            </details>
+        )}
     </li>
 );

@@ -55,6 +55,14 @@ export type QueueItem = {
 /** The longest precondition shown on a finding. */
 export const FOOTHOLD_MAX = 200;
 
+/** A sentence as a row shows it: cut at a word, and shown as cut. */
+function brief(value?: string): string {
+    const text = clean(value ?? '', 5000);
+    if (text.length <= FOOTHOLD_MAX) return text;
+    const cut = text.slice(0, FOOTHOLD_MAX - 1);
+    return cut.slice(0, cut.lastIndexOf(' ')).replace(/[\s,;(]+$/, '') + '…';
+}
+
 /** What a finding's evidence says about what it needs. */
 export type FindingNeedsEvidence = {
     foothold?: string;
@@ -72,12 +80,12 @@ export function findingNeeds(
     evidence?: FindingNeedsEvidence,
 ): string | undefined {
     if (!evidence) return undefined;
-    const foothold = clean(evidence.foothold ?? '', FOOTHOLD_MAX);
+    const foothold = brief(evidence.foothold);
     if (foothold) return 'Needs: ' + foothold;
-    const assumption = clean(evidence.assumption ?? '', FOOTHOLD_MAX);
+    const assumption = brief(evidence.assumption);
     if (assumption) return 'Needs: ' + assumption;
     const entry = evidence.attackPath?.[0];
-    const note = entry ? clean(entry.note ?? '', FOOTHOLD_MAX) : '';
+    const note = entry ? brief(entry.note) : '';
     if (entry && note)
         return `Entry: ${note} (${clean(entry.file ?? '', 300)}:${entry.line})`;
     return undefined;
@@ -143,9 +151,7 @@ export function findingReadiness(
         evidence?.reproduction?.executed === true &&
         evidence.reproduction.reproduced === true;
     const assumption =
-        evidence?.verified === true
-            ? clean(evidence.assumption ?? '', FOOTHOLD_MAX)
-            : '';
+        evidence?.verified === true ? brief(evidence.assumption) : '';
     if (reproduced || (evidence?.verified === true && !assumption))
         return proofOutdated(evidence?.provenAt, evidence?.seenAt)
             ? { tier: 'recheck', recheck: recheckText(place) }

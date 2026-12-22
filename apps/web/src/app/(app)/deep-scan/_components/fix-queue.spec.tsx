@@ -784,3 +784,32 @@ describe("what happened to earlier findings", () => {
         jest.mocked(useAcceptedRisks).mockReturnValue({ marks: [] } as never);
     });
 });
+
+it("tells an assumption once, and counts what the queue holds by area", async () => {
+    jest.mocked(getSecurityScan).mockReset();
+    jest.mocked(getSecurityScan).mockResolvedValue(report(true) as never);
+    render(
+        <FixQueue
+            scans={[two[0]]}
+            findings={
+                [
+                    {
+                        uuid: "a",
+                        title: "Role header",
+                        severity: "high",
+                        status: "open",
+                        filePath: "src/a.ts",
+                        evidence: {
+                            verified: true,
+                            assumption: "the gateway forwards the header",
+                        },
+                    },
+                ] as IssueListItem[]
+            }
+        />,
+    );
+    expect(await screen.findByText(/Code: 1, Repository: \d/)).toBeTruthy();
+    expect(screen.getAllByText(/the gateway forwards the header/)).toHaveLength(
+        1,
+    );
+});

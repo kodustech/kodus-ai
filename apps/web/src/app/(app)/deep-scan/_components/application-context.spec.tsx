@@ -421,11 +421,9 @@ it("never shows a partly read scan as clean: no green check, and packages not lo
     render(<ApplicationResults scans={[scan]} view="supply" />);
     expect(screen.queryByLabelText("Completed")).toBeNull();
     expect(screen.getByLabelText("Completed, partly read")).toBeTruthy();
-    expect(
-        screen.getByText(
-            /a cloud account was not fully read, packages were not checked/,
-        ),
-    ).toBeTruthy();
+    expect(screen.getByText(/packages were not checked/)).toBeTruthy();
+    // The cloud account belongs to the Infrastructure tab.
+    expect(screen.queryByText(/a cloud account was not fully read/)).toBeNull();
     fireEvent.click(screen.getByText("org/partly"));
     expect(
         await screen.findByText("Not checked for vulnerabilities"),
@@ -574,8 +572,15 @@ it("shows a scan stopped at the spending limit as partly read, not as clean", ()
         coverage: { unitsTotal: 10, unitsDone: 3, unitsSkippedByBudget: 7 },
         readGaps: ["alerts-off"],
     } as unknown as SecurityScan;
-    render(<ApplicationResults scans={[scan]} view="supply" />);
+    const { unmount } = render(
+        <ApplicationResults scans={[scan]} view="supply" />,
+    );
     expect(screen.getByText(/Stopped at the spending limit/)).toBeTruthy();
+    expect(screen.queryByLabelText("Completed")).toBeNull();
+    // The code it did not read is told where the code is.
+    expect(screen.getByText(/Partly read:/).textContent).not.toContain("code");
+    unmount();
+    render(<ApplicationResults scans={[scan]} view="overview" />);
     expect(screen.getByText(/Partly read:/).textContent).toContain(
         "some of the code was not read",
     );

@@ -127,12 +127,15 @@ export interface ISecurityScanRepository {
     ): Promise<SecurityScanRecord | null>;
     /**
      * Raises the scan's committed spend to at least `committed`, field by
-     * field, while `ownedBy` runs it; throws when it no longer does.
+     * field, while `ownedBy` runs it; throws when it no longer does. With
+     * `spent`, what the scan has really spent so far moves up too, so a
+     * screen that follows it does not stay at zero until an area ends.
      */
     raiseCommittedSpend(
         uuid: string,
         committed: SecurityScanSpend,
         ownedBy: string,
+        spent?: SecurityScanSpend,
     ): Promise<void>;
     /**
      * Records one area's progress in place of its earlier entry (a pending
@@ -152,7 +155,14 @@ export interface ISecurityScanRepository {
         organizationId: string,
         repositories: ScanRepositoryKey[] | undefined,
         limit: number,
+        /** Only this repository's, within `repositories`. */
+        only?: RepositorySelection,
     ): Promise<SecurityScanRecord[]>;
+    /** Every repository a scan ran on, by its latest scan's name. */
+    findScannedRepositories(
+        organizationId: string,
+        repositories: ScanRepositoryKey[] | undefined,
+    ): Promise<ScannedRepository[]>;
     /**
      * The repository's latest scan that finished reading code (completed or
      * stopped at the budget, with the code analysis or none named), newest
@@ -382,6 +392,15 @@ function unclaimedQueuedFilter(quietForMs: number, now: Date) {
  * project 1.
  */
 export type ScanRepositoryKey = { platform: string; host: string; id: string };
+
+/** A repository as a screen names it: platform and host when it knows them. */
+export type RepositorySelection = Pick<ScanRepositoryKey, 'id'> &
+    Partial<ScanRepositoryKey>;
+
+export type ScannedRepository = ScanRepositoryKey & {
+    name: string;
+    fullName: string;
+};
 
 const activeKeyOf = (organizationId: string, repository: ScanRepositoryKey) =>
     `${organizationId}:${repository.platform}:${repository.host}:${repository.id}`;
@@ -634,6 +653,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         uuid: string,
         committed: SecurityScanSpend,
         ownedBy: string,
+        spent?: SecurityScanSpend,
     ): Promise<void> {
         // $max: concurrent requests record out of order, and a later,
         // lower figure must not undo a higher one still in flight.
@@ -646,6 +666,12 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                         'committedSpend.inputTokens': committed.inputTokens,
                         'committedSpend.outputTokens': committed.outputTokens,
                         'committedSpend.requests': committed.requests,
+                        ...(spent && {
+                            'spend.usd': spent.usd,
+                            'spend.inputTokens': spent.inputTokens,
+                            'spend.outputTokens': spent.outputTokens,
+                            'spend.requests': spent.requests,
+                        }),
                     },
                 },
             )
@@ -715,10 +741,18 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         organizationId: string,
         repositories: ScanRepositoryKey[] | undefined,
         limit: number,
+        only?: RepositorySelection,
     ): Promise<SecurityScanRecord[]> {
         const docs = await this.model
             .find({
                 organizationId,
+                ...(only && {
+                    'repository.id': only.id,
+                    ...(only.platform && {
+                        'repository.platform': only.platform,
+                    }),
+                    ...(only.host && { 'repository.host': only.host }),
+                }),
                 ...(repositories
                     ? repositories.length
                         ? { $or: repositories.map(sameRepository) }
@@ -759,6 +793,50 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             ...(withReport.has(String(doc._id))
                 ? { hasReport: true as const }
                 : {}),
+        }));
+    }
+
+    async findScannedRepositories(
+        organizationId: string,
+        repositories: ScanRepositoryKey[] | undefined,
+    ): Promise<ScannedRepository[]> {
+        if (repositories && !repositories.length) return [];
+        const rows = await this.model
+            .aggregate<{
+                _id: { platform?: string; host?: string; id: string };
+                name?: string;
+                fullName?: string;
+            }>([
+                {
+                    $match: {
+                        organizationId,
+                        ...(repositories && {
+                            $or: repositories.map(sameRepository),
+                        }),
+                    },
+                },
+                // Only the name: a stored report is large, and is not read.
+                { $project: { createdAt: 1, repository: 1 } },
+                { $sort: { createdAt: 1 } },
+                {
+                    $group: {
+                        _id: {
+                            platform: '$repository.platform',
+                            host: '$repository.host',
+                            id: '$repository.id',
+                        },
+                        name: { $last: '$repository.name' },
+                        fullName: { $last: '$repository.fullName' },
+                    },
+                },
+            ])
+            .exec();
+        return rows.map(({ _id, name, fullName }) => ({
+            platform: _id.platform ?? '',
+            host: _id.host ?? '',
+            id: _id.id,
+            name: name ?? _id.id,
+            fullName: fullName ?? name ?? _id.id,
         }));
     }
 

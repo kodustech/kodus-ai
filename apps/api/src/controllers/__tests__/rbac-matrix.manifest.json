@@ -3223,6 +3223,17 @@
     }
   },
   {
+    "key": "securityScans.controller.ts#scannedRepositories",
+    "httpMethod": "GET",
+    "urlPath": "/security-scans/repositories",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "securityScans.controller.ts#setScheduleEnabled",
     "httpMethod": "PATCH",
     "urlPath": "/security-scans/schedules/:repositoryId",

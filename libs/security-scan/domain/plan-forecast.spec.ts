@@ -181,7 +181,7 @@ describe('refineForecast and filesWithin', () => {
             6,
         );
         expect(forecastLines(refined, 3).join(' ')).toContain(
-            'first 8 lens runs of this scan',
+            'first 8 checks of this scan',
         );
     });
 
@@ -490,7 +490,7 @@ describe('forecast recalibration (a scan that spent 0.0763 per lens run against 
         expect(0.0763).toBeGreaterThanOrEqual(refined.usdPerLensRun!.low);
         expect(0.0763).toBeLessThanOrEqual(refined.usdPerLensRun!.high);
         expect(forecastBasisText(refined)).toBe(
-            'Updated from the first 8 lens runs of this scan, and the last scans of this model.',
+            'Updated from the first 8 checks of this scan, and the last scans of this model.',
         );
         // A dear lens in this scan widens the high end past the spread.
         const wide = refineForecast(base(), 0.0434, 8, { median: 0.0763 }, 0.2);
@@ -505,7 +505,7 @@ describe('forecast recalibration (a scan that spent 0.0763 per lens run against 
         );
         expect(refined.refinedWithLastScans).toBeUndefined();
         expect(forecastBasisText(refined)).toBe(
-            'Updated from the first 8 lens runs of this scan.',
+            'Updated from the first 8 checks of this scan.',
         );
     });
 
@@ -530,7 +530,7 @@ describe('forecast recalibration (a scan that spent 0.0763 per lens run against 
             actual: { lensRuns: 36, usd: 2.7463 },
         };
         expect(actualCostLines(forecast)).toEqual([
-            'Cost: 0.0763 USD per lens run (36 runs, 2.75 USD). Forecast: 0.0420 to 0.0580.',
+            'Cost: 0.0763 USD per check (36 checks, 2.75 USD). Forecast: 0.0420 to 0.0580.',
             'This was above the forecast; the forecast for the next run uses it.',
         ]);
         expect(
@@ -547,7 +547,7 @@ describe('forecast recalibration (a scan that spent 0.0763 per lens run against 
             forecast,
         });
         expect(lines).toContain(
-            'Cost: 0.0763 USD per lens run (36 runs, 2.75 USD). Forecast: 0.0420 to 0.0580.',
+            'Cost: 0.0763 USD per check (36 checks, 2.75 USD). Forecast: 0.0420 to 0.0580.',
         );
         // The next scan starts from what this one spent.
         expect(forecastFromLast(forecast).usdPerLensRun!.low).toBeCloseTo(

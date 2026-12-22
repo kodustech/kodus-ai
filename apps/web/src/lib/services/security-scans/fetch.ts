@@ -13,6 +13,10 @@ import type {
 // only when called in the browser.
 export const securityScansPath = () => pathToApiUrl("/security-scans");
 
+/** Every repository a scan ever ran on, for the repository picker. */
+export const scannedRepositoriesPath = () =>
+    `${securityScansPath()}/repositories`;
+
 /** A scan as the report views read it: no data manifest, no unit progress. */
 export type SecurityScanReport = Omit<SecurityScan, "dataManifest">;
 

@@ -579,8 +579,7 @@ export class SecurityScansController {
             resource: ResourceType.Issues,
             repoIds: [issue.repository.id],
         });
-        if (body.operation === 'list')
-            return this.scanDecisions.history(issue);
+        if (body.operation === 'list') return this.scanDecisions.history(issue);
         if (body.operation === 'reopen')
             return this.scanDecisions.reopen(issue, this.actor);
         return this.scanDecisions.dismiss(issue, body, this.actor);
@@ -668,12 +667,24 @@ export class SecurityScansController {
     @Get()
     @ApiOperation({
         summary: 'List security scans',
-        description: 'The most recent scans of the repositories you can see.',
+        description:
+            'The most recent scans of the repositories you can see. Narrow to one with repositoryId (add platform and host when two instances share the id).',
     })
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
-    async list(@Query('limit') limit?: string) {
+    async list(
+        @Query('limit') limit?: string,
+        @Query('repositoryId') repositoryId?: unknown,
+        @Query('platform') platform?: unknown,
+        @Query('host') host?: unknown,
+    ) {
+        // Text only: a query object would reach the database as an operator.
+        const text = (value: unknown) =>
+            typeof value === 'string' && value.trim()
+                ? value.trim()
+                : undefined;
+        const only = text(repositoryId);
         // Only a positive whole number is a limit; anything else (blank,
         // zero, negative, not a number) keeps the default.
         const asked = Number(limit);
@@ -682,7 +693,31 @@ export class SecurityScansController {
             (await this.visibleRepositories()) ?? undefined,
             Number.isInteger(asked) && asked > 0 ? asked : undefined,
             await this.issueRepositories(),
-            { cloudAccounts: await this.managesPlugins() },
+            {
+                cloudAccounts: await this.managesPlugins(),
+                ...(only && {
+                    repository: {
+                        id: only,
+                        ...(text(platform) && { platform: text(platform) }),
+                        ...(text(host) && { host: text(host) }),
+                    },
+                }),
+            },
+        );
+    }
+
+    @Get('repositories')
+    @ApiOperation({
+        summary: 'List scanned repositories',
+        description: 'Every repository you can see that a scan ever ran on.',
+    })
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(canReadScans)
+    async scannedRepositories() {
+        return this.getSecurityScans.scannedRepositories(
+            await this.organizationId(),
+            (await this.visibleRepositories()) ?? undefined,
         );
     }
 

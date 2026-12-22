@@ -30,6 +30,8 @@ import {
     ISecurityScanRepository,
     SECURITY_SCAN_REPOSITORY_TOKEN,
     StaleScanWindows,
+    RepositorySelection,
+    ScannedRepository,
     ScanRepositoryKey,
 } from '../infrastructure/security-scan.repository';
 
@@ -137,13 +139,31 @@ export class GetSecurityScansUseCase {
         );
     }
 
+    /** Every repository the caller may see that a scan ever ran on. */
+    async scannedRepositories(
+        organizationId: string,
+        repositoryIds: string[] | undefined,
+    ): Promise<ScannedRepository[]> {
+        return this.scans.findScannedRepositories(
+            organizationId,
+            await this.repositoryScope(organizationId, repositoryIds),
+        );
+    }
+
     /** `repositoryIds` = the repositories the caller may see; undefined = all. */
     async list(
         organizationId: string,
         repositoryIds: string[] | undefined,
         limit = 20,
         issueRepositoryIds: string[] | null = [],
-        { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
+        {
+            cloudAccounts = false,
+            repository,
+        }: {
+            cloudAccounts?: boolean;
+            /** Only this repository's scans. */
+            repository?: RepositorySelection;
+        } = {},
     ): Promise<SecurityScanRecord[]> {
         await this.scans.failStale(organizationId, STALE_SCAN_AFTER);
         const scope = await this.repositoryScope(organizationId, repositoryIds);
@@ -151,6 +171,7 @@ export class GetSecurityScansUseCase {
             organizationId,
             scope,
             Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 100) : 20,
+            ...(repository ? [repository] : []),
         );
         if (
             !records.some(

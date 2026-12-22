@@ -473,6 +473,31 @@ describe('SecurityScanRepository.recordUnit', () => {
             },
         });
     });
+
+    it('moves what the scan has spent with it, before any area ends', async () => {
+        const updateOne = jest.fn(() => ({
+            exec: async () => ({ matchedCount: 1 }),
+        }));
+        const spend = (usd: number) => ({
+            usd,
+            inputTokens: 10,
+            outputTokens: 2,
+            requests: 3,
+        });
+        await new SecurityScanRepository({
+            updateOne,
+        } as any).raiseCommittedSpend(
+            'scan-1',
+            spend(1.5),
+            'job-1',
+            spend(0.2),
+        );
+        expect((updateOne.mock.calls as any)[0][1].$max).toMatchObject({
+            'committedSpend.usd': 1.5,
+            'spend.usd': 0.2,
+            'spend.requests': 3,
+        });
+    });
 });
 
 describe('SecurityScanRepository.findPreviousAgents', () => {
@@ -727,5 +752,53 @@ describe('SecurityScanRepository.findById', () => {
         const m = model();
         await new SecurityScanRepository(m as any).findById(stored._id);
         expect(m.findById).toHaveBeenCalledWith(stored._id);
+    });
+});
+
+describe('SecurityScanRepository, one repository of many', () => {
+    const visible = [{ platform: 'GITHUB', host: 'github.com', id: '1' }];
+
+    it('narrows the list to it without widening what the caller may see', async () => {
+        const chain: any = {};
+        for (const step of ['find', 'select', 'sort', 'limit', 'lean'])
+            chain[step] = jest.fn(() => chain);
+        chain.exec = jest.fn(async () => []);
+        const repository = new SecurityScanRepository(chain);
+        await repository.findRecent('org', visible, 20, {
+            id: '2',
+            platform: 'GITHUB',
+        });
+        expect(chain.find.mock.calls[0][0]).toMatchObject({
+            'organizationId': 'org',
+            'repository.id': '2',
+            'repository.platform': 'GITHUB',
+            '$or': [expect.objectContaining({ 'repository.id': '1' })],
+        });
+    });
+
+    it('lists every scanned repository the caller may see, and none without access', async () => {
+        const aggregate = jest.fn((_pipeline: any[]) => ({
+            exec: async () => [
+                {
+                    _id: { platform: 'GITHUB', host: 'github.com', id: '1' },
+                    name: 'api',
+                    fullName: 'acme/api',
+                },
+            ],
+        }));
+        const repository = new SecurityScanRepository({ aggregate } as any);
+        await expect(
+            repository.findScannedRepositories('org', []),
+        ).resolves.toEqual([]);
+        expect(aggregate).not.toHaveBeenCalled();
+        await expect(
+            repository.findScannedRepositories('org', visible),
+        ).resolves.toEqual([
+            { ...visible[0], name: 'api', fullName: 'acme/api' },
+        ]);
+        expect(aggregate.mock.calls[0][0][0].$match).toMatchObject({
+            organizationId: 'org',
+            $or: [expect.objectContaining({ 'repository.id': '1' })],
+        });
     });
 });

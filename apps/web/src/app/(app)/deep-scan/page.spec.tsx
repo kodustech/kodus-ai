@@ -20,8 +20,14 @@ jest.mock("src/core/utils/permission-map", () => ({
     hasPermission: () => true,
 }));
 let mockScans: unknown[] = [];
+const mockAsked: unknown[] = [];
+let mockScannedRepositories: unknown[] = [];
 jest.mock("@services/security-scans/hooks", () => ({
-    useSecurityScans: () => ({ data: mockScans, isFetched: true }),
+    useSecurityScans: (repository?: unknown) => {
+        mockAsked.push(repository);
+        return { data: mockScans, isFetched: true };
+    },
+    useScannedRepositories: () => ({ data: mockScannedRepositories }),
 }));
 let mockNoIssues = false;
 jest.mock("@services/issues/hooks", () => ({
@@ -59,6 +65,9 @@ jest.mock("./_components/cloud-accounts", () => ({
     CloudAccounts: ({ scan }: { scan?: { uuid: string } }) => (
         <p>cloud accounts from {scan?.uuid ?? "none"}</p>
     ),
+}));
+jest.mock("@services/security-scans/threat-model", () => ({
+    useThreatModel: () => ({}),
 }));
 jest.mock("./_components/fix-queue", () => ({
     FixQueue: ({ navigate }: { navigate: (view: string) => void }) => (
@@ -295,5 +304,84 @@ it("shows the cloud accounts of the newest scan that kept its cloud read, a budg
         ).toBeTruthy();
     } finally {
         mockScans = [];
+    }
+});
+
+const anyRepositoryScan = (id: string, status: string) => ({
+    uuid: "s",
+    organizationId: "org",
+    status,
+    analyses: ["code"],
+    repository: {
+        id,
+        name: id,
+        fullName: `acme/${id}`,
+        platform: "GITHUB",
+        host: "example.test",
+    },
+    createdAt: "2026-12-17",
+});
+
+it("puts what to fix above how the last scan ended, across repositories", () => {
+    mockScans = [anyRepositoryScan("shop", "failed")];
+    const { unmount } = render(
+        <NuqsTestingAdapter hasMemory>
+            <DeepScanPage />
+        </NuqsTestingAdapter>,
+    );
+    const follows = () =>
+        screen
+            .getByText("queue navigate")
+            .compareDocumentPosition(screen.getByText("scan status banner")) &
+        Node.DOCUMENT_POSITION_FOLLOWING;
+    try {
+        expect(follows()).toBeTruthy();
+        unmount();
+        // A scan running now stays on top.
+        mockScans = [anyRepositoryScan("shop", "running")];
+        render(
+            <NuqsTestingAdapter hasMemory>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        expect(follows()).toBeFalsy();
+    } finally {
+        mockScans = [];
+    }
+});
+
+it("asks for the picked repository's own scans, one outside the recent list included", async () => {
+    // Scanned long ago: neither a recent scan nor an open finding names it.
+    mockScannedRepositories = [
+        {
+            id: "old",
+            name: "old",
+            fullName: "acme/old",
+            platform: "GITHUB",
+            host: "example.test",
+        },
+    ];
+    try {
+        render(
+            <NuqsTestingAdapter searchParams={{ view: "threats" }} hasMemory>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        // With no repository picked, the threat model offers them.
+        fireEvent.click(
+            await screen.findByRole("button", { name: "acme/old" }),
+        );
+        await waitFor(() =>
+            expect(mockAsked).toContainEqual({
+                id: "old",
+                platform: "GITHUB",
+                host: "example.test",
+            }),
+        );
+        expect(
+            await screen.findByText(/No scan of this repository yet/),
+        ).toBeTruthy();
+    } finally {
+        mockScannedRepositories = [];
     }
 });

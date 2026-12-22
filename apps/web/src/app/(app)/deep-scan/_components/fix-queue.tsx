@@ -421,6 +421,15 @@ export function FixQueue({
     const first = queue.filter(
         (i) => i.severity === "critical" || i.severity === "high",
     );
+    // The card above counts code findings only: say what else is in here.
+    const areaCount = (area: QueueItem["area"]) =>
+        queue.filter((i) => i.area === area).length;
+    const otherAreas = queue.some((i) => i.area !== "code")
+        ? (Object.keys(areaCopy) as QueueItem["area"][])
+              .filter(areaCount)
+              .map((area) => `${areaCopy[area]}: ${areaCount(area)}`)
+              .join(", ")
+        : "";
     const [all, setAll] = useState(false);
     const outcome = (
         <OutcomeSummary
@@ -449,6 +458,7 @@ export function FixQueue({
                 <h3 className="font-medium">Fix first, in this order</h3>
                 <span className="text-text-secondary text-xs">
                     {first.length} to fix now · {queue.length} open
+                    {otherAreas && ` (${otherAreas})`}
                     {comparison &&
                     (!comparison.notCompared.length ||
                         comparison.new.length + fixed.length > 0)
@@ -485,7 +495,8 @@ export function FixQueue({
                             {n + 1}
                         </span>
                         <IssueSeverityLevelBadge severity={item.severity} />
-                        <span className="min-w-0 flex-1 font-medium">
+                        {/* On a phone the title takes a line of its own. */}
+                        <span className="min-w-0 flex-1 basis-56 font-medium">
                             {item.title}
                         </span>
                         <Badge variant="helper">{areaCopy[item.area]}</Badge>
@@ -519,13 +530,16 @@ export function FixQueue({
                                 {item.readiness.recheck}
                             </span>
                         )}
-                        {item.needs && (
-                            <span
-                                className="text-text-primary w-full pl-8 text-xs break-words"
-                                data-testid="queue-needs">
-                                {item.needs}
-                            </span>
-                        )}
+                        {/* The assumption is already told, as "If". */}
+                        {item.needs &&
+                            item.needs !==
+                                `Needs: ${item.readiness?.assumption}` && (
+                                <span
+                                    className="text-text-primary w-full pl-8 text-xs break-words"
+                                    data-testid="queue-needs">
+                                    {item.needs}
+                                </span>
+                            )}
                         {(item.where || item.owner || item.touches) && (
                             <span className="text-text-secondary w-full pl-8 text-xs break-all">
                                 {[

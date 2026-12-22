@@ -185,7 +185,11 @@ export const IssueSecurityEvidence = ({
     // A blocked finding shows no text of its own report: where, not what.
     const blocked = issueReadiness(issue).tier === "blocked";
     // Line one: what the finding needs, else where it starts. Never invented.
-    const needs = blocked ? undefined : findingNeeds(evidence);
+    // The assumption has its own section below: not told twice.
+    const needs =
+        blocked || (assumption && !evidence?.foothold?.trim())
+            ? undefined
+            : findingNeeds(evidence);
     const touches = findingTouches(evidence);
     const owner = issue.owner ? formatOwner(issue.owner) : undefined;
     const occurrences = issue.security?.occurrences ?? [];

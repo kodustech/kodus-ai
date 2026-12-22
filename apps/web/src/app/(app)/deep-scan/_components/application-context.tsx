@@ -28,6 +28,7 @@ import {
 import {
     agentGapText,
     codeReadGap,
+    READ_GAP_AREAS,
     READ_GAP_TEXT,
     readGaps,
     type ViewGap,
@@ -456,7 +457,8 @@ export function ScanReport({
             ...(report ? readGaps(report) : []),
             ...(code && codeReadGap(scan.coverage) ? (["code"] as const) : []),
         ]),
-    ];
+        // A tab tells what was not read of its own area.
+    ].filter((g) => view === "overview" || READ_GAP_AREAS[g]?.includes(view));
     // On the Cloud tab, an AWS account the scan read in full shows its
     // buckets' versioning in the account check: not twice.
     const fullyRead = new Set(

@@ -22,6 +22,23 @@ export const repositoryKey = (
               repository.id,
           ]);
 
+/** The repository a filter key names, to ask the API for its scans alone. */
+export function repositoryOfKey(
+    key: string,
+): { id: string; platform?: string; host?: string } | undefined {
+    if (!key) return undefined;
+    try {
+        const parsed: unknown = JSON.parse(key);
+        if (Array.isArray(parsed) && typeof parsed[2] === "string")
+            return parsed[0] === "unknown-instance"
+                ? { id: parsed[2] }
+                : { platform: parsed[0], host: parsed[1], id: parsed[2] };
+    } catch {
+        // An older link: the bare id.
+    }
+    return { id: key };
+}
+
 /** Older links use the provider ID alone. Resolve it only when unambiguous. */
 export function repositoryFilter(
     repositories: Repository[],

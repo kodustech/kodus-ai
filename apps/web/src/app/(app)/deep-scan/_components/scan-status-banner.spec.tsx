@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import { ScanStatusBanner } from "./scan-status-banner";
 
@@ -54,6 +54,29 @@ describe("ScanStatusBanner", () => {
         expect(screen.getByText("Cancel a")).toBeTruthy();
         expect(screen.getByText("Cancel b")).toBeTruthy();
         expect(screen.queryByText(/acme\/old/)).toBeNull();
+    });
+
+    it("moves before the first file ends: the clock, and the checks done", () => {
+        jest.useFakeTimers();
+        try {
+            const early = scan("a", "acme/api", "running");
+            early.coverage.unitsDone = 0;
+            early.coverage.forecast = { lensRuns: 20, refinedAfter: 6 };
+            render(<ScanStatusBanner scans={[early]} />);
+
+            expect(
+                screen.getByText(
+                    /0 of 10 files finished, at least 6 of 20 checks done/,
+                ),
+            ).toBeTruthy();
+            expect(screen.queryByText(/5 minutes ago/)).toBeNull();
+            act(() => {
+                jest.advanceTimersByTime(5 * 60_000);
+            });
+            expect(screen.getByText(/5 minutes ago/)).toBeTruthy();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it("shows a single running scan without a count", () => {
@@ -134,9 +157,7 @@ describe("ScanStatusBanner filtered to a repository", () => {
     it("does not claim a repository was never scanned", () => {
         render(<ScanStatusBanner scans={[]} filtered />);
 
-        expect(
-            screen.getByText("No recent scan of this repository"),
-        ).toBeTruthy();
+        expect(screen.getByText("No scan of this repository yet")).toBeTruthy();
         expect(screen.queryByText("No repository scanned yet")).toBeNull();
     });
 });
