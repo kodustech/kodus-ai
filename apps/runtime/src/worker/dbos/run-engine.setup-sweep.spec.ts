@@ -3,6 +3,8 @@ import { DBOS } from '@dbos-inc/dbos-sdk';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { ExecutorLiveness } from '../../shared/persistence/executor-registry';
+import { EnvironmentSetupService } from '../setup/environment-setup.service';
+import { InMemoryEnvironmentSetupStore } from '../setup/testing';
 import { RunEngineService, SETUP_STRANDED_GRACE_MS, SETUP_WORKFLOW, setupWorkflowId, strandedSetupCause } from './run-engine.service';
 
 // A setup's record says `setting_up` until its workflow saves its end. A workflow that was cancelled runs no further
@@ -97,5 +99,37 @@ describe('sweep: setups no workflow will end', () => {
         await engine.sweep(now);
 
         expect(ended).toEqual([['cancelled', 'cancelled']]);
+    });
+});
+
+// A setup that waited SETUP_TURN_MAX_WAIT_MS for an earlier one of its environment ends blocked on setup:turn_timeout.
+// Its saves (newer request) replaced the earlier one's running row: that one's own end was then dropped as older (an
+// active result never served), and the sweep no longer saw it running (review of #3187).
+describe('a setup whose turn expired', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it('ends blocked without replacing the record of the earlier setup still running, whose end still lands', async () => {
+        const environmentId = 'env-turn';
+        const earlierKey = `${environmentId}:2026-12-20T06:00:00.000Z`;
+        const cmd = { environmentId, organizationId: 'org-a', teamId: 'team', repositoryId: 'repo', repositoryName: 'shop', key: `${environmentId}:2026-12-20T08:30:00.000Z`, requestedAt: '2026-12-20T08:30:00.000Z', requestedBy: { userId: 'user' }, ref: { sha: 'a'.repeat(40), branch: 'main' } };
+        const store = new InMemoryEnvironmentSetupStore();
+        const earlier = { environmentId, organizationId: 'org-a', repositoryId: 'repo', key: earlierKey, state: 'setting_up', steps: [], blockers: [], requestedAt: '2026-12-20T06:00:00.000Z', updatedAt: ago(MIN) } as unknown as EnvironmentSetupRecord;
+        await store.save(earlier);
+        const acquire = jest.fn();
+        const setup = new EnvironmentSetupService({ envForSetup: () => ({ acquire }) as any }, store, { capacityWaitMs: 0 });
+        jest.spyOn(DBOS, 'runStep').mockImplementation(async (fn: any) => fn());
+        const created = Date.now() - 3 * 60 * MIN - 1_000;
+        jest.spyOn(DBOS, 'getWorkflowStatus').mockImplementation(async (id: string) => ({ workflowID: id, status: 'PENDING', createdAt: created }) as any);
+        jest.spyOn(DBOS, 'listWorkflows').mockResolvedValue([{ workflowID: setupWorkflowId(earlierKey), status: 'PENDING', createdAt: created - 60 * MIN }] as any);
+        const engine = new RunEngineService({ sweeper: false, releaseVersion: 'v2' } as any, {} as any, {} as any, {} as any, {} as any, {} as any, setup);
+
+        const result = (await (engine as any).executeSetupWorkflow(cmd, {})) as EnvironmentSetupRecord;
+
+        expect(result.state).toBe('blocked');
+        expect(result.blockers.map((b) => b.signature)).toEqual(['setup:turn_timeout']);
+        expect(acquire).not.toHaveBeenCalled();
+        expect(await store.get(environmentId)).toMatchObject({ key: earlierKey, state: 'setting_up' });
+        await store.save({ ...earlier, state: 'active', updatedAt: now.toISOString() });
+        expect(await store.get(environmentId)).toMatchObject({ key: earlierKey, state: 'active' });
     });
 });

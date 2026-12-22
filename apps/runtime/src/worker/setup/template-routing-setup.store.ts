@@ -1,7 +1,7 @@
 import { templateSetupKey } from '@libs/runtime/placement/candidate-pools';
 import type { EnvironmentSetupProgress, EnvironmentSetupRecord } from '@libs/runtime/run';
 
-import type { EnvironmentSetupStore } from './environment-setup.store';
+import type { EnvironmentSetupStore, SetupSaveOptions } from './environment-setup.store';
 
 // An environment TEMPLATE build asks for the environment's setup on its template host (command key
 // `template:<org>/<env>:<hostId>`, docs/runtime/host-providers.md §8.2). That setup runs like any other, but its record
@@ -41,8 +41,9 @@ export class TemplateRoutingSetupStore implements EnvironmentSetupStore {
         return templateKeyOf(key) ? this.templates.get(key) : Promise.resolve(null);
     }
 
-    save(record: EnvironmentSetupRecord) {
-        return templateSetupKey(record.organizationId, record.key) ? this.templates.save(record) : this.environments.save(record);
+    save(record: EnvironmentSetupRecord, opts?: SetupSaveOptions) {
+        if (templateSetupKey(record.organizationId, record.key)) return this.templates.save(record);
+        return opts ? this.environments.save(record, opts) : this.environments.save(record);
     }
 
     running(limit: number) {

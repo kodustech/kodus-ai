@@ -3,7 +3,7 @@ import type { EnvironmentRuntime } from '@libs/runtime/environment';
 
 import { capacityBlocked } from '../env/hub-environment-runtime';
 import type { LlmGateway } from '../agent/llm-gateway';
-import { EnvironmentSetupService } from './environment-setup.service';
+import { EnvironmentSetupService, strandedSetupBlockerOf } from './environment-setup.service';
 import { SetupLearnLoop } from './learn-loop';
 import { InMemoryEnvironmentSetupStore } from './testing';
 
@@ -40,5 +40,26 @@ describe('admitted setup execution', () => {
         expect(environment.acquire).toHaveBeenCalledTimes(1);
         expect(sleep).not.toHaveBeenCalled();
         expect(learnLoop).not.toHaveBeenCalled();
+    });
+
+    it('a setup that waited past its limit for an earlier one still running ends blocked without replacing its record', async () => {
+        // run-engine.service.ts executeSetupWorkflow on `expired`: the earlier setup runs, the waiter's turn timed out.
+        const store = new InMemoryEnvironmentSetupStore();
+        const earlier = {
+            environmentId: request.environmentId, organizationId: request.organizationId, repositoryId: request.repositoryId, key: 'setup-earlier',
+            state: 'setting_up' as const, steps: [], blockers: [], requestedAt: '2026-11-07T09:00:00.000Z', updatedAt: '2026-11-07T12:00:00.000Z',
+        };
+        await store.save(earlier);
+        const environment = env();
+        const service = new EnvironmentSetupService({ envForSetup: () => environment }, store, { capacityWaitMs: 0 });
+        const result = await service.run(request, undefined, undefined, { admissionBlocker: strandedSetupBlockerOf('turn_timeout'), yieldToRunning: true });
+        expect(result.state).toBe('blocked');
+        expect(result.blockers.map((b) => b.signature)).toEqual(['setup:turn_timeout']);
+        expect(environment.acquire).not.toHaveBeenCalled();
+        expect(await store.get(request.environmentId)).toMatchObject({ key: 'setup-earlier', state: 'setting_up' });
+
+        // The earlier setup ends active later: its record lands (an older request, but nothing newer replaced it).
+        await store.save({ ...earlier, state: 'active', updatedAt: '2026-11-07T13:00:00.000Z' });
+        expect(await store.get(request.environmentId)).toMatchObject({ key: 'setup-earlier', state: 'active' });
     });
 });

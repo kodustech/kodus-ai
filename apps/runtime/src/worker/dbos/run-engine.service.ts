@@ -667,7 +667,10 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
      * record never lands last. Only a running earlier setup holds it back: one still queued does not, or it could
      * hold the queue slot the running one needs. Setups with another kind of key (a template build) are not the
      * environment's own. It waits SETUP_TURN_MAX_WAIT_MS at most from its own creation (`expired`): then it ends
-     * blocked on `setup:turn_timeout`, and the sweep ends the stuck one (sweepSetups).
+     * blocked on `setup:turn_timeout` (its workflow result) without replacing the earlier setup's record while that one
+     * still runs, so the earlier one's end still lands. The earlier setup is not ended here: the sweep ends it only once
+     * its workflow is cancelled, errored, gone or of a release no live worker runs (sweepSetups); one PENDING on a live
+     * worker is bounded by its own limits only.
      */
     private async waitForEarlierSetups(cmd: RuntimeEnvironmentSetupRequested): Promise<SetupTurn> {
         const me = setupWorkflowId(cmd.key);
@@ -696,12 +699,13 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
         if (!this.setup) throw new Error('setup service unavailable');
         const turn = await this.waitForEarlierSetups(cmd);
         if (turn === 'superseded') this.logger.warn({ msg: 'setup.superseded', environmentId: cmd.environmentId, key: cmd.key });
-        // Waited past its limit for an earlier setup: it ends blocked, through its own journal, and boots nothing.
+        // Waited past its limit for an earlier setup: it ends blocked and boots nothing. Its saves yield to that setup's
+        // record while it still runs (yieldToRunning), so that setup's own end, an active one included, still lands.
         const turnBlocker = turn === 'expired' ? strandedSetupBlockerOf('turn_timeout') : undefined;
         if (turnBlocker) this.logger.warn({ msg: 'setup.turn_expired', environmentId: cmd.environmentId, key: cmd.key });
         if (!opts.admissionRef) {
             if (turn === 'superseded') return { superseded: true };
-            return this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, { admissionBlocker: turnBlocker ?? opts.admissionBlocker });
+            return this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, turnBlocker ? { admissionBlocker: turnBlocker, yieldToRunning: true } : { admissionBlocker: opts.admissionBlocker });
         }
         if (!this.admission) throw new Error('admission coordinator unavailable');
         const ref = opts.admissionRef;
@@ -715,7 +719,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
                 return { superseded: true };
             }
             const options = turnBlocker
-                ? { admissionBlocker: turnBlocker }
+                ? { admissionBlocker: turnBlocker, yieldToRunning: true }
                 : decision.status === 'ready'
                 ? { admissionTicket: decision.ticket, noCapacityWait: true }
                 : { admissionBlocker: hostFailedBlocker(decision.reason) ?? sizeUnservedBlocker(decision.reason, cmd.machineSize) ?? { kind: 'resources' as const, signature: decision.reason, message: admissionMessage(decision.reason) } };

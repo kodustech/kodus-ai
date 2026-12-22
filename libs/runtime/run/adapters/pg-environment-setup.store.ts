@@ -57,13 +57,23 @@ export class PgEnvironmentSetupReads {
     }
 }
 
+/** How a save treats the row it would replace (PgEnvironmentSetupStore.save). */
+export interface SetupSaveOptions {
+    /**
+     * Writes nothing while the row holds another setup (another key) still `setting_up`: a setup that waited past its
+     * limit for that one (`setup:turn_timeout`) must not replace its record, or that setup's own end (an `active` one
+     * included, and its serving revision) would be dropped as older, and the sweep would no longer see it running.
+     */
+    yieldToRunning?: boolean;
+}
+
 /**
  * The runtime-worker's store: one row per environment, replaced by each save of its latest setup. A save of a setup
  * requested before the one the row holds is dropped: two setups of one environment that raced must not leave the
  * older one's record last, which the product reads as a setup still running (push-setup.ts isSetupInFlight).
  */
 export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
-    async save(record: EnvironmentSetupRecord): Promise<void> {
+    async save(record: EnvironmentSetupRecord, opts: SetupSaveOptions = {}): Promise<void> {
         const split = SETUP_COLUMNS.split({ ...record } as Record<string, unknown>);
         // A whole record: the columns it leaves out are cleared, as Mongo's replaceOne did.
         const values = SETUP_FIELDS.map((c) => {
@@ -75,7 +85,9 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
             `WITH saved AS (INSERT INTO ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} (${columns.join(', ')})
              VALUES (${columns.map((c, i) => (c === 'record' ? `$${i + 1}::jsonb` : `$${i + 1}`)).join(', ')})
              ON CONFLICT (environment_id) DO UPDATE SET ${columns.filter((c) => c !== 'environment_id').map((c) => `${c} = EXCLUDED.${c}`).join(', ')}
-             WHERE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at IS NULL OR EXCLUDED.requested_at IS NULL OR EXCLUDED.requested_at >= ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at
+             WHERE (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at IS NULL OR EXCLUDED.requested_at IS NULL OR EXCLUDED.requested_at >= ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at)${
+                 opts.yieldToRunning ? ` AND NOT (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.state = 'setting_up' AND ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.setup_key IS DISTINCT FROM EXCLUDED.setup_key)` : ''
+             }
              RETURNING *)
              INSERT INTO runtime.runtime_environment_serving_revisions
                  SELECT organization_id, environment_id, setup_key, to_jsonb(saved) FROM saved WHERE state='active'

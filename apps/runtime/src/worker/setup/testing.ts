@@ -2,7 +2,7 @@
 import type { Lesson } from '@libs/runtime/blockers/lessons';
 import type { EnvironmentSetupProgress, EnvironmentSetupRecord } from '@libs/runtime/run';
 
-import type { EnvironmentSetupStore } from './environment-setup.store';
+import type { EnvironmentSetupStore, SetupSaveOptions } from './environment-setup.store';
 import type { LessonStore } from './lesson.store';
 
 export class InMemoryEnvironmentSetupStore implements EnvironmentSetupStore {
@@ -13,10 +13,15 @@ export class InMemoryEnvironmentSetupStore implements EnvironmentSetupStore {
         return this.byId.get(environmentId) ?? null;
     }
 
-    async save(record: EnvironmentSetupRecord) {
+    /** Every save asked is in `saved`; the row keeps Postgres's rules (pg-environment-setup.store.ts save). */
+    async save(record: EnvironmentSetupRecord, opts: SetupSaveOptions = {}) {
         const copy = JSON.parse(JSON.stringify(record)) as EnvironmentSetupRecord;
-        this.byId.set(record.environmentId, copy);
         this.saved.push(copy);
+        const row = this.byId.get(record.environmentId);
+        // A setup requested before the one the row holds is dropped.
+        if (row?.requestedAt && copy.requestedAt && Date.parse(copy.requestedAt) < Date.parse(row.requestedAt)) return;
+        if (opts.yieldToRunning && row?.state === 'setting_up' && row.key !== copy.key) return;
+        this.byId.set(record.environmentId, copy);
     }
 
     async running(limit: number) {

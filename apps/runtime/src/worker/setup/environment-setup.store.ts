@@ -3,11 +3,19 @@ import type { EnvironmentSetupProgress, EnvironmentSetupRecord } from '@libs/run
 
 export const ENVIRONMENT_SETUP_STORE = Symbol('ENVIRONMENT_SETUP_STORE');
 
+export type { SetupSaveOptions } from '@libs/runtime/run/adapters/pg-environment-setup.store';
+import type { SetupSaveOptions } from '@libs/runtime/run/adapters/pg-environment-setup.store';
+
 /** The latest setup of each environment (Environment Health reads it; a Run boots with its recipe). */
 export interface EnvironmentSetupStore {
     getRevision?(environmentId: string, organizationId: string, key: string): Promise<EnvironmentSetupRecord | null>;
     get(environmentId: string): Promise<EnvironmentSetupRecord | null>;
-    save(record: EnvironmentSetupRecord): Promise<void>;
+    /**
+     * Replaces the environment's record, unless the row holds a setup requested after this one. With `yieldToRunning`,
+     * also unless the row holds another setup (another key) still `setting_up`: a setup that never started (it waited
+     * past its limit for that one) records nothing over it.
+     */
+    save(record: EnvironmentSetupRecord, opts?: SetupSaveOptions): Promise<void>;
     /**
      * Sets only the running boot's progress of that setup (key), outside the
      * workflow's journal: a live view, best effort; the setup's own saves
