@@ -715,8 +715,9 @@ export class AstGraphRepository {
      * a name, definitions in `preferFiles` (the files the changed code
      * imports or already calls into) or whose parent is in `preferTypes`
      * (types the changed code takes, returns or constructs, which also
-     * covers a class imported through a barrel index) come first, so a cut
-     * never drops the one a call resolves to.
+     * covers a class imported through a barrel index) come first, then those
+     * under `preferDirs` (the directories of the barrels it imports, each
+     * ending in `/`), so a cut does not drop the one a call resolves to.
      * Served by idx_ast_nodes_repo_name.
      */
     async exportNamedNodesJsonString(
@@ -726,6 +727,7 @@ export class AstGraphRepository {
         limit: number,
         preferFiles: string[] = [],
         preferTypes: string[] = [],
+        preferDirs: string[] = [],
     ): Promise<string> {
         if (names.length === 0 || limit <= 0) return '[]';
 
@@ -752,6 +754,8 @@ export class AstGraphRepository {
                         -- IS TRUE: a NULL parent_name must not sort first.
                         ORDER BY (file_path = ANY($5::text[])
                                   OR parent_name = ANY($6::text[])) IS TRUE DESC,
+                                 EXISTS (SELECT 1 FROM unnest($7::text[]) dir
+                                         WHERE starts_with(file_path, dir)) DESC,
                                  file_path, line_start
                     ) AS rn
                     FROM ast_nodes
@@ -764,7 +768,15 @@ export class AstGraphRepository {
                 ORDER BY rn, name, file_path, line_start
                 LIMIT $4
             ) n`,
-            [repoId, names, excludeFiles, limit, preferFiles, preferTypes],
+            [
+                repoId,
+                names,
+                excludeFiles,
+                limit,
+                preferFiles,
+                preferTypes,
+                preferDirs,
+            ],
         );
 
         return result[0]?.nodes_json || '[]';

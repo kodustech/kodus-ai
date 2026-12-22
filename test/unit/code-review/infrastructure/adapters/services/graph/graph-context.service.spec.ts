@@ -586,6 +586,7 @@ describe('GraphContextService', () => {
                 // run() already calls helperA in src/b.ts on base.
                 ['src/b.ts'],
                 [],
+                [],
             );
             const base = writtenBaseGraph();
             expect(base.nodes.map((n: any) => n.qualified_name).sort()).toEqual(
@@ -1012,6 +1013,69 @@ describe('GraphContextService', () => {
                 'Promise',
                 'FooOutput',
             ]);
+        });
+
+        it.each(['lib/report.rb', 'lib/report.ex'])(
+            'keeps the calls inside a #{} interpolation of a heredoc line of %s, and still cuts the comments',
+            async (path) => {
+                // The lines of a heredoc carry no quote, so nothing tells
+                // that the `#{` is inside a literal.
+                await service.generateContext(
+                    mockSandbox,
+                    patchOf(
+                        path,
+                        '    Total: #{Fmt.format_money(total)}',
+                        '    #{render_footer(at)}',
+                        "    Don't pay #{late_fee(at)} if it isn't due",
+                        '    x = 1 # hidden(b)',
+                        '    # hidden(z)',
+                    ),
+                    REPO_ID,
+                );
+
+                const names = namesAsked();
+                expect(names.slice(0, 3)).toEqual([
+                    'format_money',
+                    'render_footer',
+                    'late_fee',
+                ]);
+                expect(names).not.toContain('hidden');
+            },
+        );
+
+        it("ranks next the definitions in the directory of an imported barrel, so a class instantiated at the file's top level keeps its methods", async () => {
+            // `const uc = new Foo()` at module level leaves no CALLS edge,
+            // in base or head: only the barrel import points at the class.
+            const importOf = (target: string) => ({
+                kind: 'IMPORTS',
+                source_qualified: 'src/a.ts',
+                target_qualified: target,
+            });
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                String(path).endsWith('/graph.json')
+                    ? JSON.stringify({
+                          nodes: [dbNode('src/a.ts', 'handle', 3)],
+                          edges: [
+                              importOf('src/use-cases/index.ts'),
+                              importOf('app/services/__init__.py'),
+                              importOf('src/b.ts'),
+                              importOf('index.ts'),
+                          ],
+                      })
+                    : '<context/>',
+            );
+
+            await service.generateContext(
+                mockSandbox,
+                withPatch('@@ -3,1 +3,1 @@\n+    return uc.run(n);'),
+                REPO_ID,
+            );
+
+            const [, , , , , , preferDirs] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            // A barrel at the repo's root says nothing: every file is under it.
+            expect(preferDirs).toEqual(['src/use-cases/', 'app/services/']);
         });
 
         it('ranks first the definitions in files the changed code already calls on base, so a class from a barrel and instantiated in the file keeps its methods', async () => {
