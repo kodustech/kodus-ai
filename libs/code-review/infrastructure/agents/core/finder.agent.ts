@@ -777,6 +777,8 @@ export interface RunFinderWithVerifyParams {
     skipHeavyPasses?: boolean;
     /** Skip ONLY the synthesis-rescue pass. */
     skipSynthesisRescue?: boolean;
+    /** The caller judges the findings itself: none is verified here. */
+    skipVerify?: boolean;
     /** Langfuse telemetry context (org/team/PR/repo) — names the finder, recall
      *  and per-finding verify observations so the trace is attributable. */
     telemetryMetadata?: LangfuseTelemetryMetadata;
@@ -1082,12 +1084,12 @@ export async function runFinderWithVerify(
         ...(lensResult?.passStats ?? []),
     ];
 
-    if (suggestions.length === 0) {
+    if (suggestions.length === 0 || params.skipVerify) {
         return {
             reasoning,
-            kept: [],
-            keptEvidence: [],
-            keptParseMode: [],
+            kept: suggestions,
+            keptEvidence: suggestions.map(() => buildToolEvidenceSummary([])),
+            keptParseMode: suggestions.map(() => 'default-keep' as const),
             droppedByVerify: [],
             unverified: [],
             droppedByQuoteCheck: [],

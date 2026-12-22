@@ -2443,6 +2443,9 @@ export class SecurityScanEngine {
             // to chase.
             skipHeavyPasses: true,
             skipSynthesisRescue: true,
+            // Each finding takes the scan's own check (scan-verifier.ts), which
+            // also reads what stops it elsewhere: one check, not two.
+            skipVerify: true,
             allowedLabels: ['security'],
             laneFocus: buildLensFocus(vulnClass),
             contextWindowTokens: m.contextWindowTokens,
