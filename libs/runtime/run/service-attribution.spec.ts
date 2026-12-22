@@ -100,6 +100,43 @@ services:
         expect(notBootedServiceOf('apps/web/x.tsx', roots, ['api'])).toBe('web');
     });
 
+    it('keeps the earlier build context when a later file gives build without one, as Compose merges build key by key', () => {
+        const base = [
+            'services:',
+            '  api:',
+            '    build: ./apps/api',
+            '    volumes: ["./libs:/app/libs"]',
+            '  web:',
+            '    build: { context: ./apps/web }',
+            '    profiles: [off]',
+            '    volumes: ["./libs:/app/libs"]',
+            '',
+        ].join('\n');
+        const alone = composeServiceRoots([{ path: 'docker-compose.yml', text: base }])!;
+        for (const overlay of ['services:\n  web:\n    build: { target: dev }\n', 'services:\n  web:\n    build: { args: [MODE=dev] }\n']) {
+            const roots = composeServiceRoots([
+                { path: 'docker-compose.yml', text: base },
+                { path: 'overlay.yml', text: overlay },
+            ])!;
+            expect(roots).toEqual(alone);
+            expect(roots.find((s) => s.name === 'web')!.sourceRoots).toEqual(['apps/web']);
+            // libs is a dev mount of both, built by neither: a change there is not the switched-off web's alone.
+            expect(notBootedServiceOf('libs/x.ts', roots, ['api'])).toBeUndefined();
+        }
+    });
+
+    it('resolves a later Dockerfile against the earlier context, and drops the context only on a later context or reset', () => {
+        const base = 'services:\n  web:\n    build: { context: ./apps/web }\n    volumes: ["./libs:/app/libs", "./apps/web/src:/app/src"]\n';
+        const rootsWith = (overlay: string) =>
+            composeServiceRoots([
+                { path: 'docker-compose.yml', text: base },
+                { path: 'overlay.yml', text: overlay },
+            ])!.find((s) => s.name === 'web')!.sourceRoots;
+        expect(rootsWith('services:\n  web:\n    build: { dockerfile: docker/Dockerfile.dev }\n')).toEqual(['apps/web', 'apps/web/docker', 'apps/web/src']);
+        expect(rootsWith('services:\n  web:\n    build: { context: . }\n')).toEqual(['apps/web/src', 'libs']);
+        expect(rootsWith('services:\n  web:\n    build: !reset null\n')).toEqual(['apps/web/src', 'libs']);
+    });
+
     it('throws on a file it cannot parse (the reader logs it), and the output always passes the stored schema', () => {
         expect(() => composeServiceRoots([{ path: 'a.yml', text: 'services: [' }])).toThrow();
         expect(SetupServicesSchema.safeParse(composeServiceRoots([{ path: 'a.yml', text: compose }])).success).toBe(true);

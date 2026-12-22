@@ -334,13 +334,49 @@ interface ServiceDirs {
     mounts: Set<string>;
 }
 
+/** A service's `build` as the compose files merged so far give it: Compose merges `build` key by key across files. */
+interface BuildKeys {
+    context?: unknown;
+    dockerfile?: unknown;
+}
+
 /**
- * Every service of these compose files (merged by name, later files override a service's build) with the directories of the
+ * The build after a later file's `build`: a string is its context; a map sets only the keys it gives, so a later
+ * `build: { target: dev }` or `build: { dockerfile: Dockerfile.dev }` keeps the earlier context; `!reset` (null) clears it.
+ */
+function mergedBuild(earlier: BuildKeys | undefined, later: unknown): BuildKeys {
+    if (typeof later === 'string') return { ...earlier, context: later };
+    if (!isMap(later)) return {};
+    return {
+        context: 'context' in later ? later.context : earlier?.context,
+        dockerfile: 'dockerfile' in later ? later.dockerfile : earlier?.dockerfile,
+    };
+}
+
+/** The build and context directories of a merged build: its context, and the Dockerfile's folder resolved from it. */
+function buildDirs(build: BuildKeys): { build: Set<string>; contexts: Set<string> } {
+    const dirs = { build: new Set<string>(), contexts: new Set<string>() };
+    const ctxDir = repoDirectory(build.context);
+    if (ctxDir) {
+        dirs.build.add(ctxDir);
+        dirs.contexts.add(ctxDir);
+    }
+    if (typeof build.dockerfile === 'string') {
+        const file = repoDirectory(build.dockerfile, typeof build.context === 'string' && ctxDir !== undefined ? ctxDir : '');
+        const dir = file?.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined;
+        if (dir && !dir.startsWith('.')) dirs.build.add(dir);
+    }
+    return dirs;
+}
+
+/**
+ * Every service of these compose files (merged by name, a later file's `build` key by key as Compose does) with the directories of the
  * repository it runs code from, whether or not a profile switches it off. Paths are relative to the repository root, as the
  * cell resolves them. A root context contributes nothing. Undefined: a file that cannot be read, so no claim is made.
  */
 export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: string }>): ComposeServiceRoots[] | undefined {
     const merged = new Map<string, ServiceDirs>();
+    const builds = new Map<string, BuildKeys>();
     for (const file of files) {
         // A file YAML cannot parse throws: the caller (compose-services.reader.ts) logs it and records no services.
         const doc: unknown = yaml.load(file.text, { ...COMPOSE_ROOTS_YAML, schema: COMPOSE_SCHEMA });
@@ -350,19 +386,9 @@ export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: s
             const entry = merged.get(name) ?? { build: new Set<string>(), contexts: new Set<string>(), mounts: new Set<string>() };
             merged.set(name, entry);
             if (raw.build !== undefined) {
-                entry.build.clear();
-                entry.contexts.clear();
-                const context = typeof raw.build === 'string' ? raw.build : isMap(raw.build) ? raw.build.context : undefined;
-                const ctxDir = repoDirectory(context);
-                if (ctxDir) {
-                    entry.build.add(ctxDir);
-                    entry.contexts.add(ctxDir);
-                }
-                if (isMap(raw.build) && typeof raw.build.dockerfile === 'string') {
-                    const file = repoDirectory(raw.build.dockerfile, typeof context === 'string' && ctxDir !== undefined ? ctxDir : '');
-                    const dir = file?.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined;
-                    if (dir && !dir.startsWith('.')) entry.build.add(dir);
-                }
+                const build = mergedBuild(builds.get(name), raw.build);
+                builds.set(name, build);
+                Object.assign(entry, buildDirs(build));
             }
             if (Array.isArray(raw.volumes)) {
                 for (const v of raw.volumes) {
