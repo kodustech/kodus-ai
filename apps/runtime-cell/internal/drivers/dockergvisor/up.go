@@ -62,6 +62,7 @@ func (d *Driver) upProject(ctx context.Context, req driver.UpRequest, sp *spareS
 		b.timed(PhaseRender, b.render),     // the cell's compose file, checked against what compose will run
 		b.timed(PhasePull, b.pull),         // the images the cell did not build, pulled by the cell, never by compose
 		b.imageLabels,                      // no service image carries a label of the cell's, which Docker would merge into its container
+		b.recordDisk,                       // a setup's app starts from the disk alone, and what it reads there is recorded
 		b.data,                             // the data the app starts on: a golden copy, the bake's, or fresh
 		b.announce,                         // a spare's addresses, for the claim's egress, before any starts
 		b.up,                               // compose up, and what came up
@@ -77,6 +78,16 @@ func (d *Driver) upProject(ctx context.Context, req driver.UpRequest, sp *spareS
 		}
 	}
 	return b.sources, nil
+}
+
+// recordDisk records what the app of a setup reads of the disk (the template
+// is saved from its host): its images are built and pulled, so what follows is
+// what a host made from the template does first (diskwarm).
+func (b *projectBoot) recordDisk() error {
+	if b.d.cfg.DiskRecorder != nil && b.sp == nil && b.d.peek(b.ref.MachineID).setup {
+		b.d.cfg.DiskRecorder.Record(b.ctx)
+	}
+	return nil
 }
 
 // Phase names of the boot's own steps (the builds' are in build.go).

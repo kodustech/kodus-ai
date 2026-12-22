@@ -37,7 +37,7 @@ The cell binary: the composition root of the cell agent ([architecture.md](../..
 
 ## Module map
 
-Files (20, tests apart): `claim_limits.go`, `config.go`, `disk.go`, `drivers.go`, `environment_bindings.go`, `host_seal.go`, `localpki.go`, `main.go`, `memory.go`, `microvm.go`, `preflight.go`, `preflight_network.go`, `register.go`, `roots.go`, `sandbox.go`, `serve.go`, `source_cache.go`, `template.go`, `trust.go`, `wire.go`
+Files (21, tests apart): `claim_limits.go`, `config.go`, `disk.go`, `disk_warm.go`, `drivers.go`, `environment_bindings.go`, `host_seal.go`, `localpki.go`, `main.go`, `memory.go`, `microvm.go`, `preflight.go`, `preflight_network.go`, `register.go`, `roots.go`, `sandbox.go`, `serve.go`, `source_cache.go`, `template.go`, `trust.go`, `wire.go`
 
 Imports these Runtime modules:
 
@@ -46,6 +46,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/buildmirror`](../../internal/buildmirror/AGENTS.md)
 - [`apps/runtime-cell/internal/cellupdate`](../../internal/cellupdate/AGENTS.md)
 - [`apps/runtime-cell/internal/claimlimits`](../../internal/claimlimits/AGENTS.md)
+- [`apps/runtime-cell/internal/diskwarm`](../../internal/diskwarm/AGENTS.md)
 - [`apps/runtime-cell/internal/dockercli`](../../internal/dockercli/AGENTS.md)
 - [`apps/runtime-cell/internal/driver`](../../internal/driver/AGENTS.md)
 - [`apps/runtime-cell/internal/driver/fake`](../../internal/driver/fake/AGENTS.md)
