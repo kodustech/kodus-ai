@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import { EmptyState } from "@components/system/empty-state";
 import {
     FilterOptions,
@@ -9,11 +9,13 @@ import {
     type AppliedFilter,
 } from "@components/system/filter-menu";
 import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level-badge";
+import { Button } from "@components/ui/button";
+import { Checkbox } from "@components/ui/checkbox";
 import { DataTable, type DataTableColumnDef } from "@components/ui/data-table";
 import { Skeleton } from "@components/ui/skeleton";
 import { TableContainer } from "@components/ui/table";
 import type { QueueArea } from "@libs/security-scan/domain/fix-queue";
-import type { IssueListItem, IssueStatus } from "@services/issues/types";
+import type { IssueStatus } from "@services/issues/types";
 import {
     confidenceOf,
     confidenceText,
@@ -24,7 +26,7 @@ import type { SeverityLevel } from "src/core/types";
 import { cn } from "src/core/utils/components";
 
 import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-button";
-import { repositoryKey } from "./repository-filter";
+import { rowsFixPrompt } from "./list-prompt";
 import type { SecurityRow } from "./security-rows";
 
 export const AREA_LABEL: Record<QueueArea, string> = {
@@ -125,7 +127,6 @@ export function IssueList({
     shown,
     filters,
     onFilters,
-    findings,
     loading,
     selected,
     onOpen,
@@ -137,7 +138,6 @@ export function IssueList({
     shown: SecurityRow[];
     filters: RowFilters;
     onFilters: (next: RowFilters) => void;
-    findings: IssueListItem[];
     loading: boolean;
     selected?: string;
     onOpen: (row: SecurityRow) => void;
@@ -197,16 +197,32 @@ export function IssueList({
         () => columnsFor(showRepository, showStatus),
         [showRepository, showStatus],
     );
-    const code = useMemo(() => {
-        const ids = new Set(
-            shown.flatMap((r) => (r.item.issueId ? [r.item.issueId] : [])),
-        );
-        return findings.filter((f) => ids.has(f.uuid));
-    }, [shown, findings]);
-    // A coding agent fixes one checkout: a prompt spanning repositories
-    // would send it to files it does not have.
-    const oneRepository =
-        new Set(code.map((f) => repositoryKey(f.repository))).size === 1;
+    // Kept by id: a row the filters hide stays picked, but is not copied.
+    const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+    const chosen = shown.filter((row) => picked.has(row.id));
+    // With none picked, everything listed that is still to fix.
+    const toCopy = chosen.length
+        ? chosen
+        : shown.filter((row) => row.status === "open");
+    const picks: Picks = {
+        picked,
+        all:
+            chosen.length === 0
+                ? false
+                : chosen.length === shown.length || "indeterminate",
+        toggle: (id) =>
+            setPicked((now) => {
+                const next = new Set(now);
+                if (!next.delete(id)) next.add(id);
+                return next;
+            }),
+        toggleAll: () =>
+            setPicked(
+                chosen.length === shown.length
+                    ? new Set()
+                    : new Set(shown.map((row) => row.id)),
+            ),
+    };
 
     return (
         <section aria-label="Issues" className="@container flex flex-col gap-3">
@@ -268,26 +284,42 @@ export function IssueList({
                         </span>{" "}
                         · Verify before acting
                     </p>
-                    {code.length > 1 && oneRepository && (
-                        <CopyFixPromptButton
-                            variant="cancel"
-                            ids={code.map((f) => f.uuid)}
-                            label={`Copy fix prompt for ${code.length} code issues`}
-                        />
+                    {toCopy.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            {chosen.length > 0 && (
+                                <Button
+                                    size="xs"
+                                    variant="cancel"
+                                    onClick={() => setPicked(new Set())}>
+                                    Clear selection
+                                </Button>
+                            )}
+                            <CopyFixPromptButton
+                                ids={toCopy.map((row) => row.id)}
+                                getPrompt={() => rowsFixPrompt(toCopy)}
+                                label={
+                                    chosen.length
+                                        ? `Copy fix prompt for ${chosen.length} selected`
+                                        : `Copy fix prompt for ${toCopy.length} ${toCopy.length === 1 ? "issue" : "issues"}`
+                                }
+                            />
+                        </div>
                     )}
                 </div>
             )}
 
             {shown.length > 0 ? (
-                <TableContainer className={cn(FRAME, NARROW)}>
-                    <DataTable
-                        data={shown}
-                        columns={columns}
-                        getRowId={(row) => row.id}
-                        meta={{ peek: selected }}
-                        onRowClick={onOpen}
-                    />
-                </TableContainer>
+                <PicksContext.Provider value={picks}>
+                    <TableContainer className={cn(FRAME, NARROW)}>
+                        <DataTable
+                            data={shown}
+                            columns={columns}
+                            getRowId={(row) => row.id}
+                            meta={{ peek: selected }}
+                            onRowClick={onOpen}
+                        />
+                    </TableContainer>
+                </PicksContext.Provider>
             ) : loading ? (
                 <div
                     role="status"
@@ -318,7 +350,7 @@ const FRAME =
 
 /** On a narrow list the last three columns move under the title. */
 const NARROW =
-    "@max-[52rem]:[&_thead]:hidden @max-[52rem]:[&_td:nth-child(n+3)]:hidden @max-[52rem]:[&_td]:px-3 @max-[52rem]:[&_td:first-child]:w-px!";
+    "@max-[52rem]:[&_thead]:hidden @max-[52rem]:[&_td:nth-child(n+4)]:hidden @max-[52rem]:[&_td]:px-3 @max-[52rem]:[&_td:nth-child(2)]:w-px!";
 
 const foundText = (row: SecurityRow, showStatus: boolean) =>
     showStatus && row.status !== "open"
@@ -329,11 +361,56 @@ const foundText = (row: SecurityRow, showStatus: boolean) =>
                 addSuffix: true,
             });
 
+type Picks = {
+    picked: ReadonlySet<string>;
+    all: boolean | "indeterminate";
+    toggle: (id: string) => void;
+    toggleAll: () => void;
+};
+
+/** A context, so picking a row does not rebuild the columns and lose focus. */
+const PicksContext = createContext<Picks>({
+    picked: new Set(),
+    all: false,
+    toggle: () => {},
+    toggleAll: () => {},
+});
+
+/** The whole cell picks, and nothing in it opens the row. */
+function PickCell({ row }: { row?: SecurityRow }) {
+    const { picked, all, toggle, toggleAll } = useContext(PicksContext);
+    const pick = () => (row ? toggle(row.id) : toggleAll());
+    return (
+        <div className="w-12 @max-[52rem]:w-9">
+            <div
+                className="absolute inset-0 flex cursor-pointer items-center justify-center"
+                onKeyDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                    e.stopPropagation();
+                    pick();
+                }}>
+                <Checkbox
+                    aria-label={
+                        row ? `Select ${row.item.title}` : "Select all issues"
+                    }
+                    checked={row ? picked.has(row.id) : all}
+                />
+            </div>
+        </div>
+    );
+}
+
 /** No column sorts: the list comes in the order to fix things. */
 const columnsFor = (
     showRepository: boolean,
     showStatus: boolean,
 ): DataTableColumnDef<SecurityRow>[] => [
+    {
+        id: "pick",
+        size: 52,
+        header: () => <PickCell />,
+        cell: ({ row }) => <PickCell row={row.original} />,
+    },
     {
         id: "severity",
         header: "Severity",

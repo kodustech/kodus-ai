@@ -87,11 +87,22 @@ jest.mock(
     "../issues/_components/security-scan/run-security-scan-dialog",
     () => ({ RunSecurityScanButton: () => null }),
 );
-jest.mock("./_components/cloud-accounts", () => ({
-    CloudAccounts: ({ scan }: { scan?: { uuid: string } }) => (
-        <p>cloud accounts from {scan?.uuid ?? "none"}</p>
-    ),
-}));
+jest.mock("./_components/cloud-accounts", () => {
+    const { latestCloudAccountScan } = jest.requireActual(
+        "./_components/latest-cloud-scan",
+    );
+    return {
+        CloudAccounts: ({ scans, focus }: { scans: []; focus?: string }) => (
+            <>
+                <p>
+                    cloud accounts from{" "}
+                    {latestCloudAccountScan(scans)?.uuid ?? "none"}
+                </p>
+                {focus && <p>cloud report at {focus}</p>}
+            </>
+        ),
+    };
+});
 jest.mock("@services/security-scans/threat-model", () => ({
     useThreatModel: () => ({}),
 }));

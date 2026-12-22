@@ -33,7 +33,7 @@ jest.mock("@components/ui/syntax-highlight", () => ({
 }));
 jest.mock("../../issues/_components/copy-fix-prompt-button", () => ({
     CopyFixPromptButton: ({ label, ids }: { label: string; ids: string[] }) => (
-        <button type="button">
+        <button type="button" data-testid="copy-list">
             {label}: {ids.join(",")}
         </button>
     ),
@@ -399,18 +399,59 @@ describe("filters", () => {
         expect(titles()).toHaveLength(2);
     });
 
-    it("offers one prompt for the code issues of one repository, not of several", () => {
-        show({ findings });
-        expect(
-            screen.getByText("Copy fix prompt for 2 code issues: one,two"),
-        ).toBeTruthy();
-    });
+    const copyList = () => screen.getByTestId("copy-list").textContent;
 
-    it("offers none across repositories", () => {
+    it("offers one prompt for everything listed, across repositories and kinds", async () => {
+        report("s", [source(repository, secret)], buckets());
         show({
+            scans: [scan("s")],
             findings: [finding("one"), finding("two", { repository: other })],
         });
-        expect(screen.queryByText(/Copy fix prompt for/)).toBeNull();
+        await screen.findByText("Make buckets private");
+        expect(copyList()).toMatch(/^Copy fix prompt for 4 issues: /);
+    });
+
+    it("copies only what the filters show and what is still open", () => {
+        show({
+            findings: [...findings, finding("done", { status: "resolved" })],
+        });
+        expect(copyList()).toBe(
+            "Copy fix prompt for 2 issues: code:one,code:two",
+        );
+        filter("All", "Status");
+        expect(copyList()).toBe(
+            "Copy fix prompt for 2 issues: code:one,code:two",
+        );
+        filter("Low", "Severity");
+        expect(copyList()).toBe("Copy fix prompt for 1 issue: code:two");
+    });
+
+    it("copies the picked rows alone, and picking opens nothing", () => {
+        show({ findings });
+        const box = screen.getByRole("checkbox", { name: "Select Bug two" });
+        fireEvent.keyDown(box, { key: " " });
+        fireEvent.click(box);
+        expect(screen.queryByTestId("finding-panel")).toBeNull();
+        expect(copyList()).toBe("Copy fix prompt for 1 selected: code:two");
+        fireEvent.click(
+            screen.getByRole("checkbox", { name: "Select all issues" }),
+        );
+        expect(copyList()).toBe(
+            "Copy fix prompt for 2 selected: code:one,code:two",
+        );
+        fireEvent.click(
+            screen.getByRole("button", { name: "Clear selection" }),
+        );
+        expect(copyList()).toMatch(/for 2 issues/);
+    });
+
+    it("does not copy a picked row the filters hide", () => {
+        show({ findings });
+        fireEvent.click(
+            screen.getByRole("checkbox", { name: "Select Bug one" }),
+        );
+        filter("Low", "Severity");
+        expect(copyList()).toBe("Copy fix prompt for 1 issue: code:two");
     });
 });
 

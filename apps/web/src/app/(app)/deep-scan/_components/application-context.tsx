@@ -252,6 +252,7 @@ export function ScanReport({
     compact,
     focus,
     open,
+    folded,
 }: {
     scan: SecurityScan;
     view: ReportView;
@@ -260,6 +261,8 @@ export function ScanReport({
     focus?: string;
     /** The only report on the page: read from the start. */
     open?: boolean;
+    /** Beside a page that already shows the findings: named for what is left. */
+    folded?: boolean;
 }) {
     const [report, set] = useState<Report>();
     // Packages: the search box, opened on the package a link named.
@@ -360,10 +363,14 @@ export function ScanReport({
                         )}
                         <div className="min-w-0 flex-1 basis-44">
                             <div className="truncate font-medium">
-                                {scan.repository.fullName}
+                                {folded
+                                    ? "Scan report"
+                                    : scan.repository.fullName}
                             </div>
                             <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
-                                {analysisLabel(scan) || "Scan report"}{" "}
+                                {folded
+                                    ? "AI summary and what was sent to the model"
+                                    : analysisLabel(scan) || "Scan report"}{" "}
                                 {scan.contextProfile !== "repository" &&
                                     !scan.contextProfile?.startsWith("c_") &&
                                     scan.contextProfile}
@@ -820,6 +827,7 @@ export function ApplicationResults({
     scans,
     view = "overview",
     hideEmpty = false,
+    folded = false,
     focus,
 }: {
     scans: SecurityScan[];
@@ -828,6 +836,8 @@ export function ApplicationResults({
     focus?: string;
     /** Render nothing, not the empty state, when there are no reports. */
     hideEmpty?: boolean;
+    /** Start closed: the page already shows what the report found. */
+    folded?: boolean;
 }) {
     const seen = new Set<string>();
     const reports = scans
@@ -872,7 +882,8 @@ export function ApplicationResults({
                         key={scan.uuid}
                         scan={scan}
                         focus={focus}
-                        open={reports.length === 1}
+                        folded={folded}
+                        open={!folded && reports.length === 1}
                     />
                 ))}
             </div>

@@ -63,15 +63,15 @@ it("groups findings of a check made before kinds were kept", () => {
     ]);
     expect(issues.map((i) => [i.kind, i.title, i.resources.length])).toEqual([
         ["exposure", "Bucket is public", 1],
-        // Both critical: the package on more resources comes first.
-        ["vulnerability", "zlib", 2],
+        // Both critical: the account setting comes before the package.
         ["account", "Hardware MFA should be enabled for the root user", 1],
+        ["vulnerability", "zlib", 2],
         ["hygiene", "Versioning is off", 1],
     ]);
     expect(fixFirst(issues).map((i) => i.title)).toEqual([
         "Bucket is public",
-        "zlib",
         "Hardware MFA should be enabled for the root user",
+        "zlib",
     ]);
 });
 

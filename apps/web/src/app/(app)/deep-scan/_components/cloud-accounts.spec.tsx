@@ -1,6 +1,8 @@
 /** @jest-environment jsdom */
+import { getSecurityScan } from "@services/security-scans/fetch";
+import type { SecurityScan } from "@services/security-scans/types";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render as rtl, screen } from "@testing-library/react";
+import { render as rtl, screen, waitFor } from "@testing-library/react";
 
 import { CloudAccounts } from "./cloud-accounts";
 
@@ -12,6 +14,12 @@ const render = (ui: React.ReactElement) =>
     );
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
+}));
+
+jest.mock("./application-context", () => ({
+    ApplicationResults: ({ folded }: { folded?: boolean }) => (
+        <p>report {folded ? "folded" : "open"}</p>
+    ),
 }));
 
 const mockPermission = jest.fn(() => true);
@@ -46,7 +54,7 @@ it("shows the account check of each connected account, and only those", () => {
             { id: "c_new", name: "New", provider: "aws", verified: false },
         ],
     });
-    render(<CloudAccounts />);
+    render(<CloudAccounts scans={[]} />);
     expect(screen.getByRole("region", { name: "Prod" })).toBeTruthy();
     expect(screen.getByText("check c_prod")).toBeTruthy();
     expect(screen.getByText(/AWS · 611816806956/)).toBeTruthy();
@@ -55,7 +63,7 @@ it("shows the account check of each connected account, and only those", () => {
 
 it("points to Plugins when no account is connected yet", () => {
     mockConnections.mockReturnValue({ isLoading: false, data: [] });
-    render(<CloudAccounts />);
+    render(<CloudAccounts scans={[]} />);
     expect(screen.getByText("No cloud account connected.")).toBeTruthy();
     expect(
         screen
@@ -67,7 +75,43 @@ it("points to Plugins when no account is connected yet", () => {
 it("asks nothing of the API without the permission to manage connections", () => {
     mockPermission.mockReturnValueOnce(false);
     mockConnections.mockReturnValue({ isLoading: false, data: [] });
-    const { container } = render(<CloudAccounts />);
+    const { container } = render(<CloudAccounts scans={[]} />);
     expect(mockConnections).toHaveBeenLastCalledWith(undefined);
-    expect(container.innerHTML).toBe("");
+    // The scan's own report still says what this person may know.
+    expect(container.textContent).toBe("report open");
+});
+
+describe("the scan's own report", () => {
+    const scan = {
+        uuid: "s",
+        status: "completed",
+        analyses: ["cloud"],
+        hasReport: true,
+        repository: { id: "r" },
+    } as unknown as SecurityScan;
+    const open = async (applicationReport: Record<string, unknown>) => {
+        mockConnections.mockReturnValue({
+            isLoading: false,
+            data: [{ id: "c", name: "Prod", provider: "aws", verified: true }],
+        });
+        jest.mocked(getSecurityScan).mockResolvedValue({
+            ...scan,
+            applicationReport,
+        } as never);
+        render(<CloudAccounts scans={[scan]} />);
+        await waitFor(() => expect(getSecurityScan).toHaveBeenCalled());
+    };
+
+    it("stays folded when the accounts already show what was found", async () => {
+        await open({ buckets: [{ provider: "aws" }] });
+        expect(await screen.findByText("report folded")).toBeTruthy();
+    });
+
+    it("opens when only it shows a result: storage outside AWS, or an attack", async () => {
+        await open({ buckets: [{ provider: "gcp" }] });
+        expect(await screen.findByText("report open")).toBeTruthy();
+        document.body.innerHTML = "";
+        await open({ attackChains: [{ title: "a" }] });
+        expect(await screen.findByText("report open")).toBeTruthy();
+    });
 });

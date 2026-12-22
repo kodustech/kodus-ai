@@ -20,7 +20,6 @@ import {
 } from "@services/security-scans/cloud";
 import {
     cvesOf,
-    fixFirst,
     groupIssues,
     kindCopy,
     kinds,
@@ -44,7 +43,10 @@ import {
     UnpinnedActionsOld,
     UnpinnedActionsTable,
 } from "src/app/(app)/deep-scan/_components/unpinned-actions-table";
-import { severityColorVar } from "src/core/components/system/issue-severity-level-badge";
+import {
+    IssueSeverityLevelBadge,
+    severityColorVar,
+} from "src/core/components/system/issue-severity-level-badge";
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
@@ -205,7 +207,7 @@ export function coverageNotes(
     const t = report.threats;
     if (t?.capped && t.source === "Security Hub")
         notes.push(
-            `Read the first ${HUB_CAP} findings of this kind in region ${region}. More exist: open Security Hub to see them. Counts of security alerts below are a floor: there are at least that many.`,
+            `The first ${HUB_CAP} from Security Hub in ${region}, medium severity and above. There are more, so a count with a "+" is a minimum.`,
         );
     if (t?.incomplete)
         notes.push(
@@ -272,9 +274,6 @@ export function AccountCheckPanel({
     const cloud = connection.provider === "gcp" ? "Google Cloud" : "AWS";
     const [error, setError] = useState("");
     const [now] = useState(Date.now);
-    const [open, setOpen] = useState<string[]>([]);
-    const [picked, setPicked] = useState<string[]>([]);
-    const [copied, setCopied] = useState(false);
     const query = useQuery({
         queryKey: ["cloud-report", teamId, connection.id],
         queryFn: () =>
@@ -304,13 +303,6 @@ export function AccountCheckPanel({
     const issues = view.issues;
     const ignored = view.accepted;
     const due = view.due;
-    const chosen = issues.filter((i) => picked.includes(i.key));
-    const pick = (key: string, on: boolean) => {
-        setCopied(false);
-        setPicked((keys) =>
-            on ? [...keys, key] : keys.filter((k) => k !== key),
-        );
-    };
     const denied = report
         ? // Reports stored before the cost module was removed may still name it.
           (Object.keys(moduleNames) as CloudModule[]).filter(
@@ -404,57 +396,30 @@ export function AccountCheckPanel({
             return false;
         }
     }
-    const show = (key: string) => {
-        setOpen((keys) => (keys.includes(key) ? keys : [...keys, key]));
-        requestAnimationFrame(() =>
-            document
-                .getElementById(anchor(key))
-                ?.scrollIntoView?.({ behavior: "smooth", block: "start" }),
-        );
-    };
     return (
         <section aria-label="Account check" className="space-y-4">
-            <div className="flex items-start justify-between gap-3">
-                <div>
-                    <h3 className="font-medium">Account check</h3>
-                    <p className="text-text-secondary text-xs leading-5">
-                        {running
-                            ? "Reading the account during the deep scan…"
-                            : failedRead
-                              ? "Not read by the deep scan." +
-                                (report && !report.signIn
-                                    ? " Showing the last good read, " +
-                                      ago(report.checkedAt, now) +
-                                      "."
-                                    : "")
-                              : report
-                                ? [
-                                      "Read by the deep scan " +
-                                          ago(report.checkedAt, now),
-                                      report.posture &&
-                                          report.posture.checked +
-                                              " of " +
-                                              plural(
-                                                  report.posture.buckets,
-                                                  "bucket",
-                                              ) +
-                                              " read",
-                                      report.threats &&
-                                          report.threats.source !== "none" &&
-                                          "findings from " +
-                                              report.threats.source,
-                                      report.code &&
-                                          plural(
-                                              report.code.mapped,
-                                              "finding",
-                                          ) + " traced to Terraform",
-                                  ]
-                                      .filter(Boolean)
-                                      .join(" · ")
-                                : "Run a deep scan with Cloud to read this account. The read is read-only and spends no tokens."}
-                    </p>
-                </div>
-            </div>
+            <p className="text-text-secondary text-xs leading-5">
+                {running
+                    ? "Reading the account during the deep scan…"
+                    : failedRead
+                      ? "Not read by the deep scan." +
+                        (report && !report.signIn
+                            ? " Showing the last good read, " +
+                              ago(report.checkedAt, now) +
+                              "."
+                            : "")
+                      : report
+                        ? [
+                              "Read by the deep scan " +
+                                  ago(report.checkedAt, now),
+                              report.code &&
+                                  plural(report.code.mapped, "finding") +
+                                      " traced to Terraform",
+                          ]
+                              .filter(Boolean)
+                              .join(" · ")
+                        : "Run a deep scan with Cloud to read this account. It only reads, and never changes anything."}
+            </p>
             {(error || check?.status === "failed") && (
                 <p role="alert" className="text-danger text-xs">
                     {error ||
@@ -509,75 +474,26 @@ export function AccountCheckPanel({
                     file.
                 </p>
             )}
-            {report &&
-                coverageNotes(report, connection).map((note) => (
-                    <p key={note} className="text-text-secondary text-xs">
-                        {note}
-                    </p>
-                ))}
+            {report && !report.signIn && (
+                <ReadSummary report={report} connection={connection} />
+            )}
             {report && !report.signIn && (
                 <>
-                    <FixFirst issues={fixFirst(issues)} onShow={show} />
-                    {issues.length > 1 && (
-                        <div className="flex items-center justify-end gap-2">
-                            <Button
-                                size="xs"
-                                variant="cancel"
-                                onClick={() => {
-                                    setCopied(false);
-                                    setPicked(
-                                        chosen.length === issues.length
-                                            ? []
-                                            : issues.map((i) => i.key),
-                                    );
-                                }}>
-                                {chosen.length === issues.length
-                                    ? "Clear selection"
-                                    : "Select all"}
-                            </Button>
-                            <Button
-                                size="xs"
-                                variant="cancel"
-                                leftIcon={<Copy />}
-                                disabled={!chosen.length}
-                                onClick={() => {
-                                    ClipboardHelpers.copyTextToClipboard(
-                                        fixPrompt(chosen),
-                                    );
-                                    setCopied(true);
-                                }}>
-                                {copied && chosen.length
-                                    ? "Copied"
-                                    : chosen.length
-                                      ? `Copy prompt for ${chosen.length} selected`
-                                      : "Select issues to copy one prompt"}
-                            </Button>
-                        </div>
-                    )}
-                    {kinds
-                        .filter((k) => sources(k).some(read))
-                        .map((k) => (
-                            <KindSection
-                                key={k}
-                                kind={k}
-                                emptyText={partly(k, sources(k))}
-                                issues={issues.filter((i) => i.kind === k)}
-                                open={open}
-                                onToggle={(key, isOpen) =>
-                                    setOpen((keys) =>
-                                        isOpen
-                                            ? keys.includes(key)
-                                                ? keys
-                                                : [...keys, key]
-                                            : keys.filter((x) => x !== key),
-                                    )
-                                }
-                                onIgnore={ignore}
-                                onIgnoreMany={ignoreMany}
-                                picked={picked}
-                                onPick={pick}
-                            />
-                        ))}
+                    <AccountIssues
+                        issues={issues}
+                        clean={kinds
+                            .filter(
+                                (k) =>
+                                    sources(k).some(read) &&
+                                    !issues.some((i) => i.kind === k),
+                            )
+                            .map((k) => ({
+                                kind: k,
+                                text: partly(k, sources(k)),
+                            }))}
+                        onIgnore={ignore}
+                        onIgnoreMany={ignoreMany}
+                    />
                     {due.length > 0 && (
                         <p className="text-text-secondary text-xs">
                             {plural(due.length, "accepted place")} passed{" "}
@@ -722,74 +638,232 @@ export function FixFirst({
     );
 }
 
-function KindSection({
-    kind,
+/** One line per kind of read: what it covered, and what it did not. */
+export function ReadSummary({
+    report,
+    connection,
+}: {
+    report: AccountReport;
+    connection: { region?: string; modules?: CloudModule[] };
+}) {
+    const { posture, threats } = report;
+    const rows = (Object.keys(moduleNames) as CloudModule[]).flatMap((m) => {
+        const state = report.modules[m];
+        if (!state || state === "off") return [];
+        const read = state === "read";
+        const notes = !read
+            ? []
+            : m === "keys" || m === "governance"
+              ? []
+              : // Each row tells only its own module's gaps.
+                coverageNotes(
+                    { region: report.region, [m]: report[m] },
+                    connection,
+                );
+        const off = m === "threats" && threats?.source === "none";
+        const cut =
+            notes.length > 0 ||
+            (m === "posture" && !!posture && posture.checked < posture.buckets);
+        const status = !read
+            ? state === "denied"
+                ? "Not granted"
+                : "Not checked"
+            : off
+              ? "Not checked"
+              : cut
+                ? "Partly checked"
+                : "Checked";
+        const text =
+            notes.join(" ") ||
+            (read && m === "posture" && posture
+                ? `${posture.checked} of ${plural(posture.buckets, "bucket")}`
+                : read && m === "threats" && threats && !off
+                  ? `From ${threats.source}, medium severity and above`
+                  : read && m === "instances" && report.instances
+                    ? `EC2 in ${plural(report.instances.regions, "region")}`
+                    : read && m === "activity" && report.activity
+                      ? `IAM names, and ${report.activity.days} days of events in ${report.activity.regions.join(" and ")}. Finding none does not show the account is clean.`
+                      : "");
+        return [{ m, status, text }];
+    });
+    if (!rows.length) return null;
+    return (
+        <ul
+            aria-label="What was checked"
+            className="divide-card-lv3/60 border-card-lv3/60 divide-y border-y text-xs">
+            {rows.map(({ m, status, text }) => (
+                <li
+                    key={m}
+                    className="grid gap-x-4 gap-y-0.5 py-2.5 md:grid-cols-[12rem_8rem_minmax(0,1fr)]">
+                    <span className="font-medium">{moduleNames[m]}</span>
+                    <span className="text-text-secondary flex items-center gap-2">
+                        <span
+                            aria-hidden
+                            className={`size-1.5 shrink-0 rounded-full ${status === "Checked" ? "bg-success" : "bg-warning"}`}
+                        />
+                        {status}
+                    </span>
+                    <span className="text-text-secondary">{text}</span>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+/** Issues shown before the list is opened whole. */
+const FIRST = 20;
+
+/**
+ * Everything the read found, once and in the order to fix it, then the
+ * kinds of problem it looked for and did not find.
+ */
+function AccountIssues({
     issues,
-    open,
-    onToggle,
+    clean,
     onIgnore,
     onIgnoreMany,
-    picked,
-    onPick,
-    children,
-    emptyText,
 }: {
-    kind: Kind;
-    /** Says what was read when only part of the section's modules was. */
-    emptyText: string;
     issues: Issue[];
-    open: string[];
-    onToggle: (key: string, open: boolean) => void;
+    clean: { kind: Kind; text: string }[];
     onIgnore: (key: string, reason: string, until?: string) => Promise<boolean>;
-    onIgnoreMany?: (
+    onIgnoreMany: (
         keys: string[],
         reason: string,
         until?: string,
     ) => Promise<boolean>;
-    picked?: string[];
-    onPick?: (key: string, selected: boolean) => void;
-    children?: React.ReactNode;
 }) {
+    const [kind, setKind] = useState<Kind>();
+    const [all, setAll] = useState(false);
+    const [open, setOpen] = useState<string[]>([]);
+    const [picked, setPicked] = useState<string[]>([]);
+    const [copied, setCopied] = useState(false);
+    const present = kinds.filter((k) => issues.some((i) => i.kind === k));
+    // The kind picked may have lost its last issue to an accepted risk.
+    const active = kind && present.includes(kind) ? kind : undefined;
+    const listed = active ? issues.filter((i) => i.kind === active) : issues;
+    const shown = all ? listed : listed.slice(0, FIRST);
+    const chosen = issues.filter((i) => picked.includes(i.key));
+    const pick = (keys: string[]) => {
+        setCopied(false);
+        setPicked(keys);
+    };
     return (
-        <section aria-label={kindCopy[kind].title} className="space-y-2">
-            <header>
-                <h4 className="flex items-center justify-between font-medium">
-                    {kindCopy[kind].title}
-                    {issues.length > 0 && (
-                        <span className="text-text-secondary text-xs font-normal">
-                            {plural(issues.length, "issue")}
-                        </span>
+        <>
+            {issues.length > 0 && (
+                <section aria-label="Issues" className="space-y-3">
+                    <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold">
+                            {plural(listed.length, "issue")}
+                            <span className="text-text-secondary font-normal">
+                                {" "}
+                                · most urgent first
+                            </span>
+                        </h4>
+                        {chosen.length > 0 && (
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    size="xs"
+                                    variant="cancel"
+                                    onClick={() => pick([])}>
+                                    Clear selection
+                                </Button>
+                                <Button
+                                    size="xs"
+                                    variant="helper"
+                                    leftIcon={<Copy />}
+                                    onClick={() => {
+                                        ClipboardHelpers.copyTextToClipboard(
+                                            fixPrompt(chosen),
+                                        );
+                                        setCopied(true);
+                                    }}>
+                                    {copied
+                                        ? "Copied"
+                                        : `Copy prompt for ${chosen.length} selected`}
+                                </Button>
+                            </div>
+                        )}
+                    </div>
+                    {present.length > 1 && (
+                        <div
+                            role="group"
+                            aria-label="Kind of issue"
+                            className="flex flex-wrap gap-2">
+                            {[undefined, ...present].map((k) => (
+                                <Button
+                                    key={k ?? "all"}
+                                    size="xs"
+                                    variant={active === k ? "helper" : "cancel"}
+                                    aria-pressed={active === k}
+                                    onClick={() => {
+                                        setKind(k);
+                                        setAll(false);
+                                    }}>
+                                    {k ? kindCopy[k].title : "All"}{" "}
+                                    <span className="text-text-secondary tabular-nums">
+                                        {k
+                                            ? issues.filter((i) => i.kind === k)
+                                                  .length
+                                            : issues.length}
+                                    </span>
+                                </Button>
+                            ))}
+                        </div>
                     )}
-                </h4>
-                <p className="text-text-secondary text-xs">
-                    {kindCopy[kind].why}
-                </p>
-            </header>
-            {children}
-            {issues.length ? (
-                <ul className="divide-y rounded-lg border">
-                    {issues.map((issue) => (
-                        <IssueRow
-                            key={issue.key}
-                            issue={issue}
-                            open={open.includes(issue.key)}
-                            onToggle={(o) => onToggle(issue.key, o)}
-                            onIgnore={onIgnore}
-                            onIgnoreMany={onIgnoreMany}
-                            {...(onPick && {
-                                selected: !!picked?.includes(issue.key),
-                                onSelect: (on: boolean) =>
-                                    onPick(issue.key, on),
-                            })}
-                        />
-                    ))}
-                </ul>
-            ) : (
-                <p className="text-text-secondary rounded-lg border px-3 py-2 text-xs">
-                    {emptyText}
-                </p>
+                    <ul className="divide-card-lv3/60 border-card-lv3/60 divide-y rounded-xl border">
+                        {shown.map((issue) => (
+                            <IssueRow
+                                key={issue.key}
+                                issue={issue}
+                                open={open.includes(issue.key)}
+                                onToggle={(isOpen) =>
+                                    setOpen((keys) => [
+                                        ...keys.filter((k) => k !== issue.key),
+                                        ...(isOpen ? [issue.key] : []),
+                                    ])
+                                }
+                                onIgnore={onIgnore}
+                                onIgnoreMany={onIgnoreMany}
+                                selected={picked.includes(issue.key)}
+                                onSelect={(on) =>
+                                    pick([
+                                        ...picked.filter(
+                                            (k) => k !== issue.key,
+                                        ),
+                                        ...(on ? [issue.key] : []),
+                                    ])
+                                }
+                            />
+                        ))}
+                    </ul>
+                    {listed.length > shown.length && (
+                        <Button
+                            size="sm"
+                            variant="cancel"
+                            onClick={() => setAll(true)}>
+                            Show all {listed.length} issues
+                        </Button>
+                    )}
+                </section>
             )}
-        </section>
+            {clean.length > 0 && (
+                <section
+                    aria-label="Nothing found"
+                    className="space-y-1 text-xs">
+                    <h4 className="text-sm font-semibold">Nothing found</h4>
+                    <ul className="text-text-secondary space-y-1 leading-5">
+                        {clean.map(({ kind: k, text }) => (
+                            <li key={k}>
+                                <span className="text-text-primary font-medium">
+                                    {kindCopy[k].title}:
+                                </span>{" "}
+                                <span>{text}</span>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            )}
+        </>
     );
 }
 
@@ -857,7 +931,7 @@ export function IssueRow({
                 open={open}
                 onToggle={(e) => onToggle(e.currentTarget.open)}
                 className="group/issue">
-                <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
+                <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 sm:flex-nowrap">
                     {onSelect && (
                         <Checkbox
                             checked={!!selected}
@@ -867,15 +941,20 @@ export function IssueRow({
                         />
                     )}
                     <ChevronRight className="text-text-secondary size-3.5 shrink-0 transition-transform group-open/issue:rotate-90" />
-                    <Dot severity={issue.severity} />
-                    <span className="min-w-0 flex-1 truncate font-medium">
+                    <span className="flex w-20 shrink-0">
+                        <IssueSeverityLevelBadge severity={issue.severity} />
+                    </span>
+                    <span className="min-w-0 basis-full font-medium wrap-anywhere sm:flex-1 sm:basis-0">
+                        {advisories.length > 0 && "Known vulnerabilities in "}
                         {issue.title}
                     </span>
                     <span className="text-text-secondary shrink-0 text-xs">
                         {[
                             cves.length > 1 &&
                                 plural(cves.length, "advisory", "advisories"),
-                            countText(issue.resources.length, issue.floor),
+                            issue.floor
+                                ? `${issue.resources.length}+ resources`
+                                : countText(issue.resources.length),
                         ]
                             .filter(Boolean)
                             .join(" · ")}
@@ -913,6 +992,8 @@ export function IssueRow({
                         issue.detail !== issue.meaning &&
                         (issue.kind !== "account" ||
                             issue.origin === "IAM" ||
+                            issue.origin === "EC2" ||
+                            issue.origin === "CloudTrail" ||
                             issue.origin === "Google Cloud") && (
                             <p className="text-text-secondary">
                                 {issue.detail}
