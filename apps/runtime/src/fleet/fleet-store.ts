@@ -199,6 +199,12 @@ export class PgFleetStore implements FleetStore {
         );
     }
 
+    /** When the newest demand still without a host was made; null: every demand has one. The fleet reads it to run a pass at once (FleetReconciler). */
+    async newestOpenDemand(): Promise<string | null> {
+        const r = await this.db.query(`SELECT max(since)::text AS at FROM runtime.runtime_pool_demand WHERE host_id IS NULL AND failed_at IS NULL AND expires_at > now()`);
+        return (r.rows[0]?.at as string | null | undefined) ?? null;
+    }
+
     async openDemand(poolId: string) {
         const r = await this.db.query(
             `SELECT pool_id, bound_key, organization_id, environment_id, run_id, host_id FROM runtime.runtime_pool_demand
