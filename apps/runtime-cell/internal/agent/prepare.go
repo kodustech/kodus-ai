@@ -266,7 +266,7 @@ func (p *preparation) code() error {
 			hub.size = *acq.RepoSourceSize
 		}
 	}
-	st, err := p.fetchRepo(url, token, hub, p.repo, dir)
+	st, err := p.fetchRepo(repoAt{acq.Repo, acq.Sha}, url, token, hub, p.repo, dir)
 	if err != nil {
 		// The extractor refused an entry of the repository (a link out of it, a
 		// .git entry): the repository's to change, not a retry.
