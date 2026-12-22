@@ -517,7 +517,7 @@ interface RunCtx {
     /** How much one pull takes (`pullSize`): the shard's share of the run, in two pulls when a later pull's start is cheap. Absent: the queue's defaults. */
     pull?: { targetMs: number; maxSpecs: number; unknownMs?: number };
     /** First queue request in the short-batch policy, measured on the worker clock. */
-    shortBatches?: { firstPullAt?: number };
+    shortBatches?: { firstPullAt?: number; shards: number };
     reserve?: number;
     earlyRetries: Map<string, Promise<Ran>>;
     knownOnMain?: Map<string, { title: string; signature: string }>;
@@ -863,7 +863,7 @@ export class SuiteEngine {
         let asked = hostsToAsk(target, headroom);
         if (short) {
             ctx.pull = { targetMs: QUEUE_MIN_PULL_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS };
-            ctx.shortBatches = {};
+            ctx.shortBatches = { shards: asked };
         } else if (queue && ctx.stats[SHARD_START_KEY] && !this.collectsCoverage(ctx)) {
             const entries = queueEntries({ specs: inputs.specs, stats: ctx.stats, failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {} });
             const plan = queuePlan(entries, asked, totalMs, pullStartMs, inputs.config.batch);
@@ -1431,6 +1431,7 @@ export class SuiteEngine {
                 shard: shard.shard,
                 now: new Date(now),
                 ...ctx.pull,
+                ...(ctx.shortBatches ? { sharedBy: ctx.shortBatches.shards } : {}),
                 ...(bounded ? { targetMs: Math.max(1, Math.floor(left / 2)) } : {}),
                 ...(nearCap || late || this.collectsCoverage(ctx) ? { maxSpecs: 1 } : {}),
             });

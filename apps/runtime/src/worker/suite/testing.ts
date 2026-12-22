@@ -1,5 +1,5 @@
 import { type AcquireRequest, type Blocked, type Claim, type EnvError, type ExecRequest, prImageUnavailable, type StepResult } from '@libs/runtime/environment';
-import { afterLostClaim, batchSize, suiteDigestOf, MAIN_HISTORY_RUNS, type MainObservation, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, type QueueEntry } from '@libs/runtime/suite';
+import { afterLostClaim, batchSize, suiteDigestOf, MAIN_HISTORY_RUNS, type MainObservation, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, tailTargetMs, type QueueEntry } from '@libs/runtime/suite';
 
 import type { CoverageMapRecord } from './coverage-collector';
 import { POLL_STATES, SURVIVOR } from './detached-exec';
@@ -382,9 +382,11 @@ export class InMemorySuiteQueue implements Pick<PgSuiteQueue, 'seed' | 'claimNex
         }
         return n;
     }
-    async claimNext(c: { organizationId: string; suiteRunId: string; shard: number; now: Date; leaseMs?: number; targetMs?: number; maxSpecs?: number; unknownMs?: number }) {
+    async claimNext(c: { organizationId: string; suiteRunId: string; shard: number; now: Date; leaseMs?: number; targetMs?: number; maxSpecs?: number; unknownMs?: number; sharedBy?: number }) {
         const queued = this.of(c.organizationId, c.suiteRunId).filter((r) => r.state === 'queued').sort((a, b) => a.priority - b.priority || b.weight - a.weight || (a.spec < b.spec ? -1 : 1));
-        const take = queued.slice(0, batchSize(queued, { targetMs: c.targetMs ?? QUEUE_BATCH_TARGET_MS, maxSpecs: c.maxSpecs ?? QUEUE_BATCH_MAX_SPECS, ...(c.unknownMs !== undefined ? { unknownMs: c.unknownMs } : {}) }));
+        const goal = c.targetMs ?? QUEUE_BATCH_TARGET_MS;
+        const restMs = queued.reduce((n, r) => n + (r.estMs ?? c.unknownMs ?? goal), 0);
+        const take = queued.slice(0, batchSize(queued, { targetMs: c.sharedBy === undefined ? goal : tailTargetMs(goal, restMs, c.sharedBy), maxSpecs: c.maxSpecs ?? QUEUE_BATCH_MAX_SPECS, ...(c.unknownMs !== undefined ? { unknownMs: c.unknownMs } : {}) }));
         for (const r of take) Object.assign(r, { state: 'claimed', claimedBy: c.shard, attempts: r.attempts + 1, leaseExpiresAt: c.now.getTime() + (c.leaseMs ?? QUEUE_LEASE_MS) });
         if (take.length > 0) this.pulls.push({ shard: c.shard, specs: take.map((r) => r.spec) });
         return take.map((r) => r.spec);

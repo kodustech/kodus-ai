@@ -84,6 +84,18 @@ export function pullSize(i: { totalMs: number | undefined; shards: number; specC
     return { targetMs: Math.max(QUEUE_MIN_PULL_MS, Math.ceil(share / 2)), maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / (2 * n))) };
 }
 
+/** The least estimated work a pull takes at the end of the queue, about what a runner's start costs: below it the starts outweigh the balance. */
+export const QUEUE_TAIL_PULL_MS = 15_000;
+
+/**
+ * The work a pull may take when `restMs` of it is still queued for `shards` shards: at most its fair part of what is left, so the last
+ * specs are shared instead of handed to whichever shard asks first. With a fixed 60 s, one shard took the last six specs of a run and
+ * ran 85 s after its siblings had found the queue empty (dev 2026-12-22). The store applies the same rule in SQL; this is its reference.
+ */
+export function tailTargetMs(targetMs: number, restMs: number, shards: number): number {
+    return Math.min(targetMs, Math.max(QUEUE_TAIL_PULL_MS, Math.ceil(restMs / Math.max(1, shards))));
+}
+
 /** What a claim that was not finished becomes: back in the queue while it has attempts left, else abandoned (the engine reports it `infra`). */
 export function afterLostClaim(attempts: number, maxAttempts: number = QUEUE_MAX_ATTEMPTS): 'queued' | 'abandoned' {
     return attempts < maxAttempts ? 'queued' : 'abandoned';
