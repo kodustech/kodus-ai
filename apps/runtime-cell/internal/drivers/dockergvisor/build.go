@@ -1140,6 +1140,8 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	pausing := d.cfg.DiskRecorder != nil && d.peek(ref.MachineID).setup
 	if pausing {
 		d.cfg.DiskRecorder.Pause(false)
+	} else if d.cfg.DiskRecorder != nil {
+		go d.cfg.DiskRecorder.ReadBuild(bctx)
 	}
 	mark := func(string) {
 		firstLine.CompareAndSwap(0, d.clock.Now().UnixNano())

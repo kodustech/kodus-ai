@@ -14,7 +14,7 @@ Reads a restored host's disk the fast way before its claim needs it. A disk made
 - Best effort at every step: a host that cannot trace, a list of another disk or a block that cannot be read is logged (`disk.record.off`, `disk.warm.failed`) and the host boots as before.
 - The list holds positions, never contents, and is written by a setup's host only: a pull request's boot is never recorded.
 - 32 readers, not more: 128 starved a booting host until the provider restarted it.
-- A setup's build is recorded only up to its export (`Pause`): an export reads every layer whole. It takes at most half the list, so the app's boot always fits.
+- A setup's build is recorded only up to its export (`Pause`): an export reads every layer whole. Its list is the app's with `-build` after it, and only a build reads it back (`ReadBuild`): it was half of the 5.6 GB every host read at once, and hosts that did waited up to 26 s for a 4 KiB write (2026-12-22).
 
 ## Tests
 - `go test ./internal/diskwarm`. `KODUS_TEST_DISKWARM_DIR=<a directory on a real disk>`, as root on Linux, records and reads back a real file.
