@@ -37,13 +37,8 @@ jest.mock("../settings/plugins/_components/cloud-account-check", () => ({
 jest.mock("@components/ui/syntax-highlight", () => ({
     SyntaxHighlight: () => null,
 }));
-jest.mock("./_components/dependency-reports", () => ({
-    DependencyReports: ({ focus }: { focus?: string }) => (
-        <p>supply report at {focus || "the top"}</p>
-    ),
-}));
-jest.mock("./_components/application-context", () => ({
-    ApplicationResults: ({ view, focus }: { view: string; focus?: string }) => (
+jest.mock("./_components/repository-reports", () => ({
+    RepositoryReports: ({ view, focus }: { view: string; focus?: string }) => (
         <p>
             {view} report at {focus || "the top"}
         </p>

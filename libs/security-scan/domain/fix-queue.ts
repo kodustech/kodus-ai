@@ -426,7 +426,7 @@ const severityOf = (s: string): QueueSeverity =>
  * An image check is titled by its reference alone, which reads fine under
  * "Images" but says nothing in a mixed queue: say what is wrong with it.
  */
-function checkTitle(c: { key: string; title: string; source?: string }) {
+export function checkTitle(c: { key: string; title: string; source?: string }) {
     if (!c.key.startsWith('image:')) return c.title;
     if (c.source?.includes('build context'))
         return 'FROM names no stage of this Dockerfile: ' + c.title;

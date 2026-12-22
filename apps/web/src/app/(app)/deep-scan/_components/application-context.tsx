@@ -1,17 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-    AGENT_KIND_LABEL,
-    agentCoverageText,
-    agentDetails,
-    agentUnreadPaths,
-    agentUnreadSummary,
-} from "@services/security-scans/agent-inventory";
-import {
-    cloudRequestedOf,
-    liveCheckOf,
-} from "@services/security-scans/container-issues";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     agentGapText,
@@ -28,33 +17,21 @@ import {
     type SecurityScan,
 } from "@services/security-scans/types";
 import {
-    BookMarked,
     ChevronDown,
     CircleAlert,
     CircleCheck,
     Cloud,
     FileSearch,
-    GitCommitHorizontal,
     Sparkles,
 } from "lucide-react";
 
-import { AgentChanges } from "./agent-changes";
 import { AttackChains } from "./attack-chains";
 import { DataManifest } from "./data-manifest";
 import { DependencyDetails } from "./dependency-details";
-import {
-    AcceptedChecksProvider,
-    AgentChecks,
-    ContainerChecks,
-    ImageChecks,
-    SecretChecks,
-    SensitiveChecks,
-    TerraformChecks,
-} from "./image-checks";
+import { InfrastructureDetails } from "./infrastructure-details";
 import { ITEM_MISSING_TEXT, itemMissing, reportItemKeys } from "./item-link";
 import { ReportChanges } from "./report-changes";
 import { repositoryKey } from "./repository-filter";
-import { sourceKey } from "./sbom";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
@@ -131,12 +108,12 @@ export function ScanReport({
         manifest?: SecurityScan["dataManifest"];
     }>();
     const [message, status] = useState("");
-    // The Dependencies page shows its own, above this report.
+    // Their pages show their own, above this report.
     const supply =
         view === "overview" &&
         (!scan.analyses || scan.analyses.includes("supply"));
     const infrastructure =
-        (view === "overview" || view === "infrastructure") &&
+        view === "overview" &&
         (!scan.analyses || scan.analyses.includes("infrastructure"));
     const code = !scan.analyses || scan.analyses.includes("code");
     // The stored list is frozen when the scan is saved, so an older scan never
@@ -243,8 +220,8 @@ export function ScanReport({
                                 "failed",
                             ].includes(scan.status) &&
                                 gaps.length > 0 &&
-                                // The Dependencies page says it above.
-                                !(folded && view === "supply") && (
+                                // The area's own page says it above.
+                                !(folded && view !== "cloud") && (
                                     <div className="text-text-secondary mt-0.5 text-xs">
                                         Partly read:{" "}
                                         {gaps
@@ -293,7 +270,7 @@ export function ScanReport({
             {report && (
                 <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">
                     <ReportChanges since={report.since} />
-                    {(view === "infrastructure" || view === "cloud") &&
+                    {view === "cloud" &&
                         focus &&
                         itemMissing(focus, reportItemKeys(report)) && (
                             <p role="status" className="text-text-secondary">
@@ -398,130 +375,12 @@ export function ScanReport({
                         />
                     )}
                     {infrastructure && (
-                        <AcceptedChecksProvider
-                            teamId={scan.teamId}
-                            repositoryId={scan.repository?.id}>
-                            <SecretChecks
-                                sources={report.sources}
-                                live={liveCheckOf(
-                                    report.accounts,
-                                    cloudRequestedOf(scan.analyses),
-                                )}
-                                focus={focus}
-                            />
-                            <SensitiveChecks
-                                sources={report.sources}
-                                focus={focus}
-                            />
-                            <AgentChecks
-                                sources={report.sources}
-                                focus={focus}
-                            />
-                            <ContainerChecks
-                                sources={report.sources}
-                                focus={focus}
-                            />
-                            <TerraformChecks
-                                sources={report.sources}
-                                focus={focus}
-                            />
-                            <ImageChecks
-                                sources={report.sources}
-                                focus={focus}
-                            />
-                        </AcceptedChecksProvider>
+                        <InfrastructureDetails
+                            scan={scan}
+                            report={report}
+                            focus={focus}
+                        />
                     )}
-                    {infrastructure &&
-                        report.sources.map((s) => (
-                            <section
-                                className="space-y-3"
-                                key={sourceKey(s.repository)}>
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <BookMarked
-                                        className="text-text-secondary size-4"
-                                        aria-hidden
-                                    />
-                                    <strong className="font-medium">
-                                        {s.repository.fullName}
-                                    </strong>
-                                    <code className="text-text-secondary bg-card-lv2 inline-flex items-center gap-1 rounded px-2 py-1 text-xs">
-                                        <GitCommitHorizontal
-                                            className="size-3.5"
-                                            aria-hidden
-                                        />
-                                        {s.repository.revision.slice(0, 8)}
-                                    </code>
-                                </div>
-                                {infrastructure && (
-                                    <EvidenceTable
-                                        title={
-                                            s.resources.length +
-                                            " infrastructure resources"
-                                        }
-                                        headers={[
-                                            "Resource",
-                                            "Type",
-                                            "Source",
-                                            "Versioning",
-                                        ]}
-                                        rows={s.resources.map((r) => [
-                                            r.name,
-                                            r.kind,
-                                            r.path,
-                                            r.versioning || "—",
-                                        ])}
-                                    />
-                                )}
-                                {infrastructure && s.agents && (
-                                    <>
-                                        <AgentChanges
-                                            source={s}
-                                            baseline={report.since}
-                                        />
-                                        {/* One repository: the checks above said it. */}
-                                        {report.sources.length > 1 && (
-                                            <p className="text-text-secondary text-xs">
-                                                {agentCoverageText([s]).line}
-                                            </p>
-                                        )}
-                                        {s.agentUnread?.map((u, i) => (
-                                            <details
-                                                key={i}
-                                                className="text-xs">
-                                                <summary className="text-text-secondary cursor-pointer">
-                                                    {agentUnreadSummary(u)}
-                                                </summary>
-                                                <p className="text-text-secondary mt-1 break-all">
-                                                    {agentUnreadPaths(u)}
-                                                </p>
-                                            </details>
-                                        ))}
-                                        {(s.agents.length > 0 ||
-                                            s.agentsMore) && (
-                                            <EvidenceTable
-                                                title={
-                                                    s.agents.length +
-                                                    (s.agentsMore ? "+" : "") +
-                                                    " AI agents, skills and MCP servers"
-                                                }
-                                                headers={[
-                                                    "Name",
-                                                    "Type",
-                                                    "File",
-                                                    "Declares",
-                                                ]}
-                                                rows={s.agents.map((a) => [
-                                                    a.name ?? "—",
-                                                    AGENT_KIND_LABEL[a.kind],
-                                                    a.path,
-                                                    agentDetails(a),
-                                                ])}
-                                            />
-                                        )}
-                                    </>
-                                )}
-                            </section>
-                        ))}
                 </div>
             )}
         </details>

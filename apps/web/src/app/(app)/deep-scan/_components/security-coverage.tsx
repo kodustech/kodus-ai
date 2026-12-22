@@ -6,11 +6,10 @@ import type { IssueListItem } from "@services/issues/types";
 import type { SecurityScan } from "@services/security-scans/types";
 import { ArrowLeftIcon } from "lucide-react";
 
-import { ApplicationResults } from "./application-context";
 import { CloudAccounts } from "./cloud-accounts";
-import { DependencyReports } from "./dependency-reports";
 import { LinkedServices } from "./linked-services";
 import { OutcomeSummary } from "./outcome-summary";
+import { RepositoryReports } from "./repository-reports";
 import { ScanHistory } from "./scan-history";
 import { ScanStatusBanner } from "./scan-status-banner";
 import { SecurityOverview } from "./security-overview";
@@ -65,13 +64,11 @@ export function SecurityCoverage({
                 </div>
                 {area === "cloud" ? (
                     <CloudAccounts scans={scans} focus={focus} />
-                ) : area === "dependencies" ? (
-                    <DependencyReports scans={scans} focus={focus} />
                 ) : (
-                    <ApplicationResults
+                    <RepositoryReports
                         key={area}
                         scans={scans}
-                        view={view}
+                        view={view as "supply" | "infrastructure"}
                         focus={focus}
                     />
                 )}

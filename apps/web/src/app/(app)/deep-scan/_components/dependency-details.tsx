@@ -25,6 +25,7 @@ import type {
 import { Download } from "lucide-react";
 
 import { advisoriesUnchecked, AlertsRecheck } from "./alerts-recheck";
+import { CheckedRows, type CheckedLine as Line } from "./checked-rows";
 import { DependencyAdvisories } from "./dependency-advisories";
 import { cyclone, sharedPackages, sourceKey, unreadLockfiles } from "./sbom";
 
@@ -35,9 +36,6 @@ const count = (n: number) => n.toLocaleString("en-US");
 const plural = (n: number, one: string, many = one + "s") =>
     `${count(n)} ${n === 1 ? one : many}`;
 const sentence = (text: string) => text[0].toUpperCase() + text.slice(1) + ".";
-
-type Status = "Checked" | "Partly checked" | "Not checked";
-type Line = { status: Status; text: string };
 
 /** One package of one file, with every way it gets in. */
 type Row = {
@@ -214,29 +212,7 @@ export function DependencyDetails({
     ];
     return (
         <div className="space-y-5">
-            {lines.length > 0 && (
-                <ul
-                    aria-label="What was checked"
-                    className="divide-card-lv3/60 border-card-lv3/60 divide-y border-y text-xs">
-                    {lines.map(([name, { status, text }]) => (
-                        <li
-                            key={name}
-                            className="grid gap-x-4 gap-y-0.5 py-2.5 md:grid-cols-[12rem_8rem_minmax(0,1fr)]">
-                            <span className="font-medium">{name}</span>
-                            <span className="text-text-secondary flex items-center gap-2">
-                                <span
-                                    aria-hidden
-                                    className={`size-1.5 shrink-0 rounded-full ${status === "Checked" ? "bg-success" : "bg-warning"}`}
-                                />
-                                {status}
-                            </span>
-                            <span className="text-text-secondary wrap-anywhere">
-                                {text}
-                            </span>
-                        </li>
-                    ))}
-                </ul>
-            )}
+            <CheckedRows lines={lines} />
             {off ? (
                 <AlertsRecheck
                     scan={scan}

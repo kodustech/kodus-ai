@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ErrorCard } from "@components/ui/error-card";
 import { Skeleton } from "@components/ui/skeleton";
+import { READ_GAP_AREAS } from "@services/security-scans/read-gaps";
 import { securityScanReportQuery } from "@services/security-scans/report-query";
 import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
@@ -15,25 +16,32 @@ import {
     ScanReport,
 } from "./application-context";
 import { DependencyDetails } from "./dependency-details";
+import { InfrastructureDetails } from "./infrastructure-details";
 
-/** The Dependencies report: one card per repository, its newest scan. */
-export function DependencyReports({
+/** The areas read from a repository that have a page of their own. */
+type RepositoryArea = "supply" | "infrastructure";
+
+/** One area's page: one card per repository, its newest scan. */
+export function RepositoryReports({
     scans,
+    view,
     focus,
 }: {
     scans: SecurityScan[];
-    /** The package a link opened. */
+    view: RepositoryArea;
+    /** The package or the check a link opened. */
     focus?: string;
 }) {
-    const reports = latestReports(scans, "supply");
+    const reports = latestReports(scans, view);
     // The empty state every report shares.
-    if (!reports.length) return <ApplicationResults scans={[]} view="supply" />;
+    if (!reports.length) return <ApplicationResults scans={[]} view={view} />;
     return (
         <div className="space-y-3">
             {reports.map((scan) => (
                 <RepositoryCard
                     key={scan.uuid}
                     scan={scan}
+                    view={view}
                     focus={focus}
                     initiallyOpen={reports.length === 1}
                 />
@@ -43,11 +51,15 @@ export function DependencyReports({
 }
 
 /** What a closed card must not hide: the list below it is not a clean one. */
-function closedNote(scan: SecurityScan) {
+function closedNote(scan: SecurityScan, view: RepositoryArea) {
     if (scan.status === "failed") return "The scan failed";
     if (scan.status === "stopped_by_budget")
         return "The scan stopped at its spending limit";
     const gaps = scan.readGaps ?? [];
+    if (view === "infrastructure")
+        return gaps.some((g) => READ_GAP_AREAS[g]?.includes(view))
+            ? "Partly checked"
+            : undefined;
     if (gaps.includes("alerts-off") || gaps.includes("advisories"))
         return "Not checked for vulnerabilities";
     if (gaps.includes("packages") || gaps.includes("files"))
@@ -57,10 +69,12 @@ function closedNote(scan: SecurityScan) {
 
 function RepositoryCard({
     scan,
+    view,
     focus,
     initiallyOpen,
 }: {
     scan: SecurityScan;
+    view: RepositoryArea;
     focus?: string;
     initiallyOpen: boolean;
 }) {
@@ -70,8 +84,10 @@ function RepositoryCard({
         enabled: open,
     });
     const report = detail.data?.applicationReport;
+    const Details =
+        view === "supply" ? DependencyDetails : InfrastructureDetails;
     const revision = report?.sources[0]?.repository.revision;
-    const note = closedNote(scan);
+    const note = closedNote(scan, view);
     return (
         <details
             open={open}
@@ -105,7 +121,7 @@ function RepositoryCard({
                         <p className="text-warning text-xs">{note}.</p>
                     )}
                     {detail.isPending ? (
-                        <div role="status" aria-label="Loading dependencies">
+                        <div role="status" aria-label="Loading report">
                             <Skeleton className="h-32 rounded-xl" />
                         </div>
                     ) : detail.isError ? (
@@ -116,13 +132,13 @@ function RepositoryCard({
                         />
                     ) : report ? (
                         <>
-                            <DependencyDetails
+                            <Details
                                 scan={scan}
                                 report={report}
                                 focus={focus}
                             />
                             <div className="border-card-lv3/60 overflow-hidden rounded-xl border">
-                                <ScanReport scan={scan} view="supply" folded />
+                                <ScanReport scan={scan} view={view} folded />
                             </div>
                         </>
                     ) : (

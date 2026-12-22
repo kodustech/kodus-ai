@@ -4,7 +4,7 @@ import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, screen } from "@testing-library/react";
 
 import { ApplicationResults } from "./application-context";
-import { DependencyReports } from "./dependency-reports";
+import { RepositoryReports } from "./repository-reports";
 import { cyclone, sharedPackages } from "./sbom";
 import { renderWithQuery as render } from "./testing/render-with-query";
 
@@ -219,7 +219,7 @@ it("shows only the selected analysis and expands long dependency lists in batche
             ],
         },
     } as SecurityScan);
-    render(<DependencyReports scans={[scan]} />);
+    render(<RepositoryReports view="supply" scans={[scan]} />);
     expect(await screen.findByText("pkg24@1")).toBeTruthy();
     expect(screen.queryByText("pkg25@1")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
@@ -314,7 +314,7 @@ it("never shows a partly read scan as clean: no green check, and packages not lo
             ],
         },
     } as SecurityScan);
-    render(<DependencyReports scans={[scan]} />);
+    render(<RepositoryReports view="supply" scans={[scan]} />);
     await screen.findByText("left-pad@1.3.0");
     // Said once, with the way out, and no column that could read as clean.
     expect(
@@ -402,7 +402,7 @@ it("counts advisories the scan looked up on OSV, and names other ecosystems", as
             ],
         },
     } as SecurityScan);
-    render(<DependencyReports scans={[scan]} />);
+    render(<RepositoryReports view="supply" scans={[scan]} />);
     const django = (await screen.findByText("django@4.2.1")).closest("tr")!;
     expect(django.textContent).toContain("PyPI");
     expect(django.textContent).toContain("PYSEC-1");
@@ -423,7 +423,8 @@ it("shows only the latest matching report per repository and loads it on demand"
     } as SecurityScan;
     jest.mocked(getSecurityScan).mockClear();
     render(
-        <DependencyReports
+        <RepositoryReports
+            view="supply"
             scans={[
                 { ...scan, uuid: "code", analyses: ["code"] },
                 scan,
@@ -456,7 +457,9 @@ it("shows a scan stopped at the spending limit as partly read, not as clean", ()
         coverage: { unitsTotal: 10, unitsDone: 3, unitsSkippedByBudget: 7 },
         readGaps: ["alerts-off"],
     } as unknown as SecurityScan;
-    const { unmount } = render(<DependencyReports scans={[scan]} />);
+    const { unmount } = render(
+        <RepositoryReports view="supply" scans={[scan]} />,
+    );
     expect(
         screen.getByText("The scan stopped at its spending limit."),
     ).toBeTruthy();
@@ -548,7 +551,7 @@ it("does not rule a package out when it sits past the cap", async () => {
             ],
         },
     });
-    render(<DependencyReports scans={[scan]} />);
+    render(<RepositoryReports view="supply" scans={[scan]} />);
     fireEvent.change(await screen.findByLabelText(/Search packages/), {
         target: { value: "zzz" },
     });
@@ -592,26 +595,26 @@ it("says a linked check row is no longer in the latest scan, and opens a listed 
         },
     } as SecurityScan);
     const gone = render(
-        <ApplicationResults
+        <RepositoryReports
             scans={[scan]}
             view="infrastructure"
             focus="sensitive:no-such-row"
         />,
     );
-    fireEvent.click(screen.getByText("org/infra"));
     expect(
         await screen.findByText("This item is no longer in the latest scan."),
     ).toBeTruthy();
     gone.unmount();
     render(
-        <ApplicationResults
+        <RepositoryReports
             scans={[scan]}
             view="infrastructure"
             focus="sensitive:credential-file"
         />,
     );
-    fireEvent.click(screen.getByText("org/infra"));
-    expect(await screen.findByText("Credential files committed")).toBeTruthy();
+    expect(
+        await screen.findByText("prod.tfstate", { exact: false }),
+    ).toBeTruthy();
     expect(
         screen.queryByText("This item is no longer in the latest scan."),
     ).toBeNull();

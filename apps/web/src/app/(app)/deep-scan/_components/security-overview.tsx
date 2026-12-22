@@ -24,6 +24,7 @@ import { Boxes, ChevronRight, Cloud, Layers3, ShieldCheck } from "lucide-react";
 
 import { SCAN_STATUS_LABEL } from "../../issues/_components/security-scan/format";
 import { CloudAccountRows } from "./cloud-account-rows";
+import { CONTAINER_FILE } from "./infrastructure-lines";
 import { repositoryKey } from "./repository-filter";
 
 const areas = [
@@ -132,8 +133,6 @@ function CloudRows({ scan }: { scan: SecurityScan }) {
 }
 
 /** The files counted in `containerFiles`: Dockerfiles and compose files. */
-const CONTAINER_FILE =
-    /(^|\/)(Dockerfile(\.|$)|(docker-)?compose[^/]*\.ya?ml$)/i;
 
 type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 
