@@ -129,6 +129,20 @@ const COMPOSE_TAGS = (['!override', '!reset'] as const).flatMap((tagName) => [
 const COMPOSE_SCHEMA = yaml.CORE_SCHEMA.withTags(yaml.mergeTag, ...COMPOSE_TAGS);
 
 /**
+ * Marks what `!override` gave, for composeServiceRoots alone: Compose then replaces the earlier files' value whole
+ * instead of merging it key by key, so an earlier `build.dockerfile` must not carry over. A tagged map keeps its keys;
+ * a tagged scalar is read as the build it can only be there (its context).
+ */
+const OVERRIDDEN = Symbol('compose !override');
+const isOverridden = (v: unknown): boolean => !!v && typeof v === 'object' && OVERRIDDEN in v;
+const ROOTS_SCHEMA = yaml.CORE_SCHEMA.withTags(
+    yaml.mergeTag,
+    ...COMPOSE_TAGS.filter((t) => t.tagName !== '!override' || t.nodeKind === 'sequence'),
+    yaml.defineMappingTag('!override', { ...yaml.mapTag, finalize: (m: Record<string, unknown>) => Object.defineProperty(m, OVERRIDDEN, { value: true }) }),
+    yaml.defineScalarTag('!override', { resolve: (source: string) => ({ context: source, [OVERRIDDEN]: true }), identify: () => false }),
+);
+
+/**
  * A dev compose file reuses its anchors more than UNTRUSTED_YAML's twenty times (one `<<: *env` per service). The loader
  * keeps an alias as a reference, and composeServiceRoots reads only each service's `build` and `volumes`, never walking
  * the whole document, so a higher bound here cannot expand an alias chain.
@@ -342,11 +356,13 @@ interface BuildKeys {
 
 /**
  * The build after a later file's `build`: a string is its context; a map sets only the keys it gives, so a later
- * `build: { target: dev }` or `build: { dockerfile: Dockerfile.dev }` keeps the earlier context; `!reset` (null) clears it.
+ * `build: { target: dev }` or `build: { dockerfile: Dockerfile.dev }` keeps the earlier context; `!reset` (null) clears it,
+ * and `!override` (on the build or on the whole service) replaces it, keeping nothing of the earlier files.
  */
 function mergedBuild(earlier: BuildKeys | undefined, later: unknown): BuildKeys {
     if (typeof later === 'string') return { ...earlier, context: later };
     if (!isMap(later)) return {};
+    if (isOverridden(later)) return { context: later.context, dockerfile: later.dockerfile };
     return {
         context: 'context' in later ? later.context : earlier?.context,
         dockerfile: 'dockerfile' in later ? later.dockerfile : earlier?.dockerfile,
@@ -379,14 +395,14 @@ export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: s
     const builds = new Map<string, BuildKeys>();
     for (const file of files) {
         // A file YAML cannot parse throws: the caller (compose-services.reader.ts) logs it and records no services.
-        const doc: unknown = yaml.load(file.text, { ...COMPOSE_ROOTS_YAML, schema: COMPOSE_SCHEMA });
+        const doc: unknown = yaml.load(file.text, { ...COMPOSE_ROOTS_YAML, schema: ROOTS_SCHEMA });
         if (!isMap(doc) || !isMap(doc.services)) continue;
         for (const [name, raw] of Object.entries(doc.services)) {
             if (!SERVICE.test(name) || !isMap(raw)) continue;
             const entry = merged.get(name) ?? { build: new Set<string>(), contexts: new Set<string>(), mounts: new Set<string>() };
             merged.set(name, entry);
             if (raw.build !== undefined) {
-                const build = mergedBuild(builds.get(name), raw.build);
+                const build = mergedBuild(isOverridden(raw) ? undefined : builds.get(name), raw.build);
                 builds.set(name, build);
                 Object.assign(entry, buildDirs(build));
             }

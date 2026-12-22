@@ -137,6 +137,20 @@ services:
         expect(rootsWith('services:\n  web:\n    build: !reset null\n')).toEqual(['apps/web/src', 'libs']);
     });
 
+    it('drops the earlier Dockerfile when a later file replaces build whole with !override, as Compose does', () => {
+        const base = 'services:\n  web:\n    build: { context: ., dockerfile: apps/web/Dockerfile }\n';
+        const rootsWith = (overlay: string) =>
+            composeServiceRoots([
+                { path: 'docker-compose.yml', text: base },
+                { path: 'overlay.yml', text: overlay },
+            ])!.find((s) => s.name === 'web')!.sourceRoots;
+        expect(rootsWith('services:\n  web:\n    build: !override { context: ./apps/admin }\n')).toEqual(['apps/admin']);
+        expect(rootsWith('services:\n  web:\n    build: !override ./apps/admin\n')).toEqual(['apps/admin']);
+        expect(rootsWith('services:\n  web: !override\n    build: { context: ./apps/admin }\n')).toEqual(['apps/admin']);
+        // Without the tag Compose merges build key by key, so the earlier Dockerfile stays, resolved from the new context.
+        expect(rootsWith('services:\n  web:\n    build: { context: ./apps/admin }\n')).toEqual(['apps/admin', 'apps/admin/apps/web']);
+    });
+
     it('throws on a file it cannot parse (the reader logs it), and the output always passes the stored schema', () => {
         expect(() => composeServiceRoots([{ path: 'a.yml', text: 'services: [' }])).toThrow();
         expect(SetupServicesSchema.safeParse(composeServiceRoots([{ path: 'a.yml', text: compose }])).success).toBe(true);
