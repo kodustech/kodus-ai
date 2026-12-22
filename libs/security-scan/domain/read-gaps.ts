@@ -98,11 +98,15 @@ export function coverageHeadline(scan: {
     if (total <= 0) return undefined;
     const n = (v: number) => v.toLocaleString('en-US');
     const done = c.unitsDone ?? 0;
-    const partly =
-        c.unitsPartly === undefined
-            ? ''
-            : `, ${n(Math.min(total - done, c.unitsPartly))} more in part`;
-    return `${n(done)} of ${n(total)} files read in full${partly}`;
+    const partly = Math.min(Math.max(0, total - done), c.unitsPartly ?? 0);
+    const beyond = c.filesBeyondPlan ?? 0;
+    return [
+        `${n(done)} of ${n(total)} files read in full`,
+        partly && `${n(partly)} more in part`,
+        beyond && `${n(beyond)} left out of the plan`,
+    ]
+        .filter(Boolean)
+        .join(', ');
 }
 
 /** What the cloud account says about itself; see AccountSummary. */

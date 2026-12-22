@@ -241,7 +241,19 @@ describe('coverageHeadline', () => {
                     filesBeyondPlan: 3896,
                 },
             }),
-        ).toBe('4 of 2,027 files read in full');
+        ).toBe('4 of 2,027 files read in full, 3,896 left out of the plan');
+    });
+    it('names the file left out when every planned file was read', () => {
+        expect(
+            coverageHeadline({
+                coverage: {
+                    unitsDone: 6,
+                    unitsTotal: 6,
+                    unitsPartly: 0,
+                    filesBeyondPlan: 1,
+                },
+            }),
+        ).toBe('6 of 6 files read in full, 1 left out of the plan');
     });
     it('says nothing when all of it was read or nothing is known', () => {
         expect(
