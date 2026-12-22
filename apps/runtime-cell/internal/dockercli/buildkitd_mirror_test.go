@@ -351,7 +351,7 @@ func TestRunBuildWaitsForASlowBuildkitd(t *testing.T) {
 	if err := c.RunBuild(context.Background(), b); err != nil {
 		t.Fatal(err)
 	}
-	if j := strings.Join(got, " "); !strings.Contains(j, "-e BUILDCTL_CONNECT_RETRIES_MAX=60 ") {
+	if j := strings.Join(got, " "); !strings.Contains(j, "-e BUILDCTL_CONNECT_RETRIES_MAX=120 ") {
 		t.Fatalf("args: %s", j)
 	}
 }

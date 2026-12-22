@@ -1085,8 +1085,9 @@ const BuilderNofile = "1048576"
 // about 2 s (100 ms plus 20 ms per try): a buildkitd slower than that was
 // killed while it started, and the build failed before its first step with
 // "could not connect to ... after 10 trials" (12 template builds in 24 h,
-// 2026-12-21). 60 tries wait about 43 s.
-const BuilderConnectRetries = "60"
+// 2026-12-21). On hosts just restored from a snapshot it took 16 to 107 s
+// (buildstate's Warm reads ahead for it): 120 tries wait about 156 s.
+const BuilderConnectRetries = "120"
 
 func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	if err := ValidateCgroupParent(b.CgroupParent); err != nil {
