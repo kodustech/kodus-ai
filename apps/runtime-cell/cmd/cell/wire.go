@@ -99,7 +99,10 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 	// The driver trims as the watchdog does: a build under the disk margin
 	// gets back what was deleted inside the work file before it is stopped.
 	trim := trimmer(diskOptions{trimPaths: []string{st.WorkDir, st.DockerDataRoot}})
+	recorder, stopWarm := warmDisk(log, hostSealUnitFile, st)
+	closers = append(closers, stopWarm)
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
+		DiskRecorder:    recorder,
 		WorkloadRuntime: workload, HostMemoryMB: hostMB, HostCPUs: runtime.NumCPU(),
 		BakeStateDir: filepath.Join(st.StateDir, "bakes"), IOLimits: st.MicroVM.gvisorIOLimits(),
 		ClaimLimits: limits, ClaimBudgets: budgets, ClaimLimitBackend: st.GVisorClaimLimitBackend, CellID: w.cellID, BakeAdoptOrg: org, BakeAdoptEnvironment: environment, HolderImage: st.GVisorHolderImage, SandboxImage: st.Sandbox.Image, WorkDir: filepath.Join(st.WorkDir, "compose"), EgressContainer: st.GVisorEgressContainer, BuilderImage: st.GVisorBuilderImage, BuilderRuntime: buildSectionRuntime(templateBuildRuntime(st.GVisorTemplateBuildRuntime, hostSealUnitFile, st.Cert, st.Owner), workload), BuilderTrustsCellCA: builderTrustsCellCA(st.GVisorBuilderImage, st.GVisorBuilderTrust), HelperImage: st.GVisorHelperImage, MaxBuilds: st.GVisorMaxBuilds, ClaimBuilds: st.GVisorClaimBuilds, MirrorGoProxy: st.GVisorMirrorGoProxy, MirrorNPM: st.GVisorMirrorNPM, MirrorPyPI: st.GVisorMirrorPyPI, MirrorArtifacts: st.GVisorMirrorArtifacts, MirrorRegistry: st.GVisorMirrorRegistry, BuildViewsVolatile: buildViewsVolatile(hostSealUnitFile, st.Cert, st.Owner), MemLimit: st.GVisorMemLimit,

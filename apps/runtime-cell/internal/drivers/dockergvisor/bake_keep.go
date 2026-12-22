@@ -68,6 +68,10 @@ func (d *Driver) KeepBakeImages(ctx context.Context) (driver.BakeImagesKept, err
 		n, err := d.states.SealSpares()
 		d.log().Info("build.state.spares_sealed", "spares", n, "err", err)
 	}
+	// Before the images are written out: reading them back is no part of a boot.
+	if d.cfg.DiskRecorder != nil {
+		d.cfg.DiskRecorder.Save()
+	}
 	c, err := d.catalogFor(ctx)
 	if err != nil {
 		return out, err

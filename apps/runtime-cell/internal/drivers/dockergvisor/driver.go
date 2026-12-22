@@ -49,7 +49,17 @@ import (
 	dockerplacement "github.com/kodustech/kodus-ai/apps/runtime-cell/internal/placement/docker"
 )
 
+// DiskRecorder records which blocks of the disk are read from Record on, and
+// Save leaves the list for the hosts made from this disk (diskwarm.Recorder).
+type DiskRecorder interface {
+	Record(ctx context.Context)
+	Save()
+}
+
 type Config struct {
+	// DiskRecorder records what a setup's boot reads of the disk, for the hosts
+	// made from the template it becomes (diskwarm). nil: nothing is recorded.
+	DiskRecorder DiskRecorder
 	// IOLimits are the per-sandbox disk and network rates (the shared
 	// policy, driver.IOLimits): each workload container's writes to the disk
 	// Docker's data root is on get Docker's blkio limits, and its host-side
