@@ -615,6 +615,12 @@ describe('Runtime PR trigger (PR 2)', () => {
             expect(s.platform.comments[0].body).toContain(words);
         });
 
+        it('base_predates_recipe: the answer names the branch the PR targets, which is what has to get the compose files', async () => {
+            const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: { 'docker-compose.yml': 'services: {}\n' }, head: { headSha: SHA, baseSha: BASE_SHA, baseBranch: 'release/1.2', fork: false, state: 'open' } });
+            expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_predates_recipe' });
+            expect(s.platform.comments[0].body).toContain('Once `release/1.2` has the recipe\'s compose files, update this branch with it');
+        });
+
         it('runs when the base commit has every compose file the recipe names, reading them at the base', async () => {
             const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: { 'docker-compose.yml': 'services: {}\n', '.kodus/runtime/compose.yml': 'services: {}\n' } });
             expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });

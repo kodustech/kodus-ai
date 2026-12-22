@@ -295,6 +295,7 @@ export class RuntimePullRequestTriggerUseCase {
             headSha: facts.head?.headSha ?? ev.headSha,
             reason: skipped.reason,
             ...(skipped.setup ? { setup: skipped.setup } : {}),
+            ...(skipped.reason === 'base_predates_recipe' && facts.head?.baseBranch ? { baseBranch: facts.head.baseBranch } : {}),
         };
         try {
             return (await this.skipReplies.answer(request)).outcome;

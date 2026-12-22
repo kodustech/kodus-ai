@@ -57,3 +57,22 @@ describe('the answer when the environment has no prepared image', () => {
         expect(renderSkippedTriggerReply('environment_not_prepared', undefined, { environments: 'https://app.test/runtime/environments' })).toContain('(https://app.test/runtime/environments)');
     });
 });
+
+// The base is the tip of the branch the PR targets: for a PR into a release branch, or one stacked on a feature
+// branch, "update the branch with the default branch" does not move it, and the author got the same skip again.
+describe('the answer when the base predates the recipe', () => {
+    it('names the branch the PR targets, never the default branch, and says that branch needs the compose files first', () => {
+        const line = renderSkippedTriggerReply('base_predates_recipe', undefined, {}, { baseBranch: 'release/1.2' })!;
+        expect(line).toContain('Once `release/1.2` has the recipe\'s compose files, update this branch with it');
+        expect(line).not.toContain('default branch');
+        expect(line.split(/(?<=[.;])\s+/)).toHaveLength(2);
+        expect(renderSkippedTriggerReply('base_predates_recipe')).toContain('Once the base branch has the recipe\'s compose files');
+        expect(renderSkippedTriggerReply('base_predates_recipe')).not.toContain('default branch');
+    });
+
+    it('keeps a branch name the author chose to one code span', () => {
+        const line = renderSkippedTriggerReply('base_predates_recipe', undefined, {}, { baseBranch: 'x`@team\nhi' })!;
+        expect(line).not.toContain('\n');
+        expect(line.replace(/`[^`]*`/g, '')).not.toMatch(/@\w/);
+    });
+});
