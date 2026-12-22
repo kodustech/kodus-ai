@@ -26,6 +26,7 @@ import {
     skipSettingsCheck,
     versionCheck,
 } from '../checks/setup.checks';
+import { verdictOf } from '../doctor-report';
 import {
     DoctorContext,
     DoctorResult,
@@ -317,8 +318,7 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 healthyBroker({ retryPath: false }),
             ).run(ctx());
             expect(
-                results.find((r) => r.check === 'broker.retry_path')
-                    ?.status,
+                results.find((r) => r.check === 'broker.retry_path')?.status,
             ).toBe('fail');
             expectActionable(results);
         });
@@ -856,6 +856,122 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             expect(unknownLine?.title).toContain('web');
             expect(unknownLine?.title).toContain('recent sample');
             expect(unknownLine?.title).not.toContain('api');
+        });
+
+        it('GitHub App with truncated event sample stays non-blocking unknown and does not flip verdict to UNVERIFIED', async () => {
+            const git = {
+                ...healthyGit({ hook: 'app-level' }),
+                deliveredEvents: jest.fn(async () => ({
+                    platformEvents: WEBHOOK_EVENTS_CAP,
+                    repositoryIds: new Set(['999']),
+                    truncated: true,
+                })),
+            };
+            const results = await gitAccessCheck(git).run(
+                ctx({
+                    teams: [
+                        team({
+                            repositories: [
+                                {
+                                    id: '101',
+                                    name: 'api',
+                                    fullName: 'acme/api',
+                                },
+                            ],
+                        }),
+                    ],
+                }),
+            );
+            expect(problems(results)).toEqual([]);
+            expect(verdictOf(results)).toBe('OK');
+            const webhookLines = results.filter(
+                (r) => r.check === 'git.webhook',
+            );
+            expect(webhookLines).toHaveLength(1);
+            expect(webhookLines[0]).toMatchObject({
+                check: 'git.webhook',
+                status: 'unknown',
+                blocking: false,
+                scope: 'acme/core',
+            });
+            expect(webhookLines[0].title).toContain('GitHub App');
+            expect(webhookLines[0].title).toContain('api');
+            expect(webhookLines[0].title).toContain(
+                `newest ${WEBHOOK_EVENTS_CAP} GitHub events`,
+            );
+            expect(webhookLines[0].title).toContain('sample capped');
+            expect(
+                results.filter((r) => r.status === 'ok').map((r) => r.check),
+            ).toEqual(['git.read', 'git.write']);
+        });
+
+        it('GitHub App with truncated sample still confirms matching repos and marks unmatched repos non-blocking', async () => {
+            const git = {
+                ...healthyGit({ hook: 'app-level' }),
+                deliveredEvents: jest.fn(async () => ({
+                    platformEvents: WEBHOOK_EVENTS_CAP,
+                    repositoryIds: new Set(['101', '999']),
+                    truncated: true,
+                })),
+            };
+            const results = await gitAccessCheck(git).run(
+                ctx({
+                    teams: [
+                        team({
+                            repositories: [
+                                {
+                                    id: '101',
+                                    name: 'api',
+                                    fullName: 'acme/api',
+                                },
+                                {
+                                    id: '102',
+                                    name: 'web',
+                                    fullName: 'acme/web',
+                                },
+                            ],
+                        }),
+                    ],
+                }),
+            );
+            expect(problems(results)).toEqual([]);
+            expect(verdictOf(results)).toBe('OK');
+            const webhookLines = results.filter(
+                (r) => r.check === 'git.webhook',
+            );
+            expect(webhookLines).toHaveLength(2);
+            expect(webhookLines.find((r) => r.status === 'ok')).toMatchObject({
+                status: 'ok',
+                title: 'Kodus receives pull request events from 1 repository.',
+            });
+            const unknownLine = webhookLines.find(
+                (r) => r.status === 'unknown',
+            );
+            expect(unknownLine).toMatchObject({
+                status: 'unknown',
+                blocking: false,
+            });
+            expect(unknownLine?.title).toContain('web');
+            expect(unknownLine?.title).not.toContain('api');
+        });
+
+        it('GitHub App with exactly WEBHOOK_EVENTS_CAP non-truncated events still reports blocking unknown', async () => {
+            const git = {
+                ...healthyGit({ hook: 'app-level' }),
+                deliveredEvents: jest.fn(async () => ({
+                    platformEvents: WEBHOOK_EVENTS_CAP,
+                    repositoryIds: new Set(['999']),
+                    truncated: false,
+                })),
+            };
+            const results = await gitAccessCheck(git).run(ctx());
+            expect(verdictOf(results)).toBe('UNVERIFIED');
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                expect.objectContaining({
+                    status: 'unknown',
+                    blocking: true,
+                }),
+            ]);
         });
 
         it('a GitHub App that delivered nothing is unverified, not "receives events"', async () => {
