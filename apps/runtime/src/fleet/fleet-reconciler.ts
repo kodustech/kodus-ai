@@ -55,7 +55,13 @@ export class FleetReconciler {
     /** Runs a pass now for a demand the last one did not see. While a pass runs it waits for the next look; a failed read waits for the timer. */
     async wakeOnDemand(): Promise<void> {
         if (this.running || !this.newestDemand) return;
-        const newest = await this.newestDemand().catch(() => null);
+        let newest: string | null;
+        try {
+            newest = await this.newestDemand();
+        } catch (e) {
+            this.deps.log('fleet.demand_read_failed', { error: (e as Error).name });
+            return;
+        }
         if (newest === null || newest === this.seenDemand || this.running) return;
         this.seenDemand = newest;
         await this.tick({ woken: true });

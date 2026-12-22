@@ -27,7 +27,7 @@ How a repository reaches the cell without git (S-05): the commit's archive (a gz
 
 ## Module map
 
-Files (6, tests apart): `extract.go`, `fetch.go`, `isolate_linux.go`, `isolate_other.go`, `link.go`, `zip.go`
+Files (7, tests apart): `delta.go`, `extract.go`, `fetch.go`, `isolate_linux.go`, `isolate_other.go`, `link.go`, `zip.go`
 
 Imports these Runtime modules:
 
@@ -37,5 +37,6 @@ Imported by:
 
 - [`apps/runtime-cell/cmd/cell`](../../cmd/cell/AGENTS.md)
 - [`apps/runtime-cell/internal/agent`](../agent/AGENTS.md)
+- [`apps/runtime-cell/internal/gitsource`](../gitsource/AGENTS.md)
 
 <!-- module-map:end -->

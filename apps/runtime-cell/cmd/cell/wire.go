@@ -99,7 +99,7 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 	// The driver trims as the watchdog does: a build under the disk margin
 	// gets back what was deleted inside the work file before it is stopped.
 	trim := trimmer(diskOptions{trimPaths: []string{st.WorkDir, st.DockerDataRoot}})
-	recorder, stopWarm := warmDisk(log, hostSealUnitFile, st)
+	recorder, stopWarm := warmDisk(log, hostSealUnitFile, st) //nolint:contextcheck // the read outlives this setup: stopWarm ends it
 	closers = append(closers, stopWarm)
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
 		DiskRecorder:    recorder,

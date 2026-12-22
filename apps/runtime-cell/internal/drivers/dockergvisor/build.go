@@ -853,7 +853,8 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 		} else {
 			// The error itself starts with the docker command; what failed is
 			// the step BuildKit named and the lines it printed (redacted).
-			step, lines := "", []string(nil)
+			var step string
+			var lines []string
 			if f, failed := a.steps.Failure(); failed {
 				step, lines = f.Step, f.Lines
 			} else {

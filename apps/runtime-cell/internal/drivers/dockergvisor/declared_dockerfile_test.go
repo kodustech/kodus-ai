@@ -83,10 +83,10 @@ func TestDeclaredDockerfileKeepsItsIgnoreFile(t *testing.T) {
 	}
 
 	// Linked: what it holds is BuildKit's to resolve, from the context.
-	if err := os.Remove(filepath.Join(ctx, ".kodus/Dockerfile.app.dockerignore")); err != nil {
+	if err := os.Remove(filepath.Join(ctx, ".kodus", "Dockerfile.app.dockerignore")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("../elsewhere", filepath.Join(ctx, ".kodus/Dockerfile.app.dockerignore")); err != nil {
+	if err := os.Symlink("../elsewhere", filepath.Join(ctx, ".kodus", "Dockerfile.app.dockerignore")); err != nil {
 		t.Fatal(err)
 	}
 	if dir, err = declaredDockerfile(b, args, out); err != nil || dir != "" {

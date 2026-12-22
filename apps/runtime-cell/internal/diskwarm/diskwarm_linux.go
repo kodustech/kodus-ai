@@ -52,11 +52,11 @@ func diskOf(path string) (disk, error) {
 	if _, err := os.Stat(filepath.Join(dir, "partition")); err == nil {
 		dir = filepath.Dir(dir)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "dev")) //nolint:gosec // G304: a name under /sys/dev/block
+	raw, err := os.ReadFile(filepath.Join(dir, "dev"))
 	if err != nil {
 		return disk{}, fmt.Errorf("diskwarm: %w", err)
 	}
-	d := disk{node: filepath.Join("/dev", filepath.Base(dir))}
+	d := disk{node: "/dev/" + filepath.Base(dir)}
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(raw)), "%d:%d", &d.major, &d.minor); err != nil {
 		return disk{}, fmt.Errorf("diskwarm: device number %q: %w", raw, err)
 	}
@@ -196,7 +196,7 @@ func (r *Recorder) trace(on bool) {
 	if on {
 		v = "1"
 	}
-	if err := os.WriteFile(filepath.Join(r.dir, "tracing_on"), []byte(v), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.dir, "tracing_on"), []byte(v), 0o600); err != nil { //nolint:gosec // G703: the cell's own trace instance
 		r.log.Warn("disk.record.pause", "on", on, "err", err)
 	}
 }
@@ -374,8 +374,8 @@ func (r *Recorder) finish(file string) {
 	close(r.stop)
 	rec := <-r.done
 	r.stop = nil
-	_ = os.WriteFile(filepath.Join(r.dir, "events/block/block_rq_issue/enable"), []byte("0"), 0o600)
-	if err := os.Remove(r.dir); err != nil {
+	_ = os.WriteFile(filepath.Join(r.dir, "events", "block", "block_rq_issue", "enable"), []byte("0"), 0o600) //nolint:gosec // G703: the cell's own trace instance
+	if err := os.Remove(r.dir); err != nil {                                                                  //nolint:gosec // G703: as above
 		r.log.Warn("disk.record.instance_left", "err", err)
 	}
 	ranges := rec.ranges()
@@ -397,8 +397,8 @@ func (r *Recorder) write(file string, ranges []Range) error {
 		return err
 	}
 	if err := errors.Join(encode(f, r.size, ranges), f.Sync(), f.Close()); err != nil {
-		_ = os.Remove(part)
+		_ = os.Remove(part) //nolint:gosec // G703: the cell's own list in its state directory
 		return err
 	}
-	return os.Rename(part, file)
+	return os.Rename(part, file) //nolint:gosec // G703: the cell's own list in its state directory
 }

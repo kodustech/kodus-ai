@@ -25,11 +25,12 @@ Where the cell gets a claim's code from: the forge API that serves the tarball a
 
 ## Module map
 
-Files (1, tests apart): `github.go`
+Files (2, tests apart): `delta.go`, `github.go`
 
 Imports these Runtime modules:
 
 - [`apps/runtime-cell/internal/protocol`](../protocol/AGENTS.md)
+- [`apps/runtime-cell/internal/tarball`](../tarball/AGENTS.md)
 
 Imported by:
 

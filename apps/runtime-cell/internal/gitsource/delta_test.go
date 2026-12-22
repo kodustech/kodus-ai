@@ -55,7 +55,7 @@ func newForge(t *testing.T) *forge {
 		case strings.HasPrefix(r.URL.Path, "/api/v3/repos/acme/shop/tarball/") && r.Header.Get("Authorization") == "Bearer "+testToken:
 			f.tarballs++
 			sha := filepath.Base(r.URL.Path)
-			_, _ = w.Write(f.git("archive", "--format=tar.gz", "--prefix=acme-shop-"+sha[:7]+"/", sha))
+			_, _ = w.Write(f.git("archive", "--format=tar.gz", "--prefix=acme-shop-"+sha[:7]+"/", sha)) //nolint:gosec // G705: a test server's archive
 		case strings.HasPrefix(r.URL.Path, "/acme/shop.git/") && r.Header.Get("Authorization") == "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+testToken)):
 			f.gitCalls++
 			if f.refuseGit {
@@ -73,7 +73,7 @@ func newForge(t *testing.T) *forge {
 
 func (f *forge) git(args ...string) []byte {
 	f.t.Helper()
-	c := exec.CommandContext(context.Background(), "git", append([]string{"-C", f.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...) //nolint:gosec // G204: a test's own arguments
+	c := exec.CommandContext(context.Background(), "git", append([]string{"-C", f.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
 	out, err := c.Output()
 	if err != nil {
 		f.t.Fatalf("git %v: %v", args, err)
@@ -191,7 +191,7 @@ func TestACachedCommitBecomesAnotherWithOnlyWhatDiffers(t *testing.T) {
 	head := func() string {
 		f.commit(map[string]string{"wasfile": ""})
 		f.git("update-index", "--chmod=+x", "run.sh")
-		if err := os.Chmod(filepath.Join(f.repo, "run.sh"), 0o755); err != nil { //nolint:gosec // G302: the bit under test
+		if err := os.Chmod(filepath.Join(f.repo, "run.sh"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		return f.commit(map[string]string{"edit.txt": "two\n\x00binary", "gone/deep/only.txt": "", "wasfile/now-dir.txt": "same", "new/a b.txt": "same"})

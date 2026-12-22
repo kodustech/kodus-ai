@@ -64,8 +64,10 @@ describe("the fleet's DBOS history", () => {
 
     it('a demand that cannot be read costs only the wait for the timer', async () => {
         const locks = { tryWithLock: jest.fn() };
-        const reconciler = new FleetReconciler(locks as any, {} as any, 60_000, undefined, async () => { throw new Error('db'); });
+        const log = jest.fn();
+        const reconciler = new FleetReconciler(locks as any, { log } as any, 60_000, undefined, async () => { throw new Error('db'); });
         await reconciler.wakeOnDemand();
+        expect(log).toHaveBeenCalledWith('fleet.demand_read_failed', { error: 'Error' });
         expect(locks.tryWithLock).not.toHaveBeenCalled();
     });
 });
