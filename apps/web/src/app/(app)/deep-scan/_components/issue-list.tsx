@@ -9,7 +9,9 @@ import {
     type AppliedFilter,
 } from "@components/system/filter-menu";
 import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level-badge";
+import { DataTable, type DataTableColumnDef } from "@components/ui/data-table";
 import { Skeleton } from "@components/ui/skeleton";
+import { TableContainer } from "@components/ui/table";
 import type { QueueArea } from "@libs/security-scan/domain/fix-queue";
 import type { IssueListItem, IssueStatus } from "@services/issues/types";
 import { formatDistanceToNowStrict } from "date-fns";
@@ -173,6 +175,11 @@ export function IssueList({
             : []),
     ];
     const filtered = applied.length > 0 || filters.search.trim() !== "";
+    const showStatus = filters.status === "all";
+    const columns = useMemo(
+        () => columnsFor(showRepository, showStatus),
+        [showRepository, showStatus],
+    );
     const code = useMemo(() => {
         const ids = new Set(
             shown.flatMap((r) => (r.item.issueId ? [r.item.issueId] : [])),
@@ -244,32 +251,15 @@ export function IssueList({
             )}
 
             {shown.length > 0 ? (
-                <div className="bg-card-lv1 overflow-hidden rounded-xl">
-                    <div
-                        aria-hidden
-                        className={cn(
-                            GRID,
-                            "text-text-tertiary hidden py-2.5 text-xs font-medium @min-[52rem]:grid",
-                        )}>
-                        <span>Severity</span>
-                        <span>Issue</span>
-                        <span>Confidence</span>
-                        <span>Owner</span>
-                        <span>Found</span>
-                    </div>
-                    <ul className="divide-card-lv2 divide-y">
-                        {shown.map((row) => (
-                            <Row
-                                key={row.id}
-                                row={row}
-                                selected={selected === row.id}
-                                showRepository={showRepository}
-                                showStatus={filters.status === "all"}
-                                onOpen={() => onOpen(row)}
-                            />
-                        ))}
-                    </ul>
-                </div>
+                <TableContainer className={cn(FRAME, NARROW)}>
+                    <DataTable
+                        data={shown}
+                        columns={columns}
+                        getRowId={(row) => row.id}
+                        meta={{ peek: selected }}
+                        onRowClick={onOpen}
+                    />
+                </TableContainer>
             ) : loading ? (
                 <div
                     role="status"
@@ -295,92 +285,107 @@ export function IssueList({
     );
 }
 
-const GRID =
-    "grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 px-4 @min-[52rem]:grid-cols-[5.5rem_minmax(0,1fr)_9rem_9rem_7rem]";
+const FRAME = "border-card-lv3/60 rounded-xl border";
 
-function Row({
-    row,
-    selected,
-    showRepository,
-    showStatus,
-    onOpen,
-}: {
-    row: SecurityRow;
-    selected: boolean;
-    showRepository: boolean;
-    showStatus: boolean;
-    onOpen: () => void;
-}) {
-    const { item } = row;
-    const confidence = confidenceText(row);
-    const found = formatDistanceToNowStrict(new Date(row.found), {
-        addSuffix: true,
-    });
-    return (
-        <li>
-            <button
-                type="button"
-                onClick={onOpen}
-                aria-current={selected || undefined}
-                className={cn(
-                    GRID,
-                    "hover:bg-card-lv2 focus-visible:ring-ring min-h-14 w-full cursor-pointer items-center gap-y-1.5 py-3 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-inset",
-                    selected && "bg-card-lv2",
-                )}>
-                <IssueSeverityLevelBadge severity={item.severity} />
-                <span className="flex min-w-0 flex-col gap-0.5 @max-[52rem]:col-span-full @max-[52rem]:row-start-1">
-                    <span
-                        data-testid="issue-title"
-                        className="text-text-primary line-clamp-2 font-medium wrap-anywhere">
-                        {item.title}
-                    </span>
-                    <span className="text-text-tertiary truncate text-xs">
-                        {[
-                            showRepository && repositoryName(row),
-                            AREA_LABEL[item.area],
-                        ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        {item.where && (
-                            <>
-                                {" · "}
-                                <span className="font-mono">{item.where}</span>
-                            </>
-                        )}
-                    </span>
-                </span>
-                {/* Beside the severity on a narrow screen, columns on a wide one. */}
-                <span className="text-text-secondary flex min-w-0 flex-wrap gap-x-1.5 text-xs @min-[52rem]:contents @min-[52rem]:text-sm">
-                    <span>{confidence}</span>
-                    <span
-                        className={cn(
-                            "truncate @min-[52rem]:text-sm",
-                            !item.owner &&
-                                "text-text-tertiary @max-[52rem]:hidden",
-                        )}>
-                        <Dot />
-                        {item.owner ?? "No owner"}
-                    </span>
-                    <span className="text-text-tertiary text-xs">
-                        <Dot />
-                        {showStatus && row.status !== "open"
-                            ? labelOf(STATUS, row.status)
-                            : row.isNew
-                              ? "New"
-                              : found}
-                    </span>
-                </span>
-            </button>
-        </li>
-    );
-}
+/** On a narrow list the last three columns move under the title. */
+const NARROW =
+    "@max-[52rem]:[&_thead]:hidden @max-[52rem]:[&_td:nth-child(n+3)]:hidden @max-[52rem]:[&_td]:px-3 @max-[52rem]:[&_td:first-child]:w-px!";
 
-/** Between two values on one line; the columns need none. */
-const Dot = () => (
-    <span aria-hidden className="mr-1.5 @min-[52rem]:hidden">
-        ·
-    </span>
-);
+const foundText = (row: SecurityRow, showStatus: boolean) =>
+    showStatus && row.status !== "open"
+        ? labelOf(STATUS, row.status)
+        : row.isNew
+          ? "New"
+          : formatDistanceToNowStrict(new Date(row.found), {
+                addSuffix: true,
+            });
+
+/** No column sorts: the list comes in the order to fix things. */
+const columnsFor = (
+    showRepository: boolean,
+    showStatus: boolean,
+): DataTableColumnDef<SecurityRow>[] => [
+    {
+        id: "severity",
+        header: "Severity",
+        size: 110,
+        cell: ({ row }) => (
+            <IssueSeverityLevelBadge severity={row.original.item.severity} />
+        ),
+    },
+    {
+        id: "issue",
+        header: "Issue",
+        size: 900,
+        cell: ({ row: { original: row } }) => (
+            <div className="flex flex-col gap-0.5">
+                <span
+                    data-testid="issue-title"
+                    className="text-text-primary line-clamp-2 font-medium wrap-anywhere">
+                    {row.item.title}
+                </span>
+                <span className="text-text-tertiary line-clamp-1 text-xs wrap-anywhere">
+                    {[
+                        showRepository && repositoryName(row),
+                        AREA_LABEL[row.item.area],
+                    ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    {row.item.where && (
+                        <>
+                            {" · "}
+                            <span className="font-mono">{row.item.where}</span>
+                        </>
+                    )}
+                </span>
+                <span className="text-text-secondary text-xs @min-[52rem]:hidden">
+                    {[
+                        confidenceText(row),
+                        row.item.owner,
+                        foundText(row, showStatus),
+                    ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                </span>
+            </div>
+        ),
+    },
+    {
+        id: "confidence",
+        header: "Confidence",
+        size: 150,
+        cell: ({ row }) => (
+            <span className="text-text-secondary whitespace-nowrap">
+                {confidenceText(row.original)}
+            </span>
+        ),
+    },
+    {
+        id: "owner",
+        header: "Owner",
+        size: 200,
+        cell: ({ row }) =>
+            row.original.item.owner ? (
+                <span className="text-text-secondary line-clamp-1 wrap-anywhere">
+                    {row.original.item.owner}
+                </span>
+            ) : (
+                <span className="text-text-tertiary whitespace-nowrap">
+                    No owner
+                </span>
+            ),
+    },
+    {
+        id: "found",
+        header: "Found",
+        size: 130,
+        cell: ({ row }) => (
+            <span className="text-text-tertiary text-xs whitespace-nowrap">
+                {foundText(row.original, showStatus)}
+            </span>
+        ),
+    },
+];
 
 function Choice<T extends string>({
     label,

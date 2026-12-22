@@ -192,7 +192,7 @@ const rowOf = (title: string | RegExp) =>
                 ? e.textContent === title
                 : title.test(e.textContent!),
         )!
-        .closest("button")!;
+        .closest("tr")!;
 const filter = (name: string, group: string) => {
     if (!screen.queryByRole("group", { name: group }))
         fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
