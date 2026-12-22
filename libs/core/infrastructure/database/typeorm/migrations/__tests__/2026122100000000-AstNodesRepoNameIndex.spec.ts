@@ -1,4 +1,4 @@
-import { AstNodesRepoNameIndex2026122100000000 } from './2026122100000000-AstNodesRepoNameIndex';
+import { AstNodesRepoNameIndex2026122100000000 } from '../2026122100000000-AstNodesRepoNameIndex';
 
 describe('AstNodesRepoNameIndex2026122100000000', () => {
     const runner = (transactionActive = false) => {
