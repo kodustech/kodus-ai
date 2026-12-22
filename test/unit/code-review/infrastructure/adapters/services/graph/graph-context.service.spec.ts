@@ -774,6 +774,30 @@ describe('GraphContextService', () => {
             expect(namesAsked()).toEqual(['formatDate', 'at', 'pattern']);
         });
 
+        it.each([
+            [
+                'src/Paths.cs',
+                '    var path = $@"{root}\\{fileName}";',
+                ['path', 'root', 'fileName'],
+            ],
+            [
+                'src/paths.py',
+                '    target = rf"{base}\\{name}"',
+                ['target', 'base', 'name'],
+            ],
+        ])(
+            'keeps an interpolation after a backslash in a raw literal (%s), where the backslash escapes nothing',
+            async (path, line, names) => {
+                await service.generateContext(
+                    mockSandbox,
+                    patchOf(path, line),
+                    REPO_ID,
+                );
+
+                expect(namesAsked()).toEqual(names);
+            },
+        );
+
         it('opens no \\() or #{} body in the other languages', async () => {
             await service.generateContext(
                 mockSandbox,
@@ -1051,7 +1075,7 @@ describe('GraphContextService', () => {
             expect(preferFiles).toEqual(['src/lib/index.ts', 'src/lib/foo.ts']);
         });
 
-        it('ranks first the methods of the classes the added lines construct, with new or a capitalized call', async () => {
+        it('ranks first the methods of the classes the added lines construct, with new or a capitalized call that is not a method', async () => {
             await service.generateContext(
                 mockSandbox,
                 [
@@ -1062,6 +1086,10 @@ describe('GraphContextService', () => {
                         'app/views.py',
                         '    svc = OrderService()',
                         '    return svc.save(order)',
+                    ),
+                    ...patchOf(
+                        'src/Orders.cs',
+                        '    var saved = svc.Save(order);',
                     ),
                 ],
                 REPO_ID,

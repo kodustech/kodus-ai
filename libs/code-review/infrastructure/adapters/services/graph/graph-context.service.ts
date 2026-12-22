@@ -700,12 +700,14 @@ const STRING_LITERAL =
  * The code inside a literal's interpolations: `${...}` in any literal,
  * `{...}` when `braces` (an f/F/$ prefix), where `{{` is a literal brace,
  * and `#{...}` or `\(...)` when the file's language opens them. An escaped
- * character (`\\(`, `\#{`) opens nothing.
+ * character (`\\(`, `\#{`) opens nothing, except in a `raw` literal (r, @),
+ * where a backslash escapes nothing (`$@"{root}\{fileName}"`).
  */
 function interpolationBodies(
     body: string,
     braces: boolean,
     interpolation: Interpolation,
+    raw: boolean,
 ): string[] {
     const bodies: string[] = [];
     for (let i = 0; i < body.length; i++) {
@@ -714,7 +716,7 @@ function interpolationBodies(
         let close = '}';
         if (body[i] === '\\') {
             if (interpolation !== '\\(' || body[i + 1] !== '(') {
-                i++;
+                if (!raw) i++;
                 continue;
             }
             start = i + 2;
@@ -759,13 +761,14 @@ function withoutStringLiterals(
         (_match, prefix: string | undefined, quote: string, body: string) => {
             // `{...}` interpolates only in a Python f-string or a C# $"".
             const braces = !!prefix && /[fF$]/.test(prefix);
+            const raw = !!prefix && /[rR@]/.test(prefix);
             // A Ruby single-quoted string does not interpolate `#{...}`.
             const opens =
                 interpolation === '#{' && quote === "'"
                     ? undefined
                     : interpolation;
-            const kept = interpolationBodies(body, braces, opens).map((b) =>
-                withoutStringLiterals(b, interpolation),
+            const kept = interpolationBodies(body, braces, opens, raw).map(
+                (b) => withoutStringLiterals(b, interpolation),
             );
             return kept.length ? ` ${kept.join(' ')} ` : ' ';
         },
@@ -831,7 +834,8 @@ function typesNamedIn(nodes: any[]): string[] {
  * names called in non-test files, then the other names of non-test files,
  * then the same two for test files, each in the order they first appear.
  * `constructed` holds the classes the added lines construct: `new Foo` and
- * a call to a capitalized name (`OrderService()` in Python).
+ * a call to a capitalized name that is not a method (`OrderService()` in
+ * Python).
  */
 export function namesInAddedLines(changedFiles: FileChange[]): {
     names: string[];
@@ -864,7 +868,12 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
             if (!code.trim()) continue;
             for (const m of code.matchAll(CALLED)) {
                 keep(tiers[base], m[1] ?? m[2]);
-                if (m[2] || /^[A-Z]/.test(m[1]))
+                // A capitalized method call (C#/Go `svc.Save(`) constructs nothing.
+                if (
+                    m[2] ||
+                    (/^[A-Z]/.test(m[1]) &&
+                        !/\.\s*$/.test(code.slice(0, m.index)))
+                )
                     keep(constructed, m[1] ?? m[2]);
             }
             for (const [name] of code.matchAll(IDENTIFIER))
