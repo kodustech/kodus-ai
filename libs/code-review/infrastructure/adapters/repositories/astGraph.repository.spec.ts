@@ -586,7 +586,23 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
         expect(query).not.toHaveBeenCalled();
     });
 
-    it('passes [repoId, names, excluded files, limit, preferred files] and returns nodes_json', async () => {
+    it('passes no preferred files or types by default', async () => {
+        const query = jest.fn().mockResolvedValue([{ nodes_json: '[]' }]);
+        const repo = makeRepo(query);
+
+        await repo.exportNamedNodesJsonString('REPO', ['save'], [], 10);
+
+        expect(query.mock.calls[0][1]).toEqual([
+            'REPO',
+            ['save'],
+            [],
+            10,
+            [],
+            [],
+        ]);
+    });
+
+    it('passes [repoId, names, excluded files, limit, preferred files, preferred types] and returns nodes_json', async () => {
         const query = jest
             .fn()
             .mockResolvedValue([{ nodes_json: '[{"name":"save"}]' }]);
@@ -598,6 +614,7 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             ['src/a.ts'],
             2000,
             ['src/order.ts'],
+            ['OrderRepository'],
         );
 
         expect(out).toBe('[{"name":"save"}]');
@@ -607,10 +624,19 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             ['src/a.ts'],
             2000,
             ['src/order.ts'],
+            ['OrderRepository'],
         ]);
-        // Within a name, preferred files rank before the path order.
-        expect(query.mock.calls[0][0]).toMatch(
-            /PARTITION BY name\s+ORDER BY \(file_path = ANY\(\$5::text\[\]\)\) DESC, file_path, line_start/,
+        const sql = query.mock.calls[0][0].replace(/--.*$/gm, '');
+        // Within a name, definitions in preferred files or of a preferred
+        // parent type rank before the path order; NULL counts as not preferred.
+        expect(sql).toMatch(
+            /PARTITION BY name\s+ORDER BY \(file_path = ANY\(\$5::text\[\]\)\s+OR parent_name = ANY\(\$6::text\[\]\)\) IS TRUE DESC,\s+file_path, line_start/,
+        );
+        expect(sql).toMatch(
+            /WHERE repo_id = \$1\s+AND name = ANY\(\$2::text\[\]\)\s+AND NOT is_test\s+AND kind <> 'Test'\s+AND NOT \(file_path = ANY\(\$3::text\[\]\)\)/,
+        );
+        expect(sql).toMatch(
+            /ORDER BY rn, name, file_path, line_start\s+LIMIT \$4/,
         );
         expect(query.mock.calls[0][0]).not.toContain('ast_edges');
     });

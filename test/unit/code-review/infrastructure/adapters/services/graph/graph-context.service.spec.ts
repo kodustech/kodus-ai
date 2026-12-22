@@ -584,6 +584,7 @@ describe('GraphContextService', () => {
                 ['src/a.ts'],
                 2000,
                 [],
+                [],
             );
             const base = writtenBaseGraph();
             expect(base.nodes.map((n: any) => n.qualified_name).sort()).toEqual(
@@ -850,10 +851,67 @@ describe('GraphContextService', () => {
                 REPO_ID,
             );
 
-            const [, , , , preferFiles] = (
+            const [, , , , preferFiles, preferTypes] = (
                 mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
             ).mock.calls[0];
             expect(preferFiles).toEqual(['src/use-cases/foo.use-case.ts']);
+            // run is (x: number): number.
+            expect(preferTypes).toEqual(['number']);
+        });
+
+        it('ranks first the methods of the types the changed code takes, so a class imported through a barrel keeps its target', async () => {
+            const constructorNode = {
+                ...dbNode('src/a.ts', 'constructor', 1),
+                kind: 'Constructor',
+                parent_name: 'Handler',
+                params: '(private readonly fooUseCase: FooUseCase, logger: Logger)',
+                return_type: undefined,
+            };
+            const handleNode = {
+                ...dbNode('src/a.ts', 'handle', 5),
+                params: '(input: FooInput)',
+                return_type: 'Promise<FooOutput>',
+            };
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                String(path).endsWith('/graph.json')
+                    ? JSON.stringify({
+                          nodes: [constructorNode, handleNode],
+                          edges: [
+                              {
+                                  kind: 'IMPORTS',
+                                  source_qualified: 'src/a.ts',
+                                  target_qualified: 'src/use-cases/index.ts',
+                              },
+                          ],
+                      })
+                    : '<context/>',
+            );
+
+            await service.generateContext(
+                mockSandbox,
+                withPatch(
+                    '@@ -1,1 +1,1 @@\n+    return this.fooUseCase.execute(input);',
+                ),
+                REPO_ID,
+            );
+
+            const [, names, , , preferFiles, preferTypes] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(names).toEqual(['execute', 'fooUseCase', 'input']);
+            // The barrel defines no execute: only the type reaches foo.use-case.ts.
+            expect(preferFiles).toEqual(['src/use-cases/index.ts']);
+            expect(preferTypes).toEqual([
+                'readonly',
+                'fooUseCase',
+                'FooUseCase',
+                'logger',
+                'Logger',
+                'input',
+                'FooInput',
+                'Promise',
+                'FooOutput',
+            ]);
         });
 
         it('writes the subgraph as exported when the added lines name nothing', async () => {

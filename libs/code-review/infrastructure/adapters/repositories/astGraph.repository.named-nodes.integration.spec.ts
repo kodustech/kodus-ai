@@ -80,6 +80,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
             excludeFiles: string[],
             limit: number,
             preferFiles: string[] = [],
+            preferTypes: string[] = [],
         ): Promise<Node[]> =>
             JSON.parse(
                 await repository.exportNamedNodesJsonString(
@@ -88,6 +89,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     excludeFiles,
                     limit,
                     preferFiles,
+                    preferTypes,
                 ),
             );
 
@@ -146,10 +148,11 @@ type Node = { name: string; qualified_name: string; file_path: string };
                 file: string,
                 line: number,
                 isTest = false,
+                parentName: string | null = null,
             ) =>
                 dataSource.query(
-                    `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language, is_test)
-                     VALUES ($1, $2, $3, $4, $5, $6, $6 + 2, 'typescript', $7)`,
+                    `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language, is_test, parent_name)
+                     VALUES ($1, $2, $3, $4, $5, $6, $6 + 2, 'typescript', $7, $8)`,
                     [
                         repo,
                         kind,
@@ -158,6 +161,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
                         file,
                         line,
                         isTest,
+                        parentName,
                     ],
                 );
 
@@ -184,7 +188,8 @@ type Node = { name: string; qualified_name: string; file_path: string };
                 );
             }
             // `execute` of five use cases that sort before the one a DI call
-            // in the PR resolves to (src/use-cases/foo.use-case.ts).
+            // in the PR resolves to (src/use-cases/foo.use-case.ts): four
+            // with no parent (a NULL must not rank first), one of another class.
             for (let i = 0; i < 5; i++) {
                 await insert(
                     repoId,
@@ -192,6 +197,8 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     'execute',
                     `src/a-other/u${i}.use-case.ts`,
                     1,
+                    false,
+                    i === 0 ? 'OtherUseCase' : null,
                 );
             }
             await insert(
@@ -200,6 +207,8 @@ type Node = { name: string; qualified_name: string; file_path: string };
                 'execute',
                 'src/use-cases/foo.use-case.ts',
                 1,
+                false,
+                'FooUseCase',
             );
             // A generated client that defines `request` 2500 times, sorting
             // before src/utils: with ORDER BY file_path it took the budget.
@@ -267,6 +276,22 @@ type Node = { name: string; qualified_name: string; file_path: string };
             expect(preferred).toHaveLength(2);
         });
 
+        it("keeps a name's definitions in a preferred type (a class imported through a barrel) when the budget cuts it", async () => {
+            if (!canRun) return;
+            // The barrel index.ts the changed code imports defines no execute.
+            const barrel = await named(
+                ['execute'],
+                [],
+                2,
+                ['src/use-cases/index.ts'],
+                ['FooUseCase', 'fooUseCase', 'input'],
+            );
+            expect(barrel.map((n) => n.file_path)).toEqual([
+                'src/use-cases/foo.use-case.ts',
+                'src/a-other/u0.use-case.ts',
+            ]);
+        });
+
         it('reads idx_ast_nodes_repo_name', async () => {
             if (!canRun) return;
             executed.length = 0;
@@ -277,6 +302,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     ['clamp'],
                     [],
                     2000,
+                    [],
                     [],
                 ])
             )
