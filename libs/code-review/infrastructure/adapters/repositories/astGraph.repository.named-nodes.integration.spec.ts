@@ -82,6 +82,8 @@ type Node = { name: string; qualified_name: string; file_path: string };
             preferFiles: string[] = [],
             preferTypes: string[] = [],
             preferDirs: string[] = [],
+            receiverTypes: string[] = [],
+            signatureTypes: string[] = [],
         ): Promise<Node[]> =>
             JSON.parse(
                 await repository.exportNamedNodesJsonString(
@@ -92,8 +94,25 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     preferFiles,
                     preferTypes,
                     preferDirs,
+                    receiverTypes,
+                    signatureTypes,
                 ),
             );
+
+        // Eight use cases that define `perform`; Update sorts last by path.
+        const USE_CASES = [
+            'Cancel',
+            'Create',
+            'Delete',
+            'Find',
+            'List',
+            'Refund',
+            'Ship',
+            'Update',
+        ];
+        const useCaseFile = (useCase: string) =>
+            `src/orders/${useCase.toLowerCase()}-order.use-case.ts`;
+        const useCaseType = (useCase: string) => `${useCase}OrderUseCase`;
 
         beforeAll(async () => {
             try {
@@ -212,11 +231,21 @@ type Node = { name: string; qualified_name: string; file_path: string };
                 false,
                 'FooUseCase',
             );
+            for (const useCase of USE_CASES)
+                await insert(
+                    repoId,
+                    'Method',
+                    'perform',
+                    useCaseFile(useCase),
+                    1,
+                    false,
+                    useCaseType(useCase),
+                );
             // A generated client that defines `request` 2500 times, sorting
             // before src/utils: with ORDER BY file_path it took the budget.
             await dataSource.query(
-                `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language)
-                 SELECT $1, 'Method', 'request', 'src/api/generated.ts::request@' || i, 'src/api/generated.ts', i, i, 'typescript'
+                `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language, parent_name)
+                 SELECT $1, 'Method', 'request', 'src/api/generated.ts::request@' || i, 'src/api/generated.ts', i, i, 'typescript', 'ApiClient'
                  FROM generate_series(1, 2500) i`,
                 [repoId],
             );
@@ -339,38 +368,112 @@ type Node = { name: string; qualified_name: string; file_path: string };
 
         it('keeps the definition in the imported file when the changed files name more classes than the share holds', async () => {
             if (!canRun) return;
-            // A changed Nest module lists every order use case; the new call
-            // resolves to the one its file imports, the last by path.
-            const useCases = [
-                'Cancel',
-                'Create',
-                'Delete',
-                'Find',
-                'List',
-                'Refund',
-                'Ship',
-                'Update',
-            ];
-            const file = (useCase: string) =>
-                `src/orders/${useCase.toLowerCase()}-order.use-case.ts`;
-            for (const useCase of useCases)
-                await dataSource.query(
-                    `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language, parent_name)
-                     VALUES ($1, 'Method', 'perform', $2::text || '::perform', $2, 1, 3, 'typescript', $3)`,
-                    [repoId, file(useCase), `${useCase}OrderUseCase`],
-                );
+            // A changed Nest module lists every order use case.
             const kept = await named(
                 ['perform'],
                 [],
                 3,
-                [file('Update')],
-                useCases.map((useCase) => `${useCase}OrderUseCase`),
+                [useCaseFile('Update')],
+                USE_CASES.map(useCaseType),
             );
             expect(kept.map((n) => n.file_path)).toEqual([
-                file('Update'),
-                file('Cancel'),
-                file('Create'),
+                useCaseFile('Update'),
+                useCaseFile('Cancel'),
+                useCaseFile('Create'),
             ]);
+        });
+
+        it.each([
+            [
+                'its module imports every sibling from its own file',
+                USE_CASES.map(useCaseFile),
+                [useCaseType('Update')],
+            ],
+            [
+                'they all come from one barrel',
+                ['src/orders/index.ts'],
+                [useCaseType('Update')],
+            ],
+            [
+                'its own class takes every sibling too',
+                USE_CASES.map(useCaseFile),
+                USE_CASES.map(useCaseType),
+            ],
+        ])(
+            'keeps the method of the class an added line calls into when %s',
+            async (_shape, preferFiles, signatureTypes) => {
+                if (!canRun) return;
+                const kept = await named(
+                    ['perform'],
+                    [],
+                    3,
+                    preferFiles,
+                    USE_CASES.map(useCaseType),
+                    ['src/orders/'],
+                    [useCaseType('Update')],
+                    signatureTypes,
+                );
+                expect(kept).toHaveLength(3);
+                expect(kept.map((n) => n.file_path)).toContain(
+                    useCaseFile('Update'),
+                );
+            },
+        );
+
+        it('ranks the types the changed functions take above the imported files when the receiver has no known class', async () => {
+            if (!canRun) return;
+            const kept = await named(
+                ['perform'],
+                [],
+                3,
+                USE_CASES.map(useCaseFile),
+                USE_CASES.map(useCaseType),
+                [],
+                [],
+                [useCaseType('Update')],
+            );
+            expect(kept.map((n) => n.file_path)).toContain(
+                useCaseFile('Update'),
+            );
+        });
+
+        it('keeps the method of every class the added lines call into, past the share of the name', async () => {
+            if (!canRun) return;
+            // 12 nodes for 4 names: a share of 3 for the eight `perform`.
+            const kept = await named(
+                ['perform', 'request', 'execute', 'save'],
+                [],
+                12,
+                [],
+                [],
+                [],
+                USE_CASES.map(useCaseType),
+            );
+            expect(kept).toHaveLength(12);
+            expect(
+                kept
+                    .filter((n) => n.name === 'perform')
+                    .map((n) => n.file_path)
+                    .sort(),
+            ).toEqual(USE_CASES.map(useCaseFile).sort());
+            expect(new Set(kept.map((n) => n.name)).size).toBe(4);
+        });
+
+        it('does not let a called class with thousands of same-named methods crowd out the other names', async () => {
+            if (!canRun) return;
+            const kept = await named(
+                ['request', 'clamp', 'save'],
+                [],
+                9,
+                [],
+                [],
+                [],
+                ['ApiClient'],
+            );
+            expect(kept).toHaveLength(9);
+            expect(kept.filter((n) => n.name === 'clamp')).toHaveLength(1);
+            // save stays ambiguous: all its definitions are there.
+            expect(kept.filter((n) => n.name === 'save')).toHaveLength(3);
         });
 
         it('reads idx_ast_nodes_repo_name', async () => {
@@ -383,6 +486,8 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     ['clamp'],
                     [],
                     2000,
+                    [],
+                    [],
                     [],
                     [],
                     [],

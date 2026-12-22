@@ -20,7 +20,7 @@ const BASE_GRAPH_PATH = `${GRAPH_DIR}/base-graph.json`;
  * writeBaseGraphToSandbox): 500 names the added lines use (called names of
  * non-test files first), and 2000 nodes across them taken round-robin per
  * name, so every name keeps at least four of its definitions (two are enough
- * to stay ambiguous), those in files the changed code imports first.
+ * to stay ambiguous), after those of the classes the added lines call into.
  */
 const MAX_BASELINE_NAMES = 500;
 const MAX_BASELINE_NAMED_NODES = 2000;
@@ -471,20 +471,21 @@ export class GraphContextService {
                         .filter((f): f is string => !!f),
                 ]),
             ];
-            // Files the changed code imports or already calls into on base,
-            // and types it names, wherever it does (an import, a parameter,
-            // an instance at module level): their definitions are the ones
-            // a DI or imported call resolves to, so they go first in each
-            // name's share. An import of a barrel (index.ts, __init__.py)
-            // names a file that defines none of the class's methods; the
-            // class's own name in the changed file reaches it.
+            // What tells which definition of a name a call resolves to. The
+            // class of the object an added line calls into settles it. When
+            // that class is not in the file's text, these only narrow it
+            // down, best first: the types the changed functions take or
+            // return, the files the changed code imports or already calls
+            // into on base, and every type it names. Each of those can hold
+            // more classes than a name's share (a controller that injects 30
+            // use cases, the module that lists them). An import of a barrel
+            // (index.ts, __init__.py) names a file that defines none of the
+            // class's methods; the class's own name reaches it.
             const changed = new Set(changedFiles);
             const headGraph = await this.readGraphJson(sandbox);
+            const signatureTypes = typesNamedIn(headGraph?.nodes ?? []);
             const preferTypes = [
-                ...new Set([
-                    ...typesNamedIn(headGraph?.nodes ?? []),
-                    ...namesInFiles(fileChanges),
-                ]),
+                ...new Set([...signatureTypes, ...namesInFiles(fileChanges)]),
             ];
             const subgraph = JSON.parse(jsonStr);
             const fileOf = new Map<string, string>(
@@ -530,6 +531,8 @@ export class GraphContextService {
                     preferFiles,
                     preferTypes,
                     preferDirs,
+                    receiverTypesOf(fileChanges),
+                    signatureTypes,
                 ),
             );
             namedNodes = nodes.length;
@@ -699,6 +702,13 @@ const CALLED =
     /([A-Za-z_$][\w$]*)\s*(?:<[^()<>]*>)?\s*\(|\bnew\s+([A-Za-z_$][\w$]*)/g;
 
 /**
+ * An identifier something is read from or called on: `foo.`, `foo?.`, `foo!.`,
+ * `foo->`, `Foo::`, `Foo().`. The dot may open the next line.
+ */
+const RECEIVER =
+    /([A-Za-z_$][\w$]*)\s*(?:\([^()]*\)\s*)?(?:[?!]?\.|->|::)\s*(?=[A-Za-z_$])/g;
+
+/**
  * A string literal with its prefix letters, if any: f, rf (Python), $, $@
  * (C#), ... A tag right before a template (sql`...`) is left as code. A `'`
  * right after a word is an apostrophe (`Don't`, in a heredoc's text).
@@ -862,6 +872,47 @@ function namesInFiles(changedFiles: FileChange[]): string[] {
 }
 
 /**
+ * The types of the objects the added lines call into, read from the text of
+ * the same file: every identifier next to a receiver's name, between commas,
+ * semicolons or line ends. That covers `private readonly foo: FooUseCase`,
+ * `FooService foo` and `foo = FooService()` without knowing the language; the
+ * identifiers that are not types match no node's parent.
+ */
+function receiverTypesOf(changedFiles: FileChange[]): string[] {
+    const types = new Set<string>();
+    for (const file of changedFiles || []) {
+        const receivers = new Set<string>();
+        for (const [, name] of addedCode(file).join('\n').matchAll(RECEIVER))
+            if (!NOT_A_NAME.has(name)) receivers.add(name);
+        if (receivers.size === 0) continue;
+        const text = file.fileContent || unifiedPatchBody(file);
+        for (const segment of text.split(/[\n,;]/)) {
+            const found = segment.match(IDENTIFIER) ?? [];
+            if (!found.some((name) => receivers.has(name))) continue;
+            for (const name of found)
+                if (name.length > 1 && !NOT_A_NAME.has(name)) types.add(name);
+        }
+    }
+    return [...types];
+}
+
+/** The code of each line the file's patch adds (see codeOfAddedLine). */
+function addedCode(file: FileChange): string[] {
+    const path = file.filename || file.previous_filename || '';
+    const hash = HASH_COMMENTS.test(path);
+    const interpolation: Interpolation = HASH_INTERPOLATION.test(path)
+        ? '#{'
+        : PAREN_INTERPOLATION.test(path)
+          ? '\\('
+          : undefined;
+    return unifiedPatchBody(file)
+        .split('\n')
+        .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+        .map((line) => codeOfAddedLine(line.slice(1), hash, interpolation))
+        .filter((code) => code.trim());
+}
+
+/**
  * The identifiers the PR's added lines use, at most MAX_BASELINE_NAMES of
  * them; `total` counts them all. Comments, string literals, keywords and
  * one-letter names are left out. The cap keeps what resolves calls first:
@@ -885,16 +936,7 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
     for (const file of changedFiles || []) {
         const path = file.filename || file.previous_filename || '';
         const base = TEST_FILE.test(path) ? 2 : 0;
-        const hash = HASH_COMMENTS.test(path);
-        const interpolation: Interpolation = HASH_INTERPOLATION.test(path)
-            ? '#{'
-            : PAREN_INTERPOLATION.test(path)
-              ? '\\('
-              : undefined;
-        for (const line of unifiedPatchBody(file).split('\n')) {
-            if (!line.startsWith('+') || line.startsWith('+++')) continue;
-            const code = codeOfAddedLine(line.slice(1), hash, interpolation);
-            if (!code.trim()) continue;
+        for (const code of addedCode(file)) {
             for (const m of code.matchAll(CALLED))
                 keep(tiers[base], m[1] ?? m[2]);
             for (const [name] of code.matchAll(IDENTIFIER))

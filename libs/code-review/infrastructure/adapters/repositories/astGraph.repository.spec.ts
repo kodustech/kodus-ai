@@ -600,10 +600,12 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             [],
             [],
             [],
+            [],
+            [],
         ]);
     });
 
-    it('passes [repoId, names, excluded files, limit, preferred files, preferred types, preferred directories] and returns nodes_json', async () => {
+    it('passes [repoId, names, excluded files, limit, preferred files, preferred types, preferred directories, receiver types, signature types] and returns nodes_json', async () => {
         const query = jest
             .fn()
             .mockResolvedValue([{ nodes_json: '[{"name":"save"}]' }]);
@@ -617,6 +619,8 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             ['src/order.ts'],
             ['OrderRepository'],
             ['src/repositories/'],
+            ['OrderStore'],
+            ['OrderInput'],
         );
 
         expect(out).toBe('[{"name":"save"}]');
@@ -628,19 +632,21 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             ['src/order.ts'],
             ['OrderRepository'],
             ['src/repositories/'],
+            ['OrderStore'],
+            ['OrderInput'],
         ]);
         const sql = query.mock.calls[0][0].replace(/--.*$/gm, '');
-        // Within a name, definitions in preferred files rank first, then those
-        // of a preferred parent type (NULL counts as not preferred), then
-        // those under a preferred directory, then the path order.
+        // Within a name: the receivers' classes, the signatures' types, the
+        // preferred files, the preferred types (a NULL parent counts as not
+        // preferred), the preferred directories, then the path order.
         expect(sql).toMatch(
-            /PARTITION BY name\s+ORDER BY file_path = ANY\(\$5::text\[\]\) DESC,\s+\(parent_name = ANY\(\$6::text\[\]\)\) IS TRUE DESC,\s+EXISTS \(SELECT 1 FROM unnest\(\$7::text\[\]\) dir\s+WHERE starts_with\(file_path, dir\)\) DESC,\s+file_path, line_start/,
+            /PARTITION BY name\s+ORDER BY \(parent_name = ANY\(\$8::text\[\]\)\) IS TRUE DESC,\s+\(parent_name = ANY\(\$9::text\[\]\)\) IS TRUE DESC,\s+file_path = ANY\(\$5::text\[\]\) DESC,\s+\(parent_name = ANY\(\$6::text\[\]\)\) IS TRUE DESC,\s+EXISTS \(SELECT 1 FROM unnest\(\$7::text\[\]\) dir\s+WHERE starts_with\(file_path, dir\)\) DESC,\s+file_path, line_start/,
         );
         expect(sql).toMatch(
             /WHERE repo_id = \$1\s+AND name = ANY\(\$2::text\[\]\)\s+AND NOT is_test\s+AND kind <> 'Test'\s+AND NOT \(file_path = ANY\(\$3::text\[\]\)\)/,
         );
         expect(sql).toMatch(
-            /ORDER BY rn, name, file_path, line_start\s+LIMIT \$4/,
+            /ORDER BY resolves DESC, rn, name, file_path, line_start\s+LIMIT \$4/,
         );
         expect(query.mock.calls[0][0]).not.toContain('ast_edges');
     });
