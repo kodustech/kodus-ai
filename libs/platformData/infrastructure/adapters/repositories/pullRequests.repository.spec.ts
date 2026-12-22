@@ -1521,6 +1521,8 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
                 { 's2.id': 's-2' },
             ]);
             expect(options.projection).toEqual({ _id: 1 });
+            // The caller reads what a raise wrote from the document returned.
+            expect(options.returnDocument).toBe('after');
         });
 
         it('guards a raise on its own identifier, apart from the record', async () => {
