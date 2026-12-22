@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
     Sheet,
     SheetContent,
@@ -19,6 +19,7 @@ import { useQuery } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import {
     CheckCircle2Icon,
+    ChevronRightIcon,
     CircleAlertIcon,
     CircleDashedIcon,
     CircleSlashIcon,
@@ -165,77 +166,89 @@ const ScanRow = ({
     showRepository?: boolean;
     /** Shows the details from the start: the row is all there is to see. */
     open?: boolean;
-}) => (
-    <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-6">
-        <span
-            className="mt-0.5 [&_svg]:size-4"
-            aria-label={
-                partlyRead(scan)
-                    ? "Completed, partly read"
-                    : SCAN_STATUS_LABEL[scan.status]
-            }>
-            {partlyRead(scan) ? (
-                <CircleAlertIcon className="text-warning" />
-            ) : (
-                STATUS_ICON[scan.status]
-            )}
-        </span>
-        <span className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-text-primary text-sm wrap-anywhere">
-                {showRepository && `${scan.repository.fullName} · `}
-                {SCAN_STATUS_LABEL[scan.status]}
-                {partlyRead(scan) && ", code partly read"}
-            </span>
+}) => {
+    const [shown, setShown] = useState(open);
+    return (
+        <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-6">
             <span
-                className="text-text-tertiary text-xs"
-                title={scan.error ?? undefined}>
-                {scan.status === "failed" && scan.error
-                    ? scan.error
-                    : [
-                          analysisLabel(scan),
-                          formatScanSpend(scan),
-                          formatScanCoverage(scan.coverage),
-                          scan.analyses?.includes("code") !== false &&
-                              formatScanOutcome(scan.outcome),
-                          scan.includeLinkedRepositories &&
-                              `Linked repositories${scan.contractReport?.partial ? " (partial coverage)" : ""}`,
-                      ]
-                          .filter(Boolean)
-                          .join(" · ")}
-            </span>
-        </span>
-        <span className="col-start-2 flex flex-col items-start gap-1 sm:col-start-3 sm:items-end">
-            <span className="text-text-tertiary text-xs whitespace-nowrap">
-                {formatDistanceToNow(
-                    new Date(scan.startedAt ?? scan.createdAt),
-                    { addSuffix: true },
+                className="mt-0.5 [&_svg]:size-4"
+                aria-label={
+                    partlyRead(scan)
+                        ? "Completed, partly read"
+                        : SCAN_STATUS_LABEL[scan.status]
+                }>
+                {partlyRead(scan) ? (
+                    <CircleAlertIcon className="text-warning" />
+                ) : (
+                    STATUS_ICON[scan.status]
                 )}
             </span>
-            <CancelScanButton scan={scan} size="xs" />
-        </span>
-        {(ENDED.includes(scan.status) || scan.instructionReview) && (
-            <details className="col-span-full min-w-0 pl-7" open={open}>
-                <summary className="text-text-secondary hover:text-text-primary focus-visible:ring-ring w-fit cursor-pointer rounded py-1 text-xs font-medium focus-visible:ring-2">
-                    Details
-                </summary>
-                <div className="flex flex-col gap-3 pt-2">
-                    <NotExaminedAreas scan={scan} />
-                    <ClassCoverage scan={scan} />
-                    <RefutedFindings scan={scan} />
-                    <InstructionReview scan={scan} />
-                    {showReport &&
-                        scan.contextProfile &&
-                        ENDED.includes(scan.status) && (
-                            <div className="min-w-0 text-sm">
+            <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-text-primary text-sm wrap-anywhere">
+                    {showRepository && `${scan.repository.fullName} · `}
+                    {SCAN_STATUS_LABEL[scan.status]}
+                    {partlyRead(scan) && ", code partly read"}
+                </span>
+                <span
+                    className="text-text-tertiary text-xs"
+                    title={scan.error ?? undefined}>
+                    {scan.status === "failed" && scan.error
+                        ? scan.error
+                        : [
+                              analysisLabel(scan),
+                              formatScanSpend(scan),
+                              formatScanCoverage(scan.coverage),
+                              scan.analyses?.includes("code") !== false &&
+                                  formatScanOutcome(scan.outcome),
+                              scan.includeLinkedRepositories &&
+                                  `Linked repositories${scan.contractReport?.partial ? " (partial coverage)" : ""}`,
+                          ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                </span>
+            </span>
+            <span className="col-start-2 flex flex-col items-start gap-1 sm:col-start-3 sm:items-end">
+                <span className="text-text-tertiary text-xs whitespace-nowrap">
+                    {formatDistanceToNow(
+                        new Date(scan.startedAt ?? scan.createdAt),
+                        { addSuffix: true },
+                    )}
+                </span>
+                <CancelScanButton scan={scan} size="xs" />
+            </span>
+            {(ENDED.includes(scan.status) || scan.instructionReview) && (
+                <details
+                    className="group/scan col-span-full min-w-0 pl-7"
+                    open={shown}
+                    onToggle={(e) => {
+                        if (e.target === e.currentTarget)
+                            setShown(e.currentTarget.open);
+                    }}>
+                    <summary className="text-text-secondary hover:text-text-primary focus-visible:ring-ring flex w-fit cursor-pointer list-none items-center gap-1 rounded py-1 text-xs font-medium focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
+                        <ChevronRightIcon
+                            aria-hidden
+                            className="size-3.5 transition-transform group-open/scan:rotate-90 motion-reduce:transition-none"
+                        />
+                        Details
+                    </summary>
+                    <div className="flex flex-col gap-3 pt-2">
+                        <NotExaminedAreas scan={scan} />
+                        <ClassCoverage scan={scan} />
+                        <RefutedFindings scan={scan} />
+                        <InstructionReview scan={scan} />
+                        {shown &&
+                            showReport &&
+                            scan.contextProfile &&
+                            ENDED.includes(scan.status) && (
                                 <ScanReport
                                     scan={scan}
                                     view="overview"
                                     compact
                                 />
-                            </div>
-                        )}
-                </div>
-            </details>
-        )}
-    </li>
-);
+                            )}
+                    </div>
+                </details>
+            )}
+        </li>
+    );
+};

@@ -271,3 +271,28 @@ it("lists Read, Not granted and Failed, and never says clean for an unread modul
         "No findings in the modules that were read (1 of 3).",
     );
 });
+
+it.each([
+    [{ threats: { source: "Security Hub" as const, capped: true as const } }],
+    [{ threats: { source: "none" as const } }],
+    [{ buckets: { total: 52, read: 41 } }],
+])(
+    "never says Checked of an account that holds more than was read: %j",
+    (coverage) => {
+        render(
+            <CloudAccountRows
+                accounts={[
+                    {
+                        ...partial,
+                        status: "read",
+                        modules: { threats: "read" },
+                        coverage,
+                    },
+                ]}
+            />,
+        );
+        expect(screen.getByText("Partly checked")).toBeTruthy();
+        // Nothing to grant: the connection is not the cause.
+        expect(screen.queryByText("Open the connection")).toBeNull();
+    },
+);

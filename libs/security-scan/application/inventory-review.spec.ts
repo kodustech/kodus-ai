@@ -6,6 +6,7 @@ import {
     guardSignInReview,
     inventoryEvidence,
     reviewInventory,
+    guardCloudReview,
 } from './inventory-review';
 import type { ApplicationReport } from '../domain/application-report';
 
@@ -396,6 +397,9 @@ describe('infrastructure review', () => {
             const system = (run.mock.calls[0][0] as { system: string }).system;
             expect(system).toContain('Never advise removing id-token');
             expect(system).toContain('N actions in M files, K uses');
+            // The reader sees the whole list, not what the model was given.
+            expect(system).toContain('never mention a sample');
+            expect(system).toContain('never say an account was fully read');
             // An unconditional order in the prose is replaced.
             expect(review.infrastructure).toBe(
                 'Not checked: whether this step is needed. Look at: the rows listed under Fix first. Look at the pins.',
@@ -565,5 +569,25 @@ describe('infrastructure review', () => {
                 terraform: true,
             });
         });
+    });
+});
+
+describe('guardCloudReview', () => {
+    const text = 'Close port 22 first. No Terraform file was named.';
+    const accounts = (finding: object) =>
+        ({ accounts: [{ findings: [finding] }] }) as never;
+
+    it('leaves Terraform out when no finding names a file', () => {
+        expect(guardCloudReview(text, accounts({}))).toBe(
+            'Close port 22 first.',
+        );
+        expect(guardCloudReview('No Terraform here.', accounts({}))).toBe(
+            'No Terraform here.',
+        );
+    });
+
+    it('keeps it when a finding does', () => {
+        const traced = accounts({ code: { file: 'main.tf', line: 3 } });
+        expect(guardCloudReview(text, traced)).toBe(text);
     });
 });

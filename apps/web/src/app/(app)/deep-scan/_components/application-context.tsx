@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     agentGapText,
@@ -20,9 +21,7 @@ import {
     ChevronDown,
     CircleAlert,
     CircleCheck,
-    Cloud,
     FileSearch,
-    Sparkles,
 } from "lucide-react";
 
 import { AttackChains } from "./attack-chains";
@@ -94,6 +93,7 @@ export function ScanReport({
 }: {
     scan: SecurityScan;
     view: ReportView;
+    /** The body alone, read at once: what holds it is already open. */
     compact?: boolean;
     /** A row a link opened: a package (name@version) or a check key. */
     focus?: string;
@@ -160,115 +160,32 @@ export function ScanReport({
         }
     }
     useEffect(() => {
-        if (open) void load();
+        if (open || compact) void load();
         // Once: closing and opening it again is the reader's.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-    return (
-        <details
-            className="group/report"
-            open={open}
-            onToggle={(e) => {
-                if (e.currentTarget.open && !report) load();
-            }}>
-            <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-                {compact ? (
-                    <span className="text-primary-light text-xs font-medium">
-                        View report
-                    </span>
-                ) : (
-                    <>
-                        {scan.status === "completed" && !gaps.length ? (
-                            <CircleCheck
-                                aria-label="Completed"
-                                className="text-success size-4 shrink-0"
-                            />
-                        ) : scan.status === "completed" ? (
-                            <CircleAlert
-                                aria-label="Completed, partly read"
-                                className="text-warning size-4 shrink-0"
-                            />
-                        ) : (
-                            <CircleAlert className="text-warning size-4 shrink-0" />
-                        )}
-                        <div className="min-w-0 flex-1 basis-44">
-                            <div className="truncate font-medium">
-                                {folded
-                                    ? "Scan report"
-                                    : scan.repository.fullName}
-                            </div>
-                            <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
-                                {folded
-                                    ? "AI summary and what was sent to the model"
-                                    : analysisLabel(scan) || "Scan report"}{" "}
-                                {scan.contextProfile !== "repository" &&
-                                    !scan.contextProfile?.startsWith("c_") &&
-                                    scan.contextProfile}
-                                {scan.status === "failed" && (
-                                    <span className="text-danger">
-                                        {code
-                                            ? "Security scan failed"
-                                            : "Scan failed"}
-                                    </span>
-                                )}
-                                {scan.status === "stopped_by_budget" &&
-                                    " · Stopped at the spending limit"}
-                            </div>
-                            {[
-                                "completed",
-                                "stopped_by_budget",
-                                "failed",
-                            ].includes(scan.status) &&
-                                gaps.length > 0 &&
-                                // The area's own page says it above.
-                                !(folded && view !== "cloud") && (
-                                    <div className="text-text-secondary mt-0.5 text-xs">
-                                        Partly read:{" "}
-                                        {gaps
-                                            .map((g) =>
-                                                g === "agents"
-                                                    ? agentGapText(report)
-                                                    : READ_GAP_TEXT[g],
-                                            )
-                                            .join(", ")}
-                                        . There may be issues in what was not
-                                        read.
-                                    </div>
-                                )}
-                        </div>
-                        <time
-                            className="text-text-secondary text-xs tabular-nums"
-                            dateTime={scan.createdAt}>
-                            {new Date(scan.createdAt).toLocaleString(
-                                undefined,
-                                {
-                                    dateStyle: "medium",
-                                    timeStyle: "short",
-                                },
-                            )}
-                        </time>
-                    </>
-                )}
-                <ChevronDown
-                    aria-hidden
-                    className="text-text-secondary size-4 transition-transform group-open/report:rotate-180 motion-reduce:transition-none"
-                />
-            </summary>
+    const several =
+        view === "overview" && Object.keys(report?.review ?? {}).length > 1;
+    const body = (
+        <>
             {message && (
-                <p role="status" className="text-text-secondary px-4 pb-4">
+                <p
+                    role="status"
+                    className={
+                        compact
+                            ? "text-text-secondary"
+                            : "text-text-secondary px-4 pb-4"
+                    }>
                     {message}
                 </p>
             )}
-            {record && (
-                <div className="px-4 pb-4">
-                    <DataManifest
-                        scanId={scan.uuid}
-                        manifest={record.manifest}
-                    />
-                </div>
-            )}
             {report && (
-                <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">
+                <div
+                    className={
+                        compact
+                            ? "space-y-4 [overflow-wrap:anywhere]"
+                            : "space-y-4 border-t p-4 [overflow-wrap:anywhere]"
+                    }>
                     <ReportChanges since={report.since} />
                     {view === "cloud" &&
                         focus &&
@@ -286,19 +203,22 @@ export function ScanReport({
                         )
                             .filter((k) => view === "overview" || view === k)
                             .map((k) => (
-                                <section
-                                    key={k}
-                                    className="bg-card-lv2/70 space-y-2 rounded-xl p-4">
-                                    <h4 className="text-primary-light flex items-center gap-2 text-xs font-semibold">
-                                        <Sparkles
-                                            aria-hidden
-                                            className="size-4"
-                                        />
-                                        {analysisNames[k]} · AI analysis
+                                <section key={k} className="space-y-1.5">
+                                    <h4 className="font-semibold">
+                                        AI summary
+                                        {several && ` · ${analysisNames[k]}`}
                                     </h4>
-                                    <p className="leading-6 whitespace-pre-wrap">
+                                    <p className="text-text-secondary leading-6 whitespace-pre-wrap">
                                         {report.review?.[k]}
                                     </p>
+                                    {view === "overview" && k === "cloud" && (
+                                        <Link
+                                            href="/deep-scan?view=cloud"
+                                            className="text-primary-light text-xs font-medium hover:underline">
+                                            See the issues of the latest scan in
+                                            Cloud
+                                        </Link>
+                                    )}
                                 </section>
                             ))}
                     {!report.review && scan.status === "failed" && (
@@ -383,6 +303,95 @@ export function ScanReport({
                     )}
                 </div>
             )}
+            {record && (
+                <div className={compact ? "pt-4" : "px-4 pb-4"}>
+                    <DataManifest
+                        scanId={scan.uuid}
+                        manifest={record.manifest}
+                        summarized={!!report?.review}
+                    />
+                </div>
+            )}
+        </>
+    );
+    if (compact) return <div className="text-sm">{body}</div>;
+    return (
+        <details
+            className="group/report"
+            open={open}
+            onToggle={(e) => {
+                if (e.currentTarget.open && !report) load();
+            }}>
+            <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+                <>
+                    {scan.status === "completed" && !gaps.length ? (
+                        <CircleCheck
+                            aria-label="Completed"
+                            className="text-success size-4 shrink-0"
+                        />
+                    ) : scan.status === "completed" ? (
+                        <CircleAlert
+                            aria-label="Completed, partly read"
+                            className="text-warning size-4 shrink-0"
+                        />
+                    ) : (
+                        <CircleAlert className="text-warning size-4 shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1 basis-44">
+                        <div className="truncate font-medium">
+                            {folded ? "Scan report" : scan.repository.fullName}
+                        </div>
+                        <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
+                            {folded
+                                ? "AI summary and what was sent to the model"
+                                : analysisLabel(scan) || "Scan report"}{" "}
+                            {scan.contextProfile !== "repository" &&
+                                !scan.contextProfile?.startsWith("c_") &&
+                                scan.contextProfile}
+                            {scan.status === "failed" && (
+                                <span className="text-danger">
+                                    {code
+                                        ? "Security scan failed"
+                                        : "Scan failed"}
+                                </span>
+                            )}
+                            {scan.status === "stopped_by_budget" &&
+                                " · Stopped at the spending limit"}
+                        </div>
+                        {["completed", "stopped_by_budget", "failed"].includes(
+                            scan.status,
+                        ) &&
+                            gaps.length > 0 &&
+                            // The area's own page says it above.
+                            !(folded && view !== "cloud") && (
+                                <div className="text-text-secondary mt-0.5 text-xs">
+                                    Partly read:{" "}
+                                    {gaps
+                                        .map((g) =>
+                                            g === "agents"
+                                                ? agentGapText(report)
+                                                : READ_GAP_TEXT[g],
+                                        )
+                                        .join(", ")}
+                                    . There may be issues in what was not read.
+                                </div>
+                            )}
+                    </div>
+                    <time
+                        className="text-text-secondary text-xs tabular-nums"
+                        dateTime={scan.createdAt}>
+                        {new Date(scan.createdAt).toLocaleString(undefined, {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                        })}
+                    </time>
+                </>
+                <ChevronDown
+                    aria-hidden
+                    className="text-text-secondary size-4 transition-transform group-open/report:rotate-180 motion-reduce:transition-none"
+                />
+            </summary>
+            {body}
         </details>
     );
 }

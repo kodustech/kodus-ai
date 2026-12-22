@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { getSecurityScan } from "@services/security-scans/fetch";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { LinkedScanSheet, ScanHistory } from "./scan-history";
 
@@ -73,4 +73,42 @@ it("keeps a scan to one line, and says when its code was only partly read", () =
     expect(screen.getByLabelText("Completed, partly read")).toBeTruthy();
     expect(screen.queryByLabelText("Completed")).toBeNull();
     expect(screen.getByText("Details").closest("details")!.open).toBe(false);
+});
+
+it("opens a scan's report in one step, the summary first", async () => {
+    const scan = {
+        uuid: "c1",
+        repository: { fullName: "Cloud accounts" },
+        status: "completed",
+        analyses: ["cloud"],
+        contextProfile: "c_1",
+        budget: {},
+        createdAt: new Date().toISOString(),
+        spend: { inputTokens: 0, outputTokens: 0, requests: 0 },
+    };
+    jest.mocked(getSecurityScan).mockClear();
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [],
+            review: { cloud: "Close port 22 first." },
+        },
+    } as never);
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <ScanHistory scans={[scan] as never} />
+        </QueryClientProvider>,
+    );
+    expect(getSecurityScan).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Details"));
+    expect(await screen.findByText("Close port 22 first.")).toBeTruthy();
+    expect(screen.queryByText("View report")).toBeNull();
+    expect(
+        screen
+            .getByRole("link", { name: /issues of the latest scan/ })
+            .getAttribute("href"),
+    ).toBe("/deep-scan?view=cloud");
 });
