@@ -11,9 +11,9 @@ export interface EnvironmentSetupStore {
     getRevision?(environmentId: string, organizationId: string, key: string): Promise<EnvironmentSetupRecord | null>;
     get(environmentId: string): Promise<EnvironmentSetupRecord | null>;
     /**
-     * Replaces the environment's record, unless the row holds a setup requested after this one. With `yieldToRunning`,
-     * also unless the row holds another setup (another key) still `setting_up`: a setup that never started (it waited
-     * past its limit for that one) records nothing over it.
+     * Replaces the environment's record, unless the row holds a setup requested after this one. With `yieldTo`,
+     * also unless the row holds one of those setups: a setup that never started (it waited past its limit for them)
+     * records nothing over theirs, and theirs replace its own.
      */
     save(record: EnvironmentSetupRecord, opts?: SetupSaveOptions): Promise<void>;
     /**

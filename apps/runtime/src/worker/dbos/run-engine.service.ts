@@ -24,7 +24,7 @@ import { ADMISSION_COORDINATOR, AdmissionCoordinator, admissionRefOf } from './a
 import type { StuckDetector } from '../maintenance/stuck-detector';
 import { queueRegistrations } from './queue-limits';
 import { queueWaits, releasableRuns } from './queue-line';
-import { SETUP_TURN_MAX_WAIT_MS, setupTurn, type SetupTurn } from './setup-turn';
+import { earlierRunningSetups, SETUP_TURN_MAX_WAIT_MS, setupTurn, type SetupTurn } from './setup-turn';
 import { dbosWorkflowHistory, pruneWorkflowHistory, type WorkflowHistory, type WorkflowRetentionOptions } from '../../shared/persistence/workflow-retention';
 import { ExecutorLiveness } from '../../shared/persistence/executor-registry';
 import { RUN_ENGINE_EXECUTORS, type DrainTarget, type ExecutorLifecycle } from '../drain/executor-lifecycle';
@@ -667,45 +667,47 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
      * record never lands last. Only a running earlier setup holds it back: one still queued does not, or it could
      * hold the queue slot the running one needs. Setups with another kind of key (a template build) are not the
      * environment's own. It waits SETUP_TURN_MAX_WAIT_MS at most from its own creation (`expired`): then it ends
-     * blocked on `setup:turn_timeout` (its workflow result) without replacing the earlier setup's record while that one
-     * still runs, so the earlier one's end still lands; that record keeps this request's time (`yieldedRequestedAt`). The earlier setup is not ended here: the sweep ends it only once
+     * blocked on `setup:turn_timeout` (its workflow result) without replacing the record of the earlier setups it
+     * waited for (`waitedFor`, their keys), whatever its state, so what they still save lands; that record keeps this request's time (`yieldedRequestedAt`). The earlier setup is not ended here: the sweep ends it only once
      * its workflow is cancelled, errored, gone or of a release no live worker runs (sweepSetups); one PENDING on a live
      * worker is bounded by its own limits only.
      */
-    private async waitForEarlierSetups(cmd: RuntimeEnvironmentSetupRequested): Promise<SetupTurn> {
+    private async waitForEarlierSetups(cmd: RuntimeEnvironmentSetupRequested): Promise<{ turn: SetupTurn; waitedFor?: string[] }> {
         const me = setupWorkflowId(cmd.key);
         const prefix = environmentSetupPrefix(cmd.environmentId);
-        if (!me.startsWith(prefix)) return 'go';
+        if (!me.startsWith(prefix)) return { turn: 'go' };
         // A step that answered nothing before (undefined) reads as `go`: a workflow that began before this existed resumes as it did.
-        return (
-            (await dbosStep('setup:turn', async (): Promise<SetupTurn> => {
+        const answer =
+            (await dbosStep('setup:turn', async (): Promise<SetupTurn | { waitedFor: string[] }> => {
                 for (;;) {
                     const mine = await DBOS.getWorkflowStatus(me);
                     const startTime = mine ? new Date(mine.createdAt).toISOString() : undefined;
                     const peers = await DBOS.listWorkflows({ workflow_id_prefix: prefix, status: ['PENDING', 'SUCCESS'], ...(startTime ? { startTime } : {}), loadInput: false, loadOutput: false });
                     const earlierRunning = await DBOS.listWorkflows({ workflow_id_prefix: prefix, status: ['PENDING'], loadInput: false, loadOutput: false });
                     const all = new Map([...earlierRunning, ...peers].map((w) => [w.workflowID, { workflowID: w.workflowID, createdAt: w.createdAt, status: String(w.status) }]));
-                    const turn = setupTurn({ workflowID: me, createdAt: mine?.createdAt ?? Infinity, status: 'PENDING' }, [...all.values()], Date.now(), this.config.setupTurnMaxWaitMs ?? SETUP_TURN_MAX_WAIT_MS);
+                    const self = { workflowID: me, createdAt: mine?.createdAt ?? Infinity, status: 'PENDING' };
+                    const turn = setupTurn(self, [...all.values()], Date.now(), this.config.setupTurnMaxWaitMs ?? SETUP_TURN_MAX_WAIT_MS);
+                    if (turn === 'expired') return { waitedFor: earlierRunningSetups(self, [...all.values()]).map((w) => w.workflowID.slice(setupWorkflowId('').length)) };
                     if (turn !== 'wait') return turn;
                     const signal = DBOS.stepStatus?.cancelSignal;
                     if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('workflow cancelled'), { name: 'DBOSWorkflowCancelledError' });
                     await new Promise((r) => setTimeout(r, SETUP_TURN_POLL_MS));
                 }
-            })) ?? 'go'
-        );
+            })) ?? 'go';
+        return typeof answer === 'string' ? { turn: answer } : { turn: 'expired', waitedFor: answer.waitedFor };
     }
 
     private async executeSetupWorkflow(cmd: RuntimeEnvironmentSetupRequested, opts: SetupWorkflowOptions): Promise<unknown> {
         if (!this.setup) throw new Error('setup service unavailable');
-        const turn = await this.waitForEarlierSetups(cmd);
+        const { turn, waitedFor } = await this.waitForEarlierSetups(cmd);
         if (turn === 'superseded') this.logger.warn({ msg: 'setup.superseded', environmentId: cmd.environmentId, key: cmd.key });
         // Waited past its limit for an earlier setup: it ends blocked and boots nothing. Its saves yield to that setup's
-        // record while it still runs (yieldToRunning), so that setup's own end, an active one included, still lands.
+        // record (yieldTo), so its own end, an active one included, and what it learns after it still land.
         const turnBlocker = turn === 'expired' ? strandedSetupBlockerOf('turn_timeout') : undefined;
         if (turnBlocker) this.logger.warn({ msg: 'setup.turn_expired', environmentId: cmd.environmentId, key: cmd.key });
         if (!opts.admissionRef) {
             if (turn === 'superseded') return { superseded: true };
-            return this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, turnBlocker ? { admissionBlocker: turnBlocker, yieldToRunning: true } : { admissionBlocker: opts.admissionBlocker });
+            return this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, turnBlocker ? { admissionBlocker: turnBlocker, yieldTo: waitedFor } : { admissionBlocker: opts.admissionBlocker });
         }
         if (!this.admission) throw new Error('admission coordinator unavailable');
         const ref = opts.admissionRef;
@@ -719,7 +721,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
                 return { superseded: true };
             }
             const options = turnBlocker
-                ? { admissionBlocker: turnBlocker, yieldToRunning: true }
+                ? { admissionBlocker: turnBlocker, yieldTo: waitedFor }
                 : decision.status === 'ready'
                 ? { admissionTicket: decision.ticket, noCapacityWait: true }
                 : { admissionBlocker: hostFailedBlocker(decision.reason) ?? sizeUnservedBlocker(decision.reason, cmd.machineSize) ?? { kind: 'resources' as const, signature: decision.reason, message: admissionMessage(decision.reason) } };

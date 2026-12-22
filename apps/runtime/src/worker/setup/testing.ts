@@ -18,12 +18,15 @@ export class InMemoryEnvironmentSetupStore implements EnvironmentSetupStore {
         const copy = JSON.parse(JSON.stringify(record)) as EnvironmentSetupRecord;
         this.saved.push(copy);
         const row = this.byId.get(record.environmentId);
-        // A setup requested before the one the row holds is dropped.
-        if (row?.requestedAt && copy.requestedAt && Date.parse(copy.requestedAt) < Date.parse(row.requestedAt)) return;
-        if (opts.yieldToRunning && row?.state === 'setting_up' && row.key !== copy.key) {
+        // A setup requested before the one the row holds is dropped, unless that one gave way to it.
+        const gaveWay = row?.yieldedTo?.includes(copy.key) ?? false;
+        if (!gaveWay && row?.requestedAt && copy.requestedAt && Date.parse(copy.requestedAt) < Date.parse(row.requestedAt)) return;
+        if (row && opts.yieldTo?.includes(row.key)) {
             if (copy.state !== 'setting_up') row.yieldedRequestedAt = copy.requestedAt;
             return;
         }
+        if (opts.yieldTo?.length) copy.yieldedTo = [...opts.yieldTo];
+        if (row && gaveWay) copy.yieldedRequestedAt = row.yieldedRequestedAt ?? row.requestedAt;
         if (row?.key === copy.key && row.yieldedRequestedAt) copy.yieldedRequestedAt = row.yieldedRequestedAt;
         this.byId.set(record.environmentId, copy);
     }

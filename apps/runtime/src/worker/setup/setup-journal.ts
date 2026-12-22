@@ -35,7 +35,7 @@ export class SetupJournal {
     constructor(
         private readonly rec: EnvironmentSetupRecord,
         private readonly step: SetupStepRunner,
-        private readonly deps: { now: () => Date; store: EnvironmentSetupStore; metrics?: RuntimeMetrics; yieldToRunning?: boolean },
+        private readonly deps: { now: () => Date; store: EnvironmentSetupStore; metrics?: RuntimeMetrics; yieldTo?: readonly string[] },
     ) {}
 
     readonly clock = (): Promise<string> => this.step(`clock:${++this.clocks}`, async () => this.deps.now().toISOString());
@@ -46,7 +46,7 @@ export class SetupJournal {
         const ends = this.savedState === 'setting_up' && copy.state !== 'setting_up';
         this.savedState = copy.state;
         await this.step(`record:${++this.saves}`, async () => {
-            if (this.deps.yieldToRunning) await this.deps.store.save(copy, { yieldToRunning: true });
+            if (this.deps.yieldTo?.length) await this.deps.store.save(copy, { yieldTo: this.deps.yieldTo });
             else await this.deps.store.save(copy);
             if (ends) countSetupOutcome(this.deps.metrics, copy);
         });

@@ -88,8 +88,8 @@ const at = (ms: number) => new Date(T0 + ms).toISOString();
         const a = setup(environmentId, at(0));
         await setups.save(a);
         const b = setup(environmentId, at(3 * HOUR), { updatedAt: at(6 * HOUR) });
-        await setups.save(b, { yieldToRunning: true });
-        await setups.save({ ...b, state: 'blocked', blockers: [{ kind: 'platform', signature: 'setup:turn_timeout', message: 'timed out', at: at(6 * HOUR) }], finishedAt: at(6 * HOUR) } as EnvironmentSetupRecord, { yieldToRunning: true });
+        await setups.save(b, { yieldTo: [a.key] });
+        await setups.save({ ...b, state: 'blocked', blockers: [{ kind: 'platform', signature: 'setup:turn_timeout', message: 'timed out', at: at(6 * HOUR) }], finishedAt: at(6 * HOUR) } as EnvironmentSetupRecord, { yieldTo: [a.key] });
         const env = product(environmentId, b.requestedAt);
         expect(await stateOf(env, T0 + 6 * HOUR + 60_000)).toEqual({ state: 'setting_up', setup: 'setting_up' });
 

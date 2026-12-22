@@ -27,9 +27,19 @@ export const SETUP_COLUMNS = new DocumentTable<EnvironmentSetupRecord>(
 
 const SETUP_FIELDS = SETUP_COLUMNS.specs.map(([, c]) => c);
 
-/** The record a save writes: a setup saving its own row again keeps the `yieldedRequestedAt` another one left there. */
-const KEEPING_YIELDED = `EXCLUDED.record || CASE WHEN ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.setup_key = EXCLUDED.setup_key AND ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record ? 'yieldedRequestedAt'
-                 THEN jsonb_build_object('yieldedRequestedAt', ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record->'yieldedRequestedAt') ELSE '{}'::jsonb END`;
+/** The row holds a setup that gave way to the one saving (its `yieldedTo` names it): the one case an older request replaces a newer one. */
+const GAVE_WAY = `COALESCE(${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record->'yieldedTo' ? EXCLUDED.setup_key, false)`;
+
+/**
+ * The record a save writes. A setup saving its own row again keeps the `yieldedRequestedAt` another one left there; one
+ * that takes the row of a setup that gave way to it answers that setup's request too.
+ */
+const KEEPING_YIELDED = `EXCLUDED.record || CASE
+                 WHEN ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.setup_key = EXCLUDED.setup_key AND ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record ? 'yieldedRequestedAt'
+                 THEN jsonb_build_object('yieldedRequestedAt', ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record->'yieldedRequestedAt')
+                 WHEN ${GAVE_WAY}
+                 THEN jsonb_build_object('yieldedRequestedAt', COALESCE(${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.record->>'yieldedRequestedAt', to_char(${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+                 ELSE '{}'::jsonb END`;
 
 /** Reads of the setups; the API is handed only these. */
 export class PgEnvironmentSetupReads {
@@ -64,22 +74,25 @@ export class PgEnvironmentSetupReads {
 /** How a save treats the row it would replace (PgEnvironmentSetupStore.save). */
 export interface SetupSaveOptions {
     /**
-     * Writes nothing while the row holds another setup (another key) still `setting_up`: a setup that waited past its
-     * limit for that one (`setup:turn_timeout`) must not replace its record, or that setup's own end (an `active` one
-     * included, and its serving revision) would be dropped as older, and the sweep would no longer see it running.
-     * Once this setup ended, that row keeps the time of its request (`yieldedRequestedAt`): the one trace that it did.
+     * The keys of the setups this one waited for past its limit (`setup:turn_timeout`): their workflows still run, so
+     * the environment's record is theirs, whatever its state (one that ended blocked still saves what it learns). A row
+     * that holds one of them is not replaced, and once this setup ended it keeps the time of its request
+     * (`yieldedRequestedAt`). When none of them has a row yet, this one is written with their keys (`yieldedTo`), and
+     * their first save takes it back.
      */
-    yieldToRunning?: boolean;
+    yieldTo?: readonly string[];
 }
 
 /**
  * The runtime-worker's store: one row per environment, replaced by each save of its latest setup. A save of a setup
  * requested before the one the row holds is dropped: two setups of one environment that raced must not leave the
- * older one's record last, which the product reads as a setup still running (push-setup.ts isSetupInFlight).
+ * older one's record last, which the product reads as a setup still running (push-setup.ts isSetupInFlight). The
+ * exception is a setup that gave way to the older one (SetupSaveOptions.yieldTo).
  */
 export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
     async save(record: EnvironmentSetupRecord, opts: SetupSaveOptions = {}): Promise<void> {
-        const split = SETUP_COLUMNS.split({ ...record } as Record<string, unknown>);
+        const yieldTo = opts.yieldTo ?? [];
+        const split = SETUP_COLUMNS.split({ ...record, ...(yieldTo.length ? { yieldedTo: yieldTo } : {}) } as Record<string, unknown>);
         // A whole record: the columns it leaves out are cleared, as Mongo's replaceOne did.
         const values = SETUP_FIELDS.map((c) => {
             const i = split.columns.indexOf(c);
@@ -90,22 +103,21 @@ export class PgEnvironmentSetupStore extends PgEnvironmentSetupReads {
             `WITH saved AS (INSERT INTO ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} (${columns.join(', ')})
              VALUES (${columns.map((c, i) => (c === 'record' ? `$${i + 1}::jsonb` : `$${i + 1}`)).join(', ')})
              ON CONFLICT (environment_id) DO UPDATE SET ${columns.filter((c) => c !== 'environment_id').map((c) => (c === 'record' ? `record = ${KEEPING_YIELDED}` : `${c} = EXCLUDED.${c}`)).join(', ')}
-             WHERE (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at IS NULL OR EXCLUDED.requested_at IS NULL OR EXCLUDED.requested_at >= ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at)${
-                 opts.yieldToRunning ? ` AND NOT (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.state = 'setting_up' AND ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.setup_key IS DISTINCT FROM EXCLUDED.setup_key)` : ''
-             }
+             WHERE (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at IS NULL OR EXCLUDED.requested_at IS NULL OR EXCLUDED.requested_at >= ${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.requested_at OR ${GAVE_WAY})
+               AND NOT (${RUNTIME_ENVIRONMENT_SETUPS_TABLE}.setup_key = ANY($${columns.length + 1}::text[]))
              RETURNING *)
              INSERT INTO runtime.runtime_environment_serving_revisions
                  SELECT organization_id, environment_id, setup_key, to_jsonb(saved) FROM saved WHERE state='active'
                  ON CONFLICT DO NOTHING`,
-            [...values, jsonb(split.rest)],
+            [...values, jsonb(split.rest), [...yieldTo]],
         );
-        // Ended without the row (another key still holds it, running or ended since the save above): say so there.
-        if (opts.yieldToRunning && record.state !== 'setting_up') {
+        // Ended without the row (one it waited for holds it): say so there.
+        if (yieldTo.length && record.state !== 'setting_up') {
             await this.db.query(
                 `UPDATE ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} SET record = jsonb_set(record, '{yieldedRequestedAt}', to_jsonb($4::text))
-                 WHERE environment_id = $1 AND organization_id = $2 AND setup_key IS DISTINCT FROM $3 AND requested_at < $4::text::timestamptz
+                 WHERE environment_id = $1 AND organization_id = $2 AND setup_key = ANY($3::text[]) AND requested_at < $4::text::timestamptz
                    AND (record->>'yieldedRequestedAt' IS NULL OR (record->>'yieldedRequestedAt')::timestamptz < $4::text::timestamptz)`,
-                [record.environmentId, record.organizationId, record.key, record.requestedAt],
+                [record.environmentId, record.organizationId, [...yieldTo], record.requestedAt],
             );
         }
     }
