@@ -672,7 +672,7 @@ describe('GraphContextService', () => {
             (mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock).mock
                 .calls[0][1];
 
-        it('leaves comments and string literals out of the names', async () => {
+        it('leaves comments and string literals out of the names, but not interpolated code', async () => {
             await service.generateContext(
                 mockSandbox,
                 withPatch(
@@ -688,7 +688,52 @@ describe('GraphContextService', () => {
                 REPO_ID,
             );
 
-            expect(namesAsked()).toEqual(['log', 'save', 'order']);
+            expect(namesAsked()).toEqual(['log', 'save', 'tmpl', 'order']);
+        });
+
+        const patchOf = (path: string, ...added: string[]) => [
+            {
+                ...createChangedFiles([path])[0],
+                patch: [
+                    `@@ -1,1 +1,${added.length} @@`,
+                    ...added.map((line) => `+${line}`),
+                ].join('\n'),
+            },
+        ];
+
+        it('keeps the calls inside a template literal interpolation', async () => {
+            await service.generateContext(
+                mockSandbox,
+                patchOf(
+                    'src/report.ts',
+                    '    return `Generated at ${formatDate(at)} by ${user.name("x y")}`;',
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual(['formatDate', 'name', 'at', 'user']);
+        });
+
+        it('keeps the calls inside a Python f-string, not inside a plain string or an escaped brace', async () => {
+            await service.generateContext(
+                mockSandbox,
+                patchOf(
+                    'src/report.py',
+                    '    title = f"Generated at {fmt_date(at)} {{literal_brace}}"',
+                    '    note = "{not_interpolated(x)}"',
+                    "    path = rf'{base_dir()}/out'",
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual([
+                'fmt_date',
+                'base_dir',
+                'title',
+                'at',
+                'note',
+                'path',
+            ]);
         });
 
         it('puts called names of non-test files first, spec files last, so a later call still fits under the cap', async () => {
