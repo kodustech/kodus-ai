@@ -65,7 +65,12 @@ function checkedAreas(
             ];
         }
         const state = area === "cloud" ? cloudAreaState(accounts) : undefined;
-        const gaps = gapsFor(scan, area);
+        // What the team should do next is not for this reader.
+        const gaps = gapsFor(scan, area).map((gap) =>
+            gap.startsWith("packages were not checked")
+                ? "packages were not checked for known vulnerabilities"
+                : gap,
+        );
         const told = state?.split(":")[0] ?? statusFor(scan, area);
         // Why a scan ended early is the team's business, not the reader's.
         const status = told.startsWith("Stopped") ? "Partly checked" : told;

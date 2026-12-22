@@ -129,6 +129,16 @@ it("does not read as clean when part was not read", () => {
     });
 });
 
+it("tells the reader what was not checked, not what the team should do", () => {
+    const [, supply] = make({
+        scans: [scan({ hasReport: true, readGaps: ["alerts-off"] })],
+    }).checked;
+    expect(supply).toMatchObject({
+        status: "Not checked",
+        detail: "Packages were not checked for known vulnerabilities.",
+    });
+});
+
 it("calls fixed only what a checked pull request fixed", () => {
     const issue = (over: object) =>
         ({ status: "resolved", ...over }) as unknown as IssueListItem;

@@ -9,6 +9,7 @@ import { ArrowLeftIcon } from "lucide-react";
 import { CloudAccounts } from "./cloud-accounts";
 import { LinkedServices } from "./linked-services";
 import { OutcomeSummary } from "./outcome-summary";
+import { repositoryKey } from "./repository-filter";
 import { RepositoryReports } from "./repository-reports";
 import { ScanHistory } from "./scan-history";
 import { ScanStatusBanner } from "./scan-status-banner";
@@ -85,7 +86,9 @@ export function SecurityCoverage({
                 ["failed", "stopped_by_budget"].includes(
                     scans[0]?.status ?? "",
                 ) && <ScanStatusBanner scans={scans} filtered />}
-            {repository && (
+            {(repository ||
+                new Set(scans.map((s) => repositoryKey(s.repository))).size ===
+                    1) && (
                 <SecurityReportButton scans={scans} findings={findings} />
             )}
             <SecurityOverview
