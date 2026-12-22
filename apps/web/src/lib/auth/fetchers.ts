@@ -22,13 +22,29 @@ import { AuthProviders } from "./types";
 const authUrl = (route: string): string =>
     isServerSide ? pathToApiUrl(route) : apiProxyPath(route);
 
-export const loginEmailPassword = (credentials: {
-    email: string;
-    password: string;
-}): Promise<
+/**
+ * NextAuth's `authorize` calls the API from this server for a browser. It
+ * passes on the X-Forwarded-For it received, so the API's rate limit counts
+ * that browser rather than this server, which every user shares
+ * (apps/api/src/rate-limit/client-ip.ts).
+ */
+const forwardedForHeaders = (
+    forwardedFor?: string | null,
+): Record<string, string> | undefined =>
+    forwardedFor ? { "X-Forwarded-For": forwardedFor } : undefined;
+
+export const loginEmailPassword = (
+    credentials: {
+        email: string;
+        password: string;
+    },
+    forwardedFor?: string | null,
+): Promise<
     AxiosResponse<{ data: { accessToken: string; refreshToken: string } }>
 > => {
-    return axiosApi.post(authUrl(API_ROUTES.login), credentials);
+    return axiosApi.post(authUrl(API_ROUTES.login), credentials, {
+        headers: forwardedForHeaders(forwardedFor),
+    });
 };
 
 export const registerUser = (payload: {
@@ -80,7 +96,10 @@ export const logout = (payload: {
     );
 };
 
-export const refreshAccessToken = async (payload: { refreshToken: string }) => {
+export const refreshAccessToken = async (
+    payload: { refreshToken: string },
+    forwardedFor?: string | null,
+) => {
     const response = await typedFetch<{
         data: {
             accessToken: string;
@@ -91,6 +110,7 @@ export const refreshAccessToken = async (payload: { refreshToken: string }) => {
         body: JSON.stringify({
             refreshToken: payload.refreshToken,
         }),
+        headers: forwardedForHeaders(forwardedFor),
     });
 
     return response.data;

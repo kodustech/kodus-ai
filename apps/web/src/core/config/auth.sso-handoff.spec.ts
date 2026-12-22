@@ -82,9 +82,10 @@ describe("NextAuth sso provider — browser handoff", () => {
         });
 
         expect(user).toBeNull();
-        expect(refreshAccessToken).toHaveBeenCalledWith({
-            refreshToken: "forged-refresh",
-        });
+        expect(refreshAccessToken).toHaveBeenCalledWith(
+            { refreshToken: "forged-refresh" },
+            undefined,
+        );
     });
 
     it("keeps the tokens the API answers with, never the browser's access token", async () => {

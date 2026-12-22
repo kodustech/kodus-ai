@@ -68,12 +68,15 @@ const credentialsProvider = CredentialsProvider({
         email: { label: "Email", type: "text" },
         password: { label: "Password", type: "password" },
     },
-    async authorize(credentials) {
+    async authorize(credentials, request) {
         try {
-            const response = await loginEmailPassword({
-                email: credentials.email as string,
-                password: credentials.password as string,
-            });
+            const response = await loginEmailPassword(
+                {
+                    email: credentials.email as string,
+                    password: credentials.password as string,
+                },
+                request?.headers?.get("x-forwarded-for"),
+            );
 
             return response?.data?.data;
         } catch (error: any) {
@@ -111,14 +114,17 @@ const ssoProvider = CredentialsProvider({
     // they are: the refresh token is exchanged with the API, which checks
     // it, and the session holds only the tokens the API answers with, as
     // every other provider does.
-    async authorize(credentials) {
+    async authorize(credentials, request) {
         const refreshToken = credentials?.refreshToken;
         if (typeof refreshToken !== "string" || !refreshToken) {
             console.error("SSO credentials not found");
             return null;
         }
         try {
-            const tokens = await refreshAccessToken({ refreshToken });
+            const tokens = await refreshAccessToken(
+                { refreshToken },
+                request?.headers?.get("x-forwarded-for"),
+            );
             if (!tokens?.accessToken || !tokens?.refreshToken) return null;
             return {
                 accessToken: tokens.accessToken,
