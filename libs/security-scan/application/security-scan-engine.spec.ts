@@ -4656,7 +4656,17 @@ describe("the team's threat model", () => {
     });
 
     it('asks for the plan again without thinking when thinking took the whole answer', async () => {
-        const answer = fakeLlm(plan);
+        const answer = fakeLlm({
+            ...plan,
+            areas: [
+                {
+                    path: 'src/admin/',
+                    exposure: 'public',
+                    assets: ['secrets'],
+                    reason: 'runs commands',
+                },
+            ],
+        });
         const llm = jest.fn(async (req: any) => {
             if (
                 req.runName.endsWith('-map') &&
