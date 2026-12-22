@@ -232,7 +232,7 @@ func TestAFallbackWithNoFailedStepSaysWhatTheBuilderPrinted(t *testing.T) {
 	d, docker, build, pr := overlayPR(t)
 	var logs bytes.Buffer
 	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-	docker.buildErr = &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: "starting buildkitd\ncould not connect to unix:///run/user/1000/buildkit/buildkitd.sock after 10 trials"}
+	docker.buildErr = &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: "starting buildkitd\nNPM_TOKEN=canary-5f1c2e\ncould not connect to unix:///run/user/1000/buildkit/buildkitd.sock after 10 trials"}
 	if err := bootErr(d, pr, build); err == nil {
 		t.Fatal("a build that fails both times was taken")
 	}
@@ -240,6 +240,9 @@ func TestAFallbackWithNoFailedStepSaysWhatTheBuilderPrinted(t *testing.T) {
 		if strings.Contains(l, `"msg":"build.state.fallback"`) {
 			if !strings.Contains(l, "after 10 trials") {
 				t.Fatalf("the fallback does not say why: %s", l)
+			}
+			if strings.Contains(l, "canary-5f1c2e") {
+				t.Fatalf("a secret the builder printed is in the log: %s", l)
 			}
 			return
 		}

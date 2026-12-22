@@ -1715,15 +1715,20 @@ func importsRemoteCache(cacheInput string, setup bool) bool {
 const stateOverlay = "state_overlay"
 
 // builderErrorTail is the last lines a builder that named no failed step
-// printed (its daemon never answered, or died): why it failed. Redacted, as
-// ExitError keeps them.
+// printed (its daemon never answered, or died): why it failed. ExitError masks
+// only the secrets the cell knows; these go to the log, so whatever looks like
+// one is masked too.
 func builderErrorTail(err error) []string {
 	var exit *dockercli.ExitError
 	if !errors.As(err, &exit) {
 		return nil
 	}
 	lines := strings.Split(strings.TrimSpace(exit.Stderr), "\n")
-	return lines[max(0, len(lines)-builderLogLines):]
+	lines = lines[max(0, len(lines)-builderLogLines):]
+	for i, l := range lines {
+		lines[i] = dockercli.CleanLogLine(l)
+	}
+	return lines
 }
 
 // firstLine is an error's first line, bounded, for a log field.
