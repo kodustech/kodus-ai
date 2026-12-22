@@ -313,6 +313,8 @@ export interface ScanFinding {
      * before it was asked, and when the verifier gave none.
      */
     foothold?: string;
+    /** The short text the issue opens with. Unset when none was written. */
+    summary?: FindingSummary;
     /**
      * Whether the independent check judged it: false when its run failed or
      * ended without a verdict and the finding was kept as the lens reported
@@ -344,6 +346,15 @@ export interface ScanFinding {
         inconclusive?: boolean;
         output?: string;
     };
+}
+
+/** One plain sentence each, written after the check: see finding-summary.ts. */
+export interface FindingSummary {
+    /** Who can do what, and to whose data or money. */
+    impact?: string;
+    /** The assumption as a question: "yes" means the problem is real. */
+    check?: string;
+    fix?: string;
 }
 
 /** The part of a reported finding the dedup compares a new one against. */

@@ -253,21 +253,24 @@ export function PanelDetail({
 /** A long text stops at a few lines; the rest is one click away. */
 export function LongText({
     text,
+    short,
     className,
 }: {
     text: string;
+    /** Said instead of the text until "Show all"; without it, its first lines. */
+    short?: string;
     className?: string;
 }) {
     const [open, setOpen] = useState(false);
-    const long = text.length > 280;
+    const long = !!short || text.length > 280;
     return (
         <div className={className}>
             <p
                 className={cn(
                     "whitespace-pre-wrap",
-                    long && !open && "line-clamp-4",
+                    long && !short && !open && "line-clamp-4",
                 )}>
-                {text}
+                {short && !open ? short : text}
             </p>
             {long && (
                 <button

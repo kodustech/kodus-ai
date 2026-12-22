@@ -1902,6 +1902,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         ...(finding.foothold
                             ? { foothold: finding.foothold }
                             : {}),
+                        ...(finding.summary
+                            ? { summary: finding.summary }
+                            : {}),
                         ...(finding.verified !== undefined
                             ? { verified: finding.verified }
                             : {}),

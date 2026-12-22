@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { IssueDetailsRightSheet } from "./issue-details-right-sheet";
 
@@ -132,6 +132,58 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
             "Check first that this holds: The key signs production tokens.",
         );
         expect(document.body.textContent).not.toMatch(/Rotate the signing key/);
+    });
+
+    it("shows the scan's short sentences, with the full text one click away", () => {
+        mockIssue = issue({
+            verified: true,
+            assumption: "The key signs production tokens.",
+            summary: {
+                impact: "Anyone who can read the repository can sign in as any user.",
+                check: "Is this key set in the production environment?",
+                fix: "Read the key from the environment in keys.ts.",
+            },
+        });
+        render(<IssueDetailsRightSheet issues={[]} />);
+
+        expect(screen.getByTestId("finding-impact").textContent).toBe(
+            "Anyone who can read the repository can sign in as any user.",
+        );
+        const check = screen.getByRole("region", { name: "Check first" });
+        expect(check.textContent).toContain(
+            "Is this key set in the production environment?",
+        );
+        expect(check.textContent).toContain(
+            "If the answer is no, this is not a problem.",
+        );
+        expect(check.textContent).not.toContain("signs production tokens");
+        fireEvent.click(within(check).getByText("Show all"));
+        expect(check.textContent).toContain("signs production tokens");
+        expect(document.body.textContent).toContain(
+            "Read the key from the environment in keys.ts.",
+        );
+    });
+
+    it("never shows a short fix that cannot be undone before the finding is proven", () => {
+        mockIssue = issue({
+            verified: true,
+            assumption: "The key signs production tokens.",
+            summary: { fix: "Rotate the signing key." },
+        });
+        render(<IssueDetailsRightSheet issues={[]} />);
+        expect(document.body.textContent).not.toMatch(/Rotate/);
+        expect(document.body.textContent).toContain("Check first that this");
+    });
+
+    it("shows nothing of the summary for a blocked finding", () => {
+        mockIssue = issue({
+            verified: false,
+            summary: { impact: "Anyone can sign in.", fix: "Change keys.ts." },
+        });
+        render(<IssueDetailsRightSheet issues={[]} />);
+        expect(document.body.textContent).not.toMatch(
+            /Anyone can sign in|Change keys/,
+        );
     });
 
     it("keeps the fix of a proven finding as written", () => {

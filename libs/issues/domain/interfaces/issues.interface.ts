@@ -85,6 +85,8 @@ export interface IIssueEvidence {
      * in one sentence, when the scan's verifier said.
      */
     foothold?: string;
+    /** The scan's short text: what can happen, what to check, how to fix. */
+    summary?: import('@libs/security-scan/domain/security-scan.types').FindingSummary;
     /**
      * Whether the scan's independent check judged the finding: false when it
      * could not, and the finding was kept as first reported.

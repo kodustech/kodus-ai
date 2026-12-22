@@ -66,13 +66,23 @@ export function FindingPanel({
     const evidence = security?.evidence;
     const blocked = readiness.tier === "blocked";
     const { text, fix } = splitFindingDescription(issue.description);
+    // The scan's own short text; findings from before it have none.
+    const summary = blocked ? undefined : evidence?.summary;
     const impact =
+        summary?.impact ??
         findingImpact(issue.description, readiness) ??
         (security?.vulnerabilityClass && !blocked
             ? VULNERABILITY_CLASS_LABEL[security.vulnerabilityClass]
             : undefined);
     const safeFix =
         fix && !blocked ? findingFixText(fix, readiness, place) : undefined;
+    // A short fix that orders what cannot be undone, on a finding not proven,
+    // gives way to the guarded text.
+    const shortFix =
+        summary?.fix &&
+        findingFixText(summary.fix, readiness, place) === summary.fix
+            ? summary.fix
+            : undefined;
     const readers = evidence?.readerCheck
         ? readerCheckSummary(evidence.readerCheck, issue.fileLink.label)
         : undefined;
@@ -175,16 +185,25 @@ export function FindingPanel({
 
             {readiness.tier === "assumes" && (
                 <PanelCheck
-                    title="Check first: is this true?"
+                    title={
+                        summary?.check
+                            ? "Check first"
+                            : "Check first: is this true?"
+                    }
                     actions={canDismiss}>
                     <LongText
+                        short={summary?.check}
                         text={
                             evidence?.assumption?.trim() ??
                             readiness.assumption ??
                             ""
                         }
                     />
-                    <p className="mt-2">If it is not, this is not a problem.</p>
+                    <p className="mt-2">
+                        {summary?.check
+                            ? "If the answer is no, this is not a problem."
+                            : "If it is not, this is not a problem."}
+                    </p>
                 </PanelCheck>
             )}
 
@@ -207,7 +226,7 @@ export function FindingPanel({
 
             {safeFix && (
                 <PanelBlock title="How to fix">
-                    <LongText text={safeFix} />
+                    <LongText short={shortFix} text={safeFix} />
                     {/* A warning that changes the fix is never left closed. */}
                     {readers?.breaks && !readers.stale && (
                         <p className="text-warning">

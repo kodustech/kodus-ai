@@ -260,6 +260,13 @@ function fakeLlm(plan?: any, rootCause?: RootCauseAnswer) {
                 fix: 'Scope the query by the caller.',
             };
         }
+        if (req.runName.endsWith('-summary')) {
+            return {
+                impact: 'Any customer who is signed in can read the orders of others.',
+                check: 'Does the gateway let a request through without a login?',
+                fix: 'In findOne, load the order by its id and the caller.',
+            };
+        }
         if (req.runName.endsWith('-repro')) {
             return {
                 path: 'src/orders/idor.repro.spec.ts',
@@ -366,8 +373,87 @@ describe('SecurityScanEngine', () => {
             'src/orders/orders.service.ts',
         ]);
         // Every model request inside the scan was metered.
-        // Five lenses, the map and one finalize.
-        expect(meter.snapshot().requests).toBe(5 + 1 + 1);
+        // Five lenses, the map, one finalize and its short text.
+        expect(meter.snapshot().requests).toBe(5 + 1 + 1 + 1);
+    });
+
+    describe('the short text of a finding', () => {
+        const scanWith = async (verdict: object, answer?: () => unknown) => {
+            const base = fakeLlm({
+                units: [
+                    {
+                        file: 'src/orders/orders.controller.ts',
+                        relatedFiles: [],
+                        classes: ['authz'],
+                        priority: 90,
+                        reason: '',
+                    },
+                ],
+            });
+            const llm = jest.fn(async (req: any) =>
+                answer && req.runName.endsWith('-summary')
+                    ? answer()
+                    : base(req),
+            );
+            const result = await new SecurityScanEngine({
+                runLens: fakeLens((file, cls) =>
+                    file.endsWith('orders.controller.ts') && cls === 'authz'
+                        ? [IDOR]
+                        : [],
+                ),
+                llm: llm as any,
+                verify: jest.fn(async () => ({
+                    keep: true,
+                    rationale: 'Nothing on the path checks the owner.',
+                    judged: true,
+                    ...verdict,
+                })) as any,
+                collectSurface: jest.fn(async () => SURFACE),
+            }).run({
+                ...baseParams(),
+                maxUnits: 1,
+                sandbox: fakeSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            } as any);
+            const asked = llm.mock.calls
+                .map(([req]) => req)
+                .filter((req) => req.runName.endsWith('-summary'));
+            return { result, asked };
+        };
+
+        it('is written after the check, from what it concluded', async () => {
+            const { result, asked } = await scanWith({
+                assumption: 'The gateway forwards requests with no login.',
+            });
+            expect(asked).toHaveLength(1);
+            expect(asked[0].user).toContain(
+                'Nothing on the path checks the owner.',
+            );
+            expect(asked[0].user).toContain(
+                'The gateway forwards requests with no login.',
+            );
+            expect(result.findings[0].summary).toEqual({
+                impact: 'Any customer who is signed in can read the orders of others.',
+                check: 'Does the gateway let a request through without a login?',
+                fix: 'In findOne, load the order by its id and the caller.',
+            });
+        });
+
+        it('never costs the finding when the call fails', async () => {
+            const { result, asked } = await scanWith({}, () => {
+                throw new Error('provider down');
+            });
+            expect(asked).toHaveLength(1);
+            expect(result.finished).toBe(true);
+            expect(result.findings).toHaveLength(1);
+            expect(result.findings[0].summary).toBeUndefined();
+        });
+
+        it('is not asked for a finding the check could not judge', async () => {
+            const { result, asked } = await scanWith({ judged: false });
+            expect(asked).toHaveLength(0);
+            expect(result.findings).toHaveLength(1);
+        });
     });
 
     it('audits units at once and folds them in the order of the plan', async () => {
@@ -4938,12 +5024,15 @@ describe('SecurityScanEngine: the reader check', () => {
                 },
             ],
         });
-        // The map and the finalize: the check made no request of its own.
+        // The check made no request of its own.
         expect(
             llm.mock.calls.map(([req]: any[]) =>
-                String(req.runName).replace(/^.*-(map|finalize)$/, '$1'),
+                String(req.runName).replace(
+                    /^.*-(map|finalize|summary)$/,
+                    '$1',
+                ),
             ),
-        ).toEqual(['map', 'finalize']);
+        ).toEqual(['map', 'finalize', 'summary']);
     });
 
     it('stamps a kept finding with the commit and blobs of its file and attack path', async () => {

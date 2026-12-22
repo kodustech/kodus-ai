@@ -12,6 +12,12 @@ import {
     stackSkillLines,
     type StackId,
 } from '../domain/stack-skills';
+import {
+    buildSummaryUserPrompt,
+    readSummary,
+    SUMMARY_SCHEMA,
+    SUMMARY_SYSTEM_PROMPT,
+} from '../domain/finding-summary';
 import { cloudRevisits, factsFor } from '../domain/cloud-facts';
 import { sameCauseByEvidence } from '../domain/root-cause';
 import {
@@ -2175,6 +2181,11 @@ export class SecurityScanEngine {
                     ) {
                         await this.stampProof(params, finding);
                         await this.attachReaderCheck(params, finding);
+                        await this.attachSummary(
+                            params,
+                            finding,
+                            verdict.rationale,
+                        );
                         findings.push(finding);
                         lensOf.set(finding, vulnClass);
                         recordReportedStep(this.trace, {
@@ -2477,6 +2488,45 @@ export class SecurityScanEngine {
             };
             return { finding, unsearchedFix: copy.suggestedFixUnsearched };
         });
+    }
+
+    /**
+     * The short text of a finding the check judged; one it could not judge
+     * shows only its open question. Fail-open: refused by the limit, or on
+     * any error, the finding is reported with its full text alone.
+     */
+    private async attachSummary(
+        params: SecurityScanEngineParams,
+        finding: ScanFinding,
+        rationale: string,
+    ): Promise<void> {
+        if (!finding.verified) return;
+        try {
+            const raw = await this.modelCall(params, {
+                byokConfig: params.model.slot,
+                schema: SUMMARY_SCHEMA,
+                system: SUMMARY_SYSTEM_PROMPT,
+                user: buildSummaryUserPrompt({ finding, rationale }),
+                runName: `${SCAN_RUN_NAME}-summary`,
+                organizationId: params.organizationId,
+            });
+            const summary = readSummary(raw, finding);
+            if (summary) finding.summary = summary;
+        } catch (error) {
+            logger.warn({
+                message:
+                    'Security finding reported without its short text: the model call failed',
+                context: SecurityScanEngine.name,
+                error,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    filePath: finding.filePath,
+                    startLine: finding.startLine,
+                },
+            });
+        }
     }
 
     /**

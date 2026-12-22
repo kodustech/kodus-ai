@@ -646,6 +646,30 @@ describe('SecurityScanJobProcessor', () => {
         );
     });
 
+    it('stores the short text of a finding', async () => {
+        const summary = {
+            impact: 'Any customer can read the orders of others.',
+            fix: 'Filter by the caller in findOne.',
+        };
+        const { processor, issuesService } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 1 },
+                    [{ ...finding, summary }],
+                ],
+            ],
+            result: finishedResult(),
+        });
+
+        await processor.process('job-1');
+
+        expect(issuesService.upsertScanFinding).toHaveBeenCalledWith(
+            expect.objectContaining({
+                evidence: expect.objectContaining({ summary }),
+            }),
+        );
+    });
+
     it('stores the code a finding was checked against', async () => {
         const provenAt = {
             commitSha: 'abc123',

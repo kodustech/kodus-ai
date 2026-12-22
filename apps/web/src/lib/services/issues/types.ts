@@ -121,6 +121,8 @@ export type IssueSecurityDetails = {
         assumption?: string;
         /** What an attacker must already have or control for it to work. */
         foothold?: string;
+        /** The scan's short text; older findings have none. */
+        summary?: { impact?: string; check?: string; fix?: string };
         /** False when the independent check could not judge it. */
         verified?: boolean;
         /** The code it was checked against, and the same files as a later scan saw them. */
