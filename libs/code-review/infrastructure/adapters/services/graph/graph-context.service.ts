@@ -471,13 +471,17 @@ export class GraphContextService {
                         .filter((f): f is string => !!f),
                 ]),
             ];
-            // Files the changed code imports: their definitions are the ones
-            // a DI or imported call resolves to, so they go first in each
-            // name's share.
+            // Files the changed code imports, and types its functions take or
+            // return (a constructor's FooUseCase): their definitions are the
+            // ones a DI or imported call resolves to, so they go first in
+            // each name's share. The types also catch a class imported
+            // through a barrel index.ts, which defines none of its methods.
             const changed = new Set(changedFiles);
+            const headGraph = await this.readGraphJson(sandbox);
+            const preferTypes = typesNamedIn(headGraph?.nodes ?? []);
             const importedFiles = [
                 ...new Set(
-                    ((await this.readGraphJson(sandbox))?.edges ?? [])
+                    (headGraph?.edges ?? [])
                         .filter((e) => e?.kind === 'IMPORTS')
                         .map((e) => e.target_qualified)
                         .filter(
@@ -493,6 +497,7 @@ export class GraphContextService {
                     excludeFiles,
                     MAX_BASELINE_NAMED_NODES,
                     importedFiles,
+                    preferTypes,
                 ),
             );
             namedNodes = nodes.length;
@@ -718,6 +723,19 @@ function codeOfAddedLine(line: string, hashComments: boolean): string {
     // (Go) is code.
     if (/^(\/\/|\/\*|\*(\s|\/|$)|<!--)/.test(trimmed)) return '';
     return withoutStringLiterals(line).replace(/\/\/.*$|\/\*.*?(\*\/|$)/g, ' ');
+}
+
+/** The identifiers the nodes' params and return types name, keywords left out. */
+function typesNamedIn(nodes: any[]): string[] {
+    const types = new Set<string>();
+    for (const node of nodes) {
+        for (const text of [node?.params, node?.return_type]) {
+            if (typeof text !== 'string') continue;
+            for (const [name] of text.matchAll(IDENTIFIER))
+                if (name.length > 1 && !NOT_A_NAME.has(name)) types.add(name);
+        }
+    }
+    return [...types];
 }
 
 /**

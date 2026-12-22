@@ -713,7 +713,9 @@ export class AstGraphRepository {
      * name (every name's first definition, then every name's second, ...),
      * so a name defined in many files cannot use up the others' share. Within
      * a name, definitions in `preferFiles` (the files the changed code
-     * imports) come first, so a cut never drops the one a call resolves to.
+     * imports) or whose parent is in `preferTypes` (types the changed code
+     * takes or returns, which also covers a class imported through a barrel
+     * index) come first, so a cut never drops the one a call resolves to.
      * Served by idx_ast_nodes_repo_name.
      */
     async exportNamedNodesJsonString(
@@ -722,6 +724,7 @@ export class AstGraphRepository {
         excludeFiles: string[],
         limit: number,
         preferFiles: string[] = [],
+        preferTypes: string[] = [],
     ): Promise<string> {
         if (names.length === 0 || limit <= 0) return '[]';
 
@@ -745,7 +748,10 @@ export class AstGraphRepository {
                 FROM (
                     SELECT *, row_number() OVER (
                         PARTITION BY name
-                        ORDER BY (file_path = ANY($5::text[])) DESC, file_path, line_start
+                        -- IS TRUE: a NULL parent_name must not sort first.
+                        ORDER BY (file_path = ANY($5::text[])
+                                  OR parent_name = ANY($6::text[])) IS TRUE DESC,
+                                 file_path, line_start
                     ) AS rn
                     FROM ast_nodes
                     WHERE repo_id = $1
@@ -757,7 +763,7 @@ export class AstGraphRepository {
                 ORDER BY rn, name, file_path, line_start
                 LIMIT $4
             ) n`,
-            [repoId, names, excludeFiles, limit, preferFiles],
+            [repoId, names, excludeFiles, limit, preferFiles, preferTypes],
         );
 
         return result[0]?.nodes_json || '[]';
