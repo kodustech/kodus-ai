@@ -651,14 +651,67 @@ const CALLED =
     /([A-Za-z_$][\w$]*)\s*(?:<[^()<>]*>)?\s*\(|\bnew\s+([A-Za-z_$][\w$]*)/g;
 
 /**
- * The code of an added line, without its string literals and comments, or ''
- * when the line is a comment.
+ * A string literal with its prefix letters, if any: f, rf (Python), $, $@
+ * (C#), ... A tag right before a template (sql`...`) is left as code.
+ */
+const STRING_LITERAL =
+    /(?:(?<![\w$@])([rRbBuUfF$@]{1,3}))?(["'`])((?:\\.|(?!\2)[^\\])*)\2/g;
+
+/**
+ * The code inside a literal's interpolations: `${...}` in any literal, and
+ * `{...}` when `braces` (an f/F/$ prefix), where `{{` is a literal brace.
+ */
+function interpolationBodies(body: string, braces: boolean): string[] {
+    const bodies: string[] = [];
+    for (let i = 0; i < body.length; i++) {
+        let start: number;
+        if (body[i] === '$' && body[i + 1] === '{') start = i + 2;
+        else if (braces && body[i] === '{') {
+            if (body[i + 1] === '{') {
+                i++;
+                continue;
+            }
+            start = i + 1;
+        } else continue;
+        let depth = 1;
+        let j = start;
+        for (; j < body.length && depth > 0; j++) {
+            if (body[j] === '{') depth++;
+            else if (body[j] === '}') depth--;
+        }
+        bodies.push(body.slice(start, depth === 0 ? j - 1 : j));
+        i = j - 1;
+    }
+    return bodies;
+}
+
+/**
+ * The code without its string literals, keeping the code of their
+ * interpolations, where a call is as real as outside a string.
+ */
+function withoutStringLiterals(code: string): string {
+    return code.replace(
+        STRING_LITERAL,
+        (_match, prefix: string | undefined, _quote: string, body: string) => {
+            // `{...}` interpolates only in a Python f-string or a C# $"".
+            const braces = !!prefix && /[fF$]/.test(prefix);
+            const kept = interpolationBodies(body, braces).map(
+                withoutStringLiterals,
+            );
+            return kept.length ? ` ${kept.join(' ')} ` : ' ';
+        },
+    );
+}
+
+/**
+ * The code of an added line, without its string literals (their
+ * interpolations kept) and comments, or '' when the line is a comment.
  */
 function codeOfAddedLine(line: string, hashComments: boolean): string {
     const trimmed = line.trimStart();
     if (/^(\/\/|\/\*|\*|<!--|--)/.test(trimmed)) return '';
     if (hashComments && trimmed.startsWith('#')) return '';
-    let code = line.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, ' ');
+    let code = withoutStringLiterals(line);
     code = code.replace(/\/\/.*$|\/\*.*?(\*\/|$)/g, ' ');
     if (hashComments) code = code.replace(/#.*$/, ' ');
     return code;
