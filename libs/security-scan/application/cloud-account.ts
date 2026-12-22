@@ -40,6 +40,9 @@ import {
 import { issuerFor } from './cloud-identity';
 import { keysState } from './leaked-keys';
 import { governance } from './cloud-governance';
+import { HUB_IMDS, instances } from './cloud-instances';
+import { activity } from './cloud-activity';
+import { guardDutyType } from '../domain/guardduty-copy';
 import { gcpGovernance } from './gcp-governance';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
@@ -58,7 +61,14 @@ export type AccountFinding = {
      * names, sorted and capped. `resource` then reads "40 buckets".
      */
     resources?: string[];
-    source: 'S3' | 'IAM' | 'Google Cloud' | 'Security Hub' | 'GuardDuty';
+    source:
+        | 'S3'
+        | 'IAM'
+        | 'EC2'
+        | 'CloudTrail'
+        | 'Google Cloud'
+        | 'Security Hub'
+        | 'GuardDuty';
     detail?: string;
     observedAt?: string;
     /** What acting on it means, worst first: see `FindingKind`. */
@@ -124,6 +134,10 @@ export type AccountReport = {
         /** Security Hub gave no answer, so GuardDuty was read instead. */
         hub?: 'not-available';
     };
+    /** Regions the instances read asked, and those that did not answer. */
+    instances?: { regions: number; notRead: string[]; capped?: true };
+    /** Where and how far back the activity read looked. */
+    activity?: { regions: string[]; days: number; capped?: true };
     /**
      * Set when the cloud refused the sign-in itself, so no module was read:
      * the error name it answered (e.g. InvalidIdentityToken, AccessDenied).
@@ -310,6 +324,10 @@ export async function readAccount(
             tasks.push(threats(profile, credentials, signal, report));
         if (enabled.includes('governance'))
             tasks.push(governance(credentials, signal, report));
+        if (enabled.includes('instances'))
+            tasks.push(instances(profile.region, credentials, signal, report));
+        if (enabled.includes('activity'))
+            tasks.push(activity(profile.region, credentials, signal, report));
         // Keys are checked by a scan that finds one; here, only the grant.
         if (enabled.includes('keys'))
             tasks.push(
@@ -318,6 +336,14 @@ export async function readAccount(
                 }),
             );
         await Promise.all(tasks);
+        // Kodus read the same setting in every region: one row, not two.
+        if (
+            report.modules.instances === 'read' &&
+            !report.instances?.notRead.includes(profile.region)
+        )
+            report.findings = report.findings.filter(
+                (f) => f.source !== 'Security Hub' || !HUB_IMDS.test(f.title),
+            );
     } catch (error) {
         // Refused is not granted; any other error is a read that failed.
         for (const m of enabled) report.modules[m] ??= moduleFailure(error);
@@ -863,7 +889,7 @@ function hubFinding(f: AwsSecurityFinding): AccountFinding {
         title,
         resource: untrusted(f.Resources?.[0]?.Id) || 'account',
         source: 'Security Hub',
-        detail: product,
+        detail: (product === 'GuardDuty' && guardDutyType(f.Types)) || product,
         observedAt: f.UpdatedAt,
         kind,
         ...(text || url

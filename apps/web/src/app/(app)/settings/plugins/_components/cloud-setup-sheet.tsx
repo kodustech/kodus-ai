@@ -421,6 +421,8 @@ export function SetupSheet({
                                     threats: _threats,
                                     keys: _keys,
                                     governance: _governance,
+                                    instances: _instances,
+                                    activity: _activity,
                                     iacKind: _iacKind,
                                     iacRepositories: _iacRepositories,
                                     iacPath: _iacPath,

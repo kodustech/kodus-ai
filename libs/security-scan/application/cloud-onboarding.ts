@@ -329,6 +329,17 @@ export const awsThreatActions = [
     'guardduty:ListFindings',
     'guardduty:GetFindings',
 ];
+/** The instances module: which servers still accept IMDSv1, in every region. */
+export const awsInstanceActions = [
+    'ec2:DescribeRegions',
+    'ec2:DescribeInstances',
+];
+/** The activity module: IAM names and the 90-day event history. */
+export const awsActivityActions = [
+    'iam:ListUsers',
+    'iam:ListRoles',
+    'cloudtrail:LookupEvents',
+];
 /** Never granted, and denied outright so a later broad grant cannot add them. */
 export const awsDeniedActions = [
     's3:GetObject*',
@@ -395,6 +406,20 @@ export function awsPolicies(p: AwsConfig) {
         policies.push({
             PolicyName: 'Governance',
             PolicyDocument: doc(awsGovernanceStatements),
+        });
+    if (modules.includes('instances'))
+        policies.push({
+            PolicyName: 'Instances',
+            PolicyDocument: doc([
+                { Effect: 'Allow', Action: awsInstanceActions, Resource: '*' },
+            ]),
+        });
+    if (modules.includes('activity'))
+        policies.push({
+            PolicyName: 'Activity',
+            PolicyDocument: doc([
+                { Effect: 'Allow', Action: awsActivityActions, Resource: '*' },
+            ]),
         });
     if (modules.includes('keys'))
         policies.push({

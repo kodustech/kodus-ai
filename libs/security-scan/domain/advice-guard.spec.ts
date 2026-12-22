@@ -200,6 +200,7 @@ describe('every builder of fix text goes through the guard', () => {
         'application/cloud-account.ts':
             'provider text is data; ours has no order',
         'application/cloud-governance.ts': 'orders through observedAdvice',
+        'application/cloud-activity.ts': 'orders through observedAdvice',
         'application/gcp-governance.ts': 'orders through observedAdvice',
         'application/cloud-triage.ts':
             'one literal, no order; the model text is checked in the review',

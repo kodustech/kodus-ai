@@ -45,7 +45,11 @@ export function CloudPriorities({
                                 : f.source === "IAM" ||
                                     f.source === "Google Cloud"
                                   ? "governance"
-                                  : "threats",
+                                  : f.source === "EC2"
+                                    ? "instances"
+                                    : f.source === "CloudTrail"
+                                      ? "activity"
+                                      : "threats",
                     }) as AccountFinding,
             ),
         );

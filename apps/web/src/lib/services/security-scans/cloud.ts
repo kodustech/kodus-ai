@@ -14,9 +14,11 @@ export type Provider = keyof typeof providers;
  * What a connection reads: storage settings, and on AWS threats (Security
  * Hub, GuardDuty), keys (what the account says about an access key a scan
  * found in the code) and governance (root user, password policy, standing
- * admin grants).
+ * admin grants), instances (servers that accept IMDSv1) and activity (traces
+ * of known attack agents).
  */
-export type CloudModule = "posture" | "threats" | "keys" | "governance";
+export type CloudModule =
+    "posture" | "threats" | "keys" | "governance" | "instances" | "activity";
 export type Connection = {
     id: string;
     name: string;
@@ -112,6 +114,8 @@ export type AccountReport = {
         incomplete?: "error";
         hub?: "not-available";
     };
+    instances?: { regions: number; notRead: string[]; capped?: true };
+    activity?: { regions: string[]; days: number; capped?: true };
     /** What a refused sign-in was made with and the closed detail of the answer. */
     signedWith?: import("./cloud-sign-in").SignedWith;
     signIn?: {

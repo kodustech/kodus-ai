@@ -50,9 +50,9 @@ import { ClipboardHelpers } from "src/core/utils/clipboard";
 
 /** The modules whose read can fill each section. */
 const moduleOf: Record<Kind, CloudModule[]> = {
-    threat: ["threats"],
+    threat: ["threats", "activity"],
     exposure: ["posture", "governance"],
-    account: ["threats", "governance"],
+    account: ["threats", "governance", "instances", "activity"],
     vulnerability: ["threats"],
     hygiene: ["posture"],
 };
@@ -70,6 +70,8 @@ export const moduleNames: Record<CloudModule, string> = {
     threats: "Security alerts",
     keys: "Leaked keys",
     governance: "Account access settings",
+    instances: "Server credentials",
+    activity: "Attack agent traces",
 };
 const CHECK_NAMES = {
     policy: "public access status",
@@ -87,7 +89,10 @@ const HUB_CAP = 500;
  */
 export function emptyText(
     kind: Kind,
-    report: Pick<AccountReport, "region" | "posture" | "threats" | "modules">,
+    report: Pick<
+        AccountReport,
+        "region" | "posture" | "threats" | "modules" | "activity"
+    >,
     connection: { region?: string } = {},
 ): string {
     const region = report.region ?? connection.region;
@@ -98,17 +103,28 @@ export function emptyText(
         : "";
     const threats = report.threats;
     switch (kind) {
-        case "threat":
-            return threats?.source === "GuardDuty"
-                ? "No active GuardDuty findings of medium severity and above found in what was read" +
+        case "threat": {
+            const traces = report.activity
+                ? "No names or log changes that known AI attack agents leave were found in what was read: IAM users and roles, and " +
+                  report.activity.days +
+                  " days of events in " +
+                  report.activity.regions.join(" and ") +
+                  ". They can use other names, so this does not show the account is clean."
+                : "";
+            if (!threats && traces) return traces;
+            const alerts =
+                threats?.source === "GuardDuty"
+                    ? "No active GuardDuty findings of medium severity and above found in what was read" +
                       at +
                       "."
-                : "No signs of an attack found in what was read: Security Hub findings of medium severity and above, active and not yet reviewed" +
+                    : "No signs of an attack found in what was read: Security Hub findings of medium severity and above, active and not yet reviewed" +
                       at +
                       (threats?.pages
                           ? " (" + plural(threats.pages, "page") + " read)"
                           : "") +
                       ".";
+            return traces ? alerts + " " + traces : alerts;
+        }
         case "exposure":
             return (
                 (posture
@@ -129,6 +145,9 @@ export function emptyText(
                     "Security Hub" + (region ? " (region " + region + ")" : ""),
                 report.modules.governance === "read" &&
                     "account access checks (IAM)",
+                report.modules.instances === "read" &&
+                    "server credentials (EC2)",
+                report.modules.activity === "read" && "event history",
             ].filter(Boolean);
             return (
                 "No failed security controls of medium severity and above found in what was read: " +
@@ -153,7 +172,10 @@ export function emptyText(
 
 /** How much of the account's storage and findings the read covered, one line each. */
 export function coverageNotes(
-    report: Pick<AccountReport, "region" | "posture" | "threats">,
+    report: Pick<
+        AccountReport,
+        "region" | "posture" | "threats" | "instances" | "activity"
+    >,
     connection: { region?: string } = {},
 ): string[] {
     const notes: string[] = [];
@@ -192,6 +214,19 @@ export function coverageNotes(
     if (t?.hub === "not-available" && t.source === "GuardDuty")
         notes.push(
             `Security Hub did not answer in region ${region}; GuardDuty was read instead.`,
+        );
+    const i = report.instances;
+    if (i?.notRead.length)
+        notes.push(
+            `Servers read in ${i.regions - i.notRead.length} of ${plural(i.regions, "region")}. Not read: ${i.notRead.join(", ")}.`,
+        );
+    if (i?.capped)
+        notes.push(
+            "Some regions have more servers than one scan reads, so server counts are a floor.",
+        );
+    if (report.activity?.capped)
+        notes.push(
+            "The account has more names or events than one scan reads, so counts from the event history are a floor.",
         );
     return notes;
 }

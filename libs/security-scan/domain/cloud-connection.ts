@@ -41,14 +41,18 @@ const common = {
  * add threats (Security Hub, GuardDuty) and keys (whether an access key the
  * scan found written in a repository is this account's, still active, and
  * when it was last used) and governance (the account's root user, password
- * policy and who holds AdministratorAccess). The template grants exactly the
- * enabled modules.
+ * policy and who holds AdministratorAccess), instances (servers that still
+ * accept IMDSv1, in every region) and activity (traces of known attack agents
+ * in IAM names and the 90-day event history). The template grants exactly the
+ * enabled modules. A connection made before a module existed keeps it off.
  */
 export const cloudModules = [
     'posture',
     'threats',
     'keys',
     'governance',
+    'instances',
+    'activity',
 ] as const;
 export type CloudModule = (typeof cloudModules)[number];
 type AwsModules = {
@@ -56,6 +60,8 @@ type AwsModules = {
     threats?: boolean;
     keys?: boolean;
     governance?: boolean;
+    instances?: boolean;
+    activity?: boolean;
 };
 /** Connections stored with the retired cost module parse without it; any other unknown module is refused. */
 function withoutCost(value: AwsModules | undefined) {
@@ -75,6 +81,8 @@ const awsModules = z
                 threats: z.boolean().default(false),
                 keys: z.boolean().default(false),
                 governance: z.boolean().default(false),
+                instances: z.boolean().default(false),
+                activity: z.boolean().default(false),
             })
             .strict(),
     )
@@ -83,6 +91,8 @@ const awsModules = z
         threats: false,
         keys: false,
         governance: false,
+        instances: false,
+        activity: false,
     });
 /** Google Cloud adds governance: the project's IAM policy, service account keys and firewall. */
 const gcpModules = z
@@ -178,7 +188,7 @@ export const storageKinds = {
  * their text may reach an agent. Every other source is provider text.
  */
 export const kodusWorded = (source: string) =>
-    source === 'S3' || source === 'IAM' || source === 'Google Cloud';
+    ['S3', 'IAM', 'EC2', 'CloudTrail', 'Google Cloud'].includes(source);
 
 /** The modules a stored connection reads; connections made before modules existed read storage versioning only. */
 export function modulesOf(config: {
