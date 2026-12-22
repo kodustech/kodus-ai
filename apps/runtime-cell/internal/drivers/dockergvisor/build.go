@@ -856,6 +856,8 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 			step, lines := "", []string(nil)
 			if f, failed := a.steps.Failure(); failed {
 				step, lines = f.Step, f.Lines
+			} else {
+				lines = builderErrorTail(a.err)
 			}
 			d.log().Warn("build.state.fallback", "machine", ref.MachineID, "service", b.Service, "reason", why,
 				"step", step, "lines", lines, "err", firstLine(a.err))
@@ -1711,6 +1713,18 @@ func importsRemoteCache(cacheInput string, setup bool) bool {
 // stateOverlay names the cache input of a build that reads the environment's
 // BuildKit state through a disposable overlay.
 const stateOverlay = "state_overlay"
+
+// builderErrorTail is the last lines a builder that named no failed step
+// printed (its daemon never answered, or died): why it failed. Redacted, as
+// ExitError keeps them.
+func builderErrorTail(err error) []string {
+	var exit *dockercli.ExitError
+	if !errors.As(err, &exit) {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(exit.Stderr), "\n")
+	return lines[max(0, len(lines)-builderLogLines):]
+}
 
 // firstLine is an error's first line, bounded, for a log field.
 func firstLine(err error) string {
