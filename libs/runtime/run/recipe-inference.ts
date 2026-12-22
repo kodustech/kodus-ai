@@ -315,16 +315,24 @@ function repoDirectory(raw: unknown, base = ''): string | undefined {
 const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 
 /**
- * The mounts that say where a service's own code lives. A service built from a directory of the repository owns what it
- * builds: a bind of a directory outside its build (a dev mount of shared `libs`) is code other services build too, so
- * it is not this service's, and claiming it would blame a service that did not boot for a shared change. Such a mount
- * stays when another service builds that directory: the service runs that code too, so a change there is not the other
- * service's alone.
+ * The mounts that say where a service's own code lives. A service built from a directory of the repository (its build
+ * context) owns what it builds: a bind of a directory outside its build (a dev mount of shared `libs`) is code other
+ * services build too, so it is not this service's, and claiming it would blame a service that did not boot for a shared
+ * change. Such a mount stays when another service builds that directory: the service runs that code too, so a change
+ * there is not the other service's alone. A service built from the repository root (no context directory, its Dockerfile
+ * maybe in a subfolder) builds the whole repository: every mount is its own, the Dockerfile's directory says nothing.
  */
-const ownMounts = (e: { build: Set<string>; mounts: Set<string> }, otherBuilds: readonly string[]): string[] =>
-    e.build.size
+const ownMounts = (e: ServiceDirs, otherBuilds: readonly string[]): string[] =>
+    e.contexts.size
         ? [...e.mounts].filter((m) => [...e.build].some((b) => m === b || m.startsWith(`${b}/`)) || otherBuilds.some((b) => overlaps(m, b)))
         : [...e.mounts];
+
+/** build: the context and Dockerfile directories; contexts: the context directories alone (none for the repository root). */
+interface ServiceDirs {
+    build: Set<string>;
+    contexts: Set<string>;
+    mounts: Set<string>;
+}
 
 /**
  * Every service of these compose files (merged by name, later files override a service's build) with the directories of the
@@ -332,20 +340,24 @@ const ownMounts = (e: { build: Set<string>; mounts: Set<string> }, otherBuilds: 
  * cell resolves them. A root context contributes nothing. Undefined: a file that cannot be read, so no claim is made.
  */
 export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: string }>): ComposeServiceRoots[] | undefined {
-    const merged = new Map<string, { build: Set<string>; mounts: Set<string> }>();
+    const merged = new Map<string, ServiceDirs>();
     for (const file of files) {
         // A file YAML cannot parse throws: the caller (compose-services.reader.ts) logs it and records no services.
         const doc: unknown = yaml.load(file.text, { ...COMPOSE_ROOTS_YAML, schema: COMPOSE_SCHEMA });
         if (!isMap(doc) || !isMap(doc.services)) continue;
         for (const [name, raw] of Object.entries(doc.services)) {
             if (!SERVICE.test(name) || !isMap(raw)) continue;
-            const entry = merged.get(name) ?? { build: new Set<string>(), mounts: new Set<string>() };
+            const entry = merged.get(name) ?? { build: new Set<string>(), contexts: new Set<string>(), mounts: new Set<string>() };
             merged.set(name, entry);
             if (raw.build !== undefined) {
                 entry.build.clear();
+                entry.contexts.clear();
                 const context = typeof raw.build === 'string' ? raw.build : isMap(raw.build) ? raw.build.context : undefined;
                 const ctxDir = repoDirectory(context);
-                if (ctxDir) entry.build.add(ctxDir);
+                if (ctxDir) {
+                    entry.build.add(ctxDir);
+                    entry.contexts.add(ctxDir);
+                }
                 if (isMap(raw.build) && typeof raw.build.dockerfile === 'string') {
                     const file = repoDirectory(raw.build.dockerfile, typeof context === 'string' && ctxDir !== undefined ? ctxDir : '');
                     const dir = file?.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined;

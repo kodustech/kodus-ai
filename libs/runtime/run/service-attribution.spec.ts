@@ -82,6 +82,24 @@ services:
         expect(notBootedServiceOf('libs/x.ts', roots, ['api'])).toBeUndefined();
     });
 
+    it('keeps every mount of a service built from the repository root, whatever folder its Dockerfile is in', () => {
+        const text = [
+            'services:',
+            '  api:',
+            '    build: { context: ., dockerfile: docker/Dockerfile.api }',
+            '    volumes: ["./apps/api:/app/apps/api"]',
+            '  web:',
+            '    build: { context: ., dockerfile: docker/Dockerfile.web }',
+            '    profiles: [off]',
+            '    volumes: ["./apps/web:/app/apps/web", "./libs:/app/libs"]',
+            '',
+        ].join('\n');
+        const roots = composeServiceRoots([{ path: 'compose.yml', text }])!;
+        // The repository root builds everything: the Dockerfile's folder is no build directory to keep mounts under.
+        expect(roots.find((s) => s.name === 'web')!.sourceRoots).toEqual(['apps/web', 'docker', 'libs']);
+        expect(notBootedServiceOf('apps/web/x.tsx', roots, ['api'])).toBe('web');
+    });
+
     it('throws on a file it cannot parse (the reader logs it), and the output always passes the stored schema', () => {
         expect(() => composeServiceRoots([{ path: 'a.yml', text: 'services: [' }])).toThrow();
         expect(SetupServicesSchema.safeParse(composeServiceRoots([{ path: 'a.yml', text: compose }])).success).toBe(true);
