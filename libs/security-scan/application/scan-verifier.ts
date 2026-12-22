@@ -2,8 +2,8 @@
  * The independent check every finding takes before it is reported: a fresh
  * agent, on the scan's model and the lens's own tools, reads whether the code
  * is reached, what stops it anywhere in the repository and where it runs,
- * then keeps or refutes it and sets its severity from what it read. The lens
- * already verified the finding inside its own reading; this one starts from
+ * then keeps or refutes it and sets its severity from what it read. It is the
+ * only check a finding takes (the lens runs with `skipVerify`) and starts from
  * the claim alone, so a safeguard in another file, a handler nothing
  * registers or a script only developers run is read before the finding ships.
  *

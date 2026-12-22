@@ -137,6 +137,37 @@ describe('runFinderWithVerify (parity: finder + verify, same runner)', () => {
         expect(r.droppedByVerify[0].evidence).toBe('refuted');
     });
 
+    it('returns every finding unjudged, with no verify run, when the caller checks them itself', async () => {
+        const tools = new InMemoryToolRegistry([]);
+        const finderSpec = buildFinderAgentSpec({
+            systemPrompt: 'find bugs',
+            modelId: 'mock',
+            tools,
+            coverageLedger: noCriticalLedger,
+        });
+        const runner = new AiSdkAgentRunner(undefined);
+        const run = jest.spyOn(runner, 'run');
+
+        const r = await runFinderWithVerify(
+            {
+                runner,
+                finderSpec,
+                modelId: 'mock',
+                tools,
+                skipSynthesisRescue: true,
+                skipVerify: true,
+            },
+            { prompt: 'review' },
+            ctx,
+        );
+
+        expect(r.kept.map((f) => f.relevantFile)).toEqual(['a.ts', 'b.ts']);
+        expect(r.keptEvidence).toHaveLength(2);
+        expect(r.droppedByVerify).toEqual([]);
+        expect(r.verifyUsage.inputTokens).toBe(0);
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+
     it('reports how long the verify step took', async () => {
         const tools = new InMemoryToolRegistry([]);
         const finderSpec = buildFinderAgentSpec({

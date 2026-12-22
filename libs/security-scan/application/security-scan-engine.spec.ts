@@ -626,6 +626,7 @@ describe('SecurityScanEngine', () => {
             expect(input.changedFiles).toBeUndefined();
             expect(input.allowedLabels).toEqual(['security']);
             expect(input.skipHeavyPasses).toBe(true);
+            expect(input.skipVerify).toBe(true);
             expect(input.reasoningEffort).toBe(effort ?? 'high');
             // Its verify drops a finding that crosses no security boundary.
             expect(input.laneFocus).toMatch(/crosses a security boundary/);

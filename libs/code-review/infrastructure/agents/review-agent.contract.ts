@@ -531,6 +531,10 @@ export interface AgentLoopInput {
      *  agents where rules are explicit and synthesis just re-words the
      *  same findings, leading to dedup churn and duplicate comments. */
     skipSynthesisRescue?: boolean;
+    /** Return what the finder reported without the verify pass, for a caller
+     *  that judges every finding with a check of its own (Deep Scan).
+     *  Off = every finding is verified; no review sets it. */
+    skipVerify?: boolean;
     /** Suggestions already posted on THIS PR in a previous review round
      *  (issue #1313). Threaded down to the verifier so it can refute a
      *  finding that contradicts a decision already applied — the finder's
