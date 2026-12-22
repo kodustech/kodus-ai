@@ -1,0 +1,362 @@
+package tarball
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// RepoCache keeps the tarballs this cell downloaded, by repository and
+// commit, under one directory of its work dir (0700, never mounted). A host
+// made from an environment's template carries the tarball of the commit the
+// setup built, so a claim of that commit extracts it with no download, and a
+// claim of another commit downloads only what differs (FetchOptions.Delta).
+// Safe for concurrent use; one process owns the directory.
+type RepoCache struct {
+	Dir string
+	// Keep is how many commits of one repository stay (the newest by use);
+	// 0 keeps 2.
+	Keep int
+	mu   sync.Mutex
+	// repos holds one lock per repository: its delta state is one git
+	// directory, written by one fetch at a time.
+	repos map[string]*sync.Mutex
+}
+
+var cacheSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func repoTag(repoKey string) string {
+	h := sha256.Sum256([]byte(repoKey))
+	return hex.EncodeToString(h[:8])
+}
+
+func (c *RepoCache) lock(repoKey string) func() {
+	c.mu.Lock()
+	if c.repos == nil {
+		c.repos = map[string]*sync.Mutex{}
+	}
+	m := c.repos[repoTag(repoKey)]
+	if m == nil {
+		m = &sync.Mutex{}
+		c.repos[repoTag(repoKey)] = m
+	}
+	c.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func (c *RepoCache) file(repoKey, sha string) string {
+	return filepath.Join(c.Dir, repoTag(repoKey)+"-"+sha+".tar.gz")
+}
+
+// stateDir is where the repository's delta source keeps its own state.
+func (c *RepoCache) stateDir(repoKey string) string {
+	return filepath.Join(c.Dir, repoTag(repoKey)+".git")
+}
+
+type cachedCommit struct {
+	sha  string
+	path string
+	used time.Time
+}
+
+// commits are the repository's cached commits, the last used first.
+func (c *RepoCache) commits(repoKey string) []cachedCommit {
+	tag := repoTag(repoKey) + "-"
+	entries, _ := os.ReadDir(c.Dir)
+	var out []cachedCommit
+	for _, e := range entries {
+		sha := strings.TrimSuffix(strings.TrimPrefix(e.Name(), tag), ".tar.gz")
+		if !strings.HasPrefix(e.Name(), tag) || !cacheSHA.MatchString(sha) {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		out = append(out, cachedCommit{sha, filepath.Join(c.Dir, e.Name()), fi.ModTime()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].used.After(out[j].used) })
+	return out
+}
+
+// put moves a downloaded tarball into the cache and drops the repository's
+// oldest beyond Keep.
+func (c *RepoCache) put(repoKey, sha, src string) error {
+	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(src, c.file(repoKey, sha)); err != nil {
+		return err
+	}
+	keep := c.Keep
+	if keep <= 0 {
+		keep = 2
+	}
+	for i, e := range c.commits(repoKey) {
+		if i >= keep {
+			_ = os.Remove(e.path)
+		}
+	}
+	return nil
+}
+
+// FileOp is one path of a commit's tree that differs from another commit's:
+// removed, or written with the blob's content and mode.
+type FileOp struct {
+	Path   string
+	Delete bool
+	Blob   string      // the blob id to write, when not Delete
+	Mode   os.FileMode // 0o644 or 0o755
+}
+
+// Difference is what turns one commit's tree into another's.
+type Difference struct {
+	// Ops leave out the paths head's attributes keep out of its archive.
+	Ops []FileOp
+	// Blobs hands each blob's content to each, in any order, once per id.
+	Blobs func(ctx context.Context, each func(id string, size int64, r io.Reader) error) error
+}
+
+// DeltaSource answers how two commits of one repository differ, with the
+// claim's download token, keeping its own state in dir between calls. A
+// difference it cannot express as FileOps (a symlink, a submodule) is an
+// error, and the fetch downloads the whole tarball.
+type DeltaSource interface {
+	// Seed makes sha a commit later Diffs can start from.
+	Seed(ctx context.Context, token, dir, sha string) error
+	Diff(ctx context.Context, token, dir, base, head string) (*Difference, error)
+}
+
+// deltaTimeout bounds one delta: past it the whole download is the surer way.
+const deltaTimeout = 90 * time.Second
+
+// fromCache builds dest from the cache: the commit's own tarball, else the
+// last used commit's tarball plus what differs, both at once. ok false: dest
+// is left empty and the caller downloads the whole tarball; why says what
+// stopped the cache.
+func fromCache(ctx context.Context, o FetchOptions, dest string) (st Stats, ok bool, why string) {
+	have := o.Cache.commits(o.RepoKey)
+	for _, c := range have {
+		if c.sha != o.SHA {
+			continue
+		}
+		st, err := o.Extractor.Extract(ctx, c.path, dest)
+		if err != nil {
+			clearDir(dest)
+			return Stats{}, false, "cached tarball: " + err.Error()
+		}
+		touch(c.path)
+		st.Source = SourceCached
+		return st, true, ""
+	}
+	if len(have) == 0 {
+		return Stats{}, false, "no cached commit"
+	}
+	if o.Delta == nil {
+		return Stats{}, false, "no delta source"
+	}
+	base := have[0]
+	ctx, cancel := context.WithTimeout(ctx, deltaTimeout)
+	defer cancel()
+	type answer struct {
+		d   *Difference
+		err error
+	}
+	diff := make(chan answer, 1)
+	go func() {
+		d, err := o.Delta.Diff(ctx, o.Token, o.Cache.stateDir(o.RepoKey), base.sha, o.SHA)
+		if err != nil {
+			cancel() // no use in extracting the rest of the base
+		}
+		diff <- answer{d, err}
+	}()
+	st, err := o.Extractor.Extract(ctx, base.path, dest)
+	got := <-diff
+	switch {
+	case got.err != nil:
+		clearDir(dest)
+		return Stats{}, false, "delta: " + got.err.Error()
+	case err != nil:
+		clearDir(dest)
+		return Stats{}, false, "cached tarball: " + err.Error()
+	}
+	if err := applyDifference(ctx, dest, got.d); err != nil {
+		clearDir(dest)
+		return Stats{}, false, "delta apply: " + err.Error()
+	}
+	touch(base.path)
+	st.Source, st.DeltaBase, st.DeltaFiles = SourceDelta, base.sha, len(got.d.Ops)
+	return st, true, ""
+}
+
+func touch(p string) { now := time.Now(); _ = os.Chtimes(p, now, now) }
+
+func clearDir(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
+}
+
+// opPath refuses what Extract refuses: an absolute, non-canonical or ".."
+// path, a NUL or backslash, and any .git segment (hooks, config).
+func opPath(p string) error {
+	switch {
+	case p == "", strings.ContainsRune(p, 0), strings.Contains(p, `\`), strings.HasPrefix(p, "/"):
+		return &RefusedError{p, "bad path"}
+	case path.Clean(p) != p || p == ".":
+		return &RefusedError{p, "non-canonical path"}
+	}
+	for _, s := range strings.Split(p, "/") {
+		if s == ".." || strings.EqualFold(s, ".git") {
+			return &RefusedError{p, "path outside the tree or into .git"}
+		}
+	}
+	return nil
+}
+
+// archiveAttribute is a .gitattributes attribute that makes git archive write
+// something else than the blob, or leave the path out. A commit that changes
+// a file with one may change paths it does not touch, so it refuses the delta.
+var archiveAttribute = regexp.MustCompile(`(?m)^[^#\n]*\s(export-ignore|export-subst|ident|eol=crlf|working-tree-encoding=|filter=)`)
+
+// applyDifference removes and writes each path under dest through an os.Root,
+// so nothing lands outside it; a directory where a file goes, or a link on
+// the way out of dest, refuses the delta.
+func applyDifference(ctx context.Context, dest string, d *Difference) error {
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	writes := map[string][]FileOp{}
+	for _, op := range d.Ops {
+		if err := opPath(op.Path); err != nil {
+			return err
+		}
+		if !op.Delete {
+			if op.Mode != 0o644 && op.Mode != 0o755 {
+				return &RefusedError{op.Path, fmt.Sprintf("mode %o", op.Mode)}
+			}
+			writes[op.Blob] = append(writes[op.Blob], op)
+		}
+		if err := plainAttributes(root, op.Path); err != nil {
+			return err
+		}
+		if err := removeFile(root, op.Path); err != nil {
+			return err
+		}
+	}
+	// A directory a removal emptied is not in the commit's archive.
+	for _, op := range d.Ops {
+		for dir := path.Dir(op.Path); op.Delete && dir != "."; dir = path.Dir(dir) {
+			if root.Remove(dir) != nil {
+				break
+			}
+		}
+	}
+	if len(writes) > 0 {
+		if err := d.Blobs(ctx, func(id string, size int64, r io.Reader) error {
+			ops := writes[id]
+			if len(ops) == 0 {
+				return fmt.Errorf("blob %s was not asked for", id)
+			}
+			delete(writes, id)
+			if err := writeBlob(root, ops[0], size, r); err != nil {
+				return fmt.Errorf("%s: %w", ops[0].Path, err)
+			}
+			for _, op := range ops[1:] {
+				from, err := root.Open(ops[0].Path)
+				if err != nil {
+					return err
+				}
+				err = writeBlob(root, op, size, from)
+				_ = from.Close()
+				if err != nil {
+					return fmt.Errorf("%s: %w", op.Path, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(writes) > 0 {
+			return fmt.Errorf("%d blobs never came", len(writes))
+		}
+	}
+	for _, op := range d.Ops {
+		if err := plainAttributes(root, op.Path); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// plainAttributes refuses a .gitattributes file with an archiveAttribute.
+func plainAttributes(root *os.Root, p string) error {
+	if path.Base(p) != ".gitattributes" {
+		return nil
+	}
+	data, err := root.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if m := archiveAttribute.FindSubmatch(data); m != nil {
+		return fmt.Errorf("%s changed and has %s, which an archive applies", p, m[1])
+	}
+	return nil
+}
+
+// removeFile removes what is at p (a file or a link), never a directory.
+func removeFile(root *os.Root, p string) error {
+	fi, err := root.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return &RefusedError{p, "a directory is where a file goes"}
+	}
+	return root.Remove(p)
+}
+
+func writeBlob(root *os.Root, op FileOp, size int64, r io.Reader) error {
+	if dir := path.Dir(op.Path); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	f, err := root.OpenFile(op.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, op.Mode)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, r)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n != size {
+		err = fmt.Errorf("wrote %d of %d bytes", n, size)
+	}
+	if err != nil {
+		return err
+	}
+	return root.Chmod(op.Path, op.Mode) // the umask narrowed OpenFile's mode
+}
