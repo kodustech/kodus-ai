@@ -102,7 +102,7 @@ const repoPath = (path: string) => path.replace(/^(?:\.\/)+/, '');
  */
 export class BasePredatesRecipeException extends ConflictException {
     constructor() {
-        super("This pull request's base predates the environment's recipe; update the branch");
+        super("This pull request's base predates the environment's recipe; once its base branch has the recipe's compose files, update the branch");
     }
 }
 
