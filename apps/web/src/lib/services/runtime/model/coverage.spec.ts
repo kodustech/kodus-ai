@@ -195,6 +195,9 @@ describe("report facts in plain words", () => {
         expect(plainText(say("port_not_target").detail)).toBe(
             "No test for this file: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
         );
+        expect(plainText(say("job_only").detail)).toBe(
+            "No test for this file: only a queue, a scheduled job, an LLM call or a webhook no target serves reaches it, so no probe can reach it from outside. Check it by hand, or through the request that enqueues it.",
+        );
         expect(plainText(say("other").detail)).toBe("No test for this file: Kody could not test it.");
         expect(plainText(say().detail)).toBe("No test for this file: Kody could not test it.");
         const login = say("needs_login");

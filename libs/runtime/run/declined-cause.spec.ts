@@ -15,7 +15,7 @@ describe('the planner\'s declined cause in the report', () => {
             could_not_trace: 'Kody could not find the request that reaches it',
             needs_login: 'the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
             port_not_target: "Kody judged it is served on a port the environment's recipe does not expose",
-            job_only: 'only a queue, a webhook, a scheduled job or an LLM call reaches it, and the environment turns those off',
+            job_only: 'only a queue, a scheduled job, an LLM call or a webhook no target serves reaches it, so no probe can reach it from outside',
             other: 'Kody could not test it',
         });
         expect(Object.keys(DECLINED_CAUSE_WORDS).sort()).toEqual([...CANNOT_PROVE_CAUSES].sort());
