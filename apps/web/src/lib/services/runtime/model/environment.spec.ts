@@ -33,6 +33,8 @@ const setup = (patch: Partial<EnvironmentSetup> = {}): EnvironmentSetup => ({
     updatedAt: at,
     ...patch,
 });
+/** A minute after `at`: a setup requested or running at `at` is still on its way (isEnvironmentBusy). */
+const soon = Date.parse(at) + 60_000;
 const blocked = (kind: string) =>
     setup({
         state: "blocked",
@@ -74,23 +76,23 @@ describe("environmentStatus (screens 2 to 4)", () => {
             environmentStatus({
                 state: "setting_up",
                 setup: setup({ state: "setting_up" }),
-            }),
+            }, [], soon),
         ).toMatchObject({ label: "Setting up" });
-        expect(environmentStatus({ state: "setup_requested" })).toMatchObject({
+        expect(environmentStatus({ state: "setup_requested", setupRequestedAt: at }, [], soon)).toMatchObject({
             label: "Setting up",
         });
         // Setups of one organization run a few at a time: a request waiting
         // while another of the organization sets up says so.
         const org = [
             { environmentId: "a", state: "setting_up" as const },
-            { environmentId: "b", state: "setup_requested" as const },
+            { environmentId: "b", state: "setup_requested" as const, setupRequestedAt: at },
         ];
-        expect(environmentStatus(org[1], org)).toMatchObject({
+        expect(environmentStatus(org[1], org, soon)).toMatchObject({
             label: "Waiting",
             detail: "Waiting for another setup of this organization",
         });
         expect(
-            environmentStatus(org[1], [org[1], { environmentId: "c", state: "active" as const }]),
+            environmentStatus(org[1], [org[1], { environmentId: "c", state: "active" as const }], soon),
         ).toMatchObject({ label: "Setting up" });
         expect(
             environmentStatus({
@@ -169,7 +171,7 @@ describe("environmentStatus (screens 2 to 4)", () => {
             updatedAt: at,
         });
         const waiting = setup({ state: "setting_up", progress: progress([{ phase: "capacity", state: "started" }]) });
-        expect(environmentStatus({ state: "setting_up", setup: waiting })).toMatchObject({
+        expect(environmentStatus({ state: "setting_up", setup: waiting }, [], soon)).toMatchObject({
             label: "Waiting for a machine",
             tone: "info",
         });
@@ -183,8 +185,33 @@ describe("environmentStatus (screens 2 to 4)", () => {
                 { phase: "build", state: "started" },
             ]),
         });
-        expect(environmentStatus({ state: "setting_up", setup: booting })).toMatchObject({ label: "Setting up" });
-        expect(environmentStatus({ state: "setting_up", setup: setup({ state: "setting_up" }) })).toMatchObject({ label: "Setting up" });
+        expect(environmentStatus({ state: "setting_up", setup: booting }, [], soon)).toMatchObject({ label: "Setting up" });
+        expect(environmentStatus({ state: "setting_up", setup: setup({ state: "setting_up" }) }, [], soon)).toMatchObject({ label: "Setting up" });
+    });
+
+    // The next step said "The setup did not finish ... Set up again" (the API takes a new request past 3 h, or with no
+    // request time) while the badge on the list, the Last setup card, the settings card and the first-run guide still
+    // said "Setting up" beside an enabled Set up button.
+    it("a setup the API no longer waits for says it did not finish, as the next step does", () => {
+        const HOUR = 3_600_000;
+        const late = Date.parse(at) + 3 * HOUR + 60_000;
+        const requested = { environmentId: "env-1", managed: true, state: "setup_requested" as const, setupRequestedAt: at };
+        const running = { environmentId: "env-1", managed: true, state: "setting_up" as const, setup: setup({ state: "setting_up" }) };
+        const lostRebuild = { ...requested, setup: setup({ state: "active", requestedAt: "2026-10-30T00:00:00Z" }) };
+        for (const env of [requested, running, lostRebuild, { environmentId: "env-1", managed: true, state: "setup_requested" as const }]) {
+            const now = env === requested || env === running || env === lostRebuild ? late : soon;
+            expect(isEnvironmentBusy(env, now)).toBe(false);
+            expect(environmentStatus(env, [], now)).toEqual({
+                label: "Setup did not finish",
+                tone: "warning",
+                detail: environmentNextStep(env as any).detail,
+            });
+        }
+        // Waiting its turn behind another setup of the organization, but past the wait: it did not finish either.
+        expect(environmentStatus(requested, [requested, { environmentId: "other", state: "setting_up" as const }], late)).toMatchObject({ label: "Setup did not finish" });
+        // Under 3 h it is still setting up.
+        expect(environmentStatus(requested, [], late - 2 * 60_000)).toMatchObject({ label: "Setting up", tone: "info" });
+        expect(environmentStatus(running, [], late - 2 * 60_000)).toMatchObject({ label: "Setting up", tone: "info" });
     });
 
     it("an active product row without any setup was never set up", () => {
@@ -940,6 +967,17 @@ describe("isEnvironmentBusy: the API's rule for a setup on its way", () => {
         for (const env of cases) {
             const record = env.setup.requestedAt >= (env.setupRequestedAt ?? "") ? { state: env.state, requestedAt: env.setup.requestedAt } : { state: env.setup.state, requestedAt: env.setup.requestedAt };
             expect(isEnvironmentBusy(env, now)).toBe(isSetupInFlight({ state: env.state, setupRequestedAt: env.setupRequestedAt }, record, new Date(now)));
+        }
+    });
+
+    it("agrees with the API when an earlier setup ended after the request (the API's merged state is that end)", () => {
+        // Product row asked at `asked`; the record is an earlier setup that ended 10 min ago. Past 3 h the API's view
+        // shows that end; under 3 h the request is still on its way (the setup it asked for starts after that end).
+        const ended = { state: "active", requestedAt: ago(9 * HOUR), finishedAt: ago(10 * 60_000) };
+        for (const [asked, merged] of [[ago(4 * HOUR), "active"], [ago(HOUR), "setup_requested"]] as const) {
+            const row = { state: "setup_requested", setupRequestedAt: asked };
+            const view = { state: merged, setupRequestedAt: asked, setup: setup({ state: "active", requestedAt: ended.requestedAt }) };
+            expect(isEnvironmentBusy(view, now)).toBe(isSetupInFlight(row, ended, new Date(now)));
         }
     });
 

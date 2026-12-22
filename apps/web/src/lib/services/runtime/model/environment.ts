@@ -311,12 +311,17 @@ const waitsForAnotherSetup = (
             e.environmentId !== env.environmentId && e.state === "setting_up",
     );
 
+/** A setup requested or running past the time the API waits for it (isEnvironmentBusy false): the badge and the next step. */
+const SETUP_DID_NOT_FINISH =
+    "The last setup did not finish, or its request was lost. Set up again.";
+
 /** `organization`: the organization's environments, when the screen has them, to tell a setup waiting its turn. */
 export const environmentStatus = (
     env: (EnvironmentLike & { environmentId?: string }) | undefined,
     organization: ReadonlyArray<
         Pick<RuntimeEnvironment, "environmentId" | "state">
     > = [],
+    now: number = Date.now(),
 ): EnvironmentStatus => {
     if (!env) return { label: "No environment", tone: "neutral" };
     if (isRunOnlyEnvironment(env))
@@ -340,17 +345,26 @@ export const environmentStatus = (
         }
         case "setup_requested":
         case "setting_up":
-            if (waitsForAnotherSetup(env, organization))
-                return {
-                    label: "Waiting",
-                    tone: "info",
-                    detail: "Waiting for another setup of this organization",
-                };
+            // The same order as environmentNextStep: a setup waiting for a machine, then one the API no longer waits for.
             if (setupWaitsForMachine(env))
                 return {
                     label: "Waiting for a machine",
                     tone: "info",
                     detail: "Nothing is booting yet: every machine that can take this setup is busy.",
+                };
+            // Past the time the API waits for it (or with no request time), a new setup is taken and offered: never
+            // "Setting up" beside an enabled Set up button and a next step that says it did not finish.
+            if (!isEnvironmentBusy(env, now))
+                return {
+                    label: "Setup did not finish",
+                    tone: "warning",
+                    detail: SETUP_DID_NOT_FINISH,
+                };
+            if (waitsForAnotherSetup(env, organization))
+                return {
+                    label: "Waiting",
+                    tone: "info",
+                    detail: "Waiting for another setup of this organization",
                 };
             return { label: "Setting up", tone: "info" };
         case "blocked": {
@@ -728,7 +742,7 @@ export const environmentNextStep = (
         return {
             tone: "warning",
             title: "The setup did not finish",
-            detail: "The last setup did not finish, or its request was lost. Set up again.",
+            detail: SETUP_DID_NOT_FINISH,
             action: { kind: "setup" },
         };
 
