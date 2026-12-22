@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
@@ -35,6 +35,7 @@ import type { DecisionEntry } from "@services/security-scans/decisions";
 import { standardUrl } from "@services/security-scans/image-issues";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Copy, ExternalLink } from "lucide-react";
+import { CheckedRows } from "src/app/(app)/deep-scan/_components/checked-rows";
 import {
     DecisionHistory,
     RevokeAccepted,
@@ -43,10 +44,7 @@ import {
     UnpinnedActionsOld,
     UnpinnedActionsTable,
 } from "src/app/(app)/deep-scan/_components/unpinned-actions-table";
-import {
-    IssueSeverityLevelBadge,
-    severityColorVar,
-} from "src/core/components/system/issue-severity-level-badge";
+import { IssueSeverityLevelBadge } from "src/core/components/system/issue-severity-level-badge";
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
@@ -569,75 +567,6 @@ function Notice({ children }: { children: React.ReactNode }) {
     );
 }
 
-function Dot({ severity }: { severity: Issue["severity"] }) {
-    return (
-        <span
-            className="size-2 shrink-0 rounded-full bg-(--tier)"
-            style={{ "--tier": severityColorVar[severity] } as CSSProperties}
-            aria-label={severity}
-        />
-    );
-}
-
-export function FixFirst({
-    issues,
-    onShow,
-}: {
-    issues: Issue[];
-    onShow: (key: string) => void;
-}) {
-    if (!issues.length) return null;
-    return (
-        <section
-            aria-label="Fix first"
-            className="border-danger/40 space-y-2 rounded-lg border p-3">
-            <h4 className="font-medium">Fix first</h4>
-            <ol className="space-y-2">
-                {issues.map((issue, n) => (
-                    <li key={issue.key} className="flex items-start gap-3">
-                        <span className="text-text-secondary w-4 shrink-0 text-right text-xs leading-5 tabular-nums">
-                            {n + 1}.
-                        </span>
-                        <div className="min-w-0 flex-1">
-                            <p className="flex items-center gap-2 leading-5">
-                                <Dot severity={issue.severity} />
-                                <span className="font-medium">
-                                    {issue.title}
-                                </span>
-                                <span className="text-text-secondary text-xs">
-                                    {countText(
-                                        issue.resources.length,
-                                        issue.floor,
-                                    )}
-                                </span>
-                            </p>
-                            {issue.reason && (
-                                <p className="text-xs leading-5">
-                                    <span className="font-medium">
-                                        Why first:{" "}
-                                    </span>
-                                    {issue.reason}.
-                                </p>
-                            )}
-                            {(issue.step ?? issue.fix?.text) && (
-                                <p className="text-text-secondary line-clamp-2 text-xs leading-5">
-                                    {issue.step ?? issue.fix?.text}
-                                </p>
-                            )}
-                        </div>
-                        <Button
-                            size="xs"
-                            variant="helper"
-                            onClick={() => onShow(issue.key)}>
-                            How to fix
-                        </Button>
-                    </li>
-                ))}
-            </ol>
-        </section>
-    );
-}
-
 /** One line per kind of read: what it covered, and what it did not. */
 export function ReadSummary({
     report,
@@ -684,38 +613,17 @@ export function ReadSummary({
                     : read && m === "activity" && report.activity
                       ? `IAM names, and ${report.activity.days} days of events in ${report.activity.regions.join(" and ")}. Finding none does not show the account is clean.`
                       : "");
-        return [{ m, status, text }];
+        return [[moduleNames[m], { status, text }] as const];
     });
-    if (!rows.length) return null;
-    return (
-        <ul
-            aria-label="What was checked"
-            className="divide-card-lv3/60 border-card-lv3/60 divide-y border-y text-xs">
-            {rows.map(({ m, status, text }) => (
-                <li
-                    key={m}
-                    className="grid gap-x-4 gap-y-0.5 py-2.5 md:grid-cols-[12rem_8rem_minmax(0,1fr)]">
-                    <span className="font-medium">{moduleNames[m]}</span>
-                    <span className="text-text-secondary flex items-center gap-2">
-                        <span
-                            aria-hidden
-                            className={`size-1.5 shrink-0 rounded-full ${status === "Checked" ? "bg-success" : "bg-warning"}`}
-                        />
-                        {status}
-                    </span>
-                    <span className="text-text-secondary">{text}</span>
-                </li>
-            ))}
-        </ul>
-    );
+    return <CheckedRows lines={rows} />;
 }
 
 /** Issues shown before the list is opened whole. */
 const FIRST = 20;
 
 /**
- * Everything the read found, once and in the order to fix it, then the
- * kinds of problem it looked for and did not find.
+ * Everything the read found, then the kinds of problem it looked for and did
+ * not find.
  */
 function AccountIssues({
     issues,
@@ -732,120 +640,15 @@ function AccountIssues({
         until?: string,
     ) => Promise<boolean>;
 }) {
-    const [kind, setKind] = useState<Kind>();
-    const [all, setAll] = useState(false);
-    const [open, setOpen] = useState<string[]>([]);
-    const [picked, setPicked] = useState<string[]>([]);
-    const [copied, setCopied] = useState(false);
-    const present = kinds.filter((k) => issues.some((i) => i.kind === k));
-    // The kind picked may have lost its last issue to an accepted risk.
-    const active = kind && present.includes(kind) ? kind : undefined;
-    const listed = active ? issues.filter((i) => i.kind === active) : issues;
-    const shown = all ? listed : listed.slice(0, FIRST);
-    const chosen = issues.filter((i) => picked.includes(i.key));
-    const pick = (keys: string[]) => {
-        setCopied(false);
-        setPicked(keys);
-    };
     return (
         <>
-            {issues.length > 0 && (
-                <section aria-label="Issues" className="space-y-3">
-                    <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
-                        <h4 className="text-sm font-semibold">
-                            {plural(listed.length, "issue")}
-                            <span className="text-text-secondary font-normal">
-                                {" "}
-                                · most urgent first
-                            </span>
-                        </h4>
-                        {chosen.length > 0 && (
-                            <div className="flex items-center gap-2">
-                                <Button
-                                    size="xs"
-                                    variant="cancel"
-                                    onClick={() => pick([])}>
-                                    Clear selection
-                                </Button>
-                                <Button
-                                    size="xs"
-                                    variant="helper"
-                                    leftIcon={<Copy />}
-                                    onClick={() => {
-                                        ClipboardHelpers.copyTextToClipboard(
-                                            fixPrompt(chosen),
-                                        );
-                                        setCopied(true);
-                                    }}>
-                                    {copied
-                                        ? "Copied"
-                                        : `Copy prompt for ${chosen.length} selected`}
-                                </Button>
-                            </div>
-                        )}
-                    </div>
-                    {present.length > 1 && (
-                        <div
-                            role="group"
-                            aria-label="Kind of issue"
-                            className="flex flex-wrap gap-2">
-                            {[undefined, ...present].map((k) => (
-                                <Button
-                                    key={k ?? "all"}
-                                    size="xs"
-                                    variant={active === k ? "helper" : "cancel"}
-                                    aria-pressed={active === k}
-                                    onClick={() => {
-                                        setKind(k);
-                                        setAll(false);
-                                    }}>
-                                    {k ? kindCopy[k].title : "All"}{" "}
-                                    <span className="text-text-secondary tabular-nums">
-                                        {k
-                                            ? issues.filter((i) => i.kind === k)
-                                                  .length
-                                            : issues.length}
-                                    </span>
-                                </Button>
-                            ))}
-                        </div>
-                    )}
-                    <ul className="divide-card-lv3/60 border-card-lv3/60 divide-y rounded-xl border">
-                        {shown.map((issue) => (
-                            <IssueRow
-                                key={issue.key}
-                                issue={issue}
-                                open={open.includes(issue.key)}
-                                onToggle={(isOpen) =>
-                                    setOpen((keys) => [
-                                        ...keys.filter((k) => k !== issue.key),
-                                        ...(isOpen ? [issue.key] : []),
-                                    ])
-                                }
-                                onIgnore={onIgnore}
-                                onIgnoreMany={onIgnoreMany}
-                                selected={picked.includes(issue.key)}
-                                onSelect={(on) =>
-                                    pick([
-                                        ...picked.filter(
-                                            (k) => k !== issue.key,
-                                        ),
-                                        ...(on ? [issue.key] : []),
-                                    ])
-                                }
-                            />
-                        ))}
-                    </ul>
-                    {listed.length > shown.length && (
-                        <Button
-                            size="sm"
-                            variant="cancel"
-                            onClick={() => setAll(true)}>
-                            Show all {listed.length} issues
-                        </Button>
-                    )}
-                </section>
-            )}
+            <IssuesList
+                issues={issues}
+                groups={kinds.map((k) => [k, kindCopy[k].title] as const)}
+                groupOf={(i) => i.kind}
+                onIgnore={onIgnore}
+                onIgnoreMany={onIgnoreMany}
+            />
             {clean.length > 0 && (
                 <section
                     aria-label="Nothing found"
@@ -864,6 +667,204 @@ function AccountIssues({
                 </section>
             )}
         </>
+    );
+}
+
+/**
+ * Issues once and in the order to fix them, with one prompt for all of them
+ * or for the ones picked.
+ */
+export function IssuesList<G extends string>({
+    issues,
+    groups,
+    groupOf,
+    folds = [],
+    focus,
+    onIgnore,
+    onIgnoreMany,
+}: {
+    /** Most urgent first. */
+    issues: Issue[];
+    /** The filters, in order; one with no issue is not shown. */
+    groups: readonly (readonly [G, string])[];
+    groupOf: (issue: Issue) => G;
+    /** Closed lists under the main one, for what is not to be fixed first. */
+    folds?: { label: string; issues: Issue[] }[];
+    /** An issue key a link opened: its row opens and scrolls into view. */
+    focus?: string;
+    /** Absent while the team's decisions are not loaded. */
+    onIgnore?: (
+        key: string,
+        reason: string,
+        until?: string,
+    ) => Promise<boolean>;
+    onIgnoreMany?: (
+        keys: string[],
+        reason: string,
+        until?: string,
+    ) => Promise<boolean>;
+}) {
+    const [group, setGroup] = useState<G>();
+    const [all, setAll] = useState(false);
+    const [open, setOpen] = useState<string[]>([]);
+    const [picked, setPicked] = useState<string[]>([]);
+    const [copied, setCopied] = useState(false);
+    const present = groups.filter(([g]) =>
+        issues.some((i) => groupOf(i) === g),
+    );
+    // The filter picked may have lost its last issue to an accepted risk.
+    const active = present.some(([g]) => g === group) ? group : undefined;
+    const listed = active
+        ? issues.filter((i) => groupOf(i) === active)
+        : issues;
+    const shown = all ? listed : listed.slice(0, FIRST);
+    const folded = folds.filter((f) => f.issues.length);
+    const everything = [...issues, ...folded.flatMap((f) => f.issues)];
+    const chosen = everything.filter((i) => picked.includes(i.key));
+    const toCopy = chosen.length ? chosen : listed;
+    const known = !!focus && everything.some((i) => i.key === focus);
+    useEffect(() => {
+        if (!focus || !known) return;
+        setGroup(undefined);
+        setAll((a) => a || issues.findIndex((i) => i.key === focus) >= FIRST);
+        setOpen((o) => (o.includes(focus) ? o : [...o, focus]));
+        const frame = requestAnimationFrame(() =>
+            document
+                .getElementById(anchor(focus))
+                ?.scrollIntoView?.({ behavior: "smooth", block: "start" }),
+        );
+        return () => cancelAnimationFrame(frame);
+        // Once per link: the reader may close the row afterwards.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [focus, known]);
+    if (!everything.length) return null;
+    const pick = (keys: string[]) => {
+        setCopied(false);
+        setPicked(keys);
+    };
+    const row = (issue: Issue) => (
+        <IssueRow
+            key={issue.key}
+            issue={issue}
+            open={open.includes(issue.key)}
+            onToggle={(isOpen) =>
+                setOpen((keys) => [
+                    ...keys.filter((k) => k !== issue.key),
+                    ...(isOpen ? [issue.key] : []),
+                ])
+            }
+            onIgnore={onIgnore}
+            onIgnoreMany={onIgnoreMany}
+            selected={picked.includes(issue.key)}
+            onSelect={(on) =>
+                pick([
+                    ...picked.filter((k) => k !== issue.key),
+                    ...(on ? [issue.key] : []),
+                ])
+            }
+        />
+    );
+    return (
+        <section aria-label="Issues" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                {listed.length > 0 && (
+                    <h4 className="text-sm font-semibold">
+                        {plural(listed.length, "issue")}
+                        {listed.length > 1 && (
+                            <span className="text-text-secondary font-normal">
+                                {" "}
+                                · most urgent first
+                            </span>
+                        )}
+                    </h4>
+                )}
+                {(chosen.length > 0 || listed.length > 1) && (
+                    <div className="flex items-center gap-2">
+                        {chosen.length > 0 && (
+                            <Button
+                                size="xs"
+                                variant="cancel"
+                                onClick={() => pick([])}>
+                                Clear selection
+                            </Button>
+                        )}
+                        <Button
+                            size="xs"
+                            variant="helper"
+                            leftIcon={<Copy />}
+                            onClick={() => {
+                                ClipboardHelpers.copyTextToClipboard(
+                                    fixPrompt(toCopy),
+                                );
+                                setCopied(true);
+                            }}>
+                            {copied
+                                ? "Copied"
+                                : chosen.length
+                                  ? `Copy prompt for ${chosen.length} selected`
+                                  : `Copy prompt for all ${listed.length}`}
+                        </Button>
+                    </div>
+                )}
+            </div>
+            {present.length > 1 && (
+                <div
+                    role="group"
+                    aria-label="Kind of issue"
+                    className="flex flex-wrap gap-2">
+                    {[[undefined, "All"] as const, ...present].map(
+                        ([g, title]) => (
+                            <Button
+                                key={g ?? "all"}
+                                size="xs"
+                                variant={active === g ? "helper" : "cancel"}
+                                aria-pressed={active === g}
+                                onClick={() => {
+                                    setGroup(g);
+                                    setAll(false);
+                                    setCopied(false);
+                                }}>
+                                {title}{" "}
+                                <span className="text-text-secondary tabular-nums">
+                                    {g
+                                        ? issues.filter((i) => groupOf(i) === g)
+                                              .length
+                                        : issues.length}
+                                </span>
+                            </Button>
+                        ),
+                    )}
+                </div>
+            )}
+            {shown.length > 0 && (
+                <ul className="divide-card-lv3/60 border-card-lv3/60 divide-y rounded-xl border">
+                    {shown.map(row)}
+                </ul>
+            )}
+            {listed.length > shown.length && (
+                <Button size="sm" variant="cancel" onClick={() => setAll(true)}>
+                    Show all {listed.length} issues
+                </Button>
+            )}
+            {folded.map((f) => (
+                <details
+                    key={f.label}
+                    // Set open by a link to one of its rows; the reader's after.
+                    {...(focus && f.issues.some((i) => i.key === focus)
+                        ? { open: true }
+                        : {})}
+                    className="group/fold border-card-lv3/60 rounded-xl border">
+                    <summary className="text-text-secondary flex cursor-pointer items-center gap-2 px-3 py-2 text-xs">
+                        <ChevronRight className="size-3.5 transition-transform group-open/fold:rotate-90" />
+                        {f.label}
+                        <span className="tabular-nums">{f.issues.length}</span>
+                    </summary>
+                    <ul className="divide-card-lv3/60 border-card-lv3/60 divide-y border-t">
+                        {f.issues.map(row)}
+                    </ul>
+                </details>
+            ))}
+        </section>
     );
 }
 

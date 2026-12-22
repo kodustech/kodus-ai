@@ -9,6 +9,7 @@ export {
     codeCoverageText,
     codeReadGap,
     READ_GAP_TEXT,
+    partialAreas,
     readGaps,
     type AccountStateInput,
     type ReadGap,

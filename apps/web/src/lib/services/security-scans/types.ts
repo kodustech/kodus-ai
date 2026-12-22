@@ -324,6 +324,8 @@ export type SecurityScan = {
             containerFiles?: number;
             /** Looked up on OSV during the scan: Dependency alerts were on. */
             advisoriesChecked?: boolean;
+            /** Alerts were on, but OSV did not answer during the scan. */
+            advisoriesFailed?: boolean;
             /** Lockfiles the read did not open; absent on older scans. */
             lockfilesNotRead?: string[];
             /** .github/dependabot.yml lists github-actions. */
