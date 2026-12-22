@@ -64,9 +64,52 @@ const cases = dataset.slice(0, args.limit ? Number(args.limit) : undefined);
 const APPLIED = new Set(['implemented', 'partially_implemented']);
 const applied = (status) => APPLIED.has(status);
 
-// The PR store the check writes to: what it persisted, per suggestion.
-function recordingStore() {
+// The PR store the check writes to: what it persisted, per suggestion. The
+// check writes through `updateSuggestionsOfPullRequest` (one update of the PR
+// document) and falls back to `updateSuggestion`; both are recorded, and the
+// batch one answers with the suggestions as stored after it, as Mongo does.
+function recordingStore(suggestions) {
     const writes = new Map();
+    const stored = new Map(suggestions.map((s) => [s.id, JSON.parse(JSON.stringify(s))]));
+    const locationsOf = (id) => stored.get(id)?.implementationCheck?.implementedLocations ?? [];
+    const setPath = (target, key, value) => {
+        const parts = key.split('.');
+        let at = target;
+        for (const part of parts.slice(0, -1)) at = at[part] = at[part] && typeof at[part] === 'object' ? at[part] : {};
+        at[parts[parts.length - 1]] = value;
+    };
+    const unsetPath = (target, key) => {
+        const parts = key.split('.');
+        const parent = parts.slice(0, -1).reduce((at, part) => at?.[part], target);
+        if (parent && typeof parent === 'object') delete parent[parts[parts.length - 1]];
+    };
+    const record = (id, data) => writes.set(id, { ...(writes.get(id) || {}), ...data });
+    const applyWrite = (write) => {
+        const suggestion = stored.get(write.id);
+        if (!suggestion) return;
+        const fieldsApply = write.locationsSize === undefined || locationsOf(write.id).length === write.locationsSize;
+        if (fieldsApply) {
+            for (const [key, value] of Object.entries(write.addToSet || {})) {
+                const current = key.split('.').reduce((at, part) => at?.[part], suggestion) ?? [];
+                setPath(suggestion, key, [...new Set([...current, ...value])]);
+            }
+            for (const [key, value] of Object.entries(write.set || {})) setPath(suggestion, key, JSON.parse(JSON.stringify(value)));
+            for (const key of write.unset || []) unsetPath(suggestion, key);
+            if (write.set || write.unset) {
+                const entry = { ...(writes.get(write.id) || {}), ...JSON.parse(JSON.stringify(write.set || {})) };
+                for (const key of write.unset || []) {
+                    delete entry[key];
+                    unsetPath(entry, key);
+                }
+                writes.set(write.id, entry);
+            }
+        }
+        if (write.raise && !write.raise.notIn.includes(suggestion.implementationStatus)) {
+            suggestion.implementationStatus = write.raise.status;
+            suggestion.updatedAt = write.raise.updatedAt;
+            record(write.id, { implementationStatus: write.raise.status, updatedAt: write.raise.updatedAt });
+        }
+    };
     const store = new Proxy(
         {},
         {
@@ -74,8 +117,15 @@ function recordingStore() {
                 if (name === 'then') return undefined;
                 if (name === 'updateSuggestion') {
                     return async (id, data) => {
-                        writes.set(id, { ...(writes.get(id) || {}), ...data });
+                        record(id, data);
+                        for (const [key, value] of Object.entries(data)) if (stored.has(id)) setPath(stored.get(id), key, value);
                         return null;
+                    };
+                }
+                if (name === 'updateSuggestionsOfPullRequest') {
+                    return async (batch) => {
+                        for (const write of batch) applyWrite(write);
+                        return { files: [{ suggestions: [...stored.values()].map((s) => JSON.parse(JSON.stringify(s))) }] };
                     };
                 }
                 return async () => null;
@@ -95,9 +145,9 @@ function services(route) {
 
 // One run of one case: what the store holds for each suggestion afterwards.
 async function runCase(testCase, makeService) {
-    const { store, writes } = recordingStore();
-    const service = makeService(store);
     const suggestions = JSON.parse(JSON.stringify(testCase.suggestions));
+    const { store, writes } = recordingStore(suggestions);
+    const service = makeService(store);
     let changedFiles = testCase.changedFiles;
     let diffSource;
     if (testCase.snapshots) {
