@@ -714,8 +714,8 @@ export class AstGraphRepository {
      * so a name defined in many files cannot use up the others' share. Within
      * a name, definitions in `preferFiles` (the files the changed code
      * imports or already calls into) or whose parent is in `preferTypes`
-     * (types the changed code takes, returns or constructs, which also
-     * covers a class imported through a barrel index) come first, then those
+     * (types the changed files name, which also covers a class imported
+     * through a barrel index) come first, then those
      * under `preferDirs` (the directories of the barrels it imports, each
      * ending in `/`), so a cut does not drop the one a call resolves to.
      * Served by idx_ast_nodes_repo_name.

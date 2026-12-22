@@ -585,7 +585,7 @@ describe('GraphContextService', () => {
                 2000,
                 // run() already calls helperA in src/b.ts on base.
                 ['src/b.ts'],
-                [],
+                expect.arrayContaining(['helperB', 'clamp', 'helperA']),
                 [],
             );
             const base = writtenBaseGraph();
@@ -957,7 +957,7 @@ describe('GraphContextService', () => {
                 'src/b.ts',
             ]);
             // run is (x: number): number.
-            expect(preferTypes).toEqual(['number']);
+            expect(preferTypes).toContain('number');
         });
 
         it('ranks first the methods of the types the changed code takes, so a class imported through a barrel keeps its target', async () => {
@@ -1002,17 +1002,19 @@ describe('GraphContextService', () => {
             expect(names).toEqual(['execute', 'fooUseCase', 'input']);
             // The barrel defines no execute: only the type reaches foo.use-case.ts.
             expect(preferFiles).toEqual(['src/use-cases/index.ts', 'src/b.ts']);
-            expect(preferTypes).toEqual([
-                'readonly',
-                'fooUseCase',
-                'FooUseCase',
-                'logger',
-                'Logger',
-                'input',
-                'FooInput',
-                'Promise',
-                'FooOutput',
-            ]);
+            expect(preferTypes).toEqual(
+                expect.arrayContaining([
+                    'readonly',
+                    'fooUseCase',
+                    'FooUseCase',
+                    'logger',
+                    'Logger',
+                    'input',
+                    'FooInput',
+                    'Promise',
+                    'FooOutput',
+                ]),
+            );
         });
 
         it.each(['lib/report.rb', 'lib/report.ex'])(
@@ -1027,17 +1029,20 @@ describe('GraphContextService', () => {
                         '    Total: #{Fmt.format_money(total)}',
                         '    #{render_footer(at)}',
                         "    Don't pay #{late_fee(at)} if it isn't due",
+                        '    Order ##{order_number(at)} shipped',
                         '    x = 1 # hidden(b)',
                         '    # hidden(z)',
+                        '    ## hidden(z)',
                     ),
                     REPO_ID,
                 );
 
                 const names = namesAsked();
-                expect(names.slice(0, 3)).toEqual([
+                expect(names.slice(0, 4)).toEqual([
                     'format_money',
                     'render_footer',
                     'late_fee',
+                    'order_number',
                 ]);
                 expect(names).not.toContain('hidden');
             },
@@ -1139,21 +1144,28 @@ describe('GraphContextService', () => {
             expect(preferFiles).toEqual(['src/lib/index.ts', 'src/lib/foo.ts']);
         });
 
-        it('ranks first the methods of the classes the added lines construct, with new or a capitalized call that is not a method', async () => {
+        it('ranks first the methods of the classes the changed files name, wherever they name them', async () => {
+            // The instance is created at module level, outside the patch: it
+            // leaves no CALLS edge, and the barrel's directory holds as many
+            // `save` as classes. Only the file's own text names the class.
+            const views = {
+                ...patchOf('app/views.py', '    return svc.save(order)')[0],
+                fileContent: [
+                    'from app.services import OrderService',
+                    '',
+                    'svc = OrderService()',
+                    '',
+                    'def handle(order):',
+                    '    return svc.save(order)',
+                ].join('\n'),
+            };
             await service.generateContext(
                 mockSandbox,
                 [
+                    views,
+                    // No content fetched: its patch, context lines included.
                     ...withPatch(
-                        '@@ -1,1 +1,2 @@\n+    const uc = new FooUseCase();\n+    return uc.execute(input);',
-                    ),
-                    ...patchOf(
-                        'app/views.py',
-                        '    svc = OrderService()',
-                        '    return svc.save(order)',
-                    ),
-                    ...patchOf(
-                        'src/Orders.cs',
-                        '    var saved = svc.Save(order);',
+                        '@@ -1,2 +1,2 @@\n const uc = new FooUseCase();\n+uc.execute(input);',
                     ),
                 ],
                 REPO_ID,
@@ -1162,7 +1174,31 @@ describe('GraphContextService', () => {
             const [, , , , , preferTypes] = (
                 mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
             ).mock.calls[0];
-            expect(preferTypes).toEqual(['FooUseCase', 'OrderService']);
+            expect(preferTypes).toEqual(
+                expect.arrayContaining(['OrderService', 'FooUseCase']),
+            );
+        });
+
+        it('asks for at most 5000 types, the capitalized names first', async () => {
+            await service.generateContext(
+                mockSandbox,
+                [
+                    {
+                        ...withPatch('@@ -1,1 +1,1 @@\n+foo.run(n);')[0],
+                        fileContent: [
+                            ...Array.from({ length: 6000 }, (_, n) => `v${n}`),
+                            'OrderService',
+                        ].join(' '),
+                    },
+                ],
+                REPO_ID,
+            );
+
+            const [, , , , , preferTypes] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(preferTypes).toHaveLength(5000);
+            expect(preferTypes).toContain('OrderService');
         });
 
         it('writes the subgraph as exported when the added lines name nothing', async () => {

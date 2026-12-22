@@ -321,6 +321,22 @@ type Node = { name: string; qualified_name: string; file_path: string };
             ]);
         });
 
+        it('keeps the method of a class the changed file names over its siblings in the same barrel directory', async () => {
+            if (!canRun) return;
+            // u0..u4 and foo all define execute behind one barrel (src/).
+            const named_ = await named(
+                ['execute'],
+                [],
+                1,
+                ['src/index.ts'],
+                ['FooUseCase'],
+                ['src/'],
+            );
+            expect(named_.map((n) => n.file_path)).toEqual([
+                'src/use-cases/foo.use-case.ts',
+            ]);
+        });
+
         it('reads idx_ast_nodes_repo_name', async () => {
             if (!canRun) return;
             executed.length = 0;
