@@ -600,7 +600,7 @@ describe('renderReportComment (screen 7)', () => {
 
         it('Not tested: code only a job, queue, webhook or LLM call reaches says so, and never asks for a test account', () => {
             const body = bodyOf([declined('worker.ts', 'job_only')]);
-            expect(body).toContain('- `worker.ts`: only a queue, a scheduled job, an LLM call or a webhook no target serves reaches it, so no probe can reach it from outside. Check it by hand, or through the request that enqueues it.');
+            expect(body).toContain('- `worker.ts`: only a queue, a scheduled job, an LLM call or a webhook served on no target reaches it, so no probe can reach it from outside. Check it by hand, or through the request that enqueues it.');
             expect(body).not.toContain('turns those off');
             expect(body).not.toContain('Test Accounts & Auth');
             expect(body).not.toContain('a login or a flag');
