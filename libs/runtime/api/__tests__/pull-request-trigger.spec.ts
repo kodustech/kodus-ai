@@ -646,6 +646,9 @@ describe('Runtime PR trigger (PR 2)', () => {
                 expect(await s.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'enqueued' });
                 const other = await setup({ ...on, recipe: AUTHORED, recipeLaid: { buildFiles: [{ path: '.kodus/Dockerfile', content: 'FROM node\n' }] }, baseFiles: {} });
                 expect(await other.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'skipped', reason: 'base_predates_recipe' });
+                // A claim lays Kody's files or, when there are none, the build files: never the build files beside Kody's.
+                const both = await setup({ ...on, recipe: AUTHORED, recipeLaid: { files: [{ path: '.kodus/Dockerfile', content: 'FROM node\n' }], buildFiles: laid }, baseFiles: {} });
+                expect(await both.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'skipped', reason: 'base_predates_recipe' });
             });
         });
 

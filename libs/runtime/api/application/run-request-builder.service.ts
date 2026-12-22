@@ -523,11 +523,13 @@ export class RuntimeRunRequestBuilder {
      */
     private async recipeMissingAtBase(
         target: OrgTeam & { repositoryId: string; repositoryName: string; sha: string },
-        recipe: Pick<EnvironmentRecipeRecord, 'content' | 'files' | 'buildFiles'> | undefined,
+        recipe: Pick<EnvironmentRecipeRecord, 'state' | 'content' | 'files' | 'buildFiles'> | undefined,
     ): Promise<boolean> {
         const parsed = recipe?.content ? parseRecipe(recipe.content) : undefined;
         if (!parsed?.ok) return false;
-        const laid = new Set([...(recipe?.files ?? []), ...(recipe?.buildFiles ?? [])].map((f) => repoPath(f.path)));
+        // What recipeForClaimOf lays: Kody's files, else the committed recipe's build files, and only for a recipe found.
+        const laidFiles = recipe?.state === 'found' ? (recipe.files?.length ? recipe.files : (recipe.buildFiles ?? [])) : [];
+        const laid = new Set(laidFiles.map((f) => repoPath(f.path)));
         try {
             for (const file of parsed.recipe.composeFiles) {
                 const path = repoPath(file);
