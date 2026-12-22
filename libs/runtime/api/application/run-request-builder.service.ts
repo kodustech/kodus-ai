@@ -11,6 +11,7 @@ import { createLogger } from '@libs/core/log/logger';
 import type { RunTargetWorkspaceRef } from '@libs/runtime-publish/domain/run-target';
 import { DIFF_TRUNCATED_MARKER_PATH, RuntimeRunRequestedSchema, type RuntimeRunRequested } from '@libs/runtime/run';
 import type { RunWorkspaceRepository } from '@libs/runtime/run/run-messages';
+import type { EnvironmentRecipeRecord } from '@libs/runtime/run/environment-setup';
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
 import type { PartlyTestedCheck } from '@libs/runtime/contracts/enums';
 
@@ -90,6 +91,9 @@ export class EnvironmentNotPreparedException extends ConflictException {
 }
 
 const RECIPE_COMPOSE_MAX_BYTES = 262_144;
+
+/** A recipe path as the repository names it: no leading `./`. */
+const repoPath = (path: string) => path.replace(/^(?:\.\/)+/, '');
 
 /**
  * The PR's base commit lacks a compose file the environment's recipe names (the recipe comes from the default branch, the
@@ -213,7 +217,7 @@ export class RuntimeRunRequestBuilder {
         if (!environment?.imageId) {
             throw new EnvironmentNotPreparedException();
         }
-        if (own.repositoryId === env.repositoryId && (await this.recipeMissingAtBase({ ...orgTeam, ...repo, sha: head.baseSha }, environment.servingRecipe?.recipe?.content))) {
+        if (own.repositoryId === env.repositoryId && (await this.recipeMissingAtBase({ ...orgTeam, ...repo, sha: head.baseSha }, environment.servingRecipe?.recipe))) {
             throw new BasePredatesRecipeException();
         }
         const members = await this.membersOf(env, own.repositoryId);
@@ -511,15 +515,23 @@ export class RuntimeRunRequestBuilder {
     }
 
     /**
-     * Whether a compose file the serving recipe names is absent at the PR's base commit. False whenever it cannot be told
-     * (no recipe, no compose file named, a platform that cannot read it, a Git failure): the Run goes on as before.
+     * Whether a compose file the serving recipe names is absent at the PR's base commit. A file the claim lays itself is
+     * never looked for: Kody's authored `files` and a committed recipe's `.kodus/` `buildFiles` reach both sides from the
+     * setup's record (recipe-for-claim.ts), so a base without them still boots. False whenever it cannot be told (no
+     * recipe, no compose file named, a platform that cannot read it, a Git failure): the Run goes on as before.
      */
-    private async recipeMissingAtBase(target: OrgTeam & { repositoryId: string; repositoryName: string; sha: string }, recipe: string | undefined): Promise<boolean> {
-        const parsed = recipe ? parseRecipe(recipe) : undefined;
+    private async recipeMissingAtBase(
+        target: OrgTeam & { repositoryId: string; repositoryName: string; sha: string },
+        recipe: Pick<EnvironmentRecipeRecord, 'content' | 'files' | 'buildFiles'> | undefined,
+    ): Promise<boolean> {
+        const parsed = recipe?.content ? parseRecipe(recipe.content) : undefined;
         if (!parsed?.ok) return false;
+        const laid = new Set([...(recipe?.files ?? []), ...(recipe?.buildFiles ?? [])].map((f) => repoPath(f.path)));
         try {
             for (const file of parsed.recipe.composeFiles) {
-                const text = await this.git.readFileAtCommit({ ...target, path: file.replace(/^\.\//, ''), maxBytes: RECIPE_COMPOSE_MAX_BYTES });
+                const path = repoPath(file);
+                if (laid.has(path)) continue;
+                const text = await this.git.readFileAtCommit({ ...target, path, maxBytes: RECIPE_COMPOSE_MAX_BYTES });
                 if (text === null) return true;
             }
         } catch (error) {
