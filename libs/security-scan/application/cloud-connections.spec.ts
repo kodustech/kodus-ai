@@ -1,4 +1,9 @@
-import { CloudConnections, resolveCloud } from './cloud-connections';
+import {
+    CloudConnections,
+    resolveCloud,
+    signInFailure,
+} from './cloud-connections';
+import { checkModules } from './cloud-modules';
 import { readStorage } from './cloud-read';
 import * as account from './cloud-account';
 
@@ -6,6 +11,10 @@ jest.mock('./cloud-account', () => ({
     ...jest.requireActual('./cloud-account'),
     readAccount: jest.fn(),
 }));
+jest.mock('./cloud-modules', () => {
+    const actual = jest.requireActual('./cloud-modules');
+    return { ...actual, checkModules: jest.fn(actual.checkModules) };
+});
 import { inventory, compareBuckets } from '../domain/application-report';
 import type { CloudConnection } from '../domain/cloud-connection';
 import {
@@ -511,4 +520,126 @@ describe('the issuer the stack was set up for', () => {
             stackIssuer: issuerOf(setup.id),
         });
     });
+});
+
+describe('a connection that stops signing in', () => {
+    const at = (h: number) => new Date(Date.UTC(2026, 0, 1, h));
+    const connected = () => ({
+        ...org,
+        id: 'c_' + 'b'.repeat(32),
+        identity: { signer: 'openbao-transit' },
+        verified: true,
+        verifiedAt: at(1),
+        checkedAt: at(1),
+        active: { posture: true, threats: true },
+        config: {
+            provider: 'aws',
+            name: 'demo',
+            roleArn: 'arn:aws:iam::123456789012:role/demo',
+            region: 'us-east-1',
+            buckets: [],
+            modules: { posture: true, threats: true },
+        },
+    });
+    const store = (entry: Record<string, any>, reads: unknown[] = []) =>
+        new CloudConnections(
+            {
+                collection: (name: string) => ({
+                    createIndex: jest.fn().mockResolvedValue('i'),
+                    find: () => ({
+                        toArray: async () =>
+                            name === 'deep_scan_cloud_reports'
+                                ? reads
+                                : [entry],
+                        limit: () => ({ toArray: async () => [] }),
+                    }),
+                    findOne: async () => entry,
+                    updateOne: async (_f: unknown, u: any) => {
+                        Object.assign(entry, u.$set);
+                        for (const key of Object.keys(u.$unset ?? {}))
+                            delete entry[key];
+                        return { matchedCount: 1 };
+                    },
+                }),
+            } as never,
+            fakeCloudSigner(),
+        );
+
+    it('keeps what was granted when the test could not sign in, and says so until one does', async () => {
+        const entry = connected();
+        const connections = store(entry);
+        const check = jest.mocked(checkModules).mockResolvedValueOnce({
+            modules: { posture: false, threats: false },
+            observed: 0,
+            signInError: new Error('refused'),
+        });
+        await connections.test(org, entry.id);
+        const [failing] = await connections.list(org);
+        expect(failing.active).toEqual({ posture: true, threats: true });
+        expect(failing.signInFailedAt).toBeDefined();
+
+        check.mockResolvedValueOnce({
+            modules: { posture: true, threats: false },
+            observed: 0,
+        });
+        await connections.test(org, entry.id);
+        const [working] = await connections.list(org);
+        expect(working.active).toEqual({ posture: true, threats: false });
+        expect(working.signInFailedAt).toBeUndefined();
+    });
+
+    it('says so when the last scan was refused', async () => {
+        const entry = connected();
+        const [listed] = await store(entry, [
+            {
+                connectionId: entry.id,
+                status: 'failed',
+                finishedAt: at(2),
+                failure: { cause: 'token-rejected' },
+            },
+        ]).list(org);
+        expect(listed.signInFailedAt).toBe(at(2).toISOString());
+    });
+
+    it.each([
+        [
+            'a later good test',
+            { checkedAt: at(3) },
+            'failed',
+            'token-rejected',
+            undefined,
+        ],
+        [
+            'a later good scan',
+            { checkedAt: at(1), signInFailedAt: at(1) },
+            'done',
+            undefined,
+            undefined,
+        ],
+        [
+            'a scan that signed in but timed out',
+            { checkedAt: at(1) },
+            'failed',
+            'timeout',
+            undefined,
+        ],
+        [
+            'a cancelled scan after a failed test',
+            { checkedAt: at(1), signInFailedAt: at(1) },
+            'failed',
+            'cancelled',
+            at(1),
+        ],
+    ] as const)(
+        'goes by the newest attempt: %s',
+        (_name, entry, status, cause, expected) => {
+            expect(
+                signInFailure(entry, {
+                    status,
+                    finishedAt: at(2),
+                    ...(cause && { failure: { cause } }),
+                }),
+            ).toEqual(expected);
+        },
+    );
 });

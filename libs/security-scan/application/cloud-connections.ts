@@ -48,6 +48,7 @@ import {
     type AccountReport,
 } from './cloud-account';
 import {
+    isRefusedSignIn,
     failureCause,
     isStackIssuer,
     type AccountCause,
@@ -78,6 +79,8 @@ type Entry = Binding & {
     /** Modules requested on a verified connection, waiting for the cloud to grant them. */
     pending?: CloudConfig['modules'];
     checkedAt?: Date;
+    /** When the last test could not sign in; gone once a test signs in. */
+    signInFailedAt?: Date;
     /**
      * The issuer put in the template when it was last handed out. Display
      * only: issuerFor derives the issuer in use, and nothing signs or
@@ -115,6 +118,23 @@ type Ignored = {
     until?: Date;
 };
 const MAX_IGNORED = 500;
+type LastRead = Pick<ReportEntry, 'status' | 'finishedAt' | 'failure'>;
+/**
+ * When the newest attempt could not sign in, of the last test and the last
+ * scan's read. Undefined when the newest one signed in, or none ran.
+ */
+export function signInFailure(
+    entry: Pick<Entry, 'checkedAt' | 'signInFailedAt'>,
+    read?: LastRead,
+): Date | undefined {
+    const readAt = read?.finishedAt;
+    if (readAt && readAt > (entry.checkedAt ?? new Date(0))) {
+        if (read.status === 'failed' && isRefusedSignIn(read.failure?.cause))
+            return readAt;
+        if (read.status === 'done') return undefined;
+    }
+    return entry.signInFailedAt;
+}
 /** A read that returned nothing: only its cause, so the last good report stays stored. */
 const failed = (cause: AccountCause): AccountReport => ({
     checkedAt: new Date().toISOString(),
@@ -566,8 +586,36 @@ export class CloudConnections {
         const entries = (await this.entries.find(binding).toArray()).filter(
             (entry) => !expired(entry, now),
         );
-        return entries.map(
-            ({
+        const reads = new Map(
+            entries.length
+                ? (
+                      await this.reports
+                          .find(
+                              {
+                                  ...binding,
+                                  connectionId: {
+                                      $in: entries.map((e) => e.id),
+                                  },
+                              },
+                              {
+                                  projection: {
+                                      connectionId: 1,
+                                      status: 1,
+                                      finishedAt: 1,
+                                      failure: 1,
+                                  },
+                              },
+                          )
+                          .toArray()
+                  ).map((r) => [r.connectionId, r] as const)
+                : [],
+        );
+        const failedAt = (entry: Entry) =>
+            entry.verified
+                ? signInFailure(entry, reads.get(entry.id))
+                : undefined;
+        return entries.map((entry) => {
+            const {
                 id,
                 config,
                 identity,
@@ -576,7 +624,12 @@ export class CloudConnections {
                 verifiedAt,
                 active,
                 pending,
-            }) => ({
+            } = entry;
+            const signInFailedAt = failedAt(entry);
+            return {
+                ...(signInFailedAt
+                    ? { signInFailedAt: signInFailedAt.toISOString() }
+                    : {}),
                 ...(identity ? { verified: !!verified } : {}),
                 id,
                 name: config.name,
@@ -598,8 +651,8 @@ export class CloudConnections {
                 ...(verified && verifiedAt
                     ? { verifiedAt: verifiedAt.toISOString() }
                     : {}),
-            }),
-        );
+            };
+        });
     }
     async prepare(org: Scope, input: unknown) {
         const binding = bind(org);
@@ -907,9 +960,21 @@ export class CloudConnections {
                           'checkedAt': new Date(),
                           'config.modules': pending,
                       },
-                      $unset: { pending: '' },
+                      $unset: { pending: '', signInFailedAt: '' },
                   }
-                : { $set: { active: modules, checkedAt: new Date() } },
+                : signInError !== undefined
+                  ? // No sign-in, so no module was asked: what the last
+                    // sign-in proved stays, and the failure is kept apart.
+                    {
+                        $set: {
+                            checkedAt: new Date(),
+                            signInFailedAt: new Date(),
+                        },
+                    }
+                  : {
+                        $set: { active: modules, checkedAt: new Date() },
+                        $unset: { signInFailedAt: '' },
+                    },
         );
         if (!entry.verified && verified) {
             const result = await this.entries.updateOne(
