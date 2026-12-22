@@ -67,31 +67,64 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
     });
 
     // A setup that waited past its limit for an earlier one still running (setup:turn_timeout) saves with
-    // yieldToRunning: it never replaces that setup's row, so the earlier one's end (active, served) still lands.
+    // yieldTo: it never replaces that setup's row, so the earlier one's end (active, served) still lands.
     it('a save that yields to a running setup never replaces it, and the running one still ends active and served', async () => {
         const earlier = setup({ requestedAt: '2026-11-12T10:00:00.000Z' });
         await setups.save(earlier);
         const waiter = { ...earlier, key: `setup-${randomUUID()}`, requestedAt: '2026-11-12T13:00:00.000Z', updatedAt: '2026-11-12T16:00:00.000Z' };
-        await setups.save(waiter, { yieldToRunning: true });
+        await setups.save(waiter, { yieldTo: [earlier.key] });
         expect(await setups.get(earlier.environmentId)).toEqual(earlier);
-        await setups.save({ ...waiter, state: 'blocked', blockers: [{ kind: 'platform', signature: 'setup:turn_timeout', message: 'timed out', at: '2026-11-12T16:00:00.000Z' }] }, { yieldToRunning: true });
+        await setups.save({ ...waiter, state: 'blocked', blockers: [{ kind: 'platform', signature: 'setup:turn_timeout', message: 'timed out', at: '2026-11-12T16:00:00.000Z' }] }, { yieldTo: [earlier.key] });
         expect(await setups.get(earlier.environmentId)).toEqual({ ...earlier, yieldedRequestedAt: waiter.requestedAt });
 
         await setups.save({ ...earlier, state: 'active', imageId: 'image-a', updatedAt: '2026-11-12T16:30:00.000Z' });
         expect(await setups.get(earlier.environmentId)).toMatchObject({ key: earlier.key, state: 'active', imageId: 'image-a', yieldedRequestedAt: waiter.requestedAt });
         expect(await setups.getRevision(earlier.environmentId, earlier.organizationId, earlier.key)).toMatchObject({ imageId: 'image-a' });
 
-        // Once nothing runs, a yielding save is an ordinary one.
-        await setups.save({ ...waiter, state: 'blocked' }, { yieldToRunning: true });
+        // A new setup that waited for nothing replaces it, and the request that yielded is no longer the latest.
+        await setups.save({ ...waiter, state: 'blocked' });
         expect(await setups.get(earlier.environmentId)).toMatchObject({ key: waiter.key, state: 'blocked' });
         expect(await setups.get(earlier.environmentId)).not.toHaveProperty('yieldedRequestedAt');
+    });
+
+    it('a save that yields leaves a blocked setup still learning its row: its blocker and what it learns stay', async () => {
+        const earlier = setup({ requestedAt: '2026-11-12T10:00:00.000Z' });
+        await setups.save(earlier);
+        const failed = { ...earlier, state: 'blocked' as const, blockers: [{ kind: 'platform' as const, signature: 'build_failed', message: 'the build failed', at: '2026-11-12T15:59:00.000Z' }], finishedAt: '2026-11-12T15:59:00.000Z' };
+        await setups.save(failed);
+        const waiter = { ...earlier, key: `setup-${randomUUID()}`, requestedAt: '2026-11-12T13:00:00.000Z' };
+        await setups.save(waiter, { yieldTo: [earlier.key] });
+        await setups.save({ ...waiter, state: 'blocked' }, { yieldTo: [earlier.key] });
+        const learn = { state: 'learned' } as never;
+        await setups.save({ ...failed, learn });
+        expect(await setups.get(earlier.environmentId)).toMatchObject({ key: earlier.key, state: 'blocked', blockers: failed.blockers, learn, yieldedRequestedAt: waiter.requestedAt });
+    });
+
+    it.each([['no setup', false], ['an older setup', true]])('a setup that yielded while the row held %s gives it to the one it waited for', async (_row, older) => {
+        const environmentId = randomUUID();
+        if (older) await setups.save(setup({ environmentId, state: 'active', requestedAt: '2026-11-11T10:00:00.000Z' }));
+        const earlier = setup({ environmentId, requestedAt: '2026-11-12T10:00:00.000Z' });
+        const waiter = setup({ environmentId, requestedAt: '2026-11-12T10:05:00.000Z' });
+        await setups.save(waiter, { yieldTo: [earlier.key] });
+        await setups.save({ ...waiter, state: 'blocked' }, { yieldTo: [earlier.key] });
+        expect(await setups.get(environmentId)).toMatchObject({ key: waiter.key, state: 'blocked' });
+        // A setup it did not wait for is still dropped as older.
+        await setups.save(setup({ environmentId, requestedAt: '2026-11-12T09:00:00.000Z' }));
+        expect(await setups.get(environmentId)).toMatchObject({ key: waiter.key });
+
+        await setups.save(earlier);
+        await setups.save({ ...earlier, state: 'active', imageId: 'image-a' });
+        const row = await setups.get(environmentId);
+        expect(row).toMatchObject({ key: earlier.key, state: 'active', yieldedRequestedAt: waiter.requestedAt });
+        expect(row).not.toHaveProperty('yieldedTo');
+        expect(await setups.getRevision(environmentId, earlier.organizationId, earlier.key)).toMatchObject({ imageId: 'image-a' });
     });
 
     it('a running setup the sweep ends keeps the request that yielded to it', async () => {
         const earlier = setup({ requestedAt: '2026-11-12T10:00:00.000Z' });
         await setups.save(earlier);
         const waiter = { ...earlier, key: `setup-${randomUUID()}`, requestedAt: '2026-11-12T13:00:00.000Z' };
-        await setups.save({ ...waiter, state: 'blocked' }, { yieldToRunning: true });
+        await setups.save({ ...waiter, state: 'blocked' }, { yieldTo: [earlier.key] });
         const progress = { phase: null, updatedAt: '2026-11-12T16:00:00.000Z' } as never;
         await setups.saveProgress(earlier.environmentId, earlier.key, progress);
         expect(await setups.endRunning({ ...earlier, state: 'blocked' })).toBe(true);

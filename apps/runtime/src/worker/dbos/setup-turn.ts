@@ -23,10 +23,17 @@ export type SetupTurn = 'wait' | 'superseded' | 'go' | 'expired';
  */
 export const SETUP_TURN_MAX_WAIT_MS = 3 * 60 * 60 * 1_000;
 
+const isEarlierThan = (me: SetupWorkflowLite) => (w: SetupWorkflowLite) => w.createdAt < me.createdAt || (w.createdAt === me.createdAt && w.workflowID < me.workflowID);
+const peersOf = (me: SetupWorkflowLite, others: readonly SetupWorkflowLite[]) => others.filter((w) => w.workflowID !== me.workflowID && !w.workflowID.endsWith(':admission-rejected'));
+
+/** The earlier setups still running that this one waits for: when it expires, the environment's record is theirs. */
+export function earlierRunningSetups(me: SetupWorkflowLite, others: readonly SetupWorkflowLite[]): SetupWorkflowLite[] {
+    return peersOf(me, others).filter((w) => isEarlierThan(me)(w) && w.status === 'PENDING');
+}
+
 export function setupTurn(me: SetupWorkflowLite, others: readonly SetupWorkflowLite[], now?: number, maxWaitMs: number = SETUP_TURN_MAX_WAIT_MS): SetupTurn {
-    const peers = others.filter((w) => w.workflowID !== me.workflowID && !w.workflowID.endsWith(':admission-rejected'));
-    const isEarlier = (w: SetupWorkflowLite) => w.createdAt < me.createdAt || (w.createdAt === me.createdAt && w.workflowID < me.workflowID);
-    if (peers.some((w) => isEarlier(w) && w.status === 'PENDING')) return now !== undefined && now - me.createdAt > maxWaitMs ? 'expired' : 'wait';
-    if (peers.some((w) => !isEarlier(w) && (w.status === 'PENDING' || w.status === 'SUCCESS'))) return 'superseded';
+    const isEarlier = isEarlierThan(me);
+    if (earlierRunningSetups(me, others).length) return now !== undefined && now - me.createdAt > maxWaitMs ? 'expired' : 'wait';
+    if (peersOf(me, others).some((w) => !isEarlier(w) && (w.status === 'PENDING' || w.status === 'SUCCESS'))) return 'superseded';
     return 'go';
 }

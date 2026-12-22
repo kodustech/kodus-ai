@@ -52,7 +52,7 @@ describe('admitted setup execution', () => {
         await store.save(earlier);
         const environment = env();
         const service = new EnvironmentSetupService({ envForSetup: () => environment }, store, { capacityWaitMs: 0 });
-        const result = await service.run(request, undefined, undefined, { admissionBlocker: strandedSetupBlockerOf('turn_timeout'), yieldToRunning: true });
+        const result = await service.run(request, undefined, undefined, { admissionBlocker: strandedSetupBlockerOf('turn_timeout'), yieldTo: ['setup-earlier'] });
         expect(result.state).toBe('blocked');
         expect(result.blockers.map((b) => b.signature)).toEqual(['setup:turn_timeout']);
         expect(environment.acquire).not.toHaveBeenCalled();

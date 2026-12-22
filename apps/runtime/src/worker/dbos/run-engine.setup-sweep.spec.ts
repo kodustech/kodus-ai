@@ -108,12 +108,16 @@ describe('sweep: setups no workflow will end', () => {
 describe('a setup whose turn expired', () => {
     afterEach(() => jest.restoreAllMocks());
 
-    it('ends blocked without replacing the record of the earlier setup still running, whose end still lands', async () => {
+    // Its workflow stays PENDING after its record ended: Kody's learn loop saves it again (environment-setup.service.ts).
+    it.each([
+        ['still running', { state: 'setting_up' }],
+        ['ended blocked and still learning', { state: 'blocked', blockers: [{ kind: 'platform', signature: 'build_failed', message: 'the build failed', at: ago(MIN) }] }],
+    ])('ends blocked without replacing the record of the earlier setup %s, whose saves still land', async (_name, patch) => {
         const environmentId = 'env-turn';
         const earlierKey = `${environmentId}:2026-12-20T06:00:00.000Z`;
         const cmd = { environmentId, organizationId: 'org-a', teamId: 'team', repositoryId: 'repo', repositoryName: 'shop', key: `${environmentId}:2026-12-20T08:30:00.000Z`, requestedAt: '2026-12-20T08:30:00.000Z', requestedBy: { userId: 'user' }, ref: { sha: 'a'.repeat(40), branch: 'main' } };
         const store = new InMemoryEnvironmentSetupStore();
-        const earlier = { environmentId, organizationId: 'org-a', repositoryId: 'repo', key: earlierKey, state: 'setting_up', steps: [], blockers: [], requestedAt: '2026-12-20T06:00:00.000Z', updatedAt: ago(MIN) } as unknown as EnvironmentSetupRecord;
+        const earlier = { environmentId, organizationId: 'org-a', repositoryId: 'repo', key: earlierKey, state: 'setting_up', steps: [], blockers: [], requestedAt: '2026-12-20T06:00:00.000Z', updatedAt: ago(MIN), ...patch } as unknown as EnvironmentSetupRecord;
         await store.save(earlier);
         const acquire = jest.fn();
         const setup = new EnvironmentSetupService({ envForSetup: () => ({ acquire }) as any }, store, { capacityWaitMs: 0 });
@@ -128,8 +132,9 @@ describe('a setup whose turn expired', () => {
         expect(result.state).toBe('blocked');
         expect(result.blockers.map((b) => b.signature)).toEqual(['setup:turn_timeout']);
         expect(acquire).not.toHaveBeenCalled();
-        expect(await store.get(environmentId)).toMatchObject({ key: earlierKey, state: 'setting_up' });
-        await store.save({ ...earlier, state: 'active', updatedAt: now.toISOString() });
-        expect(await store.get(environmentId)).toMatchObject({ key: earlierKey, state: 'active' });
+        expect(await store.get(environmentId)).toMatchObject({ key: earlierKey, ...patch, yieldedRequestedAt: cmd.requestedAt });
+        const last = { ...earlier, ...(earlier.state === 'blocked' ? { learn: { state: 'learned' } } : { state: 'active' }), updatedAt: now.toISOString() } as unknown as EnvironmentSetupRecord;
+        await store.save(last);
+        expect(await store.get(environmentId)).toMatchObject({ ...last, yieldedRequestedAt: cmd.requestedAt });
     });
 });
