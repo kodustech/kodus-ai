@@ -297,3 +297,14 @@ it('refreshes after a merge on every lockfile the inventory reads, nothing else'
     for (const path of ['package.json', '.nvmrc', 'go.sum', 'src/yarn.lock.ts'])
         expect(isLockfile(path)).toBe(false);
 });
+
+it('reads a yarn.lock written to slow it down in no time', () => {
+    const body = `a@1:\n${'\t\t\n'.repeat(40)}`;
+    const start = Date.now();
+    try {
+        lockfilePackages('yarn.lock', body);
+    } catch {
+        // Not a readable lockfile: that is fine, taking forever is not.
+    }
+    expect(Date.now() - start).toBeLessThan(1000);
+});

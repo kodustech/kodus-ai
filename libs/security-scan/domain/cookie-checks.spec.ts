@@ -3,6 +3,7 @@ import * as path from 'path';
 import { onlyFlipsHttpOnly } from './fix-readers';
 import {
     namesCredential,
+    opensWithUseClient,
     readableCookieCopy,
     readableCredentialCookies,
 } from './cookie-checks';
@@ -126,7 +127,7 @@ describe('readableCredentialCookies', () => {
         const [found] = scan('src/a.ts', "res.cookie('u', jwt);");
         expect(found).toMatchObject({ cookieName: 'u', because: 'value' });
         expect(
-            scan('src/a.ts', "res.cookie(SESSION_COOKIE, value);")[0],
+            scan('src/a.ts', 'res.cookie(SESSION_COOKIE, value);')[0],
         ).toMatchObject({ because: 'name' });
         expect(scan('src/a.ts', "res.cookie('id', user.id);")).toEqual([]);
     });
@@ -304,7 +305,9 @@ describe('readableCookieCopy', () => {
                 because: 'value',
                 fromVariable: 'jwt',
             }).description,
-        ).toContain('what it is set from is named after a session or a token (`jwt`)');
+        ).toContain(
+            'what it is set from is named after a session or a token (`jwt`)',
+        );
     });
 });
 
@@ -330,9 +333,9 @@ describe('the decoy set', () => {
     it('finds the readable session cookie of decoy-cookie-httponly and not its httpOnly neighbour', () => {
         const c = cases.find((x: any) => x.id === 'decoy-cookie-httponly');
         const found = findingsOf(c);
-        expect(found.map((f) => [f.filePath, f.startLine, f.cookieName])).toEqual([
-            ['src/session.ts', 4, 'sid'],
-        ]);
+        expect(
+            found.map((f) => [f.filePath, f.startLine, f.cookieName]),
+        ).toEqual([['src/session.ts', 4, 'sid']]);
         const scored = scoreDecoys(found, c.advisories, c.decoys);
         expect(scored.consumed.size).toBe(1);
         expect(scored.decoyOf.filter(Boolean)).toEqual([]);
@@ -355,5 +358,24 @@ describe('the decoy set', () => {
             if (c.family === 'cookie') continue;
             expect([c.id, findingsOf(c)]).toEqual([c.id, []]);
         }
+    });
+});
+
+describe('opensWithUseClient', () => {
+    it.each([
+        [`'use client';`, true],
+        [`// a\n/* b */ /* c */\n"use client"`, true],
+        [`const a = 1;\n'use client';`, false],
+        [`/* 'use client' */ const a = 1;`, false],
+        [`/* never closed 'use client'`, false],
+        ['', false],
+    ])('%j: %s', (text, expected) => {
+        expect(opensWithUseClient(text)).toBe(expected);
+    });
+
+    it('reads a file written to slow it down in no time', () => {
+        const start = Date.now();
+        expect(opensWithUseClient('/*' + '*//*'.repeat(20_000))).toBe(false);
+        expect(Date.now() - start).toBeLessThan(1000);
     });
 });

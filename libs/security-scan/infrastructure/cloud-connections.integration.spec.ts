@@ -55,6 +55,10 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 expiresAt: expect.any(String),
                 modules: ['posture'],
                 iac: { kind: 'none' },
+                issuer: expect.stringMatching(
+                    new RegExp(`/cloud-identity/${result.id}$`),
+                ),
+                roleName: expect.stringMatching(/^kodus-/),
             });
             const left = Date.parse(listed.expiresAt!) - Date.now();
             expect(left).toBeGreaterThan(PENDING_TTL_MS - 60_000);
@@ -292,6 +296,15 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 observed: 1,
                 total: 1,
                 modules: { posture: true },
+                issuer: expect.stringMatching(
+                    new RegExp(`/cloud-identity/${aws.id}$`),
+                ),
+                stackIssuer: expect.stringMatching(
+                    new RegExp(`/cloud-identity/${aws.id}$`),
+                ),
+                roleArn: expect.stringMatching(
+                    /^arn:aws:iam::123456789012:role\/kodus-/,
+                ),
             });
             expect(sts.mock.calls[0][0]).toBeInstanceOf(
                 AssumeRoleWithWebIdentityCommand,
@@ -539,14 +552,14 @@ const gate = resolveMongoTestGate('kodus_test', false);
             const profile = await store.resolve(scope, id);
             const read = await store.readAccountForScan(scope, profile);
             expect(read?.findings).toHaveLength(1);
-            // A cancelled scan does not replace the last full read.
+            // A cancelled scan says so, and does not replace the last full read.
             expect(
                 await store.readAccountForScan(
                     scope,
                     profile,
                     AbortSignal.abort(),
                 ),
-            ).toBeUndefined();
+            ).toMatchObject({ findings: [], failure: { cause: 'cancelled' } });
             const result = await store.report(scope, id);
             expect(result).toMatchObject({
                 status: 'done',
@@ -554,8 +567,10 @@ const gate = resolveMongoTestGate('kodus_test', false);
                     modules: { posture: 'read' },
                     findings: [
                         {
-                            severity: 'critical',
-                            title: 'Bucket is public',
+                            // The mock answers no Block Public Access: not read, so
+                            // never said to be public outright.
+                            severity: 'high',
+                            title: 'Public by policy; Block Public Access not read',
                             resource: 'open',
                             code: {
                                 repository: 'infra',
@@ -642,7 +657,15 @@ const gate = resolveMongoTestGate('kodus_test', false);
                     { key, until: day + 'T23:59:59.999Z', expired: false },
                 ],
             });
-            await store.ignore(scope, id, { key, undo: true }, 'a@x.io');
+            await expect(
+                store.ignore(scope, id, { key, undo: true }, 'a@x.io'),
+            ).rejects.toThrow(/no longer accepted/);
+            await store.ignore(
+                scope,
+                id,
+                { key, undo: true, reason: 'site moved' },
+                'a@x.io',
+            );
             expect(await store.report(scope, id)).toMatchObject({
                 ignored: [],
             });

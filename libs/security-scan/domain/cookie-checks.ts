@@ -10,12 +10,7 @@ import { isSkippedPath } from './surface/collect-surface';
  * variable, a spread or a computed flag are not seen, and stay silent.
  */
 export type CookieSetter =
-    | 'express'
-    | 'next'
-    | 'hono'
-    | 'koa'
-    | 'fastify'
-    | 'set-cookie-header';
+    'express' | 'next' | 'hono' | 'koa' | 'fastify' | 'set-cookie-header';
 
 export interface ReadableCredentialCookie {
     /** 1-based lines of the call that sets the cookie. */
@@ -63,8 +58,27 @@ export function namesCredential(name: string | undefined): boolean {
 }
 
 const SOURCE_FILE = /\.(?:[cm]?[jt]sx?)$/i;
-const USE_CLIENT =
-    /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*\s*['"]use client['"]/;
+
+/**
+ * Whether a file opens with the "use client" directive, after any comments.
+ * Read step by step: one pattern over repeated comments can take forever on
+ * a file written to make it.
+ */
+export function opensWithUseClient(text: string): boolean {
+    let i = 0;
+    for (;;) {
+        while (i < text.length && /\s/.test(text[i])) i++;
+        const comment = text.startsWith('//', i)
+            ? '\n'
+            : text.startsWith('/*', i)
+              ? '*/'
+              : undefined;
+        if (!comment) return /^['"]use client['"]/.test(text.slice(i, i + 12));
+        const end = text.indexOf(comment, i + 2);
+        if (end < 0) return false;
+        i = end + comment.length;
+    }
+}
 
 /** Skips a string, template literal or comment starting at `i`; -1 when none starts there. */
 function skipNonCode(text: string, i: number): number {
@@ -173,7 +187,7 @@ function credentialFrom(
     const id = /^[A-Za-z_$][\w$]*$/.exec((arg ?? '').trim())?.[0];
     if (!id) return undefined;
     const init = new RegExp(
-        `\\b(?:const|let|var)\\s+${id.replace(/\$/g, '\\$')}\\s*(?::[^=]+)?=\\s*([^;\\n]+)`,
+        `\\b(?:const|let|var)\\s+${id.replace(/[\\$]/g, '\\$&')}\\s*(?::[^=]+)?=\\s*([^;\\n]+)`,
     ).exec(text)?.[1];
     return valueNames(init).find(namesCredential);
 }
@@ -194,13 +208,13 @@ function httpOnlyOf(options: string | undefined): HttpOnly {
 
 /** Setters whose default leaves the cookie readable by page scripts. */
 const READABLE_BY_DEFAULT: Record<CookieSetter, boolean> = {
-    express: true,
-    next: true,
-    hono: true,
+    'express': true,
+    'next': true,
+    'hono': true,
     // Koa's cookies default to httpOnly; @fastify/cookie can set it for
     // every call where the plugin is registered, which may be another file.
-    koa: false,
-    fastify: false,
+    'koa': false,
+    'fastify': false,
     'set-cookie-header': true,
 };
 
@@ -238,7 +252,8 @@ function callsOf(text: string): Call[] {
     const honoFile = /from\s+['"]hono\/cookie['"]/.test(text);
     const add = (
         re: RegExp,
-        setter: CookieSetter | ((m: RegExpExecArray) => CookieSetter | undefined),
+        setter:
+            CookieSetter | ((m: RegExpExecArray) => CookieSetter | undefined),
         shape: Call['shape'],
     ) => {
         let m: RegExpExecArray | null;
@@ -370,9 +385,13 @@ export function readableCredentialCookies(
     path: string,
     text: string,
 ): ReadableCredentialCookie[] {
-    if (!SOURCE_FILE.test(path) || isSkippedPath(path) || SAMPLE_PATH.test(path))
+    if (
+        !SOURCE_FILE.test(path) ||
+        isSkippedPath(path) ||
+        SAMPLE_PATH.test(path)
+    )
         return [];
-    if (USE_CLIENT.test(text)) return [];
+    if (opensWithUseClient(text)) return [];
     const out: ReadableCredentialCookie[] = [];
     const quoted = nonCodeRanges(text);
 
@@ -385,7 +404,11 @@ export function readableCredentialCookies(
         let nameArg: string | undefined;
         let valueArg: string | undefined;
         let options: string | undefined;
-        if (call.shape !== 'hono' && args.length === 1 && args[0].startsWith('{')) {
+        if (
+            call.shape !== 'hono' &&
+            args.length === 1 &&
+            args[0].startsWith('{')
+        ) {
             // Object form: cookies().set({ name, value, httpOnly, ... }).
             const obj = args[0];
             nameArg = /\bname\s*:\s*([^,}\n]+)/.exec(obj)?.[1];

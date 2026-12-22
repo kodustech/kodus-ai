@@ -203,7 +203,7 @@ describe('the governance read', () => {
             expect(command).toContain(part);
         // Only flags, numbers and the bucket-free fixed words: no read text.
         expect(command).toMatch(
-            /^aws iam update-account-password-policy( --(no-)?[a-z-]+( \d+)?)+$/,
+            /^aws iam update-account-password-policy( --[a-z]+(-[a-z]+)*( \d+)?)+$/,
         );
         expect(fix?.text).toContain('get-account-password-policy');
         expect(fix?.text).toContain('Edit password policy');

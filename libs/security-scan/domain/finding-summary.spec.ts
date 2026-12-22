@@ -74,6 +74,6 @@ describe('buildSummaryUserPrompt', () => {
             buildSummaryUserPrompt({
                 finding: { ...finding, assumption: 'The route is public.' },
             }),
-        ).toContain('"Yes" must mean the problem is real');
+        ).toMatch(/never ask about it\..*"Yes" must mean the problem is real/);
     });
 });

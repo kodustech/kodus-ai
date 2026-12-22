@@ -96,7 +96,7 @@ export function lockfilePackages(
         // v1: `"name@range", name@range:` then `  version "1.2.3"`;
         // berry: `"name@npm:range":` then `  version: 1.2.3`.
         for (const m of body.matchAll(
-            /^"?((?:@[^@/\s"]+\/)?[^@\s"]+)@([^\n]*):\n(?:[ \t]+[^\n]*\n)*?[ \t]+version:?[ \t]+"?([^"\s]+)"?/gm,
+            /^"?((?:@[^@/\s"]+\/)?[^@\s"]+)@([^\n]*):\n(?:[ \t][^\n]*\n)*?[ \t]+version:?[ \t]+"?([^"\s]+)"?/gm,
         )) {
             const range = m[2];
             keep(

@@ -52,7 +52,7 @@ ${part('Location', `${finding.filePath}:${finding.startLine}`)}${part('Report', 
 - impact: one sentence, at most 25 words, saying who can do what and to whose data or money. Keep the condition when it only works for some people ("Any customer who is signed in can ...").
 - check: ${
         finding.assumption?.trim()
-            ? 'one question, at most 25 words, that the developer can answer by looking at one place, and that says where to look. "Yes" must mean the problem is real, "no" that it is not.'
+            ? 'one yes or no question, at most 25 words, about what it depends on, and only that. The code in the report was already read: never ask about it. The answer is outside it (the gateway, the network, the deployment, a setting, another service), so name where to look. "Yes" must mean the problem is real, "no" that it is not.'
             : 'leave it out.'
     }
 - fix: one sentence, at most 30 words, with the change to make and the file or function to make it in. Never tell them to delete, rotate or revoke something unless the fix above does.`;

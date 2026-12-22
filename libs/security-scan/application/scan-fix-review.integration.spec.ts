@@ -471,7 +471,7 @@ const gate = resolveMongoTestGate('kodus_test', false);
         const fileOf = (line: number, text: string) =>
             [...Array(line - 1).fill('const filler = 1;'), text].join('\n');
 
-        it('confirms a finding whose attack path spans files when the PR fixes the place it ends at, and stores what closed it', async () => {
+        it('leaves a finding whose attack path spans files open when the PR changes only the place it ends at', async () => {
             await issues.updateOne(
                 {},
                 {
@@ -485,15 +485,13 @@ const gate = resolveMongoTestGate('kodus_test', false);
             );
             await deliver('merged');
             const done: any = await issue();
-            expect(done.status).toBe('resolved');
-            expect(done.verifiedFixes[0]).toMatchObject({
-                number: 7,
-                evidence: [{ file: 'example.ts', line: 1, quote: added }],
-            });
+            expect(done.status).toBe('open');
+            expect(done.verifiedFixes ?? []).toEqual([]);
             expect(done.fixChecks[0]).toMatchObject({
                 number: 7,
                 sha,
-                verdict: 'confirmed',
+                verdict: 'not_confirmed',
+                code: 'path-unchecked',
                 places: [
                     { file: 'example.ts', verdict: 'confirmed', quote: added },
                     { file: 'b.ts', verdict: 'untouched' },

@@ -3,6 +3,7 @@ import type {
     ReaderKind,
     ReaderPlace,
 } from '@libs/issues/domain/reader-check';
+import { opensWithUseClient } from './cookie-checks';
 import { credentialKind, maskCredentials } from './credential-shapes';
 import { parseRgOutput } from './surface/collect-surface';
 
@@ -315,8 +316,6 @@ export function onlyFlipsHttpOnly(fix: string | undefined): boolean {
 
 const CLIENT_COOKIE_READ =
     /document\.cookie|\bgetCookies?\s*\(|\bcookies?\.get\s*\(|\bCookies\.get\s*\(/;
-const USE_CLIENT =
-    /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*\s*['"]use client['"]/;
 
 const rank = (p: ReaderPlace) =>
     p.clientRead ? 0 : p.kind === 'production' ? 1 : p.kind === 'test' ? 2 : 3;
@@ -451,7 +450,7 @@ async function run(
         ) {
             if (!head.has(h.file)) {
                 const top = await deps.read(h.file, 1, 12).catch(() => '');
-                head.set(h.file, USE_CLIENT.test(top));
+                head.set(h.file, opensWithUseClient(top));
             }
             if (head.get(h.file) || /document\.cookie/.test(h.text))
                 place.clientRead = true;
