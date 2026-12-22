@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { MODULE_METADATA } from '@nestjs/common/constants';
 import { Test } from '@nestjs/testing';
+import { getOptionsToken } from '@nestjs/throttler';
 import request from 'supertest';
 
 import {
@@ -66,6 +67,13 @@ const anything = () =>
     );
 
 /**
+ * The auth rate limit guard reads its throttler list when the app starts,
+ * so that one dependency must be a real (empty) list.
+ */
+const stub = (token: unknown) =>
+    token === getOptionsToken() ? { throttlers: [] } : anything();
+
+/**
  * The API's routes registered the way main.ts registers them: Nest 12's
  * `specificity` order and duplicate routes failing the boot. Controllers
  * only, with every dependency stubbed: routing does not need them.
@@ -85,7 +93,7 @@ describe('API routes (NEST_HTTP_ROUTING_OPTIONS)', () => {
         const moduleRef = await Test.createTestingModule({
             controllers: controllersOf(ApiModule),
         })
-            .useMocker(anything)
+            .useMocker(stub)
             .compile();
         app = moduleRef.createNestApplication({
             ...NEST_APP_OPTIONS,
