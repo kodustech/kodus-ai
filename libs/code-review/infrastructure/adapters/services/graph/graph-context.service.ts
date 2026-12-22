@@ -458,7 +458,11 @@ export class GraphContextService {
         // use, from every file: kodus-graph then resolves those calls as it
         // would against the whole base graph, whatever the language and
         // import form, and a name defined in several files stays ambiguous.
-        const { names, total: namesInDiff } = namesInAddedLines(fileChanges);
+        const {
+            names,
+            total: namesInDiff,
+            constructed,
+        } = namesInAddedLines(fileChanges);
         let namedNodes = 0;
         if (names.length > 0) {
             // A renamed file's old path is a file this PR deletes: its base
@@ -471,23 +475,45 @@ export class GraphContextService {
                         .filter((f): f is string => !!f),
                 ]),
             ];
-            // Files the changed code imports, and types its functions take or
-            // return (a constructor's FooUseCase): their definitions are the
-            // ones a DI or imported call resolves to, so they go first in
-            // each name's share. The types also catch a class imported
-            // through a barrel index.ts, which defines none of its methods.
+            // Files the changed code imports or already calls into on base,
+            // and types its functions take or return (a constructor's
+            // FooUseCase) or its added lines construct: their definitions
+            // are the ones a DI or imported call resolves to, so they go
+            // first in each name's share. An import of a barrel (index.ts,
+            // __init__.py) names a file that defines none of the class's
+            // methods; the base calls (kodus-graph resolved `new Foo()`
+            // through the barrel to foo.ts) and the types reach it.
             const changed = new Set(changedFiles);
             const headGraph = await this.readGraphJson(sandbox);
-            const preferTypes = typesNamedIn(headGraph?.nodes ?? []);
-            const importedFiles = [
+            const preferTypes = [
+                ...new Set([
+                    ...typesNamedIn(headGraph?.nodes ?? []),
+                    ...constructed,
+                ]),
+            ];
+            const subgraph = JSON.parse(jsonStr);
+            const fileOf = new Map<string, string>(
+                (subgraph.nodes ?? []).map((n: any) => [
+                    n?.qualified_name,
+                    n?.file_path,
+                ]),
+            );
+            const importedFiles = (headGraph?.edges ?? [])
+                .filter((e) => e?.kind === 'IMPORTS')
+                .map((e) => e.target_qualified);
+            const calledFiles = (subgraph.edges ?? [])
+                .filter(
+                    (e: any) =>
+                        e?.kind === 'CALLS' &&
+                        changed.has(fileOf.get(e.source_qualified) ?? ''),
+                )
+                .map((e: any) => fileOf.get(e.target_qualified));
+            const preferFiles = [
                 ...new Set(
-                    (headGraph?.edges ?? [])
-                        .filter((e) => e?.kind === 'IMPORTS')
-                        .map((e) => e.target_qualified)
-                        .filter(
-                            (f): f is string =>
-                                typeof f === 'string' && !!f && !changed.has(f),
-                        ),
+                    [...importedFiles, ...calledFiles].filter(
+                        (f): f is string =>
+                            typeof f === 'string' && !!f && !changed.has(f),
+                    ),
                 ),
             ];
             const nodes: any[] = JSON.parse(
@@ -496,19 +522,18 @@ export class GraphContextService {
                     names,
                     excludeFiles,
                     MAX_BASELINE_NAMED_NODES,
-                    importedFiles,
+                    preferFiles,
                     preferTypes,
                 ),
             );
             namedNodes = nodes.length;
-            const graph = JSON.parse(jsonStr);
             const known = new Set(
-                (graph.nodes ?? []).map((n: any) => n.qualified_name),
+                (subgraph.nodes ?? []).map((n: any) => n.qualified_name),
             );
             const added = nodes.filter((n) => !known.has(n.qualified_name));
             if (added.length > 0) {
-                graph.nodes = [...(graph.nodes ?? []), ...added];
-                jsonStr = JSON.stringify(graph);
+                subgraph.nodes = [...(subgraph.nodes ?? []), ...added];
+                jsonStr = JSON.stringify(subgraph);
             }
         }
         if (
@@ -805,10 +830,13 @@ function typesNamedIn(nodes: any[]): string[] {
  * one-letter names are left out. The cap keeps what resolves calls first:
  * names called in non-test files, then the other names of non-test files,
  * then the same two for test files, each in the order they first appear.
+ * `constructed` holds the classes the added lines construct: `new Foo` and
+ * a call to a capitalized name (`OrderService()` in Python).
  */
 export function namesInAddedLines(changedFiles: FileChange[]): {
     names: string[];
     total: number;
+    constructed: string[];
 } {
     // tiers[0]: called, non-test; [1]: other, non-test; [2], [3]: same for tests
     const tiers = [
@@ -817,6 +845,7 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
         new Set<string>(),
         new Set<string>(),
     ];
+    const constructed = new Set<string>();
     const keep = (tier: Set<string>, name: string | undefined) => {
         if (name && name.length > 1 && !NOT_A_NAME.has(name)) tier.add(name);
     };
@@ -833,8 +862,11 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
             if (!line.startsWith('+') || line.startsWith('+++')) continue;
             const code = codeOfAddedLine(line.slice(1), hash, interpolation);
             if (!code.trim()) continue;
-            for (const m of code.matchAll(CALLED))
+            for (const m of code.matchAll(CALLED)) {
                 keep(tiers[base], m[1] ?? m[2]);
+                if (m[2] || /^[A-Z]/.test(m[1]))
+                    keep(constructed, m[1] ?? m[2]);
+            }
             for (const [name] of code.matchAll(IDENTIFIER))
                 keep(tiers[base + 1], name);
         }
@@ -843,5 +875,6 @@ export function namesInAddedLines(changedFiles: FileChange[]): {
     return {
         names: ordered.slice(0, MAX_BASELINE_NAMES),
         total: ordered.length,
+        constructed: [...constructed],
     };
 }

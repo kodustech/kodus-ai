@@ -583,7 +583,8 @@ describe('GraphContextService', () => {
                 ['helperB', 'clamp', 'helperA'],
                 ['src/a.ts'],
                 2000,
-                [],
+                // run() already calls helperA in src/b.ts on base.
+                ['src/b.ts'],
                 [],
             );
             const base = writtenBaseGraph();
@@ -926,7 +927,10 @@ describe('GraphContextService', () => {
             const [, , , , preferFiles, preferTypes] = (
                 mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
             ).mock.calls[0];
-            expect(preferFiles).toEqual(['src/use-cases/foo.use-case.ts']);
+            expect(preferFiles).toEqual([
+                'src/use-cases/foo.use-case.ts',
+                'src/b.ts',
+            ]);
             // run is (x: number): number.
             expect(preferTypes).toEqual(['number']);
         });
@@ -972,7 +976,7 @@ describe('GraphContextService', () => {
             ).mock.calls[0];
             expect(names).toEqual(['execute', 'fooUseCase', 'input']);
             // The barrel defines no execute: only the type reaches foo.use-case.ts.
-            expect(preferFiles).toEqual(['src/use-cases/index.ts']);
+            expect(preferFiles).toEqual(['src/use-cases/index.ts', 'src/b.ts']);
             expect(preferTypes).toEqual([
                 'readonly',
                 'fooUseCase',
@@ -984,6 +988,89 @@ describe('GraphContextService', () => {
                 'Promise',
                 'FooOutput',
             ]);
+        });
+
+        it('ranks first the definitions in files the changed code already calls on base, so a class from a barrel and instantiated in the file keeps its methods', async () => {
+            // Base: handle() in src/a.ts does `new Foo()`, which kodus-graph
+            // resolved through src/lib/index.ts to src/lib/foo.ts. The PR adds
+            // foo.run(n); other classes define run too.
+            const handle = dbNode('src/a.ts', 'handle', 3);
+            const fooClass = {
+                ...dbNode('src/lib/foo.ts', 'Foo', 0),
+                kind: 'Class',
+                params: undefined,
+                return_type: undefined,
+            };
+            const caller = dbNode('src/c.ts', 'caller', 0);
+            mockAstGraphRepo.exportSubgraphJsonString.mockResolvedValue(
+                JSON.stringify({
+                    sha: 'sha-main',
+                    nodes: [handle, fooClass, caller],
+                    edges: [
+                        {
+                            kind: 'CALLS',
+                            source_qualified: handle.qualified_name,
+                            target_qualified: fooClass.qualified_name,
+                            file_path: 'src/a.ts',
+                        },
+                        // A caller of the changed code is not a file it calls.
+                        {
+                            kind: 'CALLS',
+                            source_qualified: caller.qualified_name,
+                            target_qualified: handle.qualified_name,
+                            file_path: 'src/c.ts',
+                        },
+                    ],
+                }),
+            );
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                String(path).endsWith('/graph.json')
+                    ? JSON.stringify({
+                          nodes: [{ ...handle, params: '(n: number)' }],
+                          edges: [
+                              {
+                                  kind: 'IMPORTS',
+                                  source_qualified: 'src/a.ts',
+                                  target_qualified: 'src/lib/index.ts',
+                              },
+                          ],
+                      })
+                    : '<context/>',
+            );
+
+            await service.generateContext(
+                mockSandbox,
+                withPatch('@@ -3,1 +3,1 @@\n+    return foo.run(n);'),
+                REPO_ID,
+            );
+
+            const [, names, , , preferFiles] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(names).toEqual(['run', 'foo']);
+            expect(preferFiles).toEqual(['src/lib/index.ts', 'src/lib/foo.ts']);
+        });
+
+        it('ranks first the methods of the classes the added lines construct, with new or a capitalized call', async () => {
+            await service.generateContext(
+                mockSandbox,
+                [
+                    ...withPatch(
+                        '@@ -1,1 +1,2 @@\n+    const uc = new FooUseCase();\n+    return uc.execute(input);',
+                    ),
+                    ...patchOf(
+                        'app/views.py',
+                        '    svc = OrderService()',
+                        '    return svc.save(order)',
+                    ),
+                ],
+                REPO_ID,
+            );
+
+            const [, , , , , preferTypes] = (
+                mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+            ).mock.calls[0];
+            expect(preferTypes).toEqual(['FooUseCase', 'OrderService']);
         });
 
         it('writes the subgraph as exported when the added lines name nothing', async () => {
