@@ -322,7 +322,7 @@ export type SecurityScan = {
             terraformFiles?: number;
             /** Dockerfiles and compose files read; absent on older scans. */
             containerFiles?: number;
-            /** Looked up on OSV during the scan: Dependency alerts were on. */
+            /** Looked up on OSV during the scan: the team lets it. */
             advisoriesChecked?: boolean;
             /** Alerts were on, but OSV did not answer during the scan. */
             advisoriesFailed?: boolean;
@@ -564,14 +564,27 @@ export type SaveScanSchedulePayload = {
     contextProfile?: string;
     analyses?: Analysis[];
     enabled?: boolean;
+    /** It repeats a scan just started: the first run counts from it. */
+    afterScan?: boolean;
 } & SecurityScanBudget;
 
 export const isSecurityScanActive = (scan: Pick<SecurityScan, "status">) =>
     scan.status === "queued" || scan.status === "running";
 
+/** What the team chose for one repository; both off until someone turns them on. */
+export type PackageCheck = {
+    /** Scans send its package names to OSV.dev to find known vulnerabilities. */
+    check: boolean;
+    /** The check repeats between scans, and someone is told what is new. */
+    alerts: boolean;
+};
+
 export type AdvisoryMonitoring = {
     fixes?: { number: number; url: string; sha: string; ids: string[] }[];
+    /** The team lets the packages be looked up on OSV.dev. */
     enabled: boolean;
+    /** They are also looked up every 15 minutes, and someone is told. */
+    alerts?: boolean;
     checkedAt?: string;
     failed?: boolean;
     partial?: boolean;

@@ -69,6 +69,16 @@ const keyOf = monitorKey;
 /** Older than this, what the page says about real attacks is out of date. */
 const EXPLOITED_STALE_MS = 3 * 86_400_000;
 
+/** Not due until something asks: a scan that finished, or "Check now". */
+const NEVER = new Date('9999-01-01T00:00:00Z');
+
+export interface PackageCheckSettings {
+    /** Scans may look the packages up on OSV.dev. */
+    check: boolean;
+    /** They are also looked up between scans, and someone is told. */
+    alerts: boolean;
+}
+
 @Injectable()
 export class AdvisoryMonitor {
     private readonly logger = createLogger(AdvisoryMonitor.name);
@@ -115,6 +125,7 @@ export class AdvisoryMonitor {
         const fixable = packages.filter((p) => p.urgency !== 'later');
         return {
             enabled: true,
+            alerts: monitor.alerts !== false,
             failed: !!monitor.failed,
             ...(monitor.scanId === scan.uuid
                 ? {
@@ -145,11 +156,94 @@ export class AdvisoryMonitor {
         };
     }
 
+    /** What the team chose for this repository, before any scan too. */
+    async settings(
+        target: Pick<
+            SecurityScanRecord,
+            'organizationId' | 'teamId' | 'repository'
+        >,
+    ): Promise<PackageCheckSettings> {
+        const monitor = await this.monitors
+            .findById(keyOf(target))
+            .select({ alerts: 1 })
+            .lean()
+            .exec();
+        return {
+            check: !!monitor,
+            alerts: !!monitor && monitor.alerts !== false,
+        };
+    }
+
+    /**
+     * `check` lets scans look the packages up on OSV.dev; `alerts` also looks
+     * them up every 15 minutes and tells who turned it on. Alerts need the
+     * check, and taking the check back stops both.
+     */
     async configure(
-        scan: SecurityScanRecord,
+        target: Pick<
+            SecurityScanRecord,
+            'organizationId' | 'teamId' | 'repository'
+        >,
         userId: string,
-        enabled: boolean,
+        { check, alerts }: Partial<PackageCheckSettings>,
+    ): Promise<PackageCheckSettings> {
+        if (!userId || (check === false && alerts))
+            throw new BadRequestException(
+                'Alerts need the packages checked on OSV.dev.',
+            );
+        const _id = keyOf(target);
+        if (check === false) {
+            await this.monitors.deleteOne({ _id });
+        } else {
+            if (check || alerts) await this.allow(target, userId);
+            // A check under way answers for the old choice: it lost its claim.
+            if (alerts)
+                await this.monitors.updateOne(
+                    { _id, alerts: false },
+                    {
+                        $set: { alerts: true, userId, nextCheck: new Date(0) },
+                        $unset: { claim: 1 },
+                    },
+                );
+            else if (alerts === false)
+                await this.monitors.updateOne(
+                    { _id },
+                    {
+                        $set: { alerts: false, nextCheck: NEVER },
+                        $unset: { claim: 1, merge: 1, lockPaths: 1 },
+                    },
+                );
+        }
+        return this.settings(target);
+    }
+
+    /** The record that lets the packages be sent, with the alerts off. */
+    private async allow(
+        {
+            organizationId,
+            teamId,
+            repository,
+        }: Pick<SecurityScanRecord, 'organizationId' | 'teamId' | 'repository'>,
+        userId: string,
     ) {
+        await this.monitors.updateOne(
+            { _id: keyOf({ organizationId, teamId, repository }) },
+            {
+                $setOnInsert: {
+                    organizationId,
+                    teamId,
+                    repository,
+                    userId,
+                    alerts: false,
+                    nextCheck: NEVER,
+                },
+            },
+            { upsert: true },
+        );
+    }
+
+    /** "Check now": the packages of the latest scan, once. Alerts stay as they are. */
+    async checkNow(scan: SecurityScanRecord, userId: string) {
         if (
             !userId ||
             !scan.applicationReport ||
@@ -160,27 +254,17 @@ export class AdvisoryMonitor {
                 'A completed Dependencies report is required.',
             );
         const _id = keyOf(scan);
-        if (!enabled) {
-            await this.monitors.deleteOne({ _id });
-            return { enabled: false };
-        }
-        const { organizationId, teamId, repository } = scan;
-        const monitor = await this.monitors
-            .findOneAndUpdate(
-                { _id },
-                {
-                    $setOnInsert: {
-                        organizationId,
-                        teamId,
-                        repository,
-                        userId,
-                        nextCheck: new Date(0),
-                    },
-                },
-                { upsert: true, returnDocument: 'after' },
-            )
-            .exec();
-        if (!monitor?.checkedAt) await this.checkOne(new Date(), _id);
+        await this.allow(scan, userId);
+        // Read as whoever asks, unless someone else is the one alerted.
+        await this.monitors.updateOne(
+            { _id, alerts: false },
+            { $set: { userId } },
+        );
+        await this.monitors.updateOne(
+            { _id },
+            { $set: { nextCheck: new Date(0) }, $unset: { claim: 1 } },
+        );
+        await this.checkOne(new Date(), _id);
         return this.status(scan);
     }
 
@@ -207,6 +291,9 @@ export class AdvisoryMonitor {
         if (!watch) return false;
         const { _id, organizationId, teamId, repository, userId } = watch;
         const owned = { _id, claim };
+        const alerts = watch.alerts !== false;
+        const next = (minutes: number) =>
+            alerts ? new Date(now.getTime() + minutes * 60_000) : NEVER;
         try {
             if (!(await this.gate.isEnabledFor(organizationId)))
                 throw Error('Unavailable');
@@ -240,7 +327,15 @@ export class AdvisoryMonitor {
             let source = scan?.applicationReport?.sources.find((s) =>
                 sameContractRepo(s.repository, repository),
             );
-            if (!scan || !source) throw Error('No inventory');
+            if (!scan) {
+                // Nothing to send yet: the first scan to finish asks again.
+                await this.monitors.updateOne(owned, {
+                    $set: { failed: false, nextCheck: next(24 * 60) },
+                    $unset: { claim: 1 },
+                });
+                return true;
+            }
+            if (!source) throw Error('No inventory');
             const scope = await this.access.scope({
                 organizationId,
                 repository,
@@ -467,6 +562,7 @@ export class AdvisoryMonitor {
                 ? runtimes.filter((r) => !before.has(runtimeKey(r)))
                 : [];
             if (
+                alerts &&
                 (urgent.length || newRuntimes.length) &&
                 (await this.monitors.exists(owned))
             ) {
@@ -511,7 +607,14 @@ export class AdvisoryMonitor {
                     scanId,
                     checkedAt: new Date(),
                     failed: false,
-                    nextCheck: new Date(now.getTime() + 15 * 60_000),
+                    nextCheck: next(15),
+                    // The choice can be older than the first scan: this is
+                    // the branch the scan really read.
+                    ...(!newer &&
+                        scan.repository?.defaultBranch && {
+                            'repository.defaultBranch':
+                                scan.repository.defaultBranch,
+                        }),
                 },
                 $unset: {
                     claim: 1,
@@ -524,7 +627,7 @@ export class AdvisoryMonitor {
             await this.monitors.updateOne(owned, {
                 $set: {
                     failed: true,
-                    nextCheck: new Date(now.getTime() + 5 * 60_000),
+                    nextCheck: next(5),
                 },
                 $unset: { claim: 1 },
             });

@@ -57,12 +57,14 @@ it('counts packages looked up on OSV during the scan as checked', () => {
     ).toEqual([]);
 });
 
-it('tells Dependency alerts off apart from OSV not answering, since the fix differs', () => {
+it('tells the check being off apart from OSV not answering, since the fix differs', () => {
     const unchecked = { packages: [1], partial: false };
     expect(
         readGaps({ partial: false, catalog: false, sources: [unchecked] }),
     ).toEqual(['alerts-off']);
-    expect(READ_GAP_TEXT['alerts-off']).toMatch(/turn on Dependency alerts/);
+    expect(READ_GAP_TEXT['alerts-off']).toMatch(
+        /“Check for known vulnerabilities” on/,
+    );
     expect(
         readGaps({
             partial: false,

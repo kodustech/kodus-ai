@@ -700,5 +700,25 @@ const gate = resolveMongoTestGate('kodus_test', false);
             expect(git.getFileContentAtRef).toHaveBeenCalledTimes(1);
             expect(LLM.run).not.toHaveBeenCalled();
         });
+        it('sends nothing on a merge when the alerts are off', async () => {
+            await issues.deleteMany({});
+            await watches.create({
+                _id: 'watch',
+                ...scope,
+                repository,
+                userId: 'owner',
+                alerts: false,
+                nextCheck: new Date('9999-01-01'),
+                checkedAt: createdAt,
+                packages: [{ name: 'fixture', version: '1.0.0', ids: ['OLD'] }],
+            });
+            const request = jest.spyOn(globalThis, 'fetch');
+            await deliver('merged');
+            await monitor.runDue();
+            expect(request).not.toHaveBeenCalled();
+            expect((await watches.findById('watch').lean())?.merge).toBe(
+                undefined,
+            );
+        });
     },
 );

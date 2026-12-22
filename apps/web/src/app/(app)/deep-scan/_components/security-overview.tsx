@@ -367,7 +367,7 @@ function AreaRowView({
           : area === "code" && codeText
             ? codeText
             : scan?.readGaps?.includes("alerts-off") && area === "supply"
-              ? "Dependency alerts are off, so vulnerable packages were not looked up. Open to turn them on."
+              ? "Packages were not checked for known vulnerabilities. Open to check them now."
               : gaps.length
                 ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}.`
                 : undefined;

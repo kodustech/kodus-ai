@@ -154,7 +154,7 @@ const CONCERN_NOTES: Record<GateConcernCode, string> = {
     'cloud-account-failed':
         'A connected cloud account was not read, so problems in it are not known: it is not clean. Open the Cloud tab for the cause and the fix.',
     'dependencies-unchecked':
-        'Packages were not checked for known vulnerabilities, so an affected package would not show. Turn on Dependency alerts or run the scan again.',
+        'Packages were not checked for known vulnerabilities, so an affected package would not show. Run the scan again with “Check for known vulnerabilities” on.',
     'findings-to-recheck':
         'Some issues were proven on an older version of the code, and that code has changed since, so Kodus cannot say whether they are still there. Open them in Deep Scan and check each one again, or run a deep scan.',
     'schedule-failing':

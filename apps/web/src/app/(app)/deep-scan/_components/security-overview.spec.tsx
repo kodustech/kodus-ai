@@ -110,7 +110,7 @@ it("shows an area the scan only partly read as partial, with what was not read, 
     screen.getByRole("button", { name: /Dependencies.*Not checked/ });
     screen.getByRole("button", { name: /Cloud.*Partly checked/ });
     screen.getByRole("button", { name: /Infrastructure.*Partly checked/ });
-    screen.getByText(/Dependency alerts are off/);
+    screen.getByText(/not checked for known vulnerabilities/);
     screen.getByText(/possible secrets may be missing/i);
     expect(screen.queryByText("Checked")).toBeNull();
     // No scan reviewed the code: the row says how to get it.
@@ -175,7 +175,7 @@ it("shows what a scan stopped at the spending limit did and did not read, per ar
     );
     screen.getByRole("button", { name: /Dependencies.*Not checked/ });
     screen.getByRole("button", { name: /Cloud.*Not checked/ });
-    screen.getByText(/Dependency alerts are off/);
+    screen.getByText(/not checked for known vulnerabilities/);
     expect(screen.getByText("Prod")).toBeTruthy();
 });
 

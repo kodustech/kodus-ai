@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
-import { Switch } from "@components/ui/switch";
+import { Link } from "@components/ui/link";
 import type {
     PackageAlert,
     PackageReach,
@@ -22,8 +22,6 @@ import { ChevronRight, Copy } from "lucide-react";
 import { IssueSeverityLevelBadge } from "src/core/components/system/issue-severity-level-badge";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
-import { AlertsHelp } from "./alerts-recheck";
-
 export function DependencyAdvisories({
     scan,
     initial,
@@ -33,7 +31,7 @@ export function DependencyAdvisories({
 }: {
     scan: SecurityScan;
     initial: AdvisoryMonitoring;
-    /** Told of every fresh answer, the switch turned off included. */
+    /** Told of every fresh answer. */
     onChange?: (monitoring: AdvisoryMonitoring) => void;
     /** Beside the lines that already say when and what was checked. */
     embedded?: boolean;
@@ -49,21 +47,15 @@ export function DependencyAdvisories({
     const [state, setState] = useState(initial);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(false);
-    async function update(enabled?: boolean) {
+    async function checkAgain() {
         setBusy(true);
         setError(false);
         try {
-            const next =
-                enabled === undefined
-                    ? // Fresh, into the cache every report view reads.
-                      (
-                          await queryClient.fetchQuery({
-                              ...securityScanReportQuery(scan.uuid),
-                              staleTime: 0,
-                          })
-                      ).applicationReport?.monitoring
-                    : await configureAdvisories(scan.uuid, enabled);
-            if (!next) throw new Error();
+            const next = await configureAdvisories(scan.uuid, true);
+            // What every other view of this report reads.
+            await queryClient.invalidateQueries({
+                queryKey: securityScanReportQuery(scan.uuid).queryKey,
+            });
             setState(next);
             onChange?.(next);
         } catch {
@@ -72,66 +64,57 @@ export function DependencyAdvisories({
             setBusy(false);
         }
     }
-    if (!manage && !state.enabled) return null;
+    if (!state.enabled) return null;
     return (
         <div className="flex flex-col gap-4 text-sm">
-            <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-3">
-                    <h4 className="font-semibold">Dependency alerts</h4>
-                    <div className="flex items-center gap-3">
-                        {embedded && state.enabled && (
-                            <Button
-                                size="xs"
-                                variant="cancel"
-                                disabled={busy}
-                                onClick={() => update()}>
-                                Refresh
-                            </Button>
-                        )}
-                        {manage && (
-                            <Switch
-                                size="sm"
-                                aria-label="Dependency alerts"
-                                checked={state.enabled}
-                                disabled={busy}
-                                onCheckedChange={update}
-                            />
-                        )}
-                    </div>
-                </div>
-                <AlertsHelp />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-text-secondary min-w-0 flex-1 basis-64 text-xs">
+                    {state.alerts ? (
+                        <>
+                            Alerts are on: Kodus checks again every 15 minutes.{" "}
+                            <SetupLink id={scan.repository.id}>
+                                Change it in Setup
+                            </SetupLink>
+                        </>
+                    ) : (
+                        <>
+                            Kodus checks again when a scan finishes.{" "}
+                            <SetupLink id={scan.repository.id}>
+                                Turn on alerts in Setup
+                            </SetupLink>{" "}
+                            to hear of new vulnerabilities between scans.
+                        </>
+                    )}
+                </p>
+                {/* It reads the latest scan: on another one it would answer elsewhere. */}
+                {manage && !state.otherScan && (
+                    <Button
+                        size="xs"
+                        variant="cancel"
+                        loading={busy}
+                        onClick={checkAgain}>
+                        Check again
+                    </Button>
+                )}
             </div>
             {error && (
-                <p role="alert">
-                    Couldn’t update monitoring. Reload to check the current
-                    setting.
-                </p>
+                <p role="alert">We couldn’t check the packages. Try again.</p>
             )}
             {state.enabled && (
                 <>
                     {!embedded && state.failed && (
                         <p role="status">
-                            Check failed. Results may be outdated. Retrying
-                            automatically.
+                            The last check failed, so this may be out of date.
                         </p>
                     )}
                     {!embedded && (
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                            <span>
-                                {state.otherScan
-                                    ? "Open the latest completed Dependencies scan for results."
-                                    : state.checkedAt
-                                      ? `Last checked ${new Date(state.checkedAt).toLocaleString()} · ${state.tracked} package versions`
-                                      : "Waiting for the first successful check."}
-                            </span>
-                            <button
-                                type="button"
-                                className="text-primary-light"
-                                disabled={busy}
-                                onClick={() => update()}>
-                                Refresh
-                            </button>
-                        </div>
+                        <p className="text-xs">
+                            {state.otherScan
+                                ? "Open the latest completed Dependencies scan for results."
+                                : state.checkedAt
+                                  ? `Last checked ${new Date(state.checkedAt).toLocaleString()} · ${state.tracked} package versions`
+                                  : "Waiting for the first successful check."}
+                        </p>
                     )}
                     {!!state.fixes?.length && (
                         <details>
@@ -184,6 +167,12 @@ export function DependencyAdvisories({
         </div>
     );
 }
+
+const SetupLink = ({ id, children }: { id: string; children: string }) => (
+    <Link href={`/deep-scan?view=setup&repository=${encodeURIComponent(id)}`}>
+        {children}
+    </Link>
+);
 
 const urgencyCopy: Record<PackageAlert["urgency"], string> = {
     now: "Act now",

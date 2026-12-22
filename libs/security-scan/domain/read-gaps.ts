@@ -264,7 +264,8 @@ export function readGaps(report: {
         : report.sources.filter(
               (s) => s.packages.length && !s.advisoriesChecked,
           );
-    // Dependency alerts on and OSV down, or alerts off: what to do differs.
+    // OSV asked and not answering, or never asked (the check was off): what
+    // to do differs.
     if (unchecked.some((s) => s.advisoriesFailed)) gaps.push('advisories');
     else if (unchecked.length) gaps.push('alerts-off');
     const areas = report.sources.map(partialAreas);
@@ -300,7 +301,7 @@ export const READ_GAP_TEXT: Record<ViewGap, string> = {
     'advisories':
         'packages were not checked for vulnerabilities: the advisory lookup did not answer, run the scan again',
     'alerts-off':
-        'packages were not checked for vulnerabilities: turn on Dependency alerts for this repository to check them',
+        'packages were not checked for vulnerabilities: run the scan again with “Check for known vulnerabilities” on',
     'packages':
         'the package list is incomplete: some packages or lockfiles were not listed or read',
     'containers':

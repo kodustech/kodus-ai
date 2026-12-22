@@ -127,6 +127,12 @@ export const TOO_MANY_ACTIVE_SCANS_MESSAGE = `This organization already has ${MA
 export const SCAN_QUEUE_UNAVAILABLE_MESSAGE =
     'The deep scan worker is not taking jobs right now. Try again in a moment.';
 
+const fullNameOf = (repository: ConfiguredRepository) =>
+    repository.full_name ||
+    (repository.name.includes('/')
+        ? repository.name
+        : `${repository.organizationName ?? ''}/${repository.name}`);
+
 @Injectable()
 export class StartSecurityScanUseCase {
     constructor(
@@ -236,12 +242,9 @@ export class StartSecurityScanUseCase {
                       repositoryKey,
                       model.modelName,
                   );
-        const fullName = !repository
-            ? CLOUD_TARGET_NAME
-            : repository.full_name ||
-              (repository.name.includes('/')
-                  ? repository.name
-                  : `${repository.organizationName ?? ''}/${repository.name}`);
+        const fullName = repository
+            ? fullNameOf(repository)
+            : CLOUD_TARGET_NAME;
         // The branch the provider serves as default now: the one stored when
         // the repository was connected can have been renamed or replaced
         // since, and a guess would scan an old branch to a clean finish.
@@ -415,6 +418,23 @@ export class StartSecurityScanUseCase {
             repositoryId,
         );
         return (await this.keyOf(orgTeam, repository)).repositoryKey;
+    }
+
+    /** The repository as a scan stores it, for a setting saved before any scan. */
+    async repositoryOf(
+        orgTeam: OrganizationAndTeamData,
+        repositoryId: string,
+    ): Promise<SecurityScanRecord['repository']> {
+        const repository = await this.configuredRepository(
+            orgTeam,
+            repositoryId,
+        );
+        return {
+            ...(await this.keyOf(orgTeam, repository)).repositoryKey,
+            name: repository.name,
+            fullName: fullNameOf(repository),
+            defaultBranch: repository.default_branch ?? '',
+        };
     }
 
     private async configuredRepository(

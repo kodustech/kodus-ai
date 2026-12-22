@@ -3,6 +3,7 @@ import { pathToApiUrl } from "src/core/utils/helpers";
 
 import type {
     AdvisoryMonitoring,
+    PackageCheck,
     SaveScanSchedulePayload,
     SecurityScan,
     SecurityScanSchedule,
@@ -105,10 +106,29 @@ export const removeSecurityScanSchedule = async (
     );
 };
 
+/**
+ * true looks a finished scan's packages up now, once, and lets later scans do
+ * it; the alerts stay as they are. false stops both.
+ */
 export async function configureAdvisories(id: string, enabled: boolean) {
     const response = await axiosAuthorized.post<{ data: AdvisoryMonitoring }>(
         `${securityScansPath()}/${encodeURIComponent(id)}/advisories`,
         { enabled },
+    );
+    return response.data;
+}
+
+/** Reads or sets whether a repository's packages are checked on OSV.dev. */
+export async function packageCheckRequest(
+    body: {
+        teamId?: string;
+        repositoryId?: string;
+        operation: "read" | "set";
+    } & Partial<PackageCheck>,
+) {
+    const response = await axiosAuthorized.post<{ data: PackageCheck }>(
+        `${securityScansPath()}/package-check`,
+        body,
     );
     return response.data;
 }

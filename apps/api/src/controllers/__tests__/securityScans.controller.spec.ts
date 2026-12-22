@@ -449,6 +449,8 @@ describe('SecurityScansController.advisories', () => {
         };
         const get = jest.fn().mockResolvedValue(scan);
         const configure = jest.fn();
+        const checkNow = jest.fn();
+        const status = jest.fn();
         const getRepositoryScope = jest.fn(async ({ action, resource }) =>
             action === Action.Create
                 ? ['writable']
@@ -465,7 +467,7 @@ describe('SecurityScansController.advisories', () => {
             { isEnabledFor: async () => true } as any,
             {} as any,
             undefined,
-            { configure } as any,
+            { configure, checkNow, status } as any,
         );
         get.mockResolvedValueOnce(scan).mockRejectedValueOnce(
             new NotFoundException(),
@@ -473,7 +475,7 @@ describe('SecurityScansController.advisories', () => {
         await expect(
             controller.advisories('scan', { enabled: true }),
         ).rejects.toThrow(NotFoundException);
-        expect(configure).not.toHaveBeenCalled();
+        expect(checkNow).not.toHaveBeenCalled();
         expect(get).toHaveBeenNthCalledWith(
             1,
             'org',
@@ -483,7 +485,77 @@ describe('SecurityScansController.advisories', () => {
         );
         expect(get).toHaveBeenNthCalledWith(2, 'org', 'scan', ['writable']);
         await controller.advisories('scan', { enabled: false });
-        expect(configure).toHaveBeenCalledWith(scan, 'owner', false);
+        expect(configure).toHaveBeenCalledWith(scan, 'owner', {
+            check: false,
+        });
+        await controller.advisories('scan', { enabled: true });
+        expect(checkNow).toHaveBeenCalledWith(scan, 'owner');
+    });
+});
+
+describe('SecurityScansController.packageCheck', () => {
+    const repository = { id: 'repo', platform: 'GITHUB', host: 'github.com' };
+    const build = (ensure = jest.fn()) => {
+        const monitor = { settings: jest.fn(), configure: jest.fn() };
+        const repositoryOf = jest.fn().mockResolvedValue(repository);
+        const controller = new SecurityScansController(
+            { user: { uuid: 'owner', organization: { uuid: 'org' } } } as any,
+            { repositoryOf } as any,
+            {} as any,
+            {} as any,
+            { ensure } as any,
+            { isEnabledFor: async () => true } as any,
+            {} as any,
+            undefined,
+            monitor as any,
+        );
+        return { controller, monitor, ensure, repositoryOf };
+    };
+    const target = { organizationId: 'org', teamId: 'team', repository };
+    const body = { teamId: 'team', repositoryId: 'repo' };
+
+    it('reads with read access and sets only with the right to scan that repository', async () => {
+        const { controller, monitor, ensure } = build();
+        await controller.packageCheck({ ...body, operation: 'read' });
+        expect(ensure).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                action: Action.Read,
+                resource: ResourceType.SecurityScan,
+                repoIds: ['repo'],
+            }),
+        );
+        expect(monitor.settings).toHaveBeenCalledWith(target);
+        expect(monitor.configure).not.toHaveBeenCalled();
+        await controller.packageCheck({
+            ...body,
+            operation: 'set',
+            check: true,
+        });
+        expect(ensure).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                action: Action.Create,
+                repoIds: ['repo'],
+            }),
+        );
+        expect(monitor.configure).toHaveBeenCalledWith(target, 'owner', {
+            check: true,
+            alerts: undefined,
+        });
+    });
+
+    it('changes nothing for who may not scan the repository', async () => {
+        const { controller, monitor, repositoryOf } = build(
+            jest.fn().mockRejectedValue(new ForbiddenException()),
+        );
+        await expect(
+            controller.packageCheck({
+                ...body,
+                operation: 'set',
+                alerts: true,
+            }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(repositoryOf).not.toHaveBeenCalled();
+        expect(monitor.configure).not.toHaveBeenCalled();
     });
 });
 

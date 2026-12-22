@@ -6,6 +6,10 @@ import type { AdvisoryDetail } from '../domain/advisory-details';
 import type { RuntimeAlert } from '../domain/node-releases';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 
+/**
+ * A repository's yes to looking its packages up on OSV.dev: scans check them
+ * only while this record exists. The alerts are a choice on top of it.
+ */
 @Schema({ collection: 'security_scan_advisory_monitors', timestamps: true })
 export class AdvisoryMonitorModel {
     @Prop({ type: String }) _id: string;
@@ -14,6 +18,11 @@ export class AdvisoryMonitorModel {
     @Prop({ type: Object, required: true })
     repository: SecurityScanRecord['repository'];
     @Prop({ type: String, required: true }) userId: string;
+    /**
+     * False: only scans and "Check now" look the packages up. Absent, as on
+     * records from before the choice existed: the alerts are on.
+     */
+    @Prop({ type: Boolean }) alerts?: boolean;
     @Prop({ type: Date, required: true }) nextCheck: Date;
     @Prop({ type: Object }) merge?: {
         advanced?: boolean;

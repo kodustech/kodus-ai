@@ -83,8 +83,8 @@ it("shows what the live check found on this scan's own packages", () => {
 
 it("never says checked while the first check is pending, failed, or belongs to another scan", () => {
     for (const monitoring of [
-        { enabled: true },
-        { enabled: true, failed: true },
+        { enabled: true, alerts: true },
+        { enabled: true, alerts: false, failed: true },
         { enabled: true, checkedAt: "2026-12-22", tracked: 1, otherScan: true },
         { enabled: true, checkedAt: "2026-12-22", tracked: 0 },
     ]) {
@@ -93,6 +93,12 @@ it("never says checked while the first check is pending, failed, or belongs to a
         expect(screen.queryByText("None known")).toBeNull();
         unmount();
     }
+});
+
+it("offers the check when it was allowed only after this scan ran", () => {
+    show({}, { monitoring: { enabled: true, alerts: false } });
+    screen.getByText("1 package found, not checked for vulnerabilities");
+    screen.getByRole("button", { name: "Check now" });
 });
 
 it("says partly when the newest check failed, a private package was left out, or the list was cut", () => {

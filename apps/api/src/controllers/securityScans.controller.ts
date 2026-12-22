@@ -195,6 +195,14 @@ export class SaveSecurityScanScheduleDto {
     @IsIn(['daily', 'weekly'])
     cadence: 'daily' | 'weekly';
 
+    @ApiPropertyOptional({
+        description:
+            'The schedule repeats a scan just started: a new weekly one first runs a week from now, not the next night.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    afterScan?: boolean;
+
     @ApiPropertyOptional({ description: 'Spend limit for each run, in USD.' })
     @IsOptional()
     @Type(() => Number)
@@ -333,9 +341,44 @@ export class ThreatModelDto {
     @IsOptional() @IsObject() config?: Record<string, unknown>;
 }
 export class MonitorAdvisoriesDto {
-    @ApiProperty()
+    @ApiProperty({
+        description:
+            'true checks the packages now; false stops sending them and the alerts.',
+    })
     @IsBoolean()
     enabled: boolean;
+}
+
+export class PackageCheckDto {
+    @ApiProperty()
+    @IsString()
+    teamId: string;
+
+    @ApiProperty()
+    @IsString()
+    repositoryId: string;
+
+    @ApiProperty({ enum: ['read', 'set'] })
+    @IsIn(['read', 'set'])
+    operation: 'read' | 'set';
+
+    @ApiProperty({
+        required: false,
+        description:
+            'Whether scans look its packages up on OSV.dev. false also turns the alerts off.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    check?: boolean;
+
+    @ApiProperty({
+        required: false,
+        description:
+            'Whether they are also looked up every 15 minutes, telling you of new vulnerabilities. true also turns the check on.',
+    })
+    @IsOptional()
+    @IsBoolean()
+    alerts?: boolean;
 }
 
 export class SetScheduleEnabledDto {
@@ -650,6 +693,41 @@ export class SecurityScansController {
         );
     }
 
+    @Post('package-check')
+    @ApiOperation({
+        summary: "Whether a repository's packages are checked on OSV.dev",
+        description:
+            "Reads or sets, for one repository, whether scans send its package names and versions to OSV.dev to find known vulnerabilities, and whether alerts repeat that between scans. Off until set. Reading needs read access to the repository's scans; setting, the right to scan it.",
+    })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async packageCheck(@Body() body: PackageCheckDto) {
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: body.operation === 'read' ? Action.Read : Action.Create,
+            resource: ResourceType.SecurityScan,
+            repoIds: [body.repositoryId],
+        });
+        if (!this.advisoryMonitor) throw new BadRequestException();
+        const scope = {
+            organizationId: await this.organizationId(),
+            teamId: body.teamId,
+        };
+        const target = {
+            ...scope,
+            repository: await this.startSecurityScan.repositoryOf(
+                scope,
+                body.repositoryId,
+            ),
+        };
+        return body.operation === 'read'
+            ? this.advisoryMonitor.settings(target)
+            : this.advisoryMonitor.configure(target, this.request.user.uuid, {
+                  check: body.check,
+                  alerts: body.alerts,
+              });
+    }
+
     @Post()
     @ApiOperation({
         summary: 'Start a security scan',
@@ -855,6 +933,7 @@ export class SecurityScansController {
                 customInstructions: body.customInstructions,
             }),
             enabled: body.enabled,
+            afterScan: body.afterScan,
             requestedBy: {
                 userId: this.request.user?.uuid,
                 email: this.request.user?.email,
@@ -909,7 +988,8 @@ export class SecurityScansController {
 
     @Post(':id/advisories')
     @ApiOperation({
-        summary: 'Enable or stop npm advisory monitoring for the repository',
+        summary:
+            "Check a finished scan's packages now, or stop checking the repository",
     })
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
@@ -932,11 +1012,10 @@ export class SecurityScansController {
         });
         if (writable !== null)
             await this.getSecurityScans.get(organizationId, id, writable);
-        return this.advisoryMonitor!.configure(
-            scan,
-            this.request.user.uuid,
-            body.enabled,
-        );
+        const { uuid } = this.request.user;
+        if (body.enabled) return this.advisoryMonitor!.checkNow(scan, uuid);
+        await this.advisoryMonitor!.configure(scan, uuid, { check: false });
+        return this.advisoryMonitor!.status(scan);
     }
 
     @Post(':id/cancel')

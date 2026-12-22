@@ -21,18 +21,18 @@ export const advisoriesUnchecked = (report: Report) =>
 
 /**
  * The one place that says the packages were not checked for vulnerabilities:
- * why, what leaves for the check, and the button that turns it on. Nothing is
- * sent before the click.
+ * why, what leaves for the check, and the button that runs it. Nothing is
+ * sent before the click, and it turns no alerts on.
  */
 export function AlertsRecheck({
     scan,
     packages,
-    onEnabled,
+    onChecked,
 }: {
     scan: SecurityScan;
     /** How many packages the scan listed. */
     packages: number;
-    onEnabled: (monitoring: AdvisoryMonitoring) => void;
+    onChecked: (monitoring: AdvisoryMonitoring) => void;
 }) {
     const manage = usePermission(
         Action.Create,
@@ -42,7 +42,7 @@ export function AlertsRecheck({
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(false);
-    async function enable() {
+    async function check() {
         setBusy(true);
         setError(false);
         try {
@@ -54,7 +54,7 @@ export function AlertsRecheck({
                     staleTime: 0,
                 })
             ).applicationReport?.monitoring;
-            onEnabled(fresh ?? monitoring);
+            onChecked(fresh ?? monitoring);
         } catch {
             setError(true);
             setBusy(false);
@@ -74,8 +74,8 @@ export function AlertsRecheck({
                     <p className="text-text-secondary text-xs leading-5">
                         To check them, Kodus sends their names and versions,
                         private npm names included, to OSV.dev, a public
-                        vulnerability database. Nothing is sent until you turn
-                        this on.
+                        vulnerability database. The next scans of this
+                        repository will check them too.
                     </p>
                 </div>
                 {manage && scan.status === "completed" && (
@@ -83,36 +83,32 @@ export function AlertsRecheck({
                         size="sm"
                         variant="helper"
                         loading={busy}
-                        onClick={enable}>
-                        Turn on alerts and check
+                        onClick={check}>
+                        Check now
                     </Button>
                 )}
             </div>
             {!manage ? (
                 <p className="text-text-secondary text-xs">
-                    Ask someone who manages this repository to turn on
-                    Dependency alerts.
+                    Ask someone who can scan this repository to check them.
                 </p>
             ) : (
                 scan.status !== "completed" && (
                     <p className="text-text-secondary text-xs">
-                        This scan did not finish. Run the scan again to turn
-                        this on.
+                        This scan did not finish. Run it again to check them.
                     </p>
                 )
             )}
             {error && (
                 <p role="alert" className="text-xs">
-                    Couldn’t turn on Dependency alerts. Reload to check the
-                    current setting.
+                    We couldn’t check the packages. Try again.
                 </p>
             )}
-            <AlertsHelp />
         </section>
     );
 }
 
-/** What Dependency alerts send and when they notify, for who asks. */
+/** What the vulnerability alerts send and when they notify, for who asks. */
 export const AlertsHelp = () => (
     <details className="text-text-secondary text-xs leading-5">
         <summary className="hover:text-text-primary w-fit cursor-pointer font-medium">
@@ -145,12 +141,13 @@ export const AlertsHelp = () => (
             <li>
                 You are alerted only on what needs action now: critical, high,
                 malicious or used in real attacks in code that ships, or a
-                missed Node.js security release. The rest stays here.
+                missed Node.js security release. The rest is in Coverage,
+                Dependencies.
             </li>
             <li>
                 The list is refreshed after Dependencies scans and after merges
-                that change a lockfile. While this is on, those scans check the
-                same list on OSV.dev too.
+                that change a lockfile. Turning the alerts on also makes those
+                scans check the same list on OSV.dev.
             </li>
         </ul>
     </details>

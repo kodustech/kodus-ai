@@ -1,11 +1,17 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { SettingsGroup, SettingsRow } from "@components/system/settings-group";
 import { Button } from "@components/ui/button";
 import { Link } from "@components/ui/link";
+import { Switch } from "@components/ui/switch";
+import { usePermission } from "@services/permissions/hooks";
+import { Action, ResourceType } from "@services/permissions/types";
+import { usePackageCheck } from "@services/security-scans/package-check";
 import type { SecurityScan } from "@services/security-scans/types";
+import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
+import { AlertsHelp } from "./alerts-recheck";
 import type { RepositoryOption } from "./repository-combobox";
 import { SchedulesButton } from "./schedules-dialog";
 import { ThreatModel } from "./threat-model";
@@ -49,6 +55,12 @@ export function SecuritySetup({
                     }
                 />
                 {!cloud && (
+                    <VulnerabilityAlerts
+                        key={repository?.id}
+                        repositoryId={repository?.id}
+                    />
+                )}
+                {!cloud && (
                     <SettingsRow
                         title="Linked repositories"
                         description={
@@ -78,6 +90,81 @@ export function SecuritySetup({
         </div>
     );
 }
+
+/**
+ * On or off for the picked repository. Off leaves what its scans check as it
+ * is, and says so: package names may still be sent when one runs.
+ */
+const VulnerabilityAlerts = ({ repositoryId }: { repositoryId?: string }) => {
+    const { teamId } = useSelectedTeamId();
+    const manage = usePermission(
+        Action.Create,
+        ResourceType.SecurityScan,
+        repositoryId,
+    );
+    const { saved, isError, save } = usePackageCheck(teamId, repositoryId);
+    const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const change = async (alerts: boolean) => {
+        setBusy(true);
+        setFailed(false);
+        try {
+            await save({ alerts });
+        } catch {
+            setFailed(true);
+        } finally {
+            setBusy(false);
+        }
+    };
+    return (
+        <SettingsRow
+            title="Vulnerability alerts"
+            inlineControl
+            description={
+                !repositoryId
+                    ? "Pick a repository above to be told when one of its packages gets a new vulnerability."
+                    : "Be told when a package this repository uses gets a new vulnerability. Sends package names and versions, private npm names included, to OSV.dev, a public database."
+            }
+            control={
+                repositoryId &&
+                saved &&
+                (manage ? (
+                    <Switch
+                        size="sm"
+                        aria-label="Vulnerability alerts"
+                        checked={saved.alerts}
+                        loading={busy}
+                        disabled={busy}
+                        onCheckedChange={change}
+                    />
+                ) : (
+                    <span className="text-text-secondary text-sm">
+                        {saved.alerts ? "On" : "Off"}
+                    </span>
+                ))
+            }>
+            {repositoryId && (
+                <div className="flex flex-col gap-2 text-xs">
+                    {(isError || failed) && (
+                        <p role="alert" className="text-danger">
+                            {failed
+                                ? "We couldn’t save this. Try again."
+                                : "We couldn’t load this setting. Reload the page."}
+                        </p>
+                    )}
+                    {saved?.check && !saved.alerts && (
+                        <p className="text-text-secondary">
+                            Deep scans still check its packages on OSV.dev when
+                            they run. To stop that, uncheck “Check for known
+                            vulnerabilities” when you run one.
+                        </p>
+                    )}
+                    <AlertsHelp />
+                </div>
+            )}
+        </SettingsRow>
+    );
+};
 
 const SettingLink = ({
     href,
