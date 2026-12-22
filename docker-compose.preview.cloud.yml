@@ -52,6 +52,9 @@ services:
 
     runtime-openbao:
         profiles: !reset []
+        # As in Cloud: a client certificate is required on 8200, besides the
+        # AppRole. Only the seal differs (static here, AWS KMS there).
+        command: ['server', '-config=/openbao/config', '-config=/openbao/listener/mtls.hcl', '-config=/openbao/seal/static.hcl']
         volumes:
             - preview-bao-server:/openbao/secrets:ro
         ports: !reset []

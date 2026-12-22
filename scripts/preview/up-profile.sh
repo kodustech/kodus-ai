@@ -97,6 +97,8 @@ compose_build="RUNO_PUBLIC_URL=build RUNO_PUBLIC_HOST=build RUNO_URL_WEBHOOKS=bu
             runo exec -- "docker exec $client printenv API_DEEP_SCAN_OPENBAO_ADDR | grep -qx 'https://runtime-openbao:8200'"
             runo exec -- "docker exec -w /usr/src/app -e API_NODE_ENV=test -e NODE_OPTIONS=--experimental-vm-modules $client node_modules/.bin/jest --runInBand --runTestsByPath libs/security-scan/infrastructure/cloud-signer.openbao.integration.spec.ts"
         done
+        # OpenBao answers no one without a client certificate.
+        runo exec -- "docker exec -i kodus_api node -" <scripts/preview/openbao-requires-client-cert.js
     fi
     # The recipe seeds as part of `up`'s data step, which runs BEFORE `push`
     # syncs this commit — and on an environment that already exists `up`
