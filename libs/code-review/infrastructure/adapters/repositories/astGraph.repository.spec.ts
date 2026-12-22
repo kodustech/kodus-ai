@@ -630,11 +630,11 @@ describe('AstGraphRepository — exportNamedNodesJsonString', () => {
             ['src/repositories/'],
         ]);
         const sql = query.mock.calls[0][0].replace(/--.*$/gm, '');
-        // Within a name, definitions in preferred files or of a preferred
-        // parent type rank first (NULL counts as not preferred), then those
-        // under a preferred directory, then the path order.
+        // Within a name, definitions in preferred files rank first, then those
+        // of a preferred parent type (NULL counts as not preferred), then
+        // those under a preferred directory, then the path order.
         expect(sql).toMatch(
-            /PARTITION BY name\s+ORDER BY \(file_path = ANY\(\$5::text\[\]\)\s+OR parent_name = ANY\(\$6::text\[\]\)\) IS TRUE DESC,\s+EXISTS \(SELECT 1 FROM unnest\(\$7::text\[\]\) dir\s+WHERE starts_with\(file_path, dir\)\) DESC,\s+file_path, line_start/,
+            /PARTITION BY name\s+ORDER BY file_path = ANY\(\$5::text\[\]\) DESC,\s+\(parent_name = ANY\(\$6::text\[\]\)\) IS TRUE DESC,\s+EXISTS \(SELECT 1 FROM unnest\(\$7::text\[\]\) dir\s+WHERE starts_with\(file_path, dir\)\) DESC,\s+file_path, line_start/,
         );
         expect(sql).toMatch(
             /WHERE repo_id = \$1\s+AND name = ANY\(\$2::text\[\]\)\s+AND NOT is_test\s+AND kind <> 'Test'\s+AND NOT \(file_path = ANY\(\$3::text\[\]\)\)/,

@@ -713,11 +713,13 @@ export class AstGraphRepository {
      * name (every name's first definition, then every name's second, ...),
      * so a name defined in many files cannot use up the others' share. Within
      * a name, definitions in `preferFiles` (the files the changed code
-     * imports or already calls into) or whose parent is in `preferTypes`
-     * (types the changed files name, which also covers a class imported
-     * through a barrel index) come first, then those
-     * under `preferDirs` (the directories of the barrels it imports, each
-     * ending in `/`), so a cut does not drop the one a call resolves to.
+     * imports or already calls into) come first, then those whose parent is
+     * in `preferTypes` (every name in the changed files, which also covers a
+     * class imported through a barrel index), then those under `preferDirs`
+     * (the directories of the barrels it imports, each ending in `/`), so a
+     * cut does not drop the one a call resolves to. The files outrank the
+     * types because a large changed file can name more classes that define a
+     * name than the name's share holds.
      * Served by idx_ast_nodes_repo_name.
      */
     async exportNamedNodesJsonString(
@@ -752,8 +754,8 @@ export class AstGraphRepository {
                     SELECT *, row_number() OVER (
                         PARTITION BY name
                         -- IS TRUE: a NULL parent_name must not sort first.
-                        ORDER BY (file_path = ANY($5::text[])
-                                  OR parent_name = ANY($6::text[])) IS TRUE DESC,
+                        ORDER BY file_path = ANY($5::text[]) DESC,
+                                 (parent_name = ANY($6::text[])) IS TRUE DESC,
                                  EXISTS (SELECT 1 FROM unnest($7::text[]) dir
                                          WHERE starts_with(file_path, dir)) DESC,
                                  file_path, line_start
