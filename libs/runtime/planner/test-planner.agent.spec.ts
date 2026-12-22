@@ -1094,16 +1094,20 @@ describe('the closed cause the planner gives a cannotProve line', () => {
 describe('job_only, the cause for code no probe reaches from outside', () => {
     // A webhook handler a target serves is an HTTP route a request reaches: "Code a request reaches always gets a probe".
     // Nothing in the Runtime turns queues, crons or webhooks off, so neither text gives the model that premise.
-    it('covers only a webhook no target serves, and never says the environment turns anything off', () => {
+    it('covers only a webhook no service serves, and never says the environment turns anything off', () => {
         const tools = testPlannerTools({ base: readerOf(BASE), head: readerOf(HEAD) }, request(), plannerState());
         const description: string = (tools.find((t) => t.name === SUBMIT_PLAN_TOOL)!.inputSchema as any).properties.cannotProveCauses.description;
         const prompt = testPlannerSystemPrompt([]);
         for (const text of [description, prompt]) {
             const hint = text.slice(text.indexOf('job_only'), text.indexOf('port_not_target', text.indexOf('job_only')));
-            expect(hint).toContain('a webhook served on no target');
+            expect(hint).toContain('a webhook no service of the environment serves');
+            // A webhook a service serves on a port no target covers is port_not_target, whose advice gets it probed.
+            expect(hint).not.toContain('served on no target');
             expect(hint).toMatch(/a webhook (handler )?a target serves is a route/);
             expect(hint).not.toMatch(/turns? (those )?off/);
             expect(hint).not.toContain('a webhook from another system');
+            const portRule = text.slice(text.indexOf('port_not_target', text.indexOf('job_only')), text.indexOf('other', text.indexOf('port_not_target', text.indexOf('job_only'))));
+            expect(portRule).toContain('a webhook handler included');
         }
     });
 });

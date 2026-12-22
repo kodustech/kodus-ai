@@ -266,7 +266,7 @@ export const DECLINED_CAUSE_WORDS: Record<CannotProveCause, string> = {
     could_not_trace: 'Kody could not find the request that reaches it',
     needs_login: 'the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
     port_not_target: "Kody judged it is served on a port the environment's recipe does not expose",
-    job_only: 'only a queue, a scheduled job, an LLM call or a webhook served on no target reaches it, so no probe can reach it from outside',
+    job_only: 'only a queue, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so no probe can reach it from outside',
     other: 'Kody could not test it',
 };
 
