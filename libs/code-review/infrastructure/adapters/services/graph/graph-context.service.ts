@@ -709,12 +709,15 @@ function withoutStringLiterals(code: string): string {
  */
 function codeOfAddedLine(line: string, hashComments: boolean): string {
     const trimmed = line.trimStart();
-    if (/^(\/\/|\/\*|\*|<!--|--)/.test(trimmed)) return '';
-    if (hashComments && trimmed.startsWith('#')) return '';
-    let code = withoutStringLiterals(line);
-    code = code.replace(/\/\/.*$|\/\*.*?(\*\/|$)/g, ' ');
-    if (hashComments) code = code.replace(/#.*$/, ' ');
-    return code;
+    if (hashComments) {
+        // `//` is floor division and `*`/`**` unpack arguments here.
+        if (trimmed.startsWith('#')) return '';
+        return withoutStringLiterals(line).replace(/#.*$/, ' ');
+    }
+    // A doc-comment line is `*` then a space, `/` or nothing: `*cfg = ...`
+    // (Go) is code.
+    if (/^(\/\/|\/\*|\*(\s|\/|$)|<!--)/.test(trimmed)) return '';
+    return withoutStringLiterals(line).replace(/\/\/.*$|\/\*.*?(\*\/|$)/g, ' ');
 }
 
 /**

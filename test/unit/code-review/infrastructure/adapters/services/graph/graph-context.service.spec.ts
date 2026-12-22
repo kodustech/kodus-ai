@@ -736,6 +736,44 @@ describe('GraphContextService', () => {
             ]);
         });
 
+        it('reads a Go dereference assignment as code, a doc-comment line still as a comment', async () => {
+            await service.generateContext(
+                mockSandbox,
+                patchOf(
+                    'main.go',
+                    '/**',
+                    ' * a doc line naming docOnly()',
+                    ' *',
+                    ' */',
+                    '\t*cfg = conf.Load(path)',
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual(['Load', 'cfg', 'conf', 'path']);
+        });
+
+        it('reads Python star-arg lines and floor division as code, # as the only comment', async () => {
+            await service.generateContext(
+                mockSandbox,
+                patchOf(
+                    'src/pages.py',
+                    '        **build_options(cfg),',
+                    '    pages = total // per_page(cfg)  # not_called(x)',
+                    '    # commented_out(cfg)',
+                ),
+                REPO_ID,
+            );
+
+            expect(namesAsked()).toEqual([
+                'build_options',
+                'per_page',
+                'cfg',
+                'pages',
+                'total',
+            ]);
+        });
+
         it('puts called names of non-test files first, spec files last, so a later call still fits under the cap', async () => {
             // Shaped like a PR whose spec files come first and use up the cap.
             const spec = {
