@@ -55,7 +55,7 @@ func newForge(t *testing.T) *forge {
 		case strings.HasPrefix(r.URL.Path, "/api/v3/repos/acme/shop/tarball/") && r.Header.Get("Authorization") == "Bearer "+testToken:
 			f.tarballs++
 			sha := filepath.Base(r.URL.Path)
-			_, _ = w.Write(f.git("archive", "--format=tar.gz", "--prefix=acme-shop-"+sha[:7]+"/", sha)) //nolint:gosec // G705: a test server's archive
+			_, _ = w.Write(f.git("archive", "--format=tar.gz", "--prefix=acme-shop-"+sha[:7]+"/", sha)) //nolint:gosec,contextcheck // G705: a test server's archive; git() is the test's own
 		case strings.HasPrefix(r.URL.Path, "/acme/shop.git/") && r.Header.Get("Authorization") == "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+testToken)):
 			f.gitCalls++
 			if f.refuseGit {
