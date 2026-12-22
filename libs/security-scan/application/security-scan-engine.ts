@@ -495,6 +495,30 @@ interface ScanGuard {
     commands: SandboxInstance['remoteCommands'];
 }
 
+/**
+ * What the units running at once share, so one flaw in the code they all read
+ * takes one check: the findings a unit kept, before its turn to be folded in,
+ * and the checks running now.
+ */
+interface SharedChecks {
+    kept: ScanFinding[];
+    running: { finding: ScanFinding; ended: Promise<void> }[];
+}
+
+/** Marks `finding` as being checked; the returned call ends it. */
+function beginCheck(shared: SharedChecks, finding: ScanFinding): () => void {
+    let end!: () => void;
+    const check = {
+        finding,
+        ended: new Promise<void>((resolve) => (end = resolve)),
+    };
+    shared.running.push(check);
+    return () => {
+        shared.running.splice(shared.running.indexOf(check), 1);
+        end();
+    };
+}
+
 /** A finding whose identity (its CWE, its function) could not be read. */
 const UNIDENTIFIED = Symbol('unidentified finding');
 
@@ -845,6 +869,7 @@ export class SecurityScanEngine {
         this.known = new Set(known);
         this.identify = params.identify;
         const findings: ScanFinding[] = [];
+        const shared: SharedChecks = { kept: [], running: [] };
         const refuted: RefutedFinding[] = [];
         const examined = new Set<string>();
         const examinedByClass = new Map<VulnClass, Set<string>>();
@@ -1187,9 +1212,15 @@ export class SecurityScanEngine {
                     unitHits,
                     existingFiles,
                     signal,
-                    () => [...known, ...(params.reported ?? []), ...findings],
+                    () => [
+                        ...known,
+                        ...(params.reported ?? []),
+                        ...findings,
+                        ...shared.kept,
+                    ],
                     reproduceOneAtATime,
                     progress.get(unit.id),
+                    shared,
                 ).catch((error) => {
                     // A unit that throws (a checkout a reproduction changed
                     // and could not be put back) stops every unit: none may
@@ -1881,6 +1912,8 @@ export class SecurityScanEngine {
         oneAtATime: Serial = serially(),
         /** Where an earlier slice left this unit, if it did. */
         resume?: ScanUnitProgress,
+        /** What the units running now checked or are checking. */
+        shared: SharedChecks = { kept: [], running: [] },
     ): Promise<AuditResult> {
         const findings: ScanFinding[] = [];
         // Findings the independent check refuted: never reported.
@@ -2141,6 +2174,24 @@ export class SecurityScanEngine {
                     if (!finding) {
                         continue;
                     }
+                    // The units running now read the same shared code: while
+                    // one of them checks this same flaw, wait for its answer
+                    // instead of paying for another. Refuted there, it still
+                    // takes a check of its own here. A unit waits only
+                    // before it starts a check, so no two wait on each other.
+                    for (;;) {
+                        const twin = shared.running.find((c) =>
+                            isDuplicate([c.finding], finding),
+                        );
+                        if (!twin) break;
+                        await twin.ended;
+                    }
+                    if (
+                        signal.aborted ||
+                        (params.deadlineAt && this.now() >= params.deadlineAt)
+                    ) {
+                        return { findings, aborted: true, ...progressSoFar() };
+                    }
                     const repeats = duplicatesOf(earlier(), finding);
                     // Kept only when it is no duplicate of this unit's own:
                     // then new, or stored as the open issue it repeats.
@@ -2154,79 +2205,93 @@ export class SecurityScanEngine {
                             this.sightOwnPlace(finding, sighted);
                         continue;
                     }
-                    // Only what would be reported takes the independent
-                    // check: a refuted finding is dropped, and an open issue
-                    // it repeated is not found again by it.
-                    // Judged against its own class's brief, not the lens's.
-                    const verdict = await this.verifyFinding(
-                        params,
-                        unit,
-                        finding.vulnerabilityClass,
-                        hits,
-                        finding,
-                        signal,
-                    );
-                    if (
-                        signal.aborted ||
-                        (params.deadlineAt && this.now() >= params.deadlineAt)
-                    ) {
-                        return { findings, aborted: true, ...progressSoFar() };
-                    }
-                    if (!verdict.keep) {
-                        refuted.push({
-                            finding,
-                            rationale: verdict.rationale,
-                        });
-                        logger.log({
-                            message:
-                                'Security finding refuted by the independent check',
-                            context: SecurityScanEngine.name,
-                            metadata: {
-                                organizationId: params.organizationId,
-                                teamId: params.teamId,
-                                repositoryId: params.repositoryId,
-                                unit: unit.id,
-                                vulnClass,
-                                cwe: finding.cwe,
-                                filePath: finding.filePath,
-                                startLine: finding.startLine,
-                                rationale: verdict.rationale.slice(0, 300),
-                            },
-                        });
-                        continue;
-                    }
-                    if (verdict.severity) finding.severity = verdict.severity;
-                    // Kept either way (fail-open), but a finding the check
-                    // never judged must not read as one it confirmed.
-                    finding.verified = verdict.judged;
-                    if (verdict.assumption) {
-                        finding.assumption = verdict.assumption;
-                    }
-                    if (verdict.foothold) finding.foothold = verdict.foothold;
-                    if (repeats.length) this.sightOwnPlace(finding, sighted);
-                    if (
-                        !repeats.length ||
-                        this.refreshes(finding, repeats, sighted)
-                    ) {
-                        await this.stampProof(params, finding);
-                        await this.attachReaderCheck(params, finding);
-                        await this.attachSummary(
+                    const endCheck = beginCheck(shared, finding);
+                    try {
+                        // Only what would be reported takes the independent
+                        // check: a refuted finding is dropped, and an open issue
+                        // it repeated is not found again by it.
+                        // Judged against its own class's brief, not the lens's.
+                        const verdict = await this.verifyFinding(
                             params,
+                            unit,
+                            finding.vulnerabilityClass,
+                            hits,
                             finding,
-                            verdict.rationale,
+                            signal,
                         );
-                        findings.push(finding);
-                        recordReportedStep(this.trace, {
-                            vulnerabilityClass: vulnClass,
-                            step: output.steps ?? 0,
-                            touchedAtCall: firstCallTouching(
-                                output.toolCalls,
-                                finding.filePath,
-                            ),
-                            verified: verdict.judged,
-                        });
-                    } else {
-                        sighted.push(...repeats);
+                        if (
+                            signal.aborted ||
+                            (params.deadlineAt &&
+                                this.now() >= params.deadlineAt)
+                        ) {
+                            return {
+                                findings,
+                                aborted: true,
+                                ...progressSoFar(),
+                            };
+                        }
+                        if (!verdict.keep) {
+                            refuted.push({
+                                finding,
+                                rationale: verdict.rationale,
+                            });
+                            logger.log({
+                                message:
+                                    'Security finding refuted by the independent check',
+                                context: SecurityScanEngine.name,
+                                metadata: {
+                                    organizationId: params.organizationId,
+                                    teamId: params.teamId,
+                                    repositoryId: params.repositoryId,
+                                    unit: unit.id,
+                                    vulnClass,
+                                    cwe: finding.cwe,
+                                    filePath: finding.filePath,
+                                    startLine: finding.startLine,
+                                    rationale: verdict.rationale.slice(0, 300),
+                                },
+                            });
+                            continue;
+                        }
+                        if (verdict.severity)
+                            finding.severity = verdict.severity;
+                        // Kept either way (fail-open), but a finding the check
+                        // never judged must not read as one it confirmed.
+                        finding.verified = verdict.judged;
+                        if (verdict.assumption) {
+                            finding.assumption = verdict.assumption;
+                        }
+                        if (verdict.foothold)
+                            finding.foothold = verdict.foothold;
+                        if (repeats.length)
+                            this.sightOwnPlace(finding, sighted);
+                        if (
+                            !repeats.length ||
+                            this.refreshes(finding, repeats, sighted)
+                        ) {
+                            await this.stampProof(params, finding);
+                            await this.attachReaderCheck(params, finding);
+                            await this.attachSummary(
+                                params,
+                                finding,
+                                verdict.rationale,
+                            );
+                            findings.push(finding);
+                            shared.kept.push(finding);
+                            recordReportedStep(this.trace, {
+                                vulnerabilityClass: vulnClass,
+                                step: output.steps ?? 0,
+                                touchedAtCall: firstCallTouching(
+                                    output.toolCalls,
+                                    finding.filePath,
+                                ),
+                                verified: verdict.judged,
+                            });
+                        } else {
+                            sighted.push(...repeats);
+                        }
+                    } finally {
+                        endCheck();
                     }
                 }
             } catch (error) {
@@ -2387,7 +2452,7 @@ export class SecurityScanEngine {
                 // Where its other places are is not stored: any file may hold one.
                 !!k.places?.length,
         );
-        return reported.filter(
+        return [...new Set(reported)].filter(
             (f) =>
                 !this.known.has(f) &&
                 (files.has(f.filePath) ||

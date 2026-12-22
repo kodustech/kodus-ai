@@ -31,6 +31,9 @@ const http = require('http');
 const EXPLORATION_PREFERENCE = [/^readRepoInstruction$/, /read/i, /grep|search/i, /list|find/i];
 const DONE_TOOL = /^(submit|done|final|finish|report)/i;
 const VERDICT_TOOL = 'submitVerdict';
+// Opening of FINALIZE_SYSTEM_PROMPT (libs/security-scan/domain/scan-prompts.ts).
+const SCAN_FINALIZE = "You turn an auditor's confirmed security finding into a structured record";
+const SCAN_RECORD = { title: 'fake', severity: 'high', cwe: 'CWE-89', attackPath: [], fix: 'fake', appWide: false };
 const INSTRUCTIONS_BLOCK = /label "repo_instruction"/;
 
 function resolveRef(ref, root) {
@@ -142,6 +145,9 @@ function decide(body) {
                   : [];
         return { text: JSON.stringify(instanceOf(format.json_schema.schema, format.json_schema.schema, 0, prefer)) };
     }
+    // The scan's structuring call: its route sends no schema, and a finding
+    // without this answer never reaches the scan's own check.
+    if (format && promptText(body).includes(SCAN_FINALIZE)) return { text: JSON.stringify(SCAN_RECORD) };
     return { text: '{}' };
 }
 
