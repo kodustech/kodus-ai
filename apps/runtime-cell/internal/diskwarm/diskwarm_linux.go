@@ -149,6 +149,8 @@ type Recorder struct {
 	done chan recorded
 	dir  string
 	size int64
+	// limit is the blocks the list may hold now: buildBlocks, then maxBlocks.
+	limit atomic.Int64
 }
 
 // NewRecorder records reads of the disk path is on, for the list at file.
@@ -156,11 +158,10 @@ func NewRecorder(log *slog.Logger, file, path string) *Recorder {
 	return &Recorder{log: log, file: file, path: path}
 }
 
-// Record empties the host's page cache, once the disk holds what the build
-// wrote, and records what is read from then on: the app that starts next reads
-// the disk as it will on a host made from it. Called again while it records,
-// it does nothing. A host that cannot record says why and works as before.
-func (r *Recorder) Record(ctx context.Context) {
+// Build records what a setup's build reads from here on, up to its half of
+// the list. A build on a host made from an earlier template reads the layers
+// it keeps from the disk, as a pull request's build on the next one will.
+func (r *Recorder) Build() {
 	if r == nil {
 		return
 	}
@@ -169,12 +170,61 @@ func (r *Recorder) Record(ctx context.Context) {
 	if r.stop != nil {
 		return
 	}
+	r.limit.Store(buildBlocks)
+	if err := r.begin(); err != nil {
+		r.log.Warn("disk.record.off", "err", err)
+	}
+}
+
+// Pause leaves what is read out of the list (an image's export and pull read
+// whole layers, which no boot does) until Pause(false) or Record.
+func (r *Recorder) Pause(on bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stop != nil {
+		r.trace(!on)
+	}
+}
+
+// trace turns the instance's events on or off.
+func (r *Recorder) trace(on bool) {
+	v := "0"
+	if on {
+		v = "1"
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, "tracing_on"), []byte(v), 0o600); err != nil {
+		r.log.Warn("disk.record.pause", "on", on, "err", err)
+	}
+}
+
+// Record empties the host's page cache, once the disk holds what the build
+// wrote, and records what is read from then on: the app that starts next reads
+// the disk as it will on a host made from it. Called again, it does nothing. A
+// host that cannot record says why and works as before.
+func (r *Recorder) Record(ctx context.Context) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stop != nil && r.limit.Load() == maxBlocks {
+		return
+	}
+	if r.stop != nil {
+		r.trace(false)
+	}
+	r.limit.Store(maxBlocks)
 	began := time.Now()
 	if err := forget(ctx); err != nil {
 		r.log.Warn("disk.record.off", "err", err)
 		return
 	}
-	if err := r.begin(); err != nil {
+	if r.stop != nil {
+		r.trace(true)
+	} else if err := r.begin(); err != nil {
 		r.log.Warn("disk.record.off", "err", err)
 		return
 	}
@@ -222,12 +272,12 @@ func (r *Recorder) begin() error {
 		return fmt.Errorf("diskwarm: trace pipe: %w", err)
 	}
 	r.stop, r.done, r.dir, r.size = make(chan struct{}), make(chan recorded, 1), dir, size
-	go collect(pipe, r.stop, r.done)
+	go collect(pipe, r.stop, r.done, &r.limit)
 	return nil
 }
 
 // collect reads the trace until stop is closed and the buffer is empty.
-func collect(pipe int, stop <-chan struct{}, done chan<- recorded) {
+func collect(pipe int, stop <-chan struct{}, done chan<- recorded, limit *atomic.Int64) {
 	defer func() { _ = unix.Close(pipe) }()
 	var rec recorded
 	var rest string
@@ -239,6 +289,7 @@ func collect(pipe int, stop <-chan struct{}, done chan<- recorded) {
 			rest = lines[len(lines)-1]
 			for _, l := range lines[:len(lines)-1] {
 				if off, size, ok := issued(l); ok {
+					rec.limit = int(limit.Load())
 					rec.add(off, size)
 				}
 			}
@@ -302,7 +353,7 @@ func (r *Recorder) Save() {
 	if r.stop == nil {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(r.dir, "tracing_on"), []byte("0"), 0o600)
+	r.trace(false)
 	close(r.stop)
 	rec := <-r.done
 	r.stop = nil

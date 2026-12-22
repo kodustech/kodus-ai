@@ -7,14 +7,14 @@ Reads a restored host's disk the fast way before its claim needs it. A disk made
 - `diskwarm_linux.go`: `Recorder.Record` (sync, drop the page cache, then the kernel's `block_rq_issue` events of the disk under Docker's data root, in a trace instance of its own) and `Save` (the list written in the cell's work directory, which the template's disk keeps); `Read` (direct reads, 32 at a time, which fill the provider's copy and not this host's memory).
 
 ## Does not own
-- When to record: the driver (`up.go` `recordDisk`: a setup's boot, once its images are built and pulled) and when to save it (`bake_keep.go` `KeepBakeImages`, before the seal).
+- When to record: the driver (`up.go`: a setup's builds from `Build`, paused at each export by `build.go`, and its app from `recordDisk`) and when to save it (`bake_keep.go` `KeepBakeImages`, before the seal).
 - BuildKit's databases, read ahead per claim: `../drivers/dockergvisor/buildstate` `Warm`.
 
 ## Rules and limits
 - Best effort at every step: a host that cannot trace, a list of another disk or a block that cannot be read is logged (`disk.record.off`, `disk.warm.failed`) and the host boots as before.
 - The list holds positions, never contents, and is written by a setup's host only: a pull request's boot is never recorded.
 - 32 readers, not more: 128 starved a booting host until the provider restarted it.
-- Builds are not recorded: a setup's cache export reads the whole build state.
+- A setup's build is recorded only up to its export (`Pause`): an export reads every layer whole. It takes at most half the list, so the app's boot always fits.
 
 ## Tests
 - `go test ./internal/diskwarm`. `KODUS_TEST_DISKWARM_DIR=<a directory on a real disk>`, as root on Linux, records and reads back a real file.

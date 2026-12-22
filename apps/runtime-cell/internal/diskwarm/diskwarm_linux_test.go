@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -63,5 +64,56 @@ func TestADiskIsRecordedAndReadBack(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(tracefs, "instances", instance)); err == nil {
 		t.Fatal("the trace instance was left behind")
+	}
+}
+
+// On a real disk too: a build's reads and the app's are on the list, what was
+// read while paused is not.
+func TestABuildIsRecordedAndAnExportIsNot(t *testing.T) {
+	dir := os.Getenv("KODUS_TEST_DISKWARM_DIR")
+	if dir == "" {
+		t.Skip("KODUS_TEST_DISKWARM_DIR is not set")
+	}
+	list := filepath.Join(dir, "diskwarm-list2")
+	t.Cleanup(func() { _ = os.Remove(list) })
+	const size = 32 * mib
+	files := map[string]string{}
+	for _, n := range []string{"build", "export", "app"} {
+		files[n] = filepath.Join(dir, "diskwarm-"+n)
+		if err := os.WriteFile(files[n], bytes.Repeat([]byte("kodus-"+n), size/len("kodus-"+n)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(files[n]) })
+	}
+	read := func(n string) {
+		if _, err := os.ReadFile(files[n]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := forget(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	r := NewRecorder(slog.New(slog.NewTextHandler(&logs, nil)), list, dir)
+	r.Build()
+	read("build")
+	r.Pause(true)
+	read("export")
+	r.Record(context.Background())
+	read("app")
+	r.Save()
+	raw, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatalf("%v: %s", err, logs.String())
+	}
+	blocks := 0
+	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n")[1:] {
+		_, n, _ := strings.Cut(l, " ")
+		c, _ := strconv.Atoi(n)
+		blocks += c
+	}
+	t.Logf("%d MiB on the list\n%s", blocks/8, logs.String())
+	if got := blocks / 8; got < 2*size/mib || got >= 3*size/mib-4 {
+		t.Fatalf("%d MiB on the list, want the build's and the app's %d", got, 2*size/mib)
 	}
 }
