@@ -3,11 +3,9 @@ import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, screen } from "@testing-library/react";
 
-import {
-    ApplicationResults,
-    cyclone,
-    sharedPackages,
-} from "./application-context";
+import { ApplicationResults } from "./application-context";
+import { DependencyReports } from "./dependency-reports";
+import { cyclone, sharedPackages } from "./sbom";
 import { renderWithQuery as render } from "./testing/render-with-query";
 
 jest.mock("@services/security-scans/accepted-risks", () => ({
@@ -195,7 +193,7 @@ it("shows only the selected analysis and expands long dependency lists in batche
         createdAt: "2026-12-12",
         status: "completed",
     } as SecurityScan;
-    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+    jest.mocked(getSecurityScan).mockResolvedValue({
         ...scan,
         applicationReport: {
             catalog: true,
@@ -221,14 +219,15 @@ it("shows only the selected analysis and expands long dependency lists in batche
             ],
         },
     } as SecurityScan);
-    render(<ApplicationResults scans={[scan]} view="supply" />);
-    fireEvent.click(screen.getByText("org/shop"));
-    expect(await screen.findByText("Check the lockfile")).toBeTruthy();
-    expect(screen.queryByText("Check the deployment")).toBeNull();
-    fireEvent.click(screen.getByText(/26 dependency links/));
+    render(<DependencyReports scans={[scan]} />);
+    expect(await screen.findByText("pkg24@1")).toBeTruthy();
     expect(screen.queryByText("pkg25@1")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
     expect(screen.getByText("pkg25@1")).toBeTruthy();
+    // The written summary is folded under the packages.
+    fireEvent.click(screen.getByText("Scan report"));
+    expect(await screen.findByText("Check the lockfile")).toBeTruthy();
+    expect(screen.queryByText("Check the deployment")).toBeNull();
 });
 
 it("shows a fully read account's bucket versioning once, in the account check", async () => {
@@ -315,17 +314,16 @@ it("never shows a partly read scan as clean: no green check, and packages not lo
             ],
         },
     } as SecurityScan);
-    render(<ApplicationResults scans={[scan]} view="supply" />);
-    expect(screen.queryByLabelText("Completed")).toBeNull();
-    expect(screen.getByLabelText("Completed, partly read")).toBeTruthy();
-    expect(screen.getByText(/packages were not checked/)).toBeTruthy();
-    // The cloud account belongs to the Infrastructure tab.
-    expect(screen.queryByText(/a cloud account was not fully read/)).toBeNull();
-    fireEvent.click(screen.getByText("org/partly"));
+    render(<DependencyReports scans={[scan]} />);
+    await screen.findByText("left-pad@1.3.0");
+    // Said once, with the way out, and no column that could read as clean.
     expect(
-        await screen.findByText("Not checked for vulnerabilities"),
-    ).toBeTruthy();
-    expect(screen.queryByText(/with advisories/)).toBeNull();
+        screen.getAllByText(/not checked for vulnerabilities/i),
+    ).toHaveLength(1);
+    expect(
+        screen.queryByRole("columnheader", { name: "Vulnerabilities" }),
+    ).toBeNull();
+    expect(screen.queryByText(/a cloud account was not fully read/)).toBeNull();
 });
 it("adds a gap the open report proves to the stored list, so an older scan cannot hide it", async () => {
     const scan = {
@@ -404,12 +402,14 @@ it("counts advisories the scan looked up on OSV, and names other ecosystems", as
             ],
         },
     } as SecurityScan);
-    render(<ApplicationResults scans={[scan]} view="supply" />);
-    expect(screen.getByLabelText("Completed")).toBeTruthy();
-    fireEvent.click(screen.getByText("org/osv"));
-    expect(await screen.findByText("1 with advisories")).toBeTruthy();
-    expect(screen.getByText("PyPI · django@4.2.1")).toBeTruthy();
-    expect(screen.queryByText("Not checked for vulnerabilities")).toBeNull();
+    render(<DependencyReports scans={[scan]} />);
+    const django = (await screen.findByText("django@4.2.1")).closest("tr")!;
+    expect(django.textContent).toContain("PyPI");
+    expect(django.textContent).toContain("PYSEC-1");
+    expect(
+        screen.getByText("left-pad@1.3.0").closest("tr")!.textContent,
+    ).toContain("None known");
+    expect(screen.queryByText(/not checked for vulnerabilities/i)).toBeNull();
 });
 
 it("shows only the latest matching report per repository and loads it on demand", () => {
@@ -423,8 +423,7 @@ it("shows only the latest matching report per repository and loads it on demand"
     } as SecurityScan;
     jest.mocked(getSecurityScan).mockClear();
     render(
-        <ApplicationResults
-            view="supply"
+        <DependencyReports
             scans={[
                 { ...scan, uuid: "code", analyses: ["code"] },
                 scan,
@@ -457,13 +456,10 @@ it("shows a scan stopped at the spending limit as partly read, not as clean", ()
         coverage: { unitsTotal: 10, unitsDone: 3, unitsSkippedByBudget: 7 },
         readGaps: ["alerts-off"],
     } as unknown as SecurityScan;
-    const { unmount } = render(
-        <ApplicationResults scans={[scan]} view="supply" />,
-    );
-    expect(screen.getByText(/Stopped at the spending limit/)).toBeTruthy();
-    expect(screen.queryByLabelText("Completed")).toBeNull();
-    // The code it did not read is told where the code is.
-    expect(screen.getByText(/Partly read:/).textContent).not.toContain("code");
+    const { unmount } = render(<DependencyReports scans={[scan]} />);
+    expect(
+        screen.getByText("The scan stopped at its spending limit."),
+    ).toBeTruthy();
     unmount();
     render(<ApplicationResults scans={[scan]} view="overview" />);
     expect(screen.getByText(/Partly read:/).textContent).toContain(
@@ -552,13 +548,7 @@ it("does not rule a package out when it sits past the cap", async () => {
             ],
         },
     });
-    render(<ApplicationResults scans={[scan]} view="supply" />);
-    fireEvent.click(
-        screen
-            .getByText(/example\/repo/)
-            .closest("details")!
-            .querySelector("summary")!,
-    );
+    render(<DependencyReports scans={[scan]} />);
     fireEvent.change(await screen.findByLabelText(/Search packages/), {
         target: { value: "zzz" },
     });

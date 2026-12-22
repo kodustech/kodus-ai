@@ -46,25 +46,6 @@ export function fixText(p: PackageRow, ctx: PackageContext): string {
         : "no advisories listed";
 }
 
-/**
- * One answer per package: which manifest, direct or transitive, whether the
- * code imports it, and the fixed version.
- */
-export function packageAnswer(p: PackageRow, ctx: PackageContext): string {
-    return (
-        packageId(p) +
-        ": in " +
-        p.path +
-        ", " +
-        (isDirect(p) ? "direct" : "transitive") +
-        ", " +
-        reachText(p.reach) +
-        ", " +
-        fixText(p, ctx) +
-        "."
-    );
-}
-
 /** name or name@version, any case; a partial version matches by prefix. */
 export function packageMatches(
     query: string,

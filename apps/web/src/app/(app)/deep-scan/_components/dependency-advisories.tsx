@@ -18,16 +18,27 @@ import type {
     SecurityScan,
 } from "@services/security-scans/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
+import { ChevronRight, Copy } from "lucide-react";
 import { IssueSeverityLevelBadge } from "src/core/components/system/issue-severity-level-badge";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
+
+import { AlertsHelp } from "./alerts-recheck";
 
 export function DependencyAdvisories({
     scan,
     initial,
+    onChange,
+    embedded = false,
+    focus,
 }: {
     scan: SecurityScan;
     initial: AdvisoryMonitoring;
+    /** Told of every fresh answer, the switch turned off included. */
+    onChange?: (monitoring: AdvisoryMonitoring) => void;
+    /** Beside the lines that already say when and what was checked. */
+    embedded?: boolean;
+    /** The package (name@version) a link opened. */
+    focus?: string;
 }) {
     const manage = usePermission(
         Action.Create,
@@ -54,6 +65,7 @@ export function DependencyAdvisories({
                     : await configureAdvisories(scan.uuid, enabled);
             if (!next) throw new Error();
             setState(next);
+            onChange?.(next);
         } catch {
             setError(true);
         } finally {
@@ -62,37 +74,33 @@ export function DependencyAdvisories({
     }
     if (!manage && !state.enabled) return null;
     return (
-        <section className="bg-card-lv2 flex flex-col gap-2 rounded-xl p-4 text-sm">
-            <div className="flex items-center justify-between gap-3">
-                <h4 className="font-medium">Dependency alerts</h4>
-                {manage && (
-                    <Switch
-                        size="sm"
-                        aria-label="Dependency alerts"
-                        checked={state.enabled}
-                        disabled={busy}
-                        onCheckedChange={update}
-                    />
-                )}
+        <div className="flex flex-col gap-4 text-sm">
+            <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-3">
+                    <h4 className="font-semibold">Dependency alerts</h4>
+                    <div className="flex items-center gap-3">
+                        {embedded && state.enabled && (
+                            <Button
+                                size="xs"
+                                variant="cancel"
+                                disabled={busy}
+                                onClick={() => update()}>
+                                Refresh
+                            </Button>
+                        )}
+                        {manage && (
+                            <Switch
+                                size="sm"
+                                aria-label="Dependency alerts"
+                                checked={state.enabled}
+                                disabled={busy}
+                                onCheckedChange={update}
+                            />
+                        )}
+                    </div>
+                </div>
+                <AlertsHelp />
             </div>
-            <p className="text-text-secondary text-xs">
-                Every 15 minutes, Kodus sends to OSV.dev the names and versions
-                of the packages this repository’s latest Dependencies scan
-                pinned (npm, PyPI, Go, crates.io, RubyGems and Packagist), and
-                the Go version it pins. npm names go as the lockfile has them,
-                private ones included. For the other ecosystems Kodus sends only
-                packages from the public registry: never your own Go modules,
-                workspace, path or git entries, or packages from another index.
-                It then reads each advisory by its ID for its severity and fixed
-                version, and reads Node.js’s public release list to see if a
-                pinned Node version missed a security release. Alerts start
-                after the first check and go out only for what needs action now:
-                critical, high or malicious in code that ships, or a missed
-                Node.js security release. The rest stays here. Kodus refreshes
-                the list after Dependencies scans and after merges that change a
-                lockfile. While it is on, this repository’s Dependencies scans
-                check the same list on OSV.dev too.
-            </p>
             {error && (
                 <p role="alert">
                     Couldn’t update monitoring. Reload to check the current
@@ -101,28 +109,30 @@ export function DependencyAdvisories({
             )}
             {state.enabled && (
                 <>
-                    {state.failed && (
+                    {!embedded && state.failed && (
                         <p role="status">
                             Check failed. Results may be outdated. Retrying
                             automatically.
                         </p>
                     )}
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                        <span>
-                            {state.otherScan
-                                ? "Open the latest completed Dependencies scan for results."
-                                : state.checkedAt
-                                  ? `Last checked ${new Date(state.checkedAt).toLocaleString()} · ${state.tracked} package versions`
-                                  : "Waiting for the first successful check."}
-                        </span>
-                        <button
-                            type="button"
-                            className="text-primary-light"
-                            disabled={busy}
-                            onClick={() => update()}>
-                            Refresh
-                        </button>
-                    </div>
+                    {!embedded && (
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                            <span>
+                                {state.otherScan
+                                    ? "Open the latest completed Dependencies scan for results."
+                                    : state.checkedAt
+                                      ? `Last checked ${new Date(state.checkedAt).toLocaleString()} · ${state.tracked} package versions`
+                                      : "Waiting for the first successful check."}
+                            </span>
+                            <button
+                                type="button"
+                                className="text-primary-light"
+                                disabled={busy}
+                                onClick={() => update()}>
+                                Refresh
+                            </button>
+                        </div>
+                    )}
                     {!!state.fixes?.length && (
                         <details>
                             <summary className="cursor-pointer">
@@ -142,78 +152,35 @@ export function DependencyAdvisories({
                             ))}
                         </details>
                     )}
-                    {state.partial && (
+                    {!embedded && state.partial && (
                         <p>
                             Partial inventory. Some dependencies couldn’t be
                             checked.
                         </p>
                     )}
-                    {state.tracked === 0 ? (
-                        <p>No supported package versions found.</p>
-                    ) : (
-                        !!state.tracked &&
-                        !state.packages?.length &&
-                        !state.failed && (
-                            <p>
-                                No known vulnerabilities published for the
-                                versions checked.
-                            </p>
-                        )
-                    )}
-                    {!!state.runtimes?.length && (
-                        <RuntimeList runtimes={state.runtimes} />
-                    )}
-                    {!!state.packages?.length && (
+                    {state.tracked === 0
+                        ? !embedded && (
+                              <p>No supported package versions found.</p>
+                          )
+                        : !!state.tracked &&
+                          !state.packages?.length &&
+                          !state.failed && (
+                              <p>
+                                  No known vulnerabilities published for the
+                                  versions checked.
+                              </p>
+                          )}
+                    {!!(state.packages?.length || state.runtimes?.length) && (
                         <AdvisoryList
-                            packages={state.packages}
+                            packages={state.packages ?? []}
+                            runtimes={state.runtimes ?? []}
                             prompt={state.prompt}
+                            focus={focus}
                         />
                     )}
-                    {!state.packages?.length &&
-                        !!state.runtimes?.length &&
-                        !!state.prompt && <CopyPrompt prompt={state.prompt} />}
                 </>
             )}
-        </section>
-    );
-}
-
-function CopyPrompt({ prompt }: { prompt: string }) {
-    return (
-        <div className="flex justify-end">
-            <Button
-                size="xs"
-                variant="helper"
-                leftIcon={<Copy />}
-                onClick={() => ClipboardHelpers.copyTextToClipboard(prompt)}>
-                Copy prompt
-            </Button>
         </div>
-    );
-}
-
-/** The Node.js versions the repository pins that need an upgrade. */
-function RuntimeList({ runtimes }: { runtimes: RuntimeAlert[] }) {
-    return (
-        <ul className="space-y-2 text-xs">
-            {runtimes.map((r) => (
-                <li key={r.version + r.path} className="flex flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <IssueSeverityLevelBadge severity="high" />
-                        <code>Node.js {r.version}</code>
-                        <span className="text-text-secondary">
-                            Act now · {r.path}
-                            {r.line ? ":" + r.line : ""}
-                        </span>
-                    </div>
-                    <p>
-                        {r.endOfLife
-                            ? `This Node.js line stopped getting security fixes on ${r.endOfLife}. Move to a supported LTS line.`
-                            : `${r.securityReleases} security ${r.securityReleases === 1 ? "release" : "releases"} came out after this version. Upgrade to ${r.upgradeTo}, the latest of its line.`}
-                    </p>
-                </li>
-            ))}
-        </ul>
     );
 }
 
@@ -230,18 +197,32 @@ const urgencyCopy: Record<PackageAlert["urgency"], string> = {
  */
 function AdvisoryList({
     packages,
+    runtimes,
     prompt,
+    focus: linked,
 }: {
     packages: PackageAlert[];
+    runtimes: RuntimeAlert[];
     prompt?: string;
+    focus?: string;
 }) {
+    const isLinked = (p: PackageAlert) =>
+        !!linked && p.name + "@" + p.version === linked;
     const [all, setAll] = useState(false);
-    const focus = packages.filter((p) => p.urgency !== "later");
-    const shown = all || !focus.length ? packages : focus;
+    const urgent = packages.filter((p) => p.urgency !== "later" || isLinked(p));
+    const shown = all || !urgent.length ? packages : urgent;
+    const total = packages.length + runtimes.length;
     return (
-        <div className="flex flex-col gap-2">
-            {!!prompt && (
-                <div className="flex justify-end">
+        <section aria-label="To upgrade" className="flex flex-col gap-2">
+            <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+                <h4 className="font-semibold">
+                    {total} to upgrade
+                    <span className="text-text-secondary font-normal">
+                        {" "}
+                        · most urgent first
+                    </span>
+                </h4>
+                {!!prompt && (
                     <Button
                         size="xs"
                         variant="helper"
@@ -251,38 +232,43 @@ function AdvisoryList({
                         }>
                         Copy prompt
                     </Button>
-                </div>
-            )}
-            <ul className="max-h-80 space-y-3 overflow-auto text-xs">
+                )}
+            </div>
+            <ul className="divide-card-lv3/60 border-card-lv3/60 divide-y overflow-hidden rounded-xl border">
+                {runtimes.map((r) => (
+                    <UpgradeRow
+                        key={r.version + r.path}
+                        severity="high"
+                        name={`Node.js ${r.version}`}
+                        note="Act now">
+                        <p>
+                            {r.endOfLife
+                                ? `This Node.js line stopped getting security fixes on ${r.endOfLife}. Move to a supported LTS line.`
+                                : `${r.securityReleases} security ${r.securityReleases === 1 ? "release" : "releases"} came out after this version. Upgrade to ${r.upgradeTo}, the latest of its line.`}
+                        </p>
+                        <p className="text-text-secondary break-all">
+                            {r.path}
+                            {r.line ? ":" + r.line : ""}
+                        </p>
+                    </UpgradeRow>
+                ))}
                 {shown.map((p) => (
-                    <li
+                    <UpgradeRow
                         key={(p.ecosystem ?? "npm") + p.name + "@" + p.version}
-                        className="flex flex-col gap-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                            {p.advisories[0].severity === "unknown" ? (
-                                // The badge reads an unknown level as low.
-                                <Badge variant="helper">Not rated</Badge>
-                            ) : (
-                                <IssueSeverityLevelBadge
-                                    severity={p.advisories[0].severity}
-                                />
-                            )}
-                            <code className="break-all">
-                                {p.name === "stdlib" && p.ecosystem === "Go"
-                                    ? "Go " + p.version
-                                    : p.name + "@" + p.version}
-                            </code>
-                            {p.ecosystem && (
-                                <Badge variant="helper">{p.ecosystem}</Badge>
-                            )}
-                            <span className="text-text-secondary">
-                                {urgencyCopy[p.urgency]}
-                                {p.dev ? " · development only" : ""}
-                                {!p.direct && p.via?.length
-                                    ? " · via " + p.via.join(", ")
-                                    : ""}
-                            </span>
-                        </div>
+                        severity={p.advisories[0].severity}
+                        name={
+                            p.name === "stdlib" && p.ecosystem === "Go"
+                                ? "Go " + p.version
+                                : p.name + "@" + p.version
+                        }
+                        ecosystem={p.ecosystem}
+                        open={isLinked(p)}
+                        note={[
+                            urgencyCopy[p.urgency],
+                            p.dev && "development only",
+                        ]
+                            .filter(Boolean)
+                            .join(" · ")}>
                         <p>
                             {p.advisories.some((a) => a.malicious)
                                 ? "Malicious release: remove it and check what it ran."
@@ -312,18 +298,69 @@ function AdvisoryList({
                                 </li>
                             ))}
                         </ul>
-                    </li>
+                    </UpgradeRow>
                 ))}
             </ul>
-            {!all && focus.length > 0 && focus.length < packages.length && (
-                <button
-                    type="button"
-                    className="text-primary-light self-start text-xs"
+            {shown.length < packages.length && (
+                <Button
+                    size="xs"
+                    variant="cancel"
+                    className="self-start"
                     onClick={() => setAll(true)}>
-                    Show {packages.length - focus.length} low-priority
-                </button>
+                    Show {packages.length - shown.length} low-priority
+                </Button>
             )}
-        </div>
+        </section>
+    );
+}
+
+/** One thing to upgrade: how bad and what on the line, the rest on a click. */
+function UpgradeRow({
+    severity,
+    name,
+    ecosystem,
+    note,
+    open,
+    children,
+}: {
+    severity: string;
+    name: string;
+    ecosystem?: string;
+    note: string;
+    open?: boolean;
+    children: React.ReactNode;
+}) {
+    return (
+        <li>
+            <details open={open} className="group/upgrade">
+                <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2 sm:flex-nowrap [&::-webkit-details-marker]:hidden">
+                    <ChevronRight
+                        aria-hidden
+                        className="text-text-secondary size-3.5 shrink-0 transition-transform group-open/upgrade:rotate-90"
+                    />
+                    <span className="flex w-20 shrink-0">
+                        {severity === "unknown" ? (
+                            // The badge reads an unknown level as low.
+                            <Badge variant="helper">Not rated</Badge>
+                        ) : (
+                            <IssueSeverityLevelBadge severity={severity} />
+                        )}
+                    </span>
+                    <span className="flex min-w-0 basis-full items-center gap-2 font-medium sm:flex-1 sm:basis-0">
+                        <span className="wrap-anywhere">{name}</span>
+                        {ecosystem && (
+                            <Badge variant="helper">{ecosystem}</Badge>
+                        )}
+                    </span>
+                    <span className="text-text-secondary shrink-0 text-xs">
+                        {note}
+                    </span>
+                </summary>
+                <div className="space-y-2 px-3 pt-1 pb-3 pl-9 text-xs leading-5">
+                    {children}
+                </div>
+            </details>
+        </li>
     );
 }
 

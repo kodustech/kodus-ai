@@ -8,6 +8,7 @@ import { ArrowLeftIcon } from "lucide-react";
 
 import { ApplicationResults } from "./application-context";
 import { CloudAccounts } from "./cloud-accounts";
+import { DependencyReports } from "./dependency-reports";
 import { LinkedServices } from "./linked-services";
 import { OutcomeSummary } from "./outcome-summary";
 import { ScanHistory } from "./scan-history";
@@ -64,6 +65,8 @@ export function SecurityCoverage({
                 </div>
                 {area === "cloud" ? (
                     <CloudAccounts scans={scans} focus={focus} />
+                ) : area === "dependencies" ? (
+                    <DependencyReports scans={scans} focus={focus} />
                 ) : (
                     <ApplicationResults
                         key={area}
