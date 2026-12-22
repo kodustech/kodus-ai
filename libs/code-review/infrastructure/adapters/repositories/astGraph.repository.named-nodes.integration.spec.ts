@@ -81,6 +81,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
             limit: number,
             preferFiles: string[] = [],
             preferTypes: string[] = [],
+            preferDirs: string[] = [],
         ): Promise<Node[]> =>
             JSON.parse(
                 await repository.exportNamedNodesJsonString(
@@ -90,6 +91,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     limit,
                     preferFiles,
                     preferTypes,
+                    preferDirs,
                 ),
             );
 
@@ -292,6 +294,33 @@ type Node = { name: string; qualified_name: string; file_path: string };
             ]);
         });
 
+        it("keeps a name's definitions under an imported barrel's directory when the budget cuts it, after the exact files and types", async () => {
+            if (!canRun) return;
+            const barrel = await named(
+                ['execute'],
+                [],
+                1,
+                ['src/use-cases/index.ts'],
+                [],
+                ['src/use-cases/'],
+            );
+            expect(barrel.map((n) => n.file_path)).toEqual([
+                'src/use-cases/foo.use-case.ts',
+            ]);
+            // A wide barrel (src/index.ts) does not outrank the exact file.
+            const wide = await named(
+                ['execute'],
+                [],
+                1,
+                ['src/use-cases/foo.use-case.ts'],
+                [],
+                ['src/'],
+            );
+            expect(wide.map((n) => n.file_path)).toEqual([
+                'src/use-cases/foo.use-case.ts',
+            ]);
+        });
+
         it('reads idx_ast_nodes_repo_name', async () => {
             if (!canRun) return;
             executed.length = 0;
@@ -302,6 +331,7 @@ type Node = { name: string; qualified_name: string; file_path: string };
                     ['clamp'],
                     [],
                     2000,
+                    [],
                     [],
                     [],
                 ])

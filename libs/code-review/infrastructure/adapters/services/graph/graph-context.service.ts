@@ -516,6 +516,16 @@ export class GraphContextService {
                     ),
                 ),
             ];
+            // A class instantiated at a file's top level has no CALLS edge to
+            // follow: the barrel's directory is then the only lead to it.
+            const preferDirs = [
+                ...new Set<string>(
+                    importedFiles
+                        .filter((file) => BARREL_FILE.test(file ?? ''))
+                        .map((file) => file.slice(0, file.lastIndexOf('/') + 1))
+                        .filter(Boolean),
+                ),
+            ];
             const nodes: any[] = JSON.parse(
                 await this.astGraphRepo.exportNamedNodesJsonString(
                     repoId,
@@ -524,6 +534,7 @@ export class GraphContextService {
                     MAX_BASELINE_NAMED_NODES,
                     preferFiles,
                     preferTypes,
+                    preferDirs,
                 ),
             );
             namedNodes = nodes.length;
@@ -673,6 +684,9 @@ function unifiedPatchBody(file: FileChange): string {
 const TEST_FILE =
     /(^|\/)(__tests__|__mocks__|tests?|spec)\/|\.(spec|test)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|Tests?\.(java|kt|cs)$/i;
 
+/** Files that re-export what their directory defines. */
+const BARREL_FILE = /(^|\/)(index\.[cm]?[jt]sx?|__init__\.pyi?|mod\.rs)$/;
+
 /** Languages whose line comments start with `#`. */
 const HASH_COMMENTS = /\.(py|rb|sh|ya?ml|ex|exs|pl|r)$/i;
 
@@ -691,10 +705,11 @@ const CALLED =
 
 /**
  * A string literal with its prefix letters, if any: f, rf (Python), $, $@
- * (C#), ... A tag right before a template (sql`...`) is left as code.
+ * (C#), ... A tag right before a template (sql`...`) is left as code. A `'`
+ * right after a word is an apostrophe (`Don't`, in a heredoc's text).
  */
 const STRING_LITERAL =
-    /(?:(?<![\w$@])([rRbBuUfF$@]{1,3}))?(["'`])((?:\\.|(?!\2)[^\\])*)\2/g;
+    /(?:(?<![\w$@])([rRbBuUfF$@]{1,3})|(?<!\w(?=')))(["'`])((?:\\.|(?!\2)[^\\])*)\2/g;
 
 /**
  * The code inside a literal's interpolations: `${...}` in any literal,
@@ -777,17 +792,22 @@ function withoutStringLiterals(
 
 /**
  * The line up to its `#` comment. A `#` inside a string literal, as in a
- * format spec (f"{v:#x}") or a Ruby "#{...}", is not one.
+ * format spec (f"{v:#x}") or a Ruby "#{...}", is not one. Nor is a `#{` where
+ * the language interpolates with it: a heredoc's line carries no quote.
  */
-function withoutHashComment(line: string): string {
+function withoutHashComment(
+    line: string,
+    interpolation: Interpolation,
+): string {
+    const comment = interpolation === '#{' ? /#(?!\{)/ : /#/;
     let from = 0;
     for (const literal of line.matchAll(STRING_LITERAL)) {
-        const hash = line.slice(from, literal.index).indexOf('#');
+        const hash = line.slice(from, literal.index).search(comment);
         if (hash !== -1) return line.slice(0, from + hash);
         from = literal.index + literal[0].length;
     }
-    const hash = line.indexOf('#', from);
-    return hash === -1 ? line : line.slice(0, hash);
+    const hash = line.slice(from).search(comment);
+    return hash === -1 ? line : line.slice(0, from + hash);
 }
 
 /**
@@ -802,8 +822,10 @@ function codeOfAddedLine(
     const trimmed = line.trimStart();
     if (hashComments) {
         // `//` is floor division and `*`/`**` unpack arguments here.
-        if (trimmed.startsWith('#')) return '';
-        return withoutStringLiterals(withoutHashComment(line), interpolation);
+        return withoutStringLiterals(
+            withoutHashComment(line, interpolation),
+            interpolation,
+        );
     }
     // A doc-comment line is `*` then a space, `/` or nothing: `*cfg = ...`
     // (Go) is code.
