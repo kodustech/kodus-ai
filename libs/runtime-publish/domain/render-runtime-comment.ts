@@ -1436,7 +1436,8 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             // In a multi-repository environment, the repository that did not boot.
             const alias = report.bootFailure?.alias;
             const where = alias && REPOSITORY_ALIAS_PATTERN.test(alias) ? ` in ${alias}` : '';
-            const label = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
+            // Its cause when the report names one: a boot that outlived its wait is kind resources, not a machine out of them.
+            const label = kind ? `: ${bootBlockerWords({ kind, cause: report.bootFailure?.cause })}${where}` : '';
             // Kodus's own steps failed (staging the source, its ticket expired while the Run waited for a machine, the cell's
             // agent): main "failing too" is no fact about main, and read as a bug there. Said as Kodus's, with Run again.
             if (kind === 'platform') {

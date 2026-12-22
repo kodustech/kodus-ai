@@ -265,6 +265,31 @@ describe('blocker causes', () => {
         expect(renderReportComment(report, {})).toContain('the toolchain does not match');
     });
 
+    // A boot that outlived its wait is kind resources: without its cause, a dependency-only PR (no uncovered path) was told
+    // the machine ran out of resources, in the comment and in the check.
+    it('a base boot that outlived its wait keeps its cause, and never reads as a machine out of resources', () => {
+        const boot = { side: 'base' as const, kind: 'resources' as const, signature: 'boot_timeout', title: 't', logTail: [], at: '2026-11-06T12:00:00.000Z' };
+        const report = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: [], uncoveredDetail: [], bootFailure: boot });
+        expect(report.bootFailure).toEqual({ failsOnBase: true, kind: 'resources', cause: 'boot_timeout' });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        for (const text of [renderReportComment(report, {}), renderCheckOutput(report, {}).summary]) {
+            expect(text).not.toContain('ran out of resources');
+            expect(text).toContain("Fails on this pull request's base too: the boot did not finish within its wait.");
+        }
+        // With an uncovered path, its blocker gives both the kind and the cause.
+        const evicted = uncoveredByBoot(['GET /a'], { kind: 'resources', cause: 'build_state_evicted' });
+        const withPath = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: ['GET /a'], uncoveredDetail: evicted, bootFailure: boot });
+        expect(withPath.bootFailure).toMatchObject({ kind: 'resources', cause: 'build_state_evicted' });
+        expect(renderReportComment(withPath, {})).not.toContain('ran out of resources');
+    });
+
+    it('a report from before the cause, a boot failure of kind resources alone, still parses and renders as before', () => {
+        const report = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: [], uncoveredDetail: [] });
+        const older = { ...report, bootFailure: { failsOnBase: true, kind: 'resources' as const } };
+        expect(RuntimeRunReportSchema.safeParse(older).success).toBe(true);
+        expect(renderReportComment(older, {})).toContain('the machine ran out of resources');
+    });
+
     it('keeps a valid suggestion id on its path and drops one the schema would refuse', () => {
         const probes = [
             { ...probe('GET /a', 'finding'), suggestionId: 'sugg_1' },

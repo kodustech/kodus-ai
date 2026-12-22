@@ -592,14 +592,17 @@ export function coldBuildTimeout(side: { blockers: BlockerInput[]; buildingAtTim
 /**
  * could_not_boot is written only when the base's boot is blocked (run-orchestrator.ts): its cause is the uncovered paths'
  * blocker, else the boot failure's own kind (a PR with no behavior entry point, such as a dependency-only change, has no
- * uncovered path to carry it).
+ * uncovered path to carry it). The blocker's cause comes from the same source as its kind: a boot that outlived its wait
+ * is kind resources, and without its cause the comment said the machine ran out of resources (bootBlockerOf).
  */
 function bootFailureOf(state: RunState, uncovered: Uncovered[], boot?: RunBootFailure): Pick<RuntimeRunReport, 'bootFailure'> {
-    const kind = uncovered.find((u) => u.reason === 'blocker' && u.blocker)?.blocker?.kind ?? boot?.kind;
+    const blocker = uncovered.find((u) => u.reason === 'blocker' && u.blocker)?.blocker;
+    const kind = blocker?.kind ?? boot?.kind;
     if (state !== 'could_not_boot' || !kind) return {};
+    const cause: BootBlockerCause | undefined = blocker ? blocker.cause : boot?.signature === 'boot_timeout' ? 'boot_timeout' : undefined;
     // Both sides came up; the cell had no prepared image of the environment (run-orchestrator.ts).
     if (boot?.signature === 'environment_not_prepared') return { bootFailure: { failsOnBase: false, kind, needsSetup: true } };
-    return { bootFailure: { failsOnBase: true, kind, ...(boot?.alias ? { alias: boot.alias } : {}), ...(boot?.phases?.length ? { phases: boot.phases.slice(0, 8) } : {}) } };
+    return { bootFailure: { failsOnBase: true, kind, ...(cause ? { cause } : {}), ...(boot?.alias ? { alias: boot.alias } : {}), ...(boot?.phases?.length ? { phases: boot.phases.slice(0, 8) } : {}) } };
 }
 
 /** Every entry point of a member's PR the recipe does not boot: not tested, and never matched against another service. */
