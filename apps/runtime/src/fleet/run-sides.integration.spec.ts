@@ -62,10 +62,13 @@ const POOL = parseHostPool({
             const boundKey = boundKeyOfRunSide('org-a', 'run-2', side);
             await recordPoolDemand(pool, { poolId: 'fake-perrun', boundKey, organizationId: 'org-a', runId: 'run-2', sizeMb: 8192 });
         }
+        // What wakes the fleet: a demand with no host shows, and stops showing once a pass gave it one.
+        expect(await store.newestOpenDemand()).not.toBeNull();
         const started: Array<{ hostId: string; boundKey: string }> = [];
         await reconcileOnce({ store, start: async (i) => void started.push({ hostId: i.hostId, boundKey: i.boundKey }), providerFor: (k) => (k === 'fake' ? provider : undefined), installation: 'it', now: Date.now, log: () => undefined });
         expect(started.map((s) => s.boundKey).sort()).toEqual(['run:org-a/run-2/base', 'run:org-a/run-2/pr']);
         expect(new Set(started.map((s) => s.hostId)).size).toBe(2);
+        expect(await store.newestOpenDemand()).toBeNull();
     });
 
     // Behavior: when the Run ends, the demand of both sides lapses, so neither host is asked for again.
