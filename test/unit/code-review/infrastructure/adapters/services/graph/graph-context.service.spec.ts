@@ -1179,15 +1179,26 @@ describe('GraphContextService', () => {
             );
         });
 
-        it('asks for at most 5000 types, the capitalized names first', async () => {
+        it('sends every class the changed files name, however many other names a large PR has', async () => {
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                String(path).endsWith('/graph.json')
+                    ? JSON.stringify({
+                          nodes: Array.from({ length: 1500 }, (_, n) => ({
+                              ...dbNode('src/a.ts', `fn${n}`, n),
+                              params: `(a${n}: x, b${n}: x, c${n}: x, d${n}: x)`,
+                          })),
+                          edges: [],
+                      })
+                    : '<context/>',
+            );
             await service.generateContext(
                 mockSandbox,
                 [
                     {
-                        ...withPatch('@@ -1,1 +1,1 @@\n+foo.run(n);')[0],
+                        ...withPatch('@@ -1,1 +1,1 @@\n+svc.save(order);')[0],
                         fileContent: [
                             ...Array.from({ length: 6000 }, (_, n) => `v${n}`),
-                            'OrderService',
+                            'svc = OrderService()',
                         ].join(' '),
                     },
                 ],
@@ -1197,8 +1208,9 @@ describe('GraphContextService', () => {
             const [, , , , , preferTypes] = (
                 mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
             ).mock.calls[0];
-            expect(preferTypes).toHaveLength(5000);
-            expect(preferTypes).toContain('OrderService');
+            expect(preferTypes).toEqual(
+                expect.arrayContaining(['d1499', 'v5999', 'OrderService']),
+            );
         });
 
         it('writes the subgraph as exported when the added lines name nothing', async () => {

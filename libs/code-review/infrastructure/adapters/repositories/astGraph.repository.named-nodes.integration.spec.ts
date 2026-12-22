@@ -337,6 +337,42 @@ type Node = { name: string; qualified_name: string; file_path: string };
             ]);
         });
 
+        it('keeps the definition in the imported file when the changed files name more classes than the share holds', async () => {
+            if (!canRun) return;
+            // A changed Nest module lists every order use case; the new call
+            // resolves to the one its file imports, the last by path.
+            const useCases = [
+                'Cancel',
+                'Create',
+                'Delete',
+                'Find',
+                'List',
+                'Refund',
+                'Ship',
+                'Update',
+            ];
+            const file = (useCase: string) =>
+                `src/orders/${useCase.toLowerCase()}-order.use-case.ts`;
+            for (const useCase of useCases)
+                await dataSource.query(
+                    `INSERT INTO ast_nodes (repo_id, kind, name, qualified_name, file_path, line_start, line_end, language, parent_name)
+                     VALUES ($1, 'Method', 'perform', $2::text || '::perform', $2, 1, 3, 'typescript', $3)`,
+                    [repoId, file(useCase), `${useCase}OrderUseCase`],
+                );
+            const kept = await named(
+                ['perform'],
+                [],
+                3,
+                [file('Update')],
+                useCases.map((useCase) => `${useCase}OrderUseCase`),
+            );
+            expect(kept.map((n) => n.file_path)).toEqual([
+                file('Update'),
+                file('Cancel'),
+                file('Create'),
+            ]);
+        });
+
         it('reads idx_ast_nodes_repo_name', async () => {
             if (!canRun) return;
             executed.length = 0;

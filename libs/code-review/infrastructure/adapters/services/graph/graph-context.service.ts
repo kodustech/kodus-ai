@@ -24,8 +24,6 @@ const BASE_GRAPH_PATH = `${GRAPH_DIR}/base-graph.json`;
  */
 const MAX_BASELINE_NAMES = 500;
 const MAX_BASELINE_NAMED_NODES = 2000;
-/** Names of the changed files sent to rank those definitions (a query parameter). */
-const MAX_PREFERRED_TYPES = 5000;
 
 /**
  * Reserved words of the languages kodus-graph parses that no function,
@@ -487,7 +485,7 @@ export class GraphContextService {
                     ...typesNamedIn(headGraph?.nodes ?? []),
                     ...namesInFiles(fileChanges),
                 ]),
-            ].slice(0, MAX_PREFERRED_TYPES);
+            ];
             const subgraph = JSON.parse(jsonStr);
             const fileOf = new Map<string, string>(
                 (subgraph.nodes ?? []).map((n: any) => [
@@ -849,19 +847,18 @@ function typesNamedIn(nodes: any[]): string[] {
 
 /**
  * The identifiers of the changed files (of the patch when a file's content was
- * not fetched), keywords left out, the capitalized ones first: a class a call
- * can resolve to has its name in one of them.
+ * not fetched), keywords left out: a class a call can resolve to has its name
+ * in one of them. Not capped: a cap would drop some of those classes, and the
+ * query takes tens of thousands of names.
  */
 function namesInFiles(changedFiles: FileChange[]): string[] {
-    const types = new Set<string>();
-    const others = new Set<string>();
+    const names = new Set<string>();
     for (const file of changedFiles || []) {
         const text = file.fileContent || unifiedPatchBody(file);
         for (const [name] of text.matchAll(IDENTIFIER))
-            if (name.length > 1 && !NOT_A_NAME.has(name))
-                (/^[A-Z]/.test(name) ? types : others).add(name);
+            if (name.length > 1 && !NOT_A_NAME.has(name)) names.add(name);
     }
-    return [...types, ...others];
+    return [...names];
 }
 
 /**
