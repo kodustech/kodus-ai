@@ -21,6 +21,9 @@ jest.mock("src/core/providers/permissions.provider", () => ({
 jest.mock("src/core/utils/permission-map", () => ({
     hasPermission: () => true,
 }));
+jest.mock("src/core/providers/selected-team-context", () => ({
+    useSelectedTeamId: () => ({ teamId: "team" }),
+}));
 jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(async () => ({

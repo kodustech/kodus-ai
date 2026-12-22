@@ -251,9 +251,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
     }
 
     /**
-     * Dependency alerts are on for this repository: its owner agreed to OSV.
+     * The team lets this repository's packages be looked up on OSV.dev.
      * 'unknown' when the setting could not be read: the report then says the
-     * lookup failed, not that alerts are off, since the fix differs.
+     * lookup failed, not that it is off, since the fix differs.
      */
     private async osvAllowed(
         scan: SecurityScanRecord,
@@ -266,6 +266,22 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         } catch {
             return 'unknown';
         }
+    }
+
+    /**
+     * A finished scan is the new package list: its advisories are read with
+     * their details within the minute, alerts on or off. Only where the team
+     * already lets its packages be looked up.
+     */
+    private async queueAdvisoryCheck(scan: SecurityScanRecord) {
+        if (!scan.analyses?.includes('supply')) return;
+        await this.advisoryMonitors
+            ?.updateOne(
+                { _id: monitorKey(scan) },
+                { $set: { nextCheck: new Date(0) }, $unset: { claim: 1 } },
+            )
+            .exec()
+            .catch(() => undefined);
     }
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -764,6 +780,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 finishedAt: new Date().toISOString(),
                 spend: meter.committedSpend(),
             });
+            await this.queueAdvisoryCheck(scan);
             return { inventory: true, partial: report.partial };
         };
         let linked:
@@ -1676,6 +1693,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             outcome: counts,
             finishedAt: new Date().toISOString(),
         });
+        if (!result.stoppedByBudget) await this.queueAdvisoryCheck(scan);
 
         return {
             status: 'finished',

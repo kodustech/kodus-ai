@@ -546,6 +546,27 @@ describe('SecurityScanSchedulesUseCase', () => {
         );
     });
 
+    it('runs a new schedule a cadence after the scan it repeats, not again the next night', async () => {
+        const { useCase, schedules } = setup();
+        const input = {
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repositoryId: 'repo-1',
+            budget: { maxUsd: 20 },
+            cadence: 'weekly' as const,
+        };
+        await useCase.save({ ...input, afterScan: true }, now);
+        await useCase.save(input, now);
+        const [repeated, fresh] = schedules.save.mock.calls.map(
+            (c) => +new Date(c[2].nextRunAt!) - +now,
+        );
+        const day = 24 * 60 * 60 * 1000;
+        expect(fresh).toBeLessThanOrEqual(day);
+        expect(repeated).toBeGreaterThan(6 * day);
+    });
+
     it('refuses a schedule without a spend limit', async () => {
         const { useCase, schedules } = setup();
 

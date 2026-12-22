@@ -14,7 +14,7 @@ const processorWith = (exists: jest.Mock) =>
         osvAllowed(scan: SecurityScanRecord): Promise<boolean | 'unknown'>;
     };
 
-it('asks OSV during a scan only when Dependency alerts are on for that repository', async () => {
+it('asks OSV during a scan only when the team lets that repository be checked', async () => {
     const exists = jest
         .fn()
         .mockResolvedValueOnce({ _id: 'x' })
@@ -33,10 +33,32 @@ it('asks OSV during a scan only when Dependency alerts are on for that repositor
     expect(exists).toHaveBeenCalledTimes(2);
 });
 
-it('treats a failed lookup as no consent, told apart from alerts off', async () => {
+it('treats a failed lookup as no consent, told apart from the check being off', async () => {
     const processor = processorWith(
         jest.fn().mockRejectedValue(new Error('db')),
     );
     // Never true: nothing goes to OSV without a recorded yes.
     await expect(processor.osvAllowed(scan)).resolves.toBe('unknown');
+});
+
+it('queues one check of the packages of a finished scan, only on a record that already allows it', async () => {
+    const updateOne = jest.fn(() => ({ exec: async () => ({}) }));
+    const processor = new (SecurityScanJobProcessor as any)(
+        ...Array(12).fill({}),
+        { updateOne },
+    ) as { queueAdvisoryCheck(scan: SecurityScanRecord): Promise<void> };
+    await processor.queueAdvisoryCheck({
+        ...scan,
+        analyses: ['code'],
+    } as SecurityScanRecord);
+    expect(updateOne).not.toHaveBeenCalled();
+    await processor.queueAdvisoryCheck({
+        ...scan,
+        analyses: ['supply'],
+    } as SecurityScanRecord);
+    // No upsert: a scan never gives the permission itself.
+    expect(updateOne).toHaveBeenCalledWith(
+        { _id: monitorKey(scan) },
+        { $set: { nextCheck: new Date(0) }, $unset: { claim: 1 } },
+    );
 });

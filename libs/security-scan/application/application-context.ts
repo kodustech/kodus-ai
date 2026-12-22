@@ -624,8 +624,8 @@ export async function buildReport(
     signal?: AbortSignal,
     store?: CloudConnections,
     /**
-     * Dependency alerts are on for the scanned repository: its owner agreed
-     * to send its pinned package names to OSV, so the scan asks it too.
+     * The team agreed to send the scanned repository's pinned package names
+     * to OSV, so the scan asks it.
      * 'unknown': the setting could not be read, so nothing is sent and the
      * packages are reported as not checked because the lookup failed.
      */

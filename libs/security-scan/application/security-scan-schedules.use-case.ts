@@ -116,6 +116,8 @@ export interface SaveScheduleInput {
     customInstructions?: string;
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];
+    /** It repeats a scan just started: a new schedule's first run counts from it. */
+    afterScan?: boolean;
     requestedBy?: { userId?: string; email?: string };
 }
 
@@ -285,7 +287,9 @@ export class SecurityScanSchedulesUseCase {
                       now,
                       existing?.lastRunAt
                           ? new Date(existing.lastRunAt)
-                          : undefined,
+                          : input.afterScan
+                            ? now
+                            : undefined,
                   ).toISOString();
         return this.schedules.save(
             input.organizationAndTeamData.organizationId,

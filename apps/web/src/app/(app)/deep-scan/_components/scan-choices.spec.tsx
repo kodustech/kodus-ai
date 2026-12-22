@@ -1,11 +1,10 @@
 /** @jest-environment jsdom */
-import { getSecurityScan } from "@services/security-scans/fetch";
-import type { SecurityScan } from "@services/security-scans/types";
+import { usePackageCheckChoice } from "@services/security-scans/package-check";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
 import { useAnalysisSelection } from "./application-context";
 import {
-    DependencyAlertsNote,
+    PackageCheckOption,
     useScanTarget,
     WhatToCheck,
     WhichAccount,
@@ -33,12 +32,9 @@ let mockManages = true;
 jest.mock("@services/permissions/hooks", () => ({
     usePermission: () => mockManages,
 }));
-let mockScans: SecurityScan[] = [];
-jest.mock("@services/security-scans/hooks", () => ({
-    useSecurityScans: () => ({ data: mockScans, isFetched: true }),
-}));
-jest.mock("@services/security-scans/fetch", () => ({
-    getSecurityScan: jest.fn(),
+const mockPost = jest.fn();
+jest.mock("src/core/utils/axios", () => ({
+    axiosAuthorized: { post: (...args: unknown[]) => mockPost(...args) },
 }));
 
 beforeAll(() => {
@@ -51,7 +47,7 @@ beforeAll(() => {
 beforeEach(() => {
     mockAccounts = [account(0), account(1), account(2), account(3)];
     mockManages = true;
-    mockScans = [];
+    mockPost.mockReset();
 });
 
 function Form({
@@ -157,41 +153,81 @@ it("says a connection that lists no buckets has nothing to read, for Cloud alone
     expect(screen.queryByText(/lists no buckets/)).toBeNull();
 });
 
-describe("the note on Dependency alerts", () => {
-    const scan = {
-        uuid: "s",
-        repository: { id: "r" },
-        analyses: ["supply"],
-        status: "completed",
-        hasReport: true,
-    } as unknown as SecurityScan;
-    const show = (report: unknown) => {
-        mockScans = [scan];
-        (getSecurityScan as jest.Mock).mockResolvedValue({
-            applicationReport: report,
-        });
-        render(<DependencyAlertsNote repositoryId="r" />);
+describe("the option to check for known vulnerabilities", () => {
+    const Option = ({ repositoryId }: { repositoryId?: string }) => {
+        const choice = usePackageCheckChoice("t", repositoryId);
+        return (
+            <>
+                <PackageCheckOption
+                    choice={choice}
+                    repositoryId={repositoryId}
+                    disabled={false}
+                />
+                <button type="button" onClick={() => choice.commit()}>
+                    send
+                </button>
+            </>
+        );
     };
+    const box = () =>
+        screen.getByRole("checkbox", {
+            name: "Check for known vulnerabilities",
+        }) as HTMLButtonElement;
+    const sets = () =>
+        mockPost.mock.calls.filter(([, body]) => body.operation === "set");
+    const saved = (check: boolean, alerts = false) =>
+        mockPost.mockImplementation(async (_url, body) => ({
+            data:
+                body.operation === "read"
+                    ? { check, alerts }
+                    : { check: body.check, alerts: false },
+        }));
 
-    it("says the packages are listed and not checked while they are off", async () => {
-        show({ monitoring: { enabled: false }, catalog: false });
-        await screen.findByText(/does not check them for known/);
+    it("starts off, says what leaves, and saves only when the form is sent", async () => {
+        saved(false);
+        render(<Option repositoryId="r" />);
+        await waitFor(() => expect(box().disabled).toBe(false));
+        expect(box().getAttribute("aria-checked")).toBe("false");
+        screen.getByText(/only lists the packages.*private npm names.*OSV.dev/);
+        fireEvent.click(box());
+        expect(sets()).toHaveLength(0);
+        fireEvent.click(screen.getByText("send"));
+        await waitFor(() => expect(sets()).toHaveLength(1));
+        expect(sets()[0][1]).toEqual({
+            teamId: "t",
+            repositoryId: "r",
+            operation: "set",
+            check: true,
+        });
     });
 
-    it.each([
-        ["they are on", { monitoring: { enabled: true }, catalog: false }],
-        [
-            "a catalog answers",
-            { monitoring: { enabled: false }, catalog: true },
-        ],
-    ])("says nothing when %s", async (_name, report) => {
-        show(report);
-        await waitFor(() => expect(getSecurityScan).toHaveBeenCalled());
+    it("writes nothing when the saved choice stays, and never carries a pick to another repository", async () => {
+        saved(false);
+        const view = render(<Option repositoryId="r" />);
+        await waitFor(() => expect(box().disabled).toBe(false));
+        fireEvent.click(box());
+        view.rerender(<Option repositoryId="other" />);
+        await waitFor(() => expect(box().disabled).toBe(false));
+        expect(box().getAttribute("aria-checked")).toBe("false");
+        fireEvent.click(screen.getByText("send"));
+        await Promise.resolve();
+        expect(sets()).toHaveLength(0);
+    });
+
+    it("says that unchecking it also stops the alerts that are on", async () => {
+        saved(true, true);
+        render(<Option repositoryId="r" />);
+        await waitFor(() =>
+            expect(box().getAttribute("aria-checked")).toBe("true"),
+        );
         expect(screen.queryByRole("note")).toBeNull();
+        fireEvent.click(box());
+        screen.getByText(/also turns off the vulnerability alerts/);
     });
 
-    it("says what a first scan leaves out", () => {
-        render(<DependencyAlertsNote repositoryId="r" />);
-        screen.getByText(/The first scan lists/);
+    it("waits for a repository", () => {
+        render(<Option />);
+        expect(box().disabled).toBe(true);
+        expect(mockPost).not.toHaveBeenCalled();
     });
 });

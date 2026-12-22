@@ -168,13 +168,13 @@ function vulnerabilityLine(
     if (!total) return { status: "Not checked", text: "Nothing to check." };
     const why = monitoring?.enabled
         ? monitoring.failed || listed.some((s) => s.advisoriesFailed)
-            ? "OSV.dev did not answer. Kodus tries again every 15 minutes."
+            ? `OSV.dev did not answer. ${monitoring.alerts ? "Kodus tries again in a few minutes." : "Check again in a moment."}`
             : monitoring.otherScan
               ? "The results are in the latest Dependencies scan."
-              : "Alerts are on. Waiting for the first check."
+              : "Waiting for the first check, which takes a few minutes."
         : listed.some((s) => s.advisoriesFailed)
           ? "OSV.dev did not answer during the scan. Run the scan again."
-          : "Dependency alerts are off.";
+          : "Some of them were not looked up on OSV.dev.";
     return {
         status: checked.length ? "Partly checked" : "Not checked",
         text: why,
@@ -183,7 +183,7 @@ function vulnerabilityLine(
 
 /**
  * The dependencies of one report, each thing said once: what was checked,
- * what to turn on or to upgrade, and the packages.
+ * what to check or to upgrade, and the packages.
  */
 export function DependencyDetails({
     scan,
@@ -201,9 +201,16 @@ export function DependencyDetails({
         [report, monitoring],
     );
     const vulnerabilities = vulnerabilityLine(report, monitoring, rows.length);
-    const off = advisoriesUnchecked(report) && !monitoring?.enabled;
+    // Never looked up, and nothing under way that will: a choice saved after
+    // this scan ran is only for the next one.
+    const off =
+        advisoriesUnchecked(report) &&
+        (!monitoring?.enabled ||
+            (!monitoring.alerts &&
+                !monitoring.checkedAt &&
+                !monitoring.failed));
     const list = listLine(scan, report, rows.length);
-    // With the alerts off, the notice below says both but a list cut short.
+    // Not checked, the notice below says both but a list cut short.
     const lines = [
         ...(off && list.status === "Checked"
             ? []
@@ -217,7 +224,7 @@ export function DependencyDetails({
                 <AlertsRecheck
                     scan={scan}
                     packages={rows.length}
-                    onEnabled={setMonitoring}
+                    onChecked={setMonitoring}
                 />
             ) : (
                 monitoring &&

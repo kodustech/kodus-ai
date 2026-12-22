@@ -160,9 +160,9 @@ export type Source = {
     secretsUnread?: true;
     /** Dependencies left out of advisory checks: private sources, own modules, unpinned. */
     uncheckedDeps?: number;
-    /** Its packages were looked up on OSV during the scan (Dependency alerts on). */
+    /** Its packages were looked up on OSV during the scan (the team lets it). */
     advisoriesChecked?: boolean;
-    /** Dependency alerts were on, but OSV did not answer during the scan. */
+    /** The packages were to be checked, but OSV did not answer during the scan. */
     advisoriesFailed?: true;
     /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
     runtimes?: Runtime[];

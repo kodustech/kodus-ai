@@ -11,7 +11,7 @@ jest.mock("@services/security-scans/fetch", () => ({
 }));
 jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
 const scan = { uuid: "scan", repository: { id: "123" } } as SecurityScan;
-it("requires opt-in and shows published IDs for the checked version", async () => {
+it("checks again only on the click, and shows published IDs for the checked version", async () => {
     jest.mocked(configureAdvisories).mockResolvedValueOnce({
         enabled: true,
         checkedAt: new Date().toISOString(),
@@ -26,11 +26,20 @@ it("requires opt-in and shows published IDs for the checked version", async () =
             },
         ],
     });
-    render(<DependencyAdvisories scan={scan} initial={{ enabled: false }} />);
-    expect(screen.getByText(/private ones included/)).toBeTruthy();
+    render(
+        <DependencyAdvisories
+            scan={scan}
+            initial={{ enabled: true, alerts: false }}
+        />,
+    );
+    // The alerts live in Setup: here is only the way to them.
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(
+        screen.getByText("Turn on alerts in Setup").getAttribute("href"),
+    ).toBe("/deep-scan?view=setup&repository=123");
     expect(configureAdvisories).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("switch"));
-    expect((await screen.findByRole("link")).getAttribute("href")).toBe(
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect((await screen.findByText("ID-1")).getAttribute("href")).toBe(
         "https://osv.dev/vulnerability/ID-1",
     );
     expect(configureAdvisories).toHaveBeenCalledWith("scan", true);

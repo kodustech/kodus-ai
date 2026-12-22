@@ -3,6 +3,7 @@ import { resolveMongoTestGate } from '../../../test/integration/mongo-test-uri';
 import { AdvisoryMonitorSchema } from '../infrastructure/advisory-monitor.model';
 import { SecurityScanSchema } from '../infrastructure/security-scan.model';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
+import { monitorKey } from '../domain/advisory-monitor-key';
 import { AdvisoryMonitor } from './advisory-monitor';
 
 const gate = resolveMongoTestGate('kodus_test', false);
@@ -93,8 +94,19 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 );
                 await Promise.all([service.runDue(), service.runDue()]);
             };
-            expect(await service.configure(input, 'user', true)).toMatchObject({
+            // Before any answer, nothing is sent and nobody is told.
+            expect(await service.settings(input)).toEqual({
+                check: false,
+                alerts: false,
+            });
+            expect(
+                await service.configure(input, 'user', { alerts: true }),
+            ).toEqual({ check: true, alerts: true });
+            expect(batches()).toBe(0);
+            await service.runDue();
+            expect(await service.status(input)).toMatchObject({
                 enabled: true,
+                alerts: true,
                 tracked: 1,
                 failed: false,
             });
@@ -150,10 +162,163 @@ const gate = resolveMongoTestGate('kodus_test', false);
                     uuid: String(next.insertedId),
                 }),
             ).toMatchObject({ failed: false, tracked: 1 });
-            await service.configure(input, 'user', false);
+            await service.configure(input, 'user', { check: false });
             await tick();
             expect(batches()).toBe(5);
             expect(await service.status(input)).toEqual({ enabled: false });
+        });
+
+        it('with the check on and the alerts off, looks packages up only when asked and tells nobody', async () => {
+            await scans.deleteMany({});
+            await monitors.deleteMany({});
+            const repository = {
+                platform: 'github',
+                host: 'github.com',
+                id: '77',
+                fullName: 'example/asked',
+                defaultBranch: '',
+            };
+            const target = {
+                organizationId: 'org',
+                teamId: 'team',
+                repository: repository as SecurityScanRecord['repository'],
+            };
+            const emit = jest.fn();
+            const service = new AdvisoryMonitor(
+                monitors,
+                scans,
+                { isEnabledFor: async () => true } as any,
+                { scope: async () => [repository] } as any,
+                { repositoryKeyOf: async () => repository } as any,
+                { emit } as any,
+            );
+            let listed = ['OLD'];
+            const fetchMock = jest
+                .spyOn(globalThis, 'fetch')
+                .mockImplementation(async (url) =>
+                    String(url).includes('querybatch')
+                        ? Response.json({
+                              results: [
+                                  { vulns: listed.map((id) => ({ id })) },
+                              ],
+                          })
+                        : Response.json({
+                              id: String(url).split('/').pop()!,
+                              database_specific: { severity: 'HIGH' },
+                          }),
+                );
+            const batches = () =>
+                fetchMock.mock.calls.filter((c) =>
+                    String(c[0]).includes('querybatch'),
+                ).length;
+
+            // Saved before the first scan, as the dialog does.
+            expect(
+                await service.configure(target, 'user', { check: true }),
+            ).toEqual({ check: true, alerts: false });
+            await service.runDue();
+            expect(batches()).toBe(0);
+            await expect(
+                service.configure(target, 'user', {
+                    check: false,
+                    alerts: true,
+                }),
+            ).rejects.toThrow('Alerts need');
+
+            const scan = {
+                ...target,
+                repository: { ...repository, defaultBranch: 'trunk' },
+                status: 'completed',
+                analyses: ['supply'],
+                applicationReport: {
+                    sources: [
+                        {
+                            repository,
+                            packages: [
+                                {
+                                    name: 'a',
+                                    version: '1.0.0',
+                                    parent: 'root',
+                                    path: 'package-lock.json',
+                                },
+                            ],
+                            partial: false,
+                        },
+                    ],
+                },
+                createdAt: new Date(),
+            };
+            const { insertedId } = await scans.collection.insertOne(scan);
+            const input = {
+                ...scan,
+                uuid: String(insertedId),
+            } as unknown as SecurityScanRecord;
+            expect(await service.checkNow(input, 'user')).toMatchObject({
+                enabled: true,
+                alerts: false,
+                tracked: 1,
+            });
+            expect(batches()).toBe(1);
+            // The branch comes from the scan: the setting had none.
+            expect((await monitors.findOne())?.repository.defaultBranch).toBe(
+                'trunk',
+            );
+            // Nothing repeats by itself, and a new advisory tells nobody.
+            await service.runDue();
+            expect(batches()).toBe(1);
+            listed = ['OLD', 'NEW'];
+            await service.checkNow(input, 'user');
+            expect(batches()).toBe(2);
+            expect(emit).not.toHaveBeenCalled();
+            // A failure is not retried on its own either.
+            fetchMock.mockRejectedValueOnce(new Error('outage'));
+            expect(await service.checkNow(input, 'user')).toMatchObject({
+                failed: true,
+            });
+            const asked = batches();
+            await service.runDue();
+            expect(batches()).toBe(asked);
+
+            // Alerts on: due at once. Off again: the check stays allowed.
+            await service.configure(target, 'user', { alerts: true });
+            await service.runDue();
+            expect(batches()).toBe(asked + 1);
+            expect(
+                await service.configure(target, 'user', { alerts: false }),
+            ).toEqual({ check: true, alerts: false });
+            await service.runDue();
+            expect(batches()).toBe(asked + 1);
+        });
+
+        it('keeps the alerts on for a record saved before they were a choice of their own', async () => {
+            await monitors.deleteMany({});
+            const target = {
+                organizationId: 'org',
+                teamId: 'team',
+                repository: {
+                    platform: 'github',
+                    host: 'github.com',
+                    id: '88',
+                } as SecurityScanRecord['repository'],
+            };
+            const service = new AdvisoryMonitor(
+                monitors,
+                scans,
+                {} as any,
+                {} as any,
+                {} as any,
+                {} as any,
+            );
+            await monitors.collection.insertOne({
+                _id: monitorKey(target) as never,
+                ...target,
+                userId: 'user',
+                nextCheck: new Date(0),
+            });
+            expect(await service.settings(target)).toEqual({
+                check: true,
+                alerts: true,
+            });
         });
     },
 );

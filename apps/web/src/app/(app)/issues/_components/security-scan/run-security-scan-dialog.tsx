@@ -14,6 +14,7 @@ import {
 } from "@components/ui/dialog";
 import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
+import { Link } from "@components/ui/link";
 import {
     Select,
     SelectContent,
@@ -22,15 +23,21 @@ import {
     SelectValue,
 } from "@components/ui/select";
 import { toast } from "@components/ui/toaster/use-toast";
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
+    saveSecurityScanSchedule,
+    securityScanSchedulesPath,
     securityScansPath,
     startSecurityScan,
 } from "@services/security-scans/fetch";
+import { useSecurityScanSchedules } from "@services/security-scans/hooks";
+import { usePackageCheckChoice } from "@services/security-scans/package-check";
 import {
     analysisLabel,
+    type ScanCadence,
     type SecurityScan,
     type SecurityScanMode,
 } from "@services/security-scans/types";
@@ -52,7 +59,7 @@ import {
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import {
-    DependencyAlertsNote,
+    PackageCheckOption,
     useScanTarget,
     WhatToCheck,
     WhichAccount,
@@ -164,7 +171,7 @@ const RunSecurityScanDialog = ({
         cloud ? { analyses: ["cloud"] } : undefined,
     );
     const { needsRepository, cloudOnly } = useScanTarget(choice);
-    // The two questions, or the settings behind "Change".
+    // The questions, or the settings behind "More options".
     const [showOptions, setShowOptions] = useState(false);
     const [includeLinkedRepositories, setIncludeLinkedRepositories] =
         useState(false);
@@ -178,6 +185,19 @@ const RunSecurityScanDialog = ({
     const [noLimit, setNoLimit] = useState(false);
     const [policies, setPolicies] = useState("");
     const businessPolicies = policyLines(policies);
+    const packageCheck = usePackageCheckChoice(
+        teamId,
+        needsRepository ? repositoryId : undefined,
+    );
+    const [repeat, setRepeat] = useState<"never" | ScanCadence>("never");
+    const schedules = useSecurityScanSchedules();
+    // One schedule per repository: saving another here would replace it.
+    const scheduled = schedules.data.find((s) =>
+        needsRepository
+            ? s.repository.id === repositoryId
+            : s.teamId === teamId && isCloudTarget(s.repository),
+    );
+    const repeats = !scheduled && repeat !== "never";
     const [apiError, setApiError] = useState<string>();
     const [submitting, setSubmitting] = useState(false);
 
@@ -199,10 +219,12 @@ const RunSecurityScanDialog = ({
           : !choice.valid
             ? "Choose a cloud account."
             : !limitChosen || limitError
-              ? "Set where the scan stops, under Change."
-              : policyError(businessPolicies)
-                ? "Fix the business policies, under Change."
-                : undefined;
+              ? "Set where the scan stops, under More options."
+              : repeats && noLimit
+                ? "A scan that repeats needs a limit. Set it under More options."
+                : policyError(businessPolicies)
+                  ? "Fix the business policies, under More options."
+                  : undefined;
 
     const canSubmit = !!teamId && !blockedBecause && !submitting;
 
@@ -213,7 +235,9 @@ const RunSecurityScanDialog = ({
         setApiError(undefined);
 
         try {
-            const scan = await startSecurityScan({
+            // Before the scan: it reads the choice when it lists the packages.
+            if (choice.analyses.includes("supply")) await packageCheck.commit();
+            const payload = {
                 ...(businessPolicies.length && { businessPolicies }),
                 teamId,
                 ...(needsRepository && { repositoryId }),
@@ -229,19 +253,45 @@ const RunSecurityScanDialog = ({
                     : limitBy === "usd"
                       ? { maxUsd: limitValue }
                       : { maxTokens: limitValue }),
-            });
+            };
+            const scan = await startSecurityScan(payload);
+            // The scan is running by now: a schedule that fails is said, and
+            // never starts it twice.
+            const notRepeated =
+                repeats &&
+                (await saveSecurityScanSchedule({
+                    ...payload,
+                    cadence: repeat,
+                    afterScan: true,
+                }).then(
+                    () => false,
+                    () => true,
+                ));
+            if (repeats)
+                await queryClient.invalidateQueries({
+                    queryKey: [securityScanSchedulesPath()],
+                });
 
             await queryClient.invalidateQueries({
                 queryKey: [securityScansPath()],
             });
 
-            toast({
-                variant: "success",
-                title: "Deep scan started",
-                description: cloudOnly
-                    ? "What it finds appears under Coverage, in Cloud."
-                    : "Findings appear on this page as the scan stores them.",
-            });
+            toast(
+                notRepeated
+                    ? {
+                          variant: "warning",
+                          title: "Deep scan started, but it will not repeat",
+                          description:
+                              "We couldn't save the schedule. Add it in Setup, under Scheduled scans.",
+                      }
+                    : {
+                          variant: "success",
+                          title: "Deep scan started",
+                          description: cloudOnly
+                              ? "What it finds appears under Coverage, in Cloud."
+                              : "Findings appear on this page as the scan stores them.",
+                      },
+            );
 
             onStarted?.(scan);
             onClose();
@@ -281,6 +331,23 @@ const RunSecurityScanDialog = ({
         modelId === ROUTING_MODEL
             ? scanModels.routingName
             : (scanModels.nameOf(modelId) ?? "Your AI model");
+
+    // What is behind "More options", with what was already changed there.
+    const optionsSummary = [
+        "Model",
+        "limit",
+        choice.code &&
+            (mode === "full" ? "reads everything" : "reads only changes"),
+        choice.linked &&
+            (includeLinkedRepositories
+                ? "linked repositories included"
+                : "linked repositories"),
+        businessPolicies.length
+            ? `${businessPolicies.length} business ${businessPolicies.length === 1 ? "policy" : "policies"}`
+            : "business policies",
+    ]
+        .filter(Boolean)
+        .join(", ");
 
     return (
         <Dialog open onOpenChange={(next) => !next && onClose()}>
@@ -516,6 +583,13 @@ const RunSecurityScanDialog = ({
                             <WhatToCheck
                                 choice={choice}
                                 disabled={submitting}
+                                packageCheck={
+                                    <PackageCheckOption
+                                        choice={packageCheck}
+                                        repositoryId={repositoryId}
+                                        disabled={submitting}
+                                    />
+                                }
                             />
                             {needsRepository && (
                                 <div className="flex flex-col gap-2">
@@ -547,13 +621,6 @@ const RunSecurityScanDialog = ({
                                                 this team.
                                             </p>
                                         )}
-                                    {repositoryId &&
-                                        choice.analyses.includes("supply") && (
-                                            <DependencyAlertsNote
-                                                key={repositoryId}
-                                                repositoryId={repositoryId}
-                                            />
-                                        )}
                                 </div>
                             )}
                             {choice.cloud && (
@@ -569,18 +636,82 @@ const RunSecurityScanDialog = ({
                                     disabled={submitting}
                                 />
                             )}
+                            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+                                <div className="min-w-0 flex-1 basis-60">
+                                    <label
+                                        htmlFor="security-scan-repeat"
+                                        className="text-sm font-semibold">
+                                        Repeat
+                                    </label>
+                                    <p className="text-text-secondary text-xs">
+                                        {scheduled ? (
+                                            <>
+                                                {scheduled.enabled
+                                                    ? "Already scheduled."
+                                                    : "Already scheduled, and paused."}{" "}
+                                                <Link href="/deep-scan?view=setup">
+                                                    Change it in Setup
+                                                </Link>
+                                            </>
+                                        ) : repeats ? (
+                                            `The same scan at 03:00 UTC. Each one ${limitText}.`
+                                        ) : (
+                                            "Run this scan again on its own."
+                                        )}
+                                    </p>
+                                </div>
+                                <div className="w-40 shrink-0">
+                                    <Select
+                                        value={
+                                            scheduled
+                                                ? scheduled.cadence
+                                                : repeat
+                                        }
+                                        disabled={
+                                            submitting ||
+                                            !!scheduled ||
+                                            !schedules.isFetched ||
+                                            schedules.isError
+                                        }
+                                        onValueChange={(v) =>
+                                            setRepeat(v as typeof repeat)
+                                        }>
+                                        <SelectTrigger
+                                            id="security-scan-repeat"
+                                            className="h-10 px-3 [&_svg]:shrink-0"
+                                            size="md">
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="never">
+                                                Never
+                                            </SelectItem>
+                                            <SelectItem value="daily">
+                                                Every day
+                                            </SelectItem>
+                                            <SelectItem value="weekly">
+                                                Every week
+                                            </SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            </div>
                             <div className="border-card-lv3/60 flex items-center justify-between gap-3 border-t pt-4 text-sm">
-                                <span className="text-text-secondary min-w-0">
-                                    {modelName} · {limitText}
-                                </span>
+                                <div className="min-w-0">
+                                    <p>
+                                        {modelName} · {limitText}
+                                    </p>
+                                    <p className="text-text-secondary text-xs">
+                                        {optionsSummary}
+                                    </p>
+                                </div>
                                 <Button
                                     type="button"
                                     size="sm"
                                     variant="helper"
-                                    aria-label="Change the model, the limit and what is read"
                                     className="shrink-0"
                                     onClick={() => setShowOptions(true)}>
-                                    Change
+                                    More options
                                 </Button>
                             </div>
                         </>
@@ -624,7 +755,7 @@ const RunSecurityScanDialog = ({
     );
 };
 
-/** One setting behind "Change": what it is on the left, its control on the right. */
+/** One setting behind "More options": what it is on the left, its control on the right. */
 const OptionRow = ({
     title,
     description,

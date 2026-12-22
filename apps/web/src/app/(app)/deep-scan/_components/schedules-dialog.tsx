@@ -41,6 +41,7 @@ import {
     setSecurityScanScheduleEnabled,
 } from "@services/security-scans/fetch";
 import { useSecurityScanSchedules } from "@services/security-scans/hooks";
+import { usePackageCheckChoice } from "@services/security-scans/package-check";
 import {
     analysisLabel,
     type ScanCadence,
@@ -70,7 +71,7 @@ import {
 } from "./custom-instructions";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import {
-    DependencyAlertsNote,
+    PackageCheckOption,
     useScanTarget,
     WhatToCheck,
     WhichAccount,
@@ -509,6 +510,10 @@ const Composer = ({
     const [openedAt] = useState(() => new Date());
     const firstRun = nextRunAt(cadence, openedAt);
     const owner = schedule?.teamId ?? teamId;
+    const packageCheck = usePackageCheckChoice(
+        owner,
+        needsRepository ? repositoryId : undefined,
+    );
     const ready =
         !policyError(businessPolicies) &&
         !!owner &&
@@ -523,6 +528,7 @@ const Composer = ({
         setSaving(true);
         setError(undefined);
         try {
+            if (choice.analyses.includes("supply")) await packageCheck.commit();
             await saveSecurityScanSchedule({
                 teamId: owner,
                 businessPolicies,
@@ -617,15 +623,17 @@ const Composer = ({
                 )}
             </div>
 
-            <WhatToCheck choice={choice} disabled={saving} />
-            {needsRepository &&
-                repositoryId &&
-                choice.analyses.includes("supply") && (
-                    <DependencyAlertsNote
-                        key={repositoryId}
+            <WhatToCheck
+                choice={choice}
+                disabled={saving}
+                packageCheck={
+                    <PackageCheckOption
+                        choice={packageCheck}
                         repositoryId={repositoryId}
+                        disabled={saving}
                     />
-                )}
+                }
+            />
             {choice.cloud && (
                 <WhichAccount
                     teamId={owner}

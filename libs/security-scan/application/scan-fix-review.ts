@@ -217,7 +217,7 @@ export class ScanFixReview {
         const watch =
             job.state === 'merged' && !job.cursor
                 ? await this.watches
-                      .findOne({ ...scope, teamId })
+                      .findOne({ ...scope, teamId, alerts: { $ne: false } })
                       .lean()
                       .exec()
                 : null;
@@ -308,6 +308,7 @@ export class ScanFixReview {
                     {
                         _id: watch._id,
                         userId: watch.userId,
+                        alerts: { $ne: false },
                         $or: [
                             { 'merge.at': { $lt: job.eventAt } },
                             { merge: { $exists: false } },

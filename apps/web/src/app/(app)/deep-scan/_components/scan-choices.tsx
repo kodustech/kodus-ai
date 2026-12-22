@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId } from "react";
+import { useEffect, useId, type ReactNode } from "react";
 import { Checkbox } from "@components/ui/checkbox";
 import { Link } from "@components/ui/link";
 import { Skeleton } from "@components/ui/skeleton";
@@ -11,16 +11,13 @@ import {
     useCloudConnections,
     type Connection,
 } from "@services/security-scans/cloud";
-import { useSecurityScans } from "@services/security-scans/hooks";
-import { securityScanReportQuery } from "@services/security-scans/report-query";
+import type { usePackageCheckChoice } from "@services/security-scans/package-check";
 import { analysisNames, type Analysis } from "@services/security-scans/types";
-import { useQuery } from "@tanstack/react-query";
 
 import {
     cloudSelection,
     type useAnalysisSelection,
 } from "./application-context";
-import { includesArea, reportPresent } from "./security-overview";
 
 type Choice = ReturnType<typeof useAnalysisSelection>;
 
@@ -29,7 +26,7 @@ const MAX_ACCOUNTS = 3;
 
 const DESCRIPTIONS: Record<Analysis, string> = {
     code: "Vulnerabilities in your source code",
-    supply: "Packages with known vulnerabilities",
+    supply: "The packages your code uses, and their versions",
     infrastructure: "Terraform, Docker, Kubernetes, Helm",
     cloud: "Your cloud accounts: buckets, access and alerts",
 };
@@ -54,16 +51,19 @@ const Row = ({
     checked,
     disabled,
     onChange,
+    children,
 }: {
     label: string;
     description?: string;
     checked: boolean;
     disabled?: boolean;
     onChange: (checked: boolean) => void;
+    /** What only matters once this is checked. */
+    children?: ReactNode;
 }) => {
     const id = useId();
     return (
-        <li className="flex items-start gap-3 py-2.5">
+        <li className="flex flex-wrap items-start gap-3 py-2.5">
             <Checkbox
                 id={id}
                 size="icon-xs"
@@ -84,6 +84,9 @@ const Row = ({
                     </span>
                 )}
             </label>
+            {checked && children && (
+                <div className="basis-full pl-8">{children}</div>
+            )}
         </li>
     );
 };
@@ -92,9 +95,12 @@ const Row = ({
 export const WhatToCheck = ({
     choice,
     disabled,
+    packageCheck,
 }: {
     choice: Choice;
     disabled: boolean;
+    /** The option of Dependencies: see PackageCheckOption. */
+    packageCheck?: ReactNode;
 }) => {
     const { analyses, setAnalyses } = choice;
     return (
@@ -116,8 +122,9 @@ export const WhatToCheck = ({
                                     ? [...analyses, id]
                                     : analyses.filter((a) => a !== id),
                             )
-                        }
-                    />
+                        }>
+                        {id === "supply" && packageCheck}
+                    </Row>
                 ))}
             </ul>
         </fieldset>
@@ -125,49 +132,55 @@ export const WhatToCheck = ({
 };
 
 /**
- * Whether the packages of this repository will be compared with published
- * vulnerabilities: only once its Dependency alerts are on. Said before the
- * scan runs, so a list of packages is never read as a clean result.
+ * Under Dependencies: whether the package list is compared with known
+ * vulnerabilities. Off until someone turns it on, because it sends the names
+ * out; the choice is saved with the repository when the form is sent.
  */
-export const DependencyAlertsNote = ({
+export const PackageCheckOption = ({
+    choice,
     repositoryId,
+    disabled,
 }: {
-    repositoryId: string;
+    choice: ReturnType<typeof usePackageCheckChoice>;
+    repositoryId?: string;
+    disabled: boolean;
 }) => {
-    const { data: scans, isFetched } = useSecurityScans({ id: repositoryId });
-    const last = scans.find(
-        (s) =>
-            s.repository.id === repositoryId &&
-            includesArea(s, "supply") &&
-            reportPresent(s),
-    );
-    const report = useQuery({
-        ...securityScanReportQuery(last?.uuid ?? ""),
-        enabled: !!last,
-    });
-    if (!isFetched) return null;
-    const result = report.data?.applicationReport;
-    // A catalog of its own answers for the packages without the alerts.
-    if (last && (!result?.monitoring || result.catalog)) return null;
-    if (result?.monitoring?.enabled) return null;
+    const id = useId();
+    const { checked, ready, isError, stopsAlerts } = choice;
     return (
-        <p role="note" className="text-warning text-xs">
-            {last ? (
-                <>
-                    Dependency alerts are off for this repository: the scan
-                    lists its packages and does not check them for known
-                    vulnerabilities.{" "}
-                    <Link
-                        target="_blank"
-                        href={`/deep-scan?view=dependencies&repository=${encodeURIComponent(repositoryId)}`}>
-                        Turn them on in Coverage, Dependencies
-                    </Link>
-                    .
-                </>
-            ) : (
-                "The first scan lists this repository's packages. To check them for known vulnerabilities, turn on Dependency alerts in its results."
-            )}
-        </p>
+        <div className="flex items-start gap-3">
+            <Checkbox
+                id={id}
+                size="icon-xs"
+                className="mt-0.5 size-5 rounded-md"
+                aria-describedby={`${id}-text`}
+                checked={checked}
+                disabled={disabled || !repositoryId || !ready}
+                onCheckedChange={(on) => choice.setChecked(on === true)}
+            />
+            <div className="min-w-0 flex-1">
+                <label
+                    htmlFor={id}
+                    className="block cursor-pointer text-sm font-medium">
+                    Check for known vulnerabilities
+                </label>
+                <p id={`${id}-text`} className="text-text-secondary text-xs">
+                    {!repositoryId
+                        ? "Choose a repository to turn this on."
+                        : isError
+                          ? "We couldn’t load this setting, so the scan uses the one saved for this repository."
+                          : checked
+                            ? "Sends package names and versions, private npm names included, to OSV.dev, a public database. Saved for this repository."
+                            : "Without it, the scan only lists the packages. It sends their names and versions, private npm names included, to OSV.dev, a public database."}
+                </p>
+                {stopsAlerts && (
+                    <p role="note" className="text-warning text-xs">
+                        This also turns off the vulnerability alerts of this
+                        repository.
+                    </p>
+                )}
+            </div>
+        </div>
     );
 };
 

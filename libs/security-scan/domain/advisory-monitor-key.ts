@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { SecurityScanRecord } from './security-scan.types';
 
-/** One Dependency alerts watch per team and repository. */
+/** One record per team and repository: may its packages go to OSV.dev, and are its alerts on. */
 export const monitorKey = ({
     organizationId,
     teamId,

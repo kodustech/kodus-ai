@@ -44,28 +44,26 @@ beforeEach(() => {
     jest.clearAllMocks();
 });
 
-it("turns on alerts once and refreshes the monitoring list", async () => {
+it("checks once, on the click, and refreshes the list", async () => {
     jest.mocked(configureAdvisories).mockResolvedValue({ enabled: true });
     jest.mocked(getSecurityScan).mockResolvedValue({
         applicationReport: { monitoring: { enabled: true, tracked: 4 } },
     } as any);
-    const onEnabled = jest.fn();
-    render(<AlertsRecheck scan={scan} packages={4} onEnabled={onEnabled} />);
+    const onChecked = jest.fn();
+    render(<AlertsRecheck scan={scan} packages={4} onChecked={onChecked} />);
     expect(configureAdvisories).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("Turn on alerts and check"));
-    await waitFor(() => expect(onEnabled).toHaveBeenCalled());
+    fireEvent.click(screen.getByText("Check now"));
+    await waitFor(() => expect(onChecked).toHaveBeenCalled());
     expect(configureAdvisories).toHaveBeenCalledTimes(1);
     expect(configureAdvisories).toHaveBeenCalledWith("scan", true);
     expect(getSecurityScan).toHaveBeenCalledWith("scan", { parts: "report" });
-    expect(onEnabled).toHaveBeenCalledWith({ enabled: true, tracked: 4 });
+    expect(onChecked).toHaveBeenCalledWith({ enabled: true, tracked: 4 });
 });
 
 it("asks for someone who manages the repository, with no button", () => {
     mockManage = false;
-    render(<AlertsRecheck scan={scan} packages={4} onEnabled={jest.fn()} />);
-    screen.getByText(
-        "Ask someone who manages this repository to turn on Dependency alerts.",
-    );
+    render(<AlertsRecheck scan={scan} packages={4} onChecked={jest.fn()} />);
+    screen.getByText("Ask someone who can scan this repository to check them.");
     expect(screen.queryByRole("button")).toBeNull();
 });
 
@@ -80,7 +78,7 @@ it("says what leaves before the click, and offers no button on a scan that did n
         <AlertsRecheck
             scan={{ ...scan, status: "failed" }}
             packages={1}
-            onEnabled={jest.fn()}
+            onChecked={jest.fn()}
         />,
     );
     screen.getByText("1 package found, not checked for vulnerabilities");
