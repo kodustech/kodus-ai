@@ -1976,6 +1976,28 @@ describe('SecurityScanEngine: a completed lens without a result', () => {
         expect(result.examinedByClass).toEqual([]);
     });
 
+    it('lets a running lens end past the start limit, and starts no other', async () => {
+        let now = 1000;
+        const runLens = jest.fn(async () => {
+            now = 2500;
+            return complete as any;
+        });
+        const result = await scan(
+            runLens,
+            { startUntil: 2000, deadlineAt: 9000 },
+            () => now,
+        );
+
+        expect(runLens).toHaveBeenCalledTimes(1);
+        // What the lens read is kept: it was paid for.
+        expect(result.progress[0].lensesExamined ?? []).toHaveLength(
+            result.finished ? 0 : 1,
+        );
+        const late = jest.fn(async () => complete as any);
+        await scan(late, { startUntil: 2000, deadlineAt: 9000 }, () => 2500);
+        expect(late).not.toHaveBeenCalled();
+    });
+
     it('does not retry once the slice deadline has passed', async () => {
         let now = 1000;
         const runLens = jest.fn(async () => {
@@ -4631,6 +4653,45 @@ describe("the team's threat model", () => {
         expect(
             schema.parse({ ...plan, areas: [{ path: 1 }, execArea] }).areas,
         ).toEqual([execArea]);
+    });
+
+    it('asks for the plan again without thinking when thinking took the whole answer', async () => {
+        const answer = fakeLlm(plan);
+        const llm = jest.fn(async (req: any) => {
+            if (
+                req.runName.endsWith('-map') &&
+                req.byokConfig.reasoningEffort !== 'none'
+            )
+                throw Object.assign(new Error('No output generated.'), {
+                    name: 'AI_NoOutputGeneratedError',
+                });
+            return answer(req);
+        });
+        const base = baseParams() as any;
+        const onUnderstood = jest.fn(async () => undefined);
+        await new SecurityScanEngine({
+            runLens: fakeLens(() => []),
+            llm: llm as any,
+            collectSurface: jest.fn(async () => SURFACE),
+        }).run({
+            ...base,
+            model: { ...base.model, slot: { model: 'm' } },
+            maxUnits: 2,
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            onUnderstood,
+        } as any);
+
+        const maps = llm.mock.calls
+            .map(([r]) => r)
+            .filter((r) => r.runName.endsWith('-map'));
+        expect(maps).toHaveLength(2);
+        expect(maps[0].maxOutputTokens).toBeGreaterThan(20_000);
+        // What the model understood reaches the scan: the pattern ranking has none.
+        expect(onUnderstood).toHaveBeenCalledWith(
+            [expect.objectContaining({ path: 'src/admin/' })],
+            true,
+        );
     });
 
     it('puts the marked area first, tells its auditors in our words, and never the note', async () => {

@@ -11,11 +11,11 @@ import { AGENT_RULES } from '../domain/repository-checks';
 import { kodusWorded } from '../domain/cloud-connection';
 import type { ScanReportedFinding } from '../domain/security-scan.types';
 import { briefsFor, stacksOf } from '../domain/stack-briefs';
+import { thinkingAnswerCap } from './model-answer';
 
 /** Chains proposed per scan, and observations of each kind they see. */
 export const CHAIN_LIMIT = 5;
 const LIMITS = { cloud: 30, code: 40, secret: 15, agent: 15 };
-const outputLimit = 6_000;
 // oxlint-disable-next-line no-control-regex -- strip C0 controls from provider and repository text
 const CONTROLS = /[\x00-\x1f\x7f]/g;
 const text = (value: string | undefined, max: number) =>
@@ -205,10 +205,7 @@ export async function proposeChains(params: {
             s.resources.map((r) => r.path),
         ),
     });
-    const maxOutputTokens =
-        params.slot.maxOutputTokens && params.slot.maxOutputTokens > 0
-            ? Math.min(params.slot.maxOutputTokens, outputLimit)
-            : outputLimit;
+    const maxOutputTokens = thinkingAnswerCap(params.slot.maxOutputTokens);
     const answer = await LLM.run({
         byokConfig: { ...params.slot, maxOutputTokens },
         organizationId: params.organizationId,

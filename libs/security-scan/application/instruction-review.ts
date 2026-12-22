@@ -12,6 +12,7 @@ import type {
 import { rankedSample } from './report-sample';
 import { policyEvidence, policyReviewSchema } from './policy-evidence';
 import { guardReviewOrders, inventoryEvidence } from './inventory-review';
+import { thinkingAnswerCap } from './model-answer';
 
 export const instructionReviewSchema = z.object({
     summary: z.string().trim().min(1).max(800),
@@ -89,12 +90,7 @@ export async function reviewInstructions({
     if (meter.isExhausted()) return { skipped: 'budget' };
     if (!slot) return { skipped: 'unavailable' };
     const failuresBefore = meter.providerFailures;
-    const maxOutputTokens = Math.min(
-        4096,
-        slot.maxOutputTokens && slot.maxOutputTokens > 0
-            ? slot.maxOutputTokens
-            : 4096,
-    );
+    const maxOutputTokens = thinkingAnswerCap(slot.maxOutputTokens);
     try {
         const evidence = scan.businessPolicies?.length
             ? policyEvidence(scan, findings, report, contracts)

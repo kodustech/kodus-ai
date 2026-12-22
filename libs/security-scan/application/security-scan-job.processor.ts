@@ -1,4 +1,5 @@
 import { isCloudTarget } from '../domain/cloud-target';
+import { isUnusableAnswer } from './model-answer';
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
 import { triageCloud } from './cloud-triage';
@@ -138,26 +139,14 @@ import {
 const logger = createLogger('SecurityScanJobProcessor');
 
 /**
- * The model gave no answer, or one the summary's shape rejects: the AI SDK's
- * empty-output error, or the schema check that reads the answer.
- */
-function isUnusableAnswer(error: unknown): boolean {
-    const name = (error as { name?: unknown })?.name;
-    return (
-        name === 'AI_NoOutputGeneratedError' ||
-        name === 'NoOutputGeneratedError' ||
-        name === 'ZodError' ||
-        name === 'AI_NoObjectGeneratedError' ||
-        name === 'AI_TypeValidationError'
-    );
-}
-
-/**
  * The E2B sandbox lives at most 35 minutes and the job is cut at 34: stop
- * starting units at 20, leaving room for the unit in flight (five lenses and
- * a reproduction test whose install is capped at 5 minutes).
+ * starting lenses at 20, cut the ones still running at 26, leaving room for a
+ * reproduction test whose install is capped at 5 minutes. A lens takes three
+ * to four minutes with its check: cut at 20, the ones in flight were paid for
+ * and lost at the end of every slice.
  */
 export const SCAN_SLICE_MS = 20 * 60 * 1000;
+export const SCAN_SLICE_CUT_MS = 26 * 60 * 1000;
 
 /**
  * How long a job's claim on its scan holds: past the longest a job runs (a
@@ -1107,7 +1096,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             model,
             meter,
             signal,
-            deadlineAt: sliceStartedAt + SCAN_SLICE_MS,
+            startUntil: sliceStartedAt + SCAN_SLICE_MS,
+            deadlineAt: sliceStartedAt + SCAN_SLICE_CUT_MS,
             maxUnitsPerRun: SCAN_UNITS_PER_JOB,
             maxUnits: SCAN_MAX_UNITS,
             units: scan.units,

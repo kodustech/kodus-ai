@@ -56,8 +56,8 @@ it('keeps bounded samples, advisory priority and counts without raw files or pro
 });
 
 it.each([
-    [undefined, 4096],
-    [8192, 4096],
+    [undefined, 32_000],
+    [8192, 8192],
     [512, 512],
 ])(
     'allows reasoning within the configured output limit of %s',

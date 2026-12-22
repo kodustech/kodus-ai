@@ -33,6 +33,7 @@ import { z } from 'zod';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 
 import { LLM, type LlmRequest } from '@libs/llm/llm';
+import { isUnusableAnswer, thinkingAnswerCap } from './model-answer';
 import { redactSecrets } from '@libs/llm/review-error-diagnostics';
 import {
     classifyLLMError,
@@ -299,6 +300,11 @@ export interface SecurityScanEngineParams {
     signal?: AbortSignal;
     /** Abort in-flight lenses at this time (epoch ms); unfinished work resumes later. */
     deadlineAt?: number;
+    /**
+     * Start no lens from this time on (epoch ms), before `deadlineAt`: one cut
+     * midway is paid for and kept nowhere, so the ones running get to end.
+     */
+    startUntil?: number;
     /**
      * Start no more units than this in one run: the rest wait for the next
      * job, so one scan holds a worker for a bounded piece of work and other
@@ -613,6 +619,41 @@ export class SecurityScanEngine {
         }
     }
 
+    /** Whether the slice starts no more work: what runs may still end. */
+    private pastStart(params: SecurityScanEngineParams): boolean {
+        const until = Math.min(
+            params.startUntil ?? Infinity,
+            params.deadlineAt || Infinity,
+        );
+        return this.now() >= until;
+    }
+
+    /**
+     * A one-shot answer from a model that may think first. Thinking counts
+     * against the answer cap, so it gets room beside the answer; a model that
+     * still spends all of it is asked once more without thinking.
+     */
+    private async thoughtCall<S extends z.ZodType>(
+        params: SecurityScanEngineParams,
+        request: LlmRequest & { schema: S },
+    ): Promise<z.infer<S>> {
+        const slot = params.model.slot;
+        const maxOutputTokens = thinkingAnswerCap(slot?.maxOutputTokens);
+        const ask = (byokConfig: typeof slot) =>
+            this.modelCall(params, { ...request, byokConfig, maxOutputTokens });
+        try {
+            return await ask(slot && { ...slot, maxOutputTokens });
+        } catch (error) {
+            if (!slot || !isUnusableAnswer(error)) throw error;
+            return ask({
+                ...slot,
+                maxOutputTokens,
+                reasoningEffort: 'none',
+                reasoningConfigOverride: undefined,
+            });
+        }
+    }
+
     /** One-shot calls do not cancel their socket; carry their reservation on. */
     private async modelCall<S extends z.ZodType>(
         params: SecurityScanEngineParams,
@@ -897,7 +938,7 @@ export class SecurityScanEngine {
             } else if (budgetSignal.aborted || params.meter.isExhausted()) {
                 stoppedByBudget = true;
                 stopped = true;
-            } else if (params.deadlineAt && this.now() >= params.deadlineAt) {
+            } else if (this.pastStart(params)) {
                 stopped = true;
             }
             return !stopped;
@@ -1828,8 +1869,7 @@ export class SecurityScanEngine {
             });
         }
         try {
-            const plan = await this.modelCall(params, {
-                byokConfig: params.model.slot,
+            const plan = await this.thoughtCall(params, {
                 schema: MAP_SCHEMA,
                 system: MAP_SYSTEM_PROMPT,
                 user: buildMapUserPrompt({
@@ -1992,10 +2032,7 @@ export class SecurityScanEngine {
             // Past the slice's deadline a lens could run into the job's hard
             // cut, which fails the scan: stop here, and the unit resumes in
             // the next slice from the lenses it has not run.
-            if (
-                signal.aborted ||
-                (params.deadlineAt && this.now() >= params.deadlineAt)
-            ) {
+            if (signal.aborted || this.pastStart(params)) {
                 return { findings, aborted: true, ...progressSoFar() };
             }
             // A lens the limit cannot see through would be cut midway, paid
@@ -2906,8 +2943,7 @@ export class SecurityScanEngine {
                 finding.endLine,
                 60,
             );
-            const repro = await this.modelCall(params, {
-                byokConfig: params.model.slot,
+            const repro = await this.thoughtCall(params, {
                 schema: REPRO_SCHEMA,
                 system: REPRO_SYSTEM_PROMPT,
                 user: buildReproUserPrompt({

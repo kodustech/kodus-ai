@@ -7,12 +7,11 @@ import type {
     CloudPriority,
 } from '../domain/application-report';
 import { isNonProductionPath } from '../domain/scan-units';
+import { thinkingAnswerCap } from './model-answer';
 
 /** Findings the review sees, and priorities it may return. */
 export const TRIAGE_FINDINGS = 40;
 export const TRIAGE_PRIORITIES = 8;
-// Room for a reasoning model to think (up to 15,000 tokens) and still answer.
-const outputLimit = 20_000;
 // oxlint-disable-next-line no-control-regex -- strip C0 controls from provider and repository text
 const CONTROLS = /[\x00-\x1f\x7f]/g;
 const text = (value: string, max: number) =>
@@ -156,10 +155,7 @@ export async function triageCloud(
 ): Promise<CloudPriority[]> {
     const { rows, input } = triageInput(accounts, policies);
     if (!rows.length) return [];
-    const maxOutputTokens =
-        slot.maxOutputTokens && slot.maxOutputTokens > 0
-            ? Math.min(slot.maxOutputTokens, outputLimit)
-            : outputLimit;
+    const maxOutputTokens = thinkingAnswerCap(slot.maxOutputTokens);
     const answer = await LLM.run({
         byokConfig: { ...slot, maxOutputTokens },
         organizationId,

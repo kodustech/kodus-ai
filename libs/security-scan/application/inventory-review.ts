@@ -9,9 +9,9 @@ import { signInReport } from '../domain/cloud-sign-in';
 import { guardReviewProse } from '../domain/advice-guard';
 import { idTokenNoteText } from '../domain/repository-checks';
 import { partialAreas } from '../domain/read-gaps';
+import { thinkingAnswerCap } from './model-answer';
 
 // Reasoning models can spend output tokens before emitting the JSON report.
-const inventoryOutputLimit = 4_096;
 const sampleLimit = 10;
 const label = (value: string) =>
     Array.from(
@@ -585,10 +585,7 @@ export async function reviewInventory(
     const fields = analyses.filter((a) => a !== 'code');
     const schema = inventoryReviewSchema(fields);
     signal?.throwIfAborted();
-    const maxOutputTokens =
-        slot.maxOutputTokens && slot.maxOutputTokens > 0
-            ? Math.min(slot.maxOutputTokens, inventoryOutputLimit)
-            : inventoryOutputLimit;
+    const maxOutputTokens = thinkingAnswerCap(slot.maxOutputTokens);
     const answer = await LLM.run({
         byokConfig: {
             ...slot,
