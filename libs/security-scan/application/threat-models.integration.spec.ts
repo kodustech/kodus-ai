@@ -17,7 +17,9 @@ describeIfMongo('what Kodus understood, on a real Mongo', () => {
     let connection: mongoose.Connection;
     beforeAll(async () => {
         connection = await mongoose
-            .createConnection(gate.mongoUri, { dbName: `test_areas_${randomUUID()}` })
+            .createConnection(gate.mongoUri, {
+                dbName: `test_areas_${randomUUID()}`,
+            })
             .asPromise();
     });
     afterAll(async () => {
