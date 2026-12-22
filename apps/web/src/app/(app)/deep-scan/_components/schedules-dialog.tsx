@@ -45,12 +45,7 @@ import {
 } from "@services/security-scans/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
-import {
-    CalendarClockIcon,
-    MoreHorizontalIcon,
-    PlusIcon,
-    XCircleIcon,
-} from "lucide-react";
+import { MoreHorizontalIcon, PlusIcon, XCircleIcon } from "lucide-react";
 import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
@@ -62,6 +57,7 @@ import {
     isNoKnownPriceMessage,
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
+import { PanelClose } from "../../issues/_components/security-scan/panel";
 import { ContextOptions, useAnalysisSelection } from "./application-context";
 import {
     BusinessPolicies,
@@ -107,15 +103,11 @@ export const SchedulesButton = () => {
     if (!canSchedule) return null;
     return (
         <>
-            <Button
-                size="sm"
-                variant="helper"
-                leftIcon={<CalendarClockIcon />}
-                onClick={() => setOpen(true)}>
-                Schedules
+            <Button size="sm" variant="helper" onClick={() => setOpen(true)}>
+                Manage
             </Button>
             <Sheet open={open} onOpenChange={setOpen}>
-                <SheetContent className="w-full gap-0 py-0 sm:max-w-2xl">
+                <SheetContent className="w-full gap-0 py-0 md:max-w-2xl">
                     {open && <SchedulesPanel />}
                 </SheetContent>
             </Sheet>
@@ -210,13 +202,11 @@ const SchedulesPanel = () => {
 
     return (
         <>
-            <SheetHeader className="border-card-lv3/60 flex-row items-start justify-between gap-4 border-b px-6 pt-5 pb-4">
-                <div className="space-y-1.5">
+            <SheetHeader className="border-card-lv3/60 flex-row items-start gap-2 border-b py-4 pr-3 pl-6">
+                <div className="min-w-0 flex-1 space-y-1.5">
                     <SheetTitle>Scheduled scans</SheetTitle>
                     <SheetDescription>
-                        Each repository has one schedule. Selected analyses run
-                        together at 03:00 UTC. All analyses share one AI
-                        spending limit.
+                        Each repository has one schedule, at 03:00 UTC.
                     </SheetDescription>
                 </div>
                 {!showComposer && (
@@ -224,7 +214,7 @@ const SchedulesPanel = () => {
                         size="sm"
                         variant="primary"
                         leftIcon={<PlusIcon />}
-                        className="mr-8 shrink-0"
+                        className="mt-1 shrink-0"
                         onClick={() => {
                             setError(undefined);
                             setComposing({});
@@ -232,6 +222,7 @@ const SchedulesPanel = () => {
                         New schedule
                     </Button>
                 )}
+                <PanelClose />
             </SheetHeader>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -338,7 +329,7 @@ const ScheduleRow = ({
                 </div>
                 <p className="text-text-secondary text-sm">
                     Every {labelOf(CADENCE, s.cadence) ?? s.cadence} ·{" "}
-                    {analysisLabel(s) || "Code Security"}·{" "}
+                    {analysisLabel(s) || "Code"}·{" "}
                     {(!s.analyses || s.analyses.includes("code")) &&
                         (labelOf(MODE, s.mode) ?? "what changed") + ", "}
                     {limit}

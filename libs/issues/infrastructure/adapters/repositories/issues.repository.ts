@@ -27,6 +27,7 @@ import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
 import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
 import {
     IIssue,
+    IIssueAgreement,
     IIssueDismissal,
     IIssueOccurrence,
     IIssueOwner,
@@ -278,6 +279,32 @@ export class IssuesRepository implements IIssuesRepository {
             { returnDocument: 'after' },
         );
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
+    }
+
+    /** One person's thumbs up on an open scan finding, once however often it is sent. */
+    async agreeScanIssue(
+        uuid: string,
+        agreement: IIssueAgreement,
+    ): Promise<void> {
+        await this.issuesModel.updateOne(
+            {
+                '_id': uuid,
+                'status': IssueStatus.OPEN,
+                'agreements.userId': { $ne: agreement.userId },
+            },
+            { $push: { agreements: agreement } },
+        );
+    }
+
+    /** Takes that person's thumbs up back. */
+    async withdrawScanIssueAgreement(
+        uuid: string,
+        userId: string,
+    ): Promise<void> {
+        await this.issuesModel.updateOne(
+            { _id: uuid },
+            { $pull: { agreements: { userId } } },
+        );
     }
 
     /** Back to open: the dismissal is cleared with it. */

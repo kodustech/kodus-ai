@@ -122,7 +122,7 @@ export type IssueSecurityDetails = {
         /** What an attacker must already have or control for it to work. */
         foothold?: string;
         /** The scan's short text; older findings have none. */
-        summary?: { impact?: string; check?: string; fix?: string };
+        summary?: { impact?: string; condition?: string; fix?: string };
         /** False when the independent check could not judge it. */
         verified?: boolean;
         /** The code it was checked against, and the same files as a later scan saw them. */
@@ -152,11 +152,13 @@ export type IssueSecurityDetails = {
             | "accepted-risk"
             | "will-not-fix"
             | "mitigated-elsewhere";
-        reason: string;
+        reason?: string;
         until?: string;
         by?: { userId?: string; email?: string } | "system";
         at: string;
     };
+    /** Who said it makes sense, and whether the reader is one of them. */
+    agreement?: { mine: boolean; by: string[] };
 };
 
 export type IssueListItem = {

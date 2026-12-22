@@ -87,7 +87,7 @@ function AlertsRecheckView({
             {done ? (
                 <p role="status">
                     Dependency alerts are on. This scan’s own list is checked on
-                    the next Supply Chain scan.
+                    the next Dependencies scan.
                 </p>
             ) : (
                 <>

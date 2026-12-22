@@ -27,6 +27,7 @@ jest.mock("@components/ui/sheet", () => {
     );
     return {
         Sheet: Pass,
+        SheetClose: Pass,
         SheetContent: Pass,
         SheetDescription: Pass,
         SheetFooter: Pass,
@@ -54,11 +55,9 @@ jest.mock("./copy-fix-prompt-button", () => ({
         </button>
     ),
 }));
-jest.mock("./status-select", () => ({
-    StatusSelect: () => null,
-    DismissButton: ({ label = "Dismiss" }: { label?: string }) => (
-        <button type="button">{label}</button>
-    ),
+jest.mock("./status-select", () => ({ StatusSelect: () => null }));
+jest.mock("./finding-feedback", () => ({
+    FindingFeedback: () => <span data-testid="feedback" />,
 }));
 jest.mock("./severity-level-select", () => ({
     SeverityLevelSelect: () => null,
@@ -105,7 +104,7 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         expect(screen.getByTestId("sheet-title").textContent).toBe(
             "Open question: at src/keys.ts:7, can a credential or an identity be used by someone else (secret or identity)? The independent check could not judge it.",
         );
-        expect(screen.getByText("No, dismiss")).toBeTruthy();
+        expect(screen.getByTestId("feedback")).toBeTruthy();
         expect(screen.queryByText("What can happen")).toBeNull();
         expect(screen.queryByText("How to fix")).toBeNull();
         expect(document.body.textContent).not.toMatch(
@@ -113,7 +112,7 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         );
     });
 
-    it("shows the check-first step, not one that cannot be undone, when it holds under an assumption", () => {
+    it("says what it depends on as a statement, and no fix that cannot be undone, when it holds under an assumption", () => {
         mockIssue = issue({
             verified: true,
             assumption: "The key signs production tokens.",
@@ -123,11 +122,9 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         expect(screen.getByTestId("sheet-title").textContent).toBe(
             "Signing key committed",
         );
-        const check = screen.getByRole("region", {
-            name: "Check first: is this true?",
-        });
-        expect(check.textContent).toContain("The key signs production tokens.");
-        expect(check.textContent).toContain("No, dismiss");
+        expect(document.body.textContent).toContain(
+            "Only if this is true: The key signs production tokens. The scan can’t see that from the code.",
+        );
         expect(document.body.textContent).toContain(
             "Check first that this holds: The key signs production tokens.",
         );
@@ -140,7 +137,7 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
             assumption: "The key signs production tokens.",
             summary: {
                 impact: "Anyone who can read the repository can sign in as any user.",
-                check: "Is this key set in the production environment?",
+                condition: "Only if this key is set in production.",
                 fix: "Read the key from the environment in keys.ts.",
             },
         });
@@ -149,16 +146,15 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         expect(screen.getByTestId("finding-impact").textContent).toBe(
             "Anyone who can read the repository can sign in as any user.",
         );
-        const check = screen.getByRole("region", { name: "Check first" });
-        expect(check.textContent).toContain(
-            "Is this key set in the production environment?",
+        const happens = screen.getByTestId("finding-impact").parentElement!;
+        expect(happens.textContent).toContain(
+            "Only if this key is set in production. The scan can’t see that from the code.",
         );
-        expect(check.textContent).toContain(
-            "If the answer is no, this is not a problem.",
-        );
-        expect(check.textContent).not.toContain("signs production tokens");
-        fireEvent.click(within(check).getByText("Show all"));
-        expect(check.textContent).toContain("signs production tokens");
+        // Nothing to answer: feedback is the thumbs, at the top.
+        expect(document.body.textContent).not.toMatch(/Check first|dismiss/i);
+        expect(happens.textContent).not.toContain("signs production tokens");
+        fireEvent.click(within(happens).getByText("Show all"));
+        expect(happens.textContent).toContain("signs production tokens");
         expect(document.body.textContent).toContain(
             "Read the key from the environment in keys.ts.",
         );

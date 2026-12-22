@@ -54,7 +54,7 @@ export type OutcomeFinding = {
     verifiedFixes?: { number: number; url: string; at?: string }[];
     dismissal?: {
         category: DismissalCategory;
-        reason: string;
+        reason?: string;
         until?: string;
         by?: { userId?: string; email?: string } | 'system';
         at: string;

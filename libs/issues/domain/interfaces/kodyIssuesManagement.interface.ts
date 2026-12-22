@@ -61,6 +61,8 @@ export interface IIssueDetails {
         duplicateOf?: string;
         /** Why a person dismissed it, and until when. */
         dismissal?: IIssue['dismissal'];
+        /** Who said it makes sense, and whether the caller is one of them. */
+        agreement?: { mine: boolean; by: string[] };
     };
     owner?: IIssueOwner;
 }

@@ -285,9 +285,7 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
 it("asks for a deep scan when the account was never read, with nothing to start here", async () => {
     mockRequest.mockImplementation(async () => ({ status: "none" }));
     renderPanel();
-    expect(
-        await screen.findByText(/Run a deep scan with Cloud Environment/),
-    ).toBeTruthy();
+    expect(await screen.findByText(/Run a deep scan with Cloud/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Check/ })).toBeNull();
     expect(mockRequest).not.toHaveBeenCalledWith(
         "team",

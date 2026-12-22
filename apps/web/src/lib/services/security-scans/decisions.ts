@@ -18,18 +18,29 @@ export type DecisionEntry = {
 export type DecisionCategory =
     "false-positive" | "accepted-risk" | "will-not-fix" | "mitigated-elsewhere";
 
-export const DECISION_CATEGORIES: { value: DecisionCategory; label: string }[] =
-    [
-        { value: "false-positive", label: "False positive" },
-        { value: "accepted-risk", label: "Accepted risk" },
-        { value: "will-not-fix", label: "Will not fix" },
-        { value: "mitigated-elsewhere", label: "Mitigated elsewhere" },
-    ];
+/** The answers of a thumbs down: the first two say the scan was wrong. */
+export const DISMISS_REASONS: { value: DecisionCategory; label: string }[] = [
+    { value: "false-positive", label: "It’s not a real issue" },
+    {
+        value: "mitigated-elsewhere",
+        label: "It’s already handled somewhere else",
+    },
+    { value: "accepted-risk", label: "It’s real, but we accept the risk" },
+    { value: "will-not-fix", label: "It’s real, but we won’t fix it" },
+];
+
+const CATEGORY_LABEL: Record<DecisionCategory, string> = {
+    "false-positive": "Not a real issue",
+    "mitigated-elsewhere": "Handled somewhere else",
+    "accepted-risk": "Risk accepted",
+    "will-not-fix": "Won’t fix",
+};
 
 export const categoryLabel = (value?: string) =>
-    DECISION_CATEGORIES.find((c) => c.value === value)?.label;
+    CATEGORY_LABEL[value as DecisionCategory] as string | undefined;
 
-export const MIN_DISMISS_REASON = 10;
+/** An accepted risk says why, for whoever reviews it later. */
+export const MIN_ACCEPT_REASON = 10;
 
 /** The name a line shows: the email, else the user id, else Kodus. */
 export const whoOf = (by: DecisionEntry["by"]) =>
@@ -43,11 +54,15 @@ async function issueRequest<T>(payload: Record<string, unknown>) {
     return res.data;
 }
 
+/** A thumbs up on a code finding, or taking it back. It stays open. */
+export const agreeWithIssue = (issueId: string, on: boolean) =>
+    issueRequest({ issueId, operation: on ? "agree" : "withdraw" });
+
 /** Dismisses a code finding with why, and optionally the date it reopens. */
 export const dismissIssue = (input: {
     issueId: string;
     category: DecisionCategory;
-    reason: string;
+    reason?: string;
     reviewOn?: string;
 }) => issueRequest({ ...input, operation: "dismiss" });
 

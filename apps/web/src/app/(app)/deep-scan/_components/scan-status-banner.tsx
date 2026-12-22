@@ -117,7 +117,7 @@ export const ScanStatusBanner = ({
         last.coverage && ended
             ? [
                   last.coverage?.filesBeyondPlan && !stoppedLines
-                      ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not read`
+                      ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} left out of the scan`
                       : "",
                   last.coverage?.mapFailedLanguages?.length
                       ? `could not map ${last.coverage.mapFailedLanguages.join(", ")} files`

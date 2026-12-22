@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Button } from "@components/ui/button";
 import { Keycap } from "@components/ui/keycap";
 import { ScrollArea } from "@components/ui/scroll-area";
 import {
     Sheet,
+    SheetClose,
     SheetContent,
     SheetDescription,
     SheetTitle,
@@ -18,11 +19,11 @@ import {
 import { useShortcut } from "@hooks/use-shortcut";
 import {
     ArrowDownIcon,
-    ArrowRightToLineIcon,
     ArrowUpIcon,
     CheckIcon,
     ChevronRightIcon,
     Link2Icon,
+    XIcon,
 } from "lucide-react";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 import { cn } from "src/core/utils/components";
@@ -32,6 +33,25 @@ export type PanelNavigation = {
     onPrevious?: () => void;
     onNext?: () => void;
 };
+
+/** Closes the panel it is in: always at its top right. */
+export const PanelClose = ({ label = "Close panel" }: { label?: string }) => (
+    <SheetClose asChild>
+        <Button
+            type="button"
+            size="icon-sm"
+            variant="cancel"
+            aria-label={label}
+            className="size-11 shrink-0">
+            <XIcon aria-hidden />
+        </Button>
+    </SheetClose>
+);
+
+/** Below this the panel covers the page, so the page behind it is inert. */
+const coversPage = () =>
+    typeof window !== "undefined" &&
+    !!window.matchMedia?.("(width < 48rem)").matches;
 
 /**
  * The side panel of one security issue, whatever found it: how bad and since
@@ -58,20 +78,31 @@ export function SecurityPanel({
     place?: ReactNode;
     children: ReactNode;
 }) {
-    useShortcut("escape", onClose, { enabled: true });
+    const [modal] = useState(coversPage);
+    const opener = useRef<Element | null>(null);
     useShortcut("k", () => onPrevious?.(), { enabled: !!onPrevious });
     useShortcut("j", () => onNext?.(), { enabled: !!onNext });
 
     return (
-        <Sheet modal={false} open>
+        <Sheet modal={modal} open onOpenChange={(open) => !open && onClose()}>
             <SheetContent
-                className="w-full gap-0 py-0 sm:max-w-2xl"
-                // Focus stays on the row: the list is read with the panel open.
-                onOpenAutoFocus={(e) => e.preventDefault()}>
-                <div className="flex flex-wrap items-center gap-1 px-4 py-3 sm:px-6">
-                    <IconAction label="Close" keycap="Esc" onClick={onClose}>
-                        <ArrowRightToLineIcon />
-                    </IconAction>
+                className="w-full gap-0 py-0 md:max-w-2xl"
+                // Focus stays on the row: the list is read with the panel
+                // open. A panel over the whole page takes it, and gives it
+                // back.
+                onOpenAutoFocus={(e) => {
+                    opener.current = document.activeElement;
+                    e.preventDefault();
+                    // The panel itself: a focused button opens its tooltip.
+                    if (modal) (e.currentTarget as HTMLElement).focus();
+                }}
+                onCloseAutoFocus={(e) => {
+                    e.preventDefault();
+                    if (opener.current instanceof HTMLElement)
+                        opener.current.focus({ preventScroll: true });
+                }}
+                onInteractOutside={(e) => e.preventDefault()}>
+                <div className="flex flex-wrap items-center gap-1 py-2 pr-2 pl-3 sm:flex-nowrap sm:pr-3 sm:pl-5">
                     <IconAction
                         label="Next issue"
                         keycap="J"
@@ -87,8 +118,11 @@ export function SecurityPanel({
                         <ArrowUpIcon />
                     </IconAction>
                     <CopyLink />
-                    <div className="ml-auto flex items-center gap-2">
+                    <div className="order-last flex w-full items-center justify-end gap-2 pr-2 sm:order-none sm:ml-auto sm:w-auto sm:pr-0">
                         {actions}
+                    </div>
+                    <div className="ml-auto sm:ml-0">
+                        <PanelClose label="Close issue" />
                     </div>
                 </div>
 

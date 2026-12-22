@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Input } from "@components/ui/input";
 import {
     AGENT_KIND_LABEL,
@@ -85,7 +85,7 @@ const descriptions: Record<Analysis, string> = {
     code: "Vulnerabilities in source code",
     supply: "Packages with known vulnerabilities",
     infrastructure: "Terraform, Docker, K8s, Helm",
-    cloud: "Storage bucket settings (S3), security alerts (Security Hub, GuardDuty) and account access checks (IAM)",
+    cloud: "S3 buckets, IAM access, and alerts from Security Hub and GuardDuty",
 };
 const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
 
@@ -144,14 +144,14 @@ export function ContextOptions({
     return (
         <fieldset disabled={disabled} className="space-y-2 text-sm">
             <legend className="text-text-primary font-medium">Analyses</legend>
-            <div className="grid auto-rows-fr grid-cols-[repeat(auto-fit,minmax(min(100%,224px),1fr))] gap-2.5">
+            <div className="grid gap-2.5 sm:grid-cols-2">
                 {(Object.keys(analysisNames) as Analysis[]).map((id) => {
                     const checked = analyses.includes(id);
                     const Icon = icons[id];
                     return (
                         <label
                             key={id}
-                            className="group border-card-lv3 hover:bg-card-lv2 has-checked:border-primary-light/70 has-checked:bg-primary-light/5 has-focus-visible:ring-primary-light relative grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1.5 rounded-xl border p-3.5 has-focus-visible:ring-2">
+                            className="group border-card-lv3 hover:bg-card-lv2 has-checked:border-primary-light/70 has-checked:bg-primary-light/5 has-focus-visible:ring-primary-light relative grid cursor-pointer grid-cols-[1fr_auto] content-start items-center gap-x-2 gap-y-1.5 rounded-xl border p-3.5 has-focus-visible:ring-2">
                             <input
                                 className="peer sr-only"
                                 type="checkbox"
@@ -419,12 +419,15 @@ export function ScanReport({
     view,
     compact,
     focus,
+    open,
 }: {
     scan: SecurityScan;
     view: ReportView;
     compact?: boolean;
     /** A row a link opened: a package (name@version) or a check key. */
     focus?: string;
+    /** The only report on the page: read from the start. */
+    open?: boolean;
 }) {
     const [report, set] = useState<Report>();
     // Packages: the search box, opened on the package a link named.
@@ -472,7 +475,10 @@ export function ScanReport({
             b.provider !== "aws" ||
             !fullyRead.has(b.environment ?? ""),
     );
+    const asked = useRef(false);
     async function load() {
+        if (asked.current) return;
+        asked.current = true;
         status("Loading…");
         try {
             const data = await getSecurityScan(scan.uuid);
@@ -484,12 +490,19 @@ export function ScanReport({
                     : "No report available for this scan or your current permissions.",
             );
         } catch {
+            asked.current = false;
             status("Could not load this report. Reopen to retry.");
         }
     }
+    useEffect(() => {
+        if (open) void load();
+        // Once: closing and opening it again is the reader's.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     return (
         <details
             className="group/report"
+            open={open}
             onToggle={(e) => {
                 if (e.currentTarget.open && !report) load();
             }}>
@@ -538,7 +551,7 @@ export function ScanReport({
                                 "failed",
                             ].includes(scan.status) &&
                                 gaps.length > 0 && (
-                                    <div className="text-warning mt-0.5 text-xs">
+                                    <div className="text-text-secondary mt-0.5 text-xs">
                                         Partly read:{" "}
                                         {gaps
                                             .map((g) =>
@@ -547,8 +560,8 @@ export function ScanReport({
                                                     : READ_GAP_TEXT[g],
                                             )
                                             .join(", ")}
-                                        . Not reading something is not the same
-                                        as clean.
+                                        . There may be issues in what was not
+                                        read.
                                     </div>
                                 )}
                         </div>
@@ -848,9 +861,12 @@ export function ScanReport({
                                             source={s}
                                             baseline={report.since}
                                         />
-                                        <p className="text-text-secondary text-xs">
-                                            {agentCoverageText([s]).line}
-                                        </p>
+                                        {/* One repository: the checks above said it. */}
+                                        {report.sources.length > 1 && (
+                                            <p className="text-text-secondary text-xs">
+                                                {agentCoverageText([s]).line}
+                                            </p>
+                                        )}
                                         {s.agentUnread?.map((u, i) => (
                                             <details
                                                 key={i}
@@ -863,25 +879,28 @@ export function ScanReport({
                                                 </p>
                                             </details>
                                         ))}
-                                        <EvidenceTable
-                                            title={
-                                                s.agents.length +
-                                                (s.agentsMore ? "+" : "") +
-                                                " AI agents, skills and MCP servers"
-                                            }
-                                            headers={[
-                                                "Name",
-                                                "Type",
-                                                "File",
-                                                "Declares",
-                                            ]}
-                                            rows={s.agents.map((a) => [
-                                                a.name ?? "—",
-                                                AGENT_KIND_LABEL[a.kind],
-                                                a.path,
-                                                agentDetails(a),
-                                            ])}
-                                        />
+                                        {(s.agents.length > 0 ||
+                                            s.agentsMore) && (
+                                            <EvidenceTable
+                                                title={
+                                                    s.agents.length +
+                                                    (s.agentsMore ? "+" : "") +
+                                                    " AI agents, skills and MCP servers"
+                                                }
+                                                headers={[
+                                                    "Name",
+                                                    "Type",
+                                                    "File",
+                                                    "Declares",
+                                                ]}
+                                                rows={s.agents.map((a) => [
+                                                    a.name ?? "—",
+                                                    AGENT_KIND_LABEL[a.kind],
+                                                    a.path,
+                                                    agentDetails(a),
+                                                ])}
+                                            />
+                                        )}
                                     </>
                                 )}
                                 {supply && !!unreadLockfiles(s).length && (
@@ -961,7 +980,7 @@ export function ScanReport({
 type ReportView = "overview" | Exclude<Analysis, "code">;
 /** What each report reads and how to get one, for its empty state. */
 const emptyHelp: Partial<Record<ReportView, string>> = {
-    supply: "Select Supply Chain when running a deep scan to review packages, advisories and the SBOM.",
+    supply: "Select Dependencies when running a deep scan to review packages, advisories and the SBOM.",
     infrastructure:
         "Select Infrastructure to review Terraform, Dockerfiles, Kubernetes manifests and Helm charts.",
 };
@@ -1011,26 +1030,17 @@ export function ApplicationResults({
             </div>
         );
     return (
-        <section className="bg-card-lv1 overflow-hidden rounded-xl border text-sm">
-            <h3 className="text-text-secondary flex items-center gap-2 border-b px-4 py-3 text-xs font-medium">
-                {view === "overview"
-                    ? "Scan report"
-                    : view === "supply"
-                      ? "Latest dependency reports"
-                      : view === "cloud"
-                        ? "Latest cloud reports"
-                        : "Latest infrastructure reports"}
-                <span className="bg-card-lv3 rounded-md px-1.5 tabular-nums">
-                    {reports.length}
-                </span>
-            </h3>
-            <div className="divide-y">
+        <section
+            aria-label="Reports"
+            className="bg-card-lv1 border-card-lv3/60 overflow-hidden rounded-xl border text-sm">
+            <div className="divide-card-lv3/60 divide-y">
                 {reports.map((scan) => (
                     <ScanReport
                         view={view}
                         key={scan.uuid}
                         scan={scan}
                         focus={focus}
+                        open={reports.length === 1}
                     />
                 ))}
             </div>

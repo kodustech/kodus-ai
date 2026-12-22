@@ -73,3 +73,14 @@ it("names the repository of a filter key, for its own scans", () => {
     expect(repositoryOfKey("7")).toEqual({ id: "7" });
     expect(repositoryOfKey("")).toBeUndefined();
 });
+
+it("never shows the key of a repository that is not in the list yet", () => {
+    const key = repositoryKey({
+        platform: "GITHUB",
+        host: "github.com",
+        id: "7",
+    });
+    expect(repositoryFilter([], key).options).toEqual([
+        { id: key, fullName: "Selected repository" },
+    ]);
+});

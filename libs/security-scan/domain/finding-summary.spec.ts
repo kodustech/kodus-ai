@@ -19,27 +19,28 @@ describe('readSummary', () => {
             readSummary(
                 {
                     impact: 'Any customer can\n read other orders.',
-                    check: 'Is the route public? ',
+                    condition: 'Only if the route is\n public. ',
                     fix: 'Filter by the caller in findOne.',
                 },
                 { assumption: 'The route is public.' },
             ),
         ).toEqual({
             impact: 'Any customer can read other orders.',
-            check: 'Is the route public?',
+            condition: 'Only if the route is public.',
             fix: 'Filter by the caller in findOne.',
         });
     });
 
     it.each([
-        ['depends on nothing', {}, 'Is the route public?'],
+        ['depends on nothing', {}, 'Only if the route is public.'],
+        ['gets a question', { assumption: 'x' }, 'Is the route public?'],
         [
-            'is answered with a statement',
+            'gets a question that starts like a condition',
             { assumption: 'x' },
-            'The route is public.',
+            'Only if the route is public?',
         ],
-    ])('has no check when the finding %s', (_why, on, check) => {
-        expect(readSummary({ impact: 'A.', check }, on)).toEqual({
+    ])('has no condition when the finding %s', (_why, on, condition) => {
+        expect(readSummary({ impact: 'A.', condition }, on)).toEqual({
             impact: 'A.',
         });
     });
@@ -66,14 +67,14 @@ it('accepts an answer with fields missing', () => {
 });
 
 describe('buildSummaryUserPrompt', () => {
-    it('asks for a check only when the finding depends on something', () => {
+    it('asks for a condition only when the finding depends on something', () => {
         expect(buildSummaryUserPrompt({ finding })).toContain(
-            'check: leave it out.',
+            'condition: leave it out.',
         );
         expect(
             buildSummaryUserPrompt({
                 finding: { ...finding, assumption: 'The route is public.' },
             }),
-        ).toMatch(/never ask about it\..*"Yes" must mean the problem is real/);
+        ).toMatch(/starts with "Only if".*never make it about that code/);
     });
 });

@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from "react";
 import { Alert, AlertDescription } from "@components/ui/alert";
-import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
 import {
@@ -244,11 +243,10 @@ const RunSecurityScanDialog = ({
         <Dialog open onOpenChange={(next) => !next && onClose()}>
             <DialogContent className="max-h-[92dvh] w-[calc(100%-2rem)] max-w-3xl gap-0 overflow-hidden p-0">
                 <DialogHeader className="shrink-0 border-b px-6 py-4">
-                    <DialogTitle className="flex items-center gap-2">
-                        Run deep scan <Badge>Alpha</Badge>
-                    </DialogTitle>
-                    <DialogDescription className="sr-only">
-                        Selected analyses share one AI model and spending limit.
+                    <DialogTitle>Run deep scan</DialogTitle>
+                    <DialogDescription>
+                        It runs on your AI model, which may charge for it. All
+                        analyses share one limit.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -500,12 +498,12 @@ const RunSecurityScanDialog = ({
                     )}
                 </form>
 
-                <DialogFooter className="bg-card-lv1 mt-0 shrink-0 items-center px-6 py-3">
+                <DialogFooter className="bg-card-lv1 mt-0 shrink-0 flex-wrap items-center px-6 py-3 sm:flex-nowrap">
                     {!canSubmit && blockedBecause && (
                         <p
                             id="security-scan-blocked"
                             role="status"
-                            className="text-text-secondary mr-auto text-xs">
+                            className="text-text-secondary mr-auto w-full text-xs sm:w-auto">
                             {blockedBecause}
                         </p>
                     )}

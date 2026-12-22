@@ -222,7 +222,7 @@ export const anchor = (key: string) =>
     "issue-" + key.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 80);
 
 /**
- * The connection's account, as the last deep scan with Cloud Environment read
+ * The connection's account, as the last deep scan with Cloud read
  * it, and what to act on first and how. The scan reads it: there is no
  * separate check to run here.
  */
@@ -416,7 +416,7 @@ export function AccountCheckPanel({
                                   ]
                                       .filter(Boolean)
                                       .join(" · ")
-                                : "Run a deep scan with Cloud Environment to read this account. The read is read-only and spends no tokens."}
+                                : "Run a deep scan with Cloud to read this account. The read is read-only and spends no tokens."}
                     </p>
                 </div>
             </div>

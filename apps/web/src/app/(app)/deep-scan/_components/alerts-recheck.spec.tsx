@@ -52,7 +52,7 @@ it("turns on alerts once and refreshes the monitoring list", async () => {
     expect(configureAdvisories).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Turn on alerts and re-check"));
     expect(
-        await screen.findByText(/checked on the next Supply Chain scan/),
+        await screen.findByText(/checked on the next Dependencies scan/),
     ).toBeTruthy();
     expect(configureAdvisories).toHaveBeenCalledTimes(1);
     expect(configureAdvisories).toHaveBeenCalledWith("scan", true);

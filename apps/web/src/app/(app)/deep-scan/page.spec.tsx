@@ -309,7 +309,7 @@ it("asks for the picked repository's own scans, one outside the recent list incl
             }),
         );
         expect(
-            await screen.findByText(/No scan of this repository yet/),
+            await screen.findByText(/Run a deep scan with Code to see/),
         ).toBeTruthy();
     } finally {
         mockScannedRepositories = [];

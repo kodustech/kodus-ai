@@ -6,6 +6,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { IssuesEntity } from '../entities/issues.entity';
 import {
     IIssue,
+    IIssueAgreement,
     IIssueDismissal,
     IIssueOccurrence,
     IIssueOwner,
@@ -246,6 +247,10 @@ export interface IIssuesRepository {
     }>;
 
     reopenScanIssue(uuid: string): Promise<IssuesEntity | null>;
+
+    agreeScanIssue(uuid: string, agreement: IIssueAgreement): Promise<void>;
+
+    withdrawScanIssueAgreement(uuid: string, userId: string): Promise<void>;
 
     dismissScanIssue(
         uuid: string,

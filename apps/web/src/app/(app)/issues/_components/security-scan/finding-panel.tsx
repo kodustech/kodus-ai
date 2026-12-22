@@ -16,8 +16,9 @@ import {
 
 import { DecisionHistory } from "../../../deep-scan/_components/decision-history";
 import { CopyFixPromptButton } from "../copy-fix-prompt-button";
+import { FindingFeedback } from "../finding-feedback";
 import { SeverityLevelSelect } from "../severity-level-select";
-import { DismissButton, StatusSelect } from "../status-select";
+import { StatusSelect } from "../status-select";
 import {
     findingProof,
     formatOwner,
@@ -46,7 +47,7 @@ const linkClassName =
 
 /**
  * A deep scan finding, for a developer who is no security specialist: what
- * can happen, what to check first, how to fix it. The evidence and the
+ * can happen and when, and how to fix it. The evidence and the
  * technical names are there, closed. A blocked finding shows only its open
  * question; a fix that cannot be undone shows only when proven.
  */
@@ -90,13 +91,12 @@ export function FindingPanel({
     const dismissal =
         issue.status === "dismissed" ? security?.dismissal : undefined;
     const open = issue.status === "open";
-    const canDismiss = open && (
-        <DismissButton
-            issueId={issueId}
-            repoId={issue.repository.id}
-            label="No, dismiss"
-        />
-    );
+    // What it depends on is a statement: nobody has to answer it here.
+    const assumption =
+        readiness.tier === "assumes"
+            ? evidence?.assumption?.trim() || readiness.assumption
+            : undefined;
+    const notInCode = "The scan can’t see that from the code.";
 
     return (
         <SecurityPanel
@@ -106,9 +106,10 @@ export function FindingPanel({
             actions={
                 <>
                     {open && (
-                        <DismissButton
+                        <FindingFeedback
                             issueId={issueId}
                             repoId={issue.repository.id}
+                            agreement={security?.agreement}
                         />
                     )}
                     <CopyFixPromptButton
@@ -156,7 +157,7 @@ export function FindingPanel({
             {dismissal && (
                 <PanelCheck
                     title={`Dismissed: ${(categoryLabel(dismissal.category) ?? "").toLowerCase()}`}>
-                    <p>{dismissal.reason}</p>
+                    {dismissal.reason && <p>{dismissal.reason}</p>}
                     <p className="text-text-tertiary text-xs">
                         {[
                             whoOf(dismissal.by),
@@ -177,49 +178,34 @@ export function FindingPanel({
                 </p>
             )}
 
-            {impact && (
+            {(impact || assumption) && (
                 <PanelBlock title="What can happen">
-                    <p data-testid="finding-impact">{impact}</p>
+                    {impact && <p data-testid="finding-impact">{impact}</p>}
+                    {assumption &&
+                        (summary?.condition ? (
+                            <LongText
+                                short={`${summary.condition} ${notInCode}`}
+                                text={assumption}
+                            />
+                        ) : (
+                            <LongText
+                                text={`Only if this is true: ${assumption.replace(/[.\s]*$/, ".")} ${notInCode}`}
+                            />
+                        ))}
                 </PanelBlock>
             )}
 
-            {readiness.tier === "assumes" && (
-                <PanelCheck
-                    title={
-                        summary?.check
-                            ? "Check first"
-                            : "Check first: is this true?"
-                    }
-                    actions={canDismiss}>
-                    <LongText
-                        short={summary?.check}
-                        text={
-                            evidence?.assumption?.trim() ??
-                            readiness.assumption ??
-                            ""
-                        }
-                    />
-                    <p className="mt-2">
-                        {summary?.check
-                            ? "If the answer is no, this is not a problem."
-                            : "If it is not, this is not a problem."}
-                    </p>
-                </PanelCheck>
-            )}
-
             {readiness.tier === "recheck" && (
-                <PanelCheck title="Check first: is it still there?">
+                <PanelCheck title="Check that it is still there">
                     {readiness.recheck}
                 </PanelCheck>
             )}
 
             {blocked && (
-                <PanelCheck
-                    title="Read the code at this place first"
-                    actions={canDismiss}>
+                <PanelCheck title="The scan could not confirm this">
                     <p data-testid="finding-open-question">
-                        The scan has no evidence yet, so its report is not
-                        shown.
+                        It found no evidence yet, so its report is not shown.
+                        Read the code at this place first.
                     </p>
                 </PanelCheck>
             )}

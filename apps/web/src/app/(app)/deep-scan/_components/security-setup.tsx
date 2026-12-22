@@ -1,6 +1,8 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { SettingsGroup, SettingsRow } from "@components/system/settings-group";
+import { Button } from "@components/ui/button";
 import { Link } from "@components/ui/link";
 import type { SecurityScan } from "@services/security-scans/types";
 
@@ -26,80 +28,62 @@ export function SecuritySetup({
     onPick: (repository: string) => void;
 }) {
     return (
-        <div className="flex flex-col gap-4">
-            <Setting
-                title="Scheduled scans"
-                description="Scans that run on their own."
-                action={<SchedulesButton />}
-            />
-            <Setting
-                title="Cloud accounts"
-                description="The accounts a scan reads, for every repository of the team."
-                action={
-                    <SettingLink href="/settings/plugins#cloud">
-                        Manage
-                    </SettingLink>
-                }
-            />
-            <Setting
-                title="Linked repositories"
-                description={
-                    repository
-                        ? "The repositories a scan reads to confirm what depends on them."
-                        : "Pick a repository above to choose the ones a scan reads with it."
-                }
-                action={
-                    repository && (
-                        <SettingLink
-                            href={`/settings/code-review/${repository.id}/linked-repositories`}>
-                            Edit
-                        </SettingLink>
-                    )
-                }
-            />
-            <section
-                aria-label="Threat model settings"
-                className="bg-card-lv1 flex flex-col gap-4 rounded-xl p-5">
-                <ThreatModel
-                    scan={scan}
-                    repositories={repository ? [] : repositories}
-                    onPick={onPick}
+        <div className="flex flex-col gap-5">
+            <SettingsGroup aria-label="Scan settings">
+                <SettingsRow
+                    title="Scheduled scans"
+                    control={<SchedulesButton />}
                 />
-            </section>
+                <SettingsRow
+                    title="Cloud accounts"
+                    description="Shared by every repository of the team."
+                    control={
+                        <SettingLink
+                            href="/settings/plugins#cloud"
+                            label="Manage cloud accounts">
+                            Manage
+                        </SettingLink>
+                    }
+                />
+                <SettingsRow
+                    title="Linked repositories"
+                    description={
+                        repository
+                            ? "Read together with this one, to confirm what depends on them."
+                            : "Pick a repository above to choose the ones read with it."
+                    }
+                    control={
+                        repository && (
+                            <SettingLink
+                                href={`/settings/code-review/${repository.id}/linked-repositories`}
+                                label="Manage linked repositories">
+                                Manage
+                            </SettingLink>
+                        )
+                    }
+                />
+            </SettingsGroup>
+            <ThreatModel
+                scan={scan}
+                repositories={repository ? [] : repositories}
+                onPick={onPick}
+            />
         </div>
-    );
-}
-
-function Setting({
-    title,
-    description,
-    action,
-}: {
-    title: string;
-    description: string;
-    action?: ReactNode;
-}) {
-    return (
-        <section className="bg-card-lv1 flex flex-wrap items-center justify-between gap-3 rounded-xl p-5">
-            <div className="flex min-w-0 flex-col gap-0.5">
-                <h2 className="text-sm font-semibold">{title}</h2>
-                <p className="text-text-secondary text-sm">{description}</p>
-            </div>
-            {action}
-        </section>
     );
 }
 
 const SettingLink = ({
     href,
+    label,
     children,
 }: {
     href: string;
+    label: string;
     children: ReactNode;
 }) => (
-    <Link
-        href={href}
-        className="text-text-primary text-sm font-medium underline underline-offset-4">
-        {children}
+    <Link href={href} aria-label={label}>
+        <Button decorative size="sm" variant="helper">
+            {children}
+        </Button>
     </Link>
 );

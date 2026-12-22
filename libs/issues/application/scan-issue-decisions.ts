@@ -25,10 +25,20 @@ import {
 } from '../domain/interfaces/issues.interface';
 import type { IssuesService } from '../infrastructure/adapters/service/issues.service';
 
+/** The shortest explanation of an accepted risk. */
+const MIN_ACCEPT_REASON = 10;
+
+/** These say the finding is no problem; the others, that it is one the team lives with. */
+const SCAN_WAS_WRONG = new Set<IIssueDismissal['category']>([
+    'false-positive',
+    'mitigated-elsewhere',
+]);
+
 /**
  * A person's decision about a code finding of a deep scan: dismissed with a
- * category and a reason, and optionally a date after which it comes back, or
- * reopened. Each is an entry of the decision log; the issue keeps the last
+ * category, a comment (required for an accepted risk), and optionally a date after which it comes back, or
+ * reopened. Each is an entry of the decision log; a thumbs up decides nothing,
+ * so it is kept on the issue only. The issue keeps the last
  * dismissal beside its status so lists need no second read.
  */
 @Injectable()
@@ -90,9 +100,16 @@ export class ScanIssueDecisions {
         const parsed = z
             .object({
                 category: z.enum(DECISION_CATEGORIES as [string, ...string[]]),
-                reason: z.string().trim().min(10).max(300),
+                reason: z.string().trim().max(300).default(''),
                 reviewOn: z.string().max(10).optional(),
             })
+            // A risk nobody explained is a risk nobody can review.
+            .refine(
+                (d) =>
+                    d.category !== 'accepted-risk' ||
+                    d.reason.length >= MIN_ACCEPT_REASON,
+                { path: ['reason'] },
+            )
             .safeParse(input);
         if (!parsed.success) {
             const field = parsed.error.issues[0]?.path[0];
@@ -100,7 +117,7 @@ export class ScanIssueDecisions {
                 field === 'reason'
                     ? parsed.error.issues[0].code === 'too_big'
                         ? 'Keep the reason within 300 characters.'
-                        : 'Say why in at least 10 characters.'
+                        : `Say why the risk is acceptable in at least ${MIN_ACCEPT_REASON} characters.`
                     : 'Choose why this finding is dismissed.',
             );
         }
@@ -116,7 +133,7 @@ export class ScanIssueDecisions {
         const state = deriveState(await this.historyOf(issue));
         const dismissal: IIssueDismissal = {
             category: category as IIssueDismissal['category'],
-            reason,
+            ...(reason && { reason }),
             ...(until ? { until: until.toISOString() } : {}),
             by: actor,
             at: new Date().toISOString(),
@@ -131,14 +148,41 @@ export class ScanIssueDecisions {
             ...this.subjectOf(issue),
             action: state.active ? 'renewed' : 'accepted',
             category: dismissal.category,
-            reason,
+            ...(reason && { reason }),
             ...(until ? { until } : {}),
             ...(state.active && state.last?.until
                 ? { previousUntil: state.last.until }
                 : {}),
             by: actor,
         });
+        // Not a real problem after all: that person no longer agrees with it.
+        if (SCAN_WAS_WRONG.has(dismissal.category) && actor.userId)
+            await this.issues.withdrawScanIssueAgreement(
+                issue.uuid,
+                actor.userId,
+            );
         return updated;
+    }
+
+    /** A thumbs up, or taking it back. The finding stays open either way. */
+    async agree(
+        issue: IssuesEntity,
+        on: boolean,
+        by: { userId?: string; email?: string } | undefined,
+    ): Promise<{ agreed: boolean }> {
+        if (!by?.userId) throw new BadRequestException('Sign in to do this.');
+        if (!on) {
+            await this.issues.withdrawScanIssueAgreement(issue.uuid, by.userId);
+            return { agreed: false };
+        }
+        if (issue.status !== IssueStatus.OPEN)
+            throw new BadRequestException('This issue is no longer open.');
+        await this.issues.agreeScanIssue(issue.uuid, {
+            userId: by.userId,
+            ...(by.email ? { email: by.email } : {}),
+            at: new Date().toISOString(),
+        });
+        return { agreed: true };
     }
 
     private async write(entry: Parameters<DecisionLog['insert']>[0]) {

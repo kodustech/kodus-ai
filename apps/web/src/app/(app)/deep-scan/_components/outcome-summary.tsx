@@ -114,13 +114,10 @@ export function OutcomeSummary({
     return (
         <section
             aria-label="What happened to earlier findings"
-            className="space-y-2 rounded-xl border px-3 py-2.5 text-xs">
+            className="border-card-lv3/60 bg-card-lv1 space-y-2 rounded-xl border px-4 py-4 text-xs">
             <header>
                 <h4 className="text-sm font-medium">
                     What happened to earlier findings
-                    {latest?.repository.fullName
-                        ? ` in ${latest.repository.fullName}`
-                        : ""}
                 </h4>
                 {summary && (
                     <p className="text-text-secondary">

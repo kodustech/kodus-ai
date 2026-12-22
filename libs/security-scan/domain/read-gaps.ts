@@ -78,8 +78,8 @@ export function codeCoverageText(
     });
     const past = beyond
         ? beyond === 1
-            ? ' 1 file past the plan was never planned.'
-            : ` ${n(beyond)} files past the plan were never planned.`
+            ? ' 1 more file was left out of the scan.'
+            : ` ${n(beyond)} more files were left out of the scan.`
         : '';
     return head + reason + past;
 }
@@ -103,7 +103,7 @@ export function coverageHeadline(scan: {
     return [
         `${n(done)} of ${n(total)} files read in full`,
         partly && `${n(partly)} more in part`,
-        beyond && `${n(beyond)} left out of the plan`,
+        beyond && `${n(beyond)} left out of the scan`,
     ]
         .filter(Boolean)
         .join(', ');
@@ -192,7 +192,8 @@ export function areaReadLine(input: {
     }
     if (input.gap) return undefined;
     if (input.read <= 0) return undefined;
-    if (input.issues > 0) return undefined;
+    // Read, and not clean: the issues are in the list, never counted twice.
+    if (input.issues > 0) return `Read ${n(input.read)} ${input.unit}.`;
     return `Read ${n(input.read)} ${input.unit}: no ${many}`;
 }
 

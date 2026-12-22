@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { Button } from "@components/ui/button";
 import { ConfirmModal } from "@components/ui/confirm-modal";
 import {
     Select,
@@ -88,7 +87,7 @@ export const useIssueStatusChange = (issueId: string) => {
 };
 
 /** Dismisses a scan finding with why: the dialog's state and its request. */
-const useDismissFinding = (issueId: string, onDone: () => void) => {
+export const useDismissFinding = (issueId: string, onDone: () => void) => {
     const queryClient = useQueryClient();
     const [saving, setSaving] = useState(false);
     const dismiss = async (input: Dismissal) => {
@@ -100,49 +99,13 @@ const useDismissFinding = (issueId: string, onDone: () => void) => {
         } catch (err) {
             toast({
                 variant: "warning",
-                title: apiErrorMessage(err) ?? "Failed to dismiss the finding",
+                title: apiErrorMessage(err) ?? "Couldn’t dismiss the issue",
             });
         } finally {
             setSaving(false);
         }
     };
     return { dismiss, saving };
-};
-
-/** Dismiss as a button; nothing for a person who cannot change the issue. */
-export const DismissButton = ({
-    issueId,
-    repoId,
-    label = "Dismiss",
-}: {
-    issueId: string;
-    repoId: string;
-    label?: string;
-}) => {
-    const canEdit = usePermission(Action.Update, ResourceType.Issues, repoId);
-    const [open, setOpen] = useState(false);
-    const { dismiss, saving } = useDismissFinding(issueId, () =>
-        setOpen(false),
-    );
-    if (!canEdit) return null;
-
-    return (
-        <>
-            <Button
-                type="button"
-                size="sm"
-                variant="helper"
-                onClick={() => setOpen(true)}>
-                {label}
-            </Button>
-            <DismissFindingDialog
-                open={open}
-                loading={saving}
-                onCancel={() => setOpen(false)}
-                onConfirm={dismiss}
-            />
-        </>
-    );
 };
 
 export const StatusSelect = ({
@@ -154,7 +117,7 @@ export const StatusSelect = ({
     issueId: string;
     status: IssueStatus;
     repoId: string;
-    /** A finding of a deep scan is dismissed with a category and a reason. */
+    /** A finding of a deep scan is dismissed with why. */
     source?: IssueSource;
 }) => {
     const canEdit = usePermission(Action.Update, ResourceType.Issues, repoId);
@@ -208,7 +171,7 @@ export const StatusSelect = ({
             />
             <ConfirmModal
                 open={dialog === "reopen"}
-                title="Reopen this finding"
+                title="Reopen this issue?"
                 description="It goes back to open. The dismissal stays in the history."
                 confirmText="Reopen"
                 variant="primary"

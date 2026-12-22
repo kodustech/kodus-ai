@@ -26,10 +26,10 @@ import { CloudAccountRows } from "./cloud-account-rows";
 import { repositoryKey } from "./repository-filter";
 
 const areas = [
-    ["code", "Code security", ShieldCheck, "issues"],
+    ["code", "Code", ShieldCheck, "issues"],
     ["supply", "Dependencies", Boxes, "dependencies"],
-    ["infrastructure", "Infrastructure as code", Layers3, "infrastructure"],
-    ["cloud", "Cloud environments", Cloud, "cloud"],
+    ["infrastructure", "Infrastructure", Layers3, "infrastructure"],
+    ["cloud", "Cloud", Cloud, "cloud"],
 ] as const;
 
 export function includesArea(scan: SecurityScan, area: Analysis) {
@@ -104,14 +104,14 @@ function CloudRows({ scan }: { scan: SecurityScan }) {
     if (!ended) return null;
     if (!hasReport)
         return scan.status === "completed" ? null : (
-            <p className="text-warning text-xs">
+            <p className="text-text-secondary text-xs">
                 No cloud account was read: the scan ended before it reached the
                 cloud.
             </p>
         );
     if (!manage)
         return gapsFor(scan, "cloud").length ? (
-            <p className="text-warning text-xs">
+            <p className="text-text-secondary text-xs">
                 A cloud account was not read.
             </p>
         ) : null;
@@ -220,12 +220,6 @@ export function readLines(
         );
     }
     return lines.filter((l): l is string => !!l);
-}
-
-/** The code line's text in two sentences: how much was read, then the files never planned. */
-function splitCodeText(text: string) {
-    const at = text.search(/\s(?=[\d,]+ files? past the plan)/);
-    return at < 0 ? [text] : [text.slice(0, at), text.slice(at + 1)];
 }
 
 export function SecurityOverview({
@@ -345,13 +339,12 @@ function AreaRowView({
     const hint = unread
         ? "The scan ended before it read this area."
         : !scan && area === "code" && hasAnyScan
-          ? "Select Code Security when you run a scan: it reviews the code and fills the threat model."
+          ? "Select Code when you run a scan: it reviews the code and fills the threat model."
           : area === "code" && codeText
             ? codeText
             : gaps.length
               ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}.`
               : undefined;
-    const warn = gaps.length > 0 || !!codeText || unread;
     const reads = ended
         ? readLines(area, report?.sources, gaps.length > 0)
         : [];
@@ -375,7 +368,7 @@ function AreaRowView({
             <span className="text-text-secondary col-start-2 row-start-2 truncate text-xs md:col-auto md:row-auto md:text-sm">
                 {showRepository && scan?.repository.fullName}
             </span>
-            <span className="text-text-secondary flex items-center gap-2 text-xs">
+            <span className="text-text-secondary col-start-2 row-start-3 flex items-center gap-2 text-xs md:col-auto md:row-auto">
                 {scan && (
                     <span
                         aria-hidden
@@ -384,7 +377,7 @@ function AreaRowView({
                 )}
                 {status}
             </span>
-            <span className="text-text-tertiary col-start-3 row-start-2 text-xs md:col-auto md:row-auto">
+            <span className="text-text-tertiary col-start-2 row-start-4 text-xs md:col-auto md:row-auto">
                 {date && (
                     <time dateTime={date}>
                         {formatDistanceToNow(new Date(date), {
@@ -398,23 +391,14 @@ function AreaRowView({
                 className="text-text-tertiary col-start-4 row-span-2 row-start-1 size-4 md:col-auto md:row-auto"
             />
             {hint && (
-                <span
-                    className={`col-span-full text-xs ${warn ? "text-warning" : "text-text-secondary"}`}>
-                    {area === "code" && codeText
-                        ? splitCodeText(codeText).map((part, i) => (
-                              <span
-                                  key={part}
-                                  className={i ? "ml-1" : undefined}>
-                                  {part}
-                              </span>
-                          ))
-                        : hint}
+                <span className="text-text-secondary col-span-3 col-start-2 text-xs md:col-span-5 md:col-start-2">
+                    {area === "code" ? hint.replace(/^Code: /, "") : hint}
                 </span>
             )}
             {reads.map((line) => (
                 <span
                     key={line}
-                    className="text-text-secondary col-span-full text-xs">
+                    className="text-text-secondary col-span-3 col-start-2 text-xs md:col-span-5 md:col-start-2">
                     {line}
                 </span>
             ))}

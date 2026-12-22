@@ -30,7 +30,7 @@ it("opens the scan from an email even after it drops out of recent history", asy
         spend: { inputTokens: 0, outputTokens: 0, requests: 0 },
     } as Awaited<ReturnType<typeof getSecurityScan>>);
     openLink();
-    expect(await screen.findByText("acme/api")).toBeTruthy();
+    expect(await screen.findByText(/acme\/api/)).toBeTruthy();
     expect(getSecurityScan).toHaveBeenCalledWith("6650a1b2c3d4e5f6a7b8c9d0");
 });
 it("does not substitute another scan when access has been revoked", async () => {
@@ -72,8 +72,5 @@ it("keeps a scan to one line, and says when its code was only partly read", () =
     // No green check either.
     expect(screen.getByLabelText("Completed, partly read")).toBeTruthy();
     expect(screen.queryByLabelText("Completed")).toBeNull();
-    expect(
-        screen.getByText("What was read and what was not").closest("details")!
-            .open,
-    ).toBe(false);
+    expect(screen.getByText("Details").closest("details")!.open).toBe(false);
 });

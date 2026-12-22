@@ -113,7 +113,7 @@ describe("ScanStatusBanner", () => {
         );
         // The files the plan left out show for a completed scan too.
         expect(
-            screen.getByText(/3896 files past the plan's limit not read/),
+            screen.getByText(/3896 files left out of the scan/),
         ).toBeTruthy();
     });
 
@@ -132,7 +132,9 @@ describe("ScanStatusBanner", () => {
         failed.coverage.filesBeyondPlan = 12;
         render(<ScanStatusBanner scans={[failed]} />);
         expect(
-            screen.getByText(/The model provider refused\. · 12 files past/),
+            screen.getByText(
+                /The model provider refused\. · 12 files left out/,
+            ),
         ).toBeTruthy();
     });
 
@@ -181,9 +183,7 @@ it("does not call a scan clean when the plan could not hold every file", () => {
     };
     render(<ScanStatusBanner scans={[done]} />);
 
-    expect(
-        screen.getByText(/3 files past the plan's limit not read/),
-    ).toBeTruthy();
+    expect(screen.getByText(/3 files left out of the scan/)).toBeTruthy();
     expect(screen.getByText(/could not map Go files/)).toBeTruthy();
 });
 

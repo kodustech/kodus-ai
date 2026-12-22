@@ -24,6 +24,7 @@ import { IIssuesService } from '@libs/issues/domain/contracts/issues.service.con
 import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
 import {
     IIssue,
+    IIssueAgreement,
     IIssueDismissal,
 } from '@libs/issues/domain/interfaces/issues.interface';
 import { IContributingSuggestion } from '@libs/issues/domain/interfaces/kodyIssuesManagement.interface';
@@ -147,6 +148,20 @@ export class IssuesService implements IIssuesService {
         dismissal: IIssueDismissal,
     ): Promise<IssuesEntity | null> {
         return this.issuesRepository.dismissScanIssue(uuid, dismissal);
+    }
+
+    async agreeScanIssue(
+        uuid: string,
+        agreement: IIssueAgreement,
+    ): Promise<void> {
+        return this.issuesRepository.agreeScanIssue(uuid, agreement);
+    }
+
+    async withdrawScanIssueAgreement(
+        uuid: string,
+        userId: string,
+    ): Promise<void> {
+        return this.issuesRepository.withdrawScanIssueAgreement(uuid, userId);
     }
 
     async reopenScanIssue(uuid: string): Promise<IssuesEntity | null> {

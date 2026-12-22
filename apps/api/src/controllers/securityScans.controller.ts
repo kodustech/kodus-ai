@@ -307,8 +307,8 @@ export class AcceptedRiskDto {
 }
 export class IssueDecisionDto {
     @IsString() issueId: string;
-    @IsIn(['dismiss', 'reopen', 'list'])
-    operation: 'dismiss' | 'reopen' | 'list';
+    @IsIn(['agree', 'withdraw', 'dismiss', 'reopen', 'list'])
+    operation: 'agree' | 'withdraw' | 'dismiss' | 'reopen' | 'list';
     @IsOptional() @IsString() category?: string;
     @IsOptional() @IsString() reason?: string;
     @IsOptional() @IsString() reviewOn?: string;
@@ -560,9 +560,9 @@ export class SecurityScansController {
 
     @Post('issue-decisions')
     @ApiOperation({
-        summary: 'Dismiss or reopen a code finding',
+        summary: 'Agree with, dismiss or reopen a code finding',
         description:
-            'A finding of a deep scan is dismissed with a category, a reason and an optional review date after which it reopens, or reopened. Each is kept in the decision log with who did it. History lists them. Needs the right to update issues of its repository.',
+            'A finding of a deep scan is dismissed with a category, a comment (required for an accepted risk) and an optional review date after which it reopens, or reopened. Each is kept in the decision log with who did it. Agreeing keeps the finding open and records who agreed; withdraw takes that back. History lists them. Needs the right to update issues of its repository.',
     })
     @UseGuards(PolicyGuard)
     @CheckPolicies(canReadScans)
@@ -580,6 +580,12 @@ export class SecurityScansController {
             repoIds: [issue.repository.id],
         });
         if (body.operation === 'list') return this.scanDecisions.history(issue);
+        if (body.operation === 'agree' || body.operation === 'withdraw')
+            return this.scanDecisions.agree(
+                issue,
+                body.operation === 'agree',
+                this.actor,
+            );
         if (body.operation === 'reopen')
             return this.scanDecisions.reopen(issue, this.actor);
         return this.scanDecisions.dismiss(issue, body, this.actor);

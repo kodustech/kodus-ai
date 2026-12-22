@@ -272,7 +272,9 @@ describe("one list for everything", () => {
             ],
         });
         expect(rowOf("Bug proven").textContent).toContain("Confirmed");
-        expect(rowOf("Bug assumed").textContent).toContain("Check 1 thing");
+        expect(rowOf("Bug assumed").textContent).toContain(
+            "Depends on your setup",
+        );
         expect(rowOf("Bug old").textContent).toContain("Check again");
         expect(rowOf(/^Open question/).textContent).toContain("Open question");
         expect(document.body.textContent).not.toContain("Secret claim");
@@ -361,12 +363,14 @@ describe("filters", () => {
     it("starts at the open ones, and each filter is a chip that clears it", () => {
         show({ findings });
         expect(titles()).toEqual(["Bug one", "Bug two"]);
+        // The default hides the closed ones, so it is a chip too.
+        screen.getByRole("button", { name: "Remove Status · Open" });
         filter("Dismissed", "Status");
         expect(titles()).toEqual(["Bug three"]);
         fireEvent.click(
-            screen.getByRole("button", { name: "Remove Status: Dismissed" }),
+            screen.getByRole("button", { name: "Remove Status · Dismissed" }),
         );
-        expect(titles()).toEqual(["Bug one", "Bug two"]);
+        expect(titles().sort()).toEqual(["Bug one", "Bug three", "Bug two"]);
         filter("Low", "Severity");
         expect(titles()).toEqual(["Bug two"]);
     });
@@ -380,7 +384,7 @@ describe("filters", () => {
         expect(titles()).toEqual(["Bug two"]);
         fireEvent.change(search, { target: { value: "nothing" } });
         expect(screen.getByText("No issues match these filters")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+        fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
         expect(titles()).toHaveLength(2);
     });
 

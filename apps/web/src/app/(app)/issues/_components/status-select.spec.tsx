@@ -22,6 +22,11 @@ beforeAll(() => {
     Element.prototype.scrollIntoView ??= () => undefined;
     Element.prototype.releasePointerCapture ??= () => undefined;
 });
+global.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+} as never;
 beforeEach(() => jest.clearAllMocks());
 
 const renderSelect = (
@@ -43,30 +48,64 @@ const choose = (name: string) => {
     fireEvent.click(screen.getByRole("option", { name }));
 };
 
-it("needs a category and a reason of 10 characters before a finding can be dismissed", () => {
+it("needs a reason, and an explanation of 10 characters only to accept a risk", () => {
     expect(validDismissal("", "long enough reason")).toBe(false);
-    expect(validDismissal("false-positive", "short")).toBe(false);
     expect(validDismissal("nope", "long enough reason")).toBe(false);
-    expect(validDismissal("will-not-fix", "  long enough  ")).toBe(true);
+    expect(validDismissal("false-positive", "")).toBe(true);
+    expect(validDismissal("mitigated-elsewhere", "")).toBe(true);
+    expect(validDismissal("will-not-fix", "")).toBe(true);
+    expect(validDismissal("accepted-risk", " short    ")).toBe(false);
+    expect(validDismissal("accepted-risk", "long enough")).toBe(true);
 });
 
-it("opens the dialog for a deep scan finding and keeps Dismiss off until it is valid", async () => {
+const answer = (name: RegExp) =>
+    fireEvent.click(screen.getByRole("radio", { name }));
+const submit = () =>
+    screen.getByRole<HTMLButtonElement>("button", { name: "Dismiss issue" });
+
+it("asks why for a deep scan finding, and one answer is enough", async () => {
     renderSelect();
     choose("dismissed");
-    expect(await screen.findByText("Dismiss this finding")).toBeTruthy();
+    await screen.findByRole("dialog");
     expect(mockChange).not.toHaveBeenCalled();
-    const dismiss = screen.getByRole("button", { name: "Dismiss" });
-    expect((dismiss as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Reason (required)"), {
+    expect(submit().disabled).toBe(true);
+    // Nothing else to fill in until an answer asks for it.
+    expect(screen.queryByRole("textbox")).toBeNull();
+    answer(/not a real issue/);
+    expect(screen.getByLabelText("Comment (optional)")).toBeTruthy();
+    expect(screen.queryByLabelText(/Look at it again/)).toBeNull();
+    fireEvent.click(submit());
+    await waitFor(() =>
+        expect(mockDismiss).toHaveBeenCalledWith({
+            issueId: "i1",
+            category: "false-positive",
+        }),
+    );
+});
+
+it("asks to explain an accepted risk, and forgets its date when the answer changes", async () => {
+    renderSelect();
+    choose("dismissed");
+    await screen.findByRole("dialog");
+    answer(/accept the risk/);
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Why is the risk acceptable?"), {
         target: { value: "short" },
     });
-    expect(screen.getByText("Say why in at least 10 characters.")).toBeTruthy();
-    expect((dismiss as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Reason (required)"), {
-        target: { value: "The gateway already checks this" },
+    expect(screen.getByText("Use at least 10 characters.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Look at it again on (optional)"), {
+        target: { value: "2099-01-01" },
     });
-    // Still no category.
-    expect((dismiss as HTMLButtonElement).disabled).toBe(true);
+    answer(/handled somewhere else/);
+    expect(submit().disabled).toBe(false);
+    fireEvent.click(submit());
+    await waitFor(() =>
+        expect(mockDismiss).toHaveBeenCalledWith({
+            issueId: "i1",
+            category: "mitigated-elsewhere",
+            reason: "short",
+        }),
+    );
 });
 
 it("changes the status straight away for a code review issue", async () => {
@@ -79,13 +118,13 @@ it("changes the status straight away for a code review issue", async () => {
             value: "dismissed",
         }),
     );
-    expect(screen.queryByText("Dismiss this finding")).toBeNull();
+    expect(screen.queryByText("Why are you dismissing this issue?")).toBeNull();
 });
 
 it("asks before reopening a dismissed deep scan finding", async () => {
     renderSelect({ status: "dismissed" });
     choose("open");
-    expect(await screen.findByText("Reopen this finding")).toBeTruthy();
+    expect(await screen.findByText("Reopen this issue?")).toBeTruthy();
     expect(mockChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
     await waitFor(() =>
@@ -97,32 +136,28 @@ it("asks before reopening a dismissed deep scan finding", async () => {
     );
 });
 
-it("sends the category, reason and review date, and marks the finding dismissed", async () => {
+const nextMonth = new Date(Date.now() + 30 * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+
+it("sends the answer, the explanation and the review date", async () => {
     renderSelect();
     choose("dismissed");
-    await screen.findByText("Dismiss this finding");
-    fireEvent.change(screen.getByLabelText("Reason (required)"), {
-        target: { value: "The gateway already checks this" },
+    await screen.findByRole("dialog");
+    answer(/accept the risk/);
+    fireEvent.change(screen.getByLabelText("Why is the risk acceptable?"), {
+        target: { value: "Only our own staff can reach it" },
     });
     fireEvent.change(screen.getByLabelText("Look at it again on (optional)"), {
-        target: { value: "2099-01-01" },
+        target: { value: nextMonth },
     });
-    // The category is picked in the dialog's own select.
-    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
-    fireEvent.click(
-        await screen.findByRole("option", { name: "Mitigated elsewhere" }),
-    );
-    const dismiss = screen.getByRole("button", { name: "Dismiss" });
-    await waitFor(() =>
-        expect((dismiss as HTMLButtonElement).disabled).toBe(false),
-    );
-    fireEvent.click(dismiss);
+    fireEvent.click(submit());
     await waitFor(() =>
         expect(mockDismiss).toHaveBeenCalledWith({
             issueId: "i1",
-            category: "mitigated-elsewhere",
-            reason: "The gateway already checks this",
-            reviewOn: "2099-01-01",
+            category: "accepted-risk",
+            reason: "Only our own staff can reach it",
+            reviewOn: nextMonth,
         }),
     );
     expect(mockChange).not.toHaveBeenCalled();

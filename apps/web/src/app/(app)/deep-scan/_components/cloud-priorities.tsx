@@ -75,7 +75,7 @@ export function CloudPriorities({
                 <p className="text-text-secondary text-xs">
                     This scan did not read the repository, so the ranking does
                     not know what the code uses each resource for. Select
-                    Infrastructure with Cloud Environment next time.
+                    Infrastructure with Cloud next time.
                 </p>
             )}
             <ol className="space-y-3">

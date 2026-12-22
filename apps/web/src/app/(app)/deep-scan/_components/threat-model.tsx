@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Badge } from "@components/ui/badge";
+import { SettingsGroup } from "@components/system/settings-group";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
+import { ErrorCard } from "@components/ui/error-card";
 import { Input } from "@components/ui/input";
 import {
     Select,
@@ -12,6 +13,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@components/ui/select";
+import { Skeleton } from "@components/ui/skeleton";
 import { classQuestion } from "@libs/security-scan/domain/class-words";
 import {
     useThreatModel,
@@ -70,95 +72,87 @@ export function ThreatModel({
     const [adding, setAdding] = useState(false);
     if (!scan)
         return repositories.length && onPick ? (
-            <section aria-label="Threat model" className="space-y-3 text-sm">
-                <header className="space-y-1">
-                    <h3 className="font-medium">Pick a repository</h3>
-                    <p className="text-text-secondary text-xs">
-                        Each repository has its own threat model: the files that
-                        take outside input, and which of them matter most to
-                        you.
-                    </p>
-                </header>
-                <ul className="divide-y rounded-lg border">
+            <SettingsGroup
+                title="Threat model"
+                description="Pick a repository to say which of its files matter most.">
+                <ul className="divide-card-lv3/60 divide-y text-sm">
                     {repositories.map((repository) => (
                         <li key={repository.id}>
                             <button
                                 type="button"
-                                className="hover:bg-card-lv2 w-full px-4 py-3 text-left break-all"
+                                className="hover:bg-card-lv2 focus-visible:ring-ring min-h-11 w-full px-5 py-3 text-left break-all focus-visible:ring-2 focus-visible:ring-inset sm:px-6"
                                 onClick={() => onPick(repository.id)}>
                                 {repository.fullName}
                             </button>
                         </li>
                     ))}
                 </ul>
-            </section>
+            </SettingsGroup>
         ) : (
-            <p className="text-text-secondary text-sm">
-                No scan of this repository yet. Run a deep scan with Code
-                Security to build its threat model.
-            </p>
+            <SettingsGroup
+                title="Threat model"
+                description="Run a deep scan with Code to see the files that take outside input, and mark the ones that matter most."
+            />
         );
-    if (loading) return <p role="status">Loading the threat model…</p>;
-    if (failed) return <p role="alert">Could not load the threat model.</p>;
-    const unmarkedSeen = areas.filter((a) => !a.team && a.seen);
     return (
-        <section aria-label="Threat model" className="space-y-4 text-sm">
-            <header className="space-y-1">
-                <h3 className="font-medium">
-                    Threat model of {scan.repository?.name ?? "this repository"}
-                </h3>
-                <p className="text-text-secondary text-xs">
-                    Tell the scan which parts of the code matter most, such as
-                    where payments or customer data live. Marked areas are read
-                    first in the next scan. A mark never hides a finding or
-                    lowers its severity.
-                </p>
-            </header>
-            {mark && !adding && (
-                <Button
-                    size="xs"
-                    variant="helper"
-                    onClick={() => setAdding(true)}>
-                    Mark an area
-                </Button>
+        <SettingsGroup
+            aria-label="Threat model"
+            title="Threat model"
+            description="Marked files are read first in the next scan. A mark never hides an issue or lowers its severity."
+            action={
+                mark &&
+                !adding && (
+                    <Button
+                        size="sm"
+                        variant="helper"
+                        onClick={() => setAdding(true)}>
+                        Mark an area
+                    </Button>
+                )
+            }>
+            {loading && (
+                <div
+                    role="status"
+                    aria-label="Loading the threat model"
+                    className="p-5 sm:px-6">
+                    <Skeleton className="h-14 rounded-xl" />
+                </div>
             )}
-            {mark && adding && (
-                <MarkForm
-                    onCancel={() => setAdding(false)}
-                    onSave={async (path, marks) => {
-                        const ok = await mark(path, marks);
-                        if (ok) setAdding(false);
-                        return ok;
-                    }}
+            {failed && (
+                <ErrorCard
+                    role="alert"
+                    message="We couldn’t load the threat model."
                 />
             )}
-            {!areas.length && !adding && (
-                <div className="bg-card-lv2 space-y-1 rounded-lg p-4">
+            {mark && adding && (
+                <div className="p-5 text-sm sm:px-6">
+                    <MarkForm
+                        onCancel={() => setAdding(false)}
+                        onSave={async (path, marks) => {
+                            const ok = await mark(path, marks);
+                            if (ok) setAdding(false);
+                            return ok;
+                        }}
+                    />
+                </div>
+            )}
+            {!loading && !failed && !areas.length && !adding && (
+                <div className="flex flex-col gap-1 px-5 py-4 text-sm sm:px-6">
                     <p className="font-medium">Nothing mapped yet</p>
-                    <p className="text-text-secondary text-xs">
-                        After a deep scan with Code Security, each file that
-                        takes outside input appears here, with its permission
-                        checks and risky operations (database, shell, network).
-                        You can mark a folder now and the next scan reads it
-                        first.
+                    <p className="text-text-secondary">
+                        Files that take outside input show up here after a deep
+                        scan with Code.
                     </p>
                 </div>
             )}
             {areas.length > 0 && (
-                <ul className="divide-y rounded-lg border">
+                <ul className="divide-card-lv3/60 divide-y text-sm">
                     {areas.map((area) => (
                         <AreaRow key={area.path} area={area} mark={mark} />
                     ))}
                 </ul>
             )}
-            {unmarkedSeen.length > 0 && (
-                <p className="text-text-secondary text-xs">
-                    {unmarkedSeen.length} mapped{" "}
-                    {unmarkedSeen.length === 1 ? "area has" : "areas have"} no
-                    mark yet.
-                </p>
-            )}
-        </section>
+        </SettingsGroup>
     );
 }
 
@@ -171,63 +165,68 @@ function AreaRow({
 }) {
     const [editing, setEditing] = useState(false);
     const seen = area.seen;
+    // What the map counted; a count of nothing is left out.
+    const counted = (n: number, one: string, many: string) =>
+        n > 0 && `${n} ${n === 1 ? one : many}`;
+    const facts = [
+        ...(seen
+            ? [
+                  counted(seen.entryPoints, "entry point", "entry points"),
+                  counted(seen.authChecks, "access check", "access checks"),
+                  seen.entryPoints > 0 &&
+                      seen.authChecks === 0 &&
+                      "no access check seen in this file",
+                  counted(
+                      seen.sinks,
+                      "dangerous operation",
+                      "dangerous operations",
+                  ),
+                  // Questions to check, never a claim: this is the map, not a finding.
+                  seen.classes.length > 0 &&
+                      "to check: " +
+                          seen.classes
+                              .map((c) => {
+                                  const q = classQuestion(c);
+                                  return q[0].toUpperCase() + q.slice(1) + "?";
+                              })
+                              .join(" "),
+                  ...seen.frameworks,
+              ]
+            : []),
+        area.notSeen && "not seen in the last scan",
+    ].filter(Boolean);
     return (
-        <li className="space-y-1 px-3 py-2">
+        <li className="flex flex-col gap-1 px-5 py-3 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
                 <code className="min-w-0 flex-1 break-all">{area.path}</code>
-                {area.team && (
-                    <Badge variant="helper">Marked by the team</Badge>
-                )}
-                {seen && <Badge variant="helper">Mapped by the scan</Badge>}
-                {area.notSeen && (
-                    <Badge variant="helper">Not seen in the last scan</Badge>
-                )}
                 {mark && !editing && (
                     <Button
-                        size="xs"
+                        size="sm"
                         variant="cancel"
+                        aria-label={`${area.team ? "Change the mark on" : "Mark"} ${area.path}`}
                         onClick={() => setEditing(true)}>
                         {area.team ? "Change" : "Mark"}
                     </Button>
                 )}
                 {mark && area.team && !editing && (
                     <Button
-                        size="xs"
+                        size="sm"
                         variant="cancel"
+                        aria-label={`Clear the mark on ${area.path}`}
                         onClick={() => mark(area.path)}>
                         Clear
                     </Button>
                 )}
             </div>
-            {seen && (
+            {facts.length > 0 && (
                 <p className="text-text-secondary text-xs">
-                    {seen.entryPoints} entry{" "}
-                    {seen.entryPoints === 1 ? "point" : "points"} ·{" "}
-                    {seen.authChecks} access{" "}
-                    {seen.authChecks === 1 ? "check" : "checks"} · {seen.sinks}{" "}
-                    dangerous {seen.sinks === 1 ? "operation" : "operations"}
-                    {/* Questions to check, never a claim: this is the map, not a finding. */}
-                    {seen.classes.length
-                        ? " · to check: " +
-                          seen.classes
-                              .map((c) => {
-                                  const q = classQuestion(c);
-                                  return q[0].toUpperCase() + q.slice(1) + "?";
-                              })
-                              .join(" ")
-                        : ""}
-                    {seen.frameworks.length
-                        ? " · " + seen.frameworks.join(", ")
-                        : ""}
-                    {seen.entryPoints > 0 && seen.authChecks === 0
-                        ? " · no access check seen in this file"
-                        : ""}
+                    {facts.join(" · ")}
                 </p>
             )}
             {area.team && (
                 <p className="text-xs">
-                    {markSummary(area.team)}
-                    {area.team.note ? " — " + area.team.note : ""}
+                    Marked by your team: {markSummary(area.team)}
+                    {area.team.note ? `. ${area.team.note}` : ""}
                 </p>
             )}
             {mark && editing && (

@@ -34,7 +34,7 @@ export function confidenceText({ item }: Pick<SecurityRow, "item">): string {
     if (item.readiness)
         return {
             proven: "Confirmed",
-            assumes: "Check 1 thing",
+            assumes: "Depends on your setup",
             blocked: "Open question",
             recheck: "Check again",
         }[item.readiness.tier];
@@ -146,12 +146,12 @@ export function IssueList({
     const set = (change: Partial<RowFilters>) =>
         onFilters({ ...filters, ...change });
     const applied: AppliedFilter[] = [
-        ...(filters.status !== "open"
+        ...(filters.status !== "all"
             ? [
                   {
                       key: "status",
-                      label: `Status: ${labelOf(STATUS, filters.status)}`,
-                      clear: () => set({ status: "open" }),
+                      label: `Status · ${labelOf(STATUS, filters.status)}`,
+                      clear: () => set({ status: "all" }),
                   },
               ]
             : []),
@@ -159,7 +159,7 @@ export function IssueList({
             ? [
                   {
                       key: "severity",
-                      label: `Severity: ${labelOf(SEVERITY, filters.severity)}`,
+                      label: `Severity · ${labelOf(SEVERITY, filters.severity)}`,
                       clear: () => set({ severity: "all" }),
                   },
               ]
@@ -168,13 +168,17 @@ export function IssueList({
             ? [
                   {
                       key: "source",
-                      label: `Source: ${labelOf(SOURCE, filters.source)}`,
+                      label: `Source · ${labelOf(SOURCE, filters.source)}`,
                       clear: () => set({ source: "all" }),
                   },
               ]
             : []),
     ];
-    const filtered = applied.length > 0 || filters.search.trim() !== "";
+    const filtered =
+        filters.search.trim() !== "" ||
+        filters.status !== DEFAULT_FILTERS.status ||
+        filters.severity !== "all" ||
+        filters.source !== "all";
     const showStatus = filters.status === "all";
     const columns = useMemo(
         () => columnsFor(showRepository, showStatus),
@@ -230,6 +234,7 @@ export function IssueList({
                 onClear={
                     filtered ? () => onFilters(DEFAULT_FILTERS) : undefined
                 }
+                clearLabel="Reset filters"
                 searchActive={filters.search.trim() !== ""}
             />
 
@@ -238,7 +243,11 @@ export function IssueList({
                     <p
                         role="status"
                         className="text-text-secondary text-sm tabular-nums">
-                        {shown.length} {shown.length === 1 ? "issue" : "issues"}
+                        <span>
+                            {shown.length}{" "}
+                            {shown.length === 1 ? "issue" : "issues"}
+                        </span>{" "}
+                        · Verify before acting
                     </p>
                     {code.length > 1 && oneRepository && (
                         <CopyFixPromptButton
@@ -285,7 +294,8 @@ export function IssueList({
     );
 }
 
-const FRAME = "border-card-lv3/60 rounded-xl border";
+const FRAME =
+    "border-card-lv3/60 rounded-xl border [&_tbody_tr]:focus-visible:ring-inset";
 
 /** On a narrow list the last three columns move under the title. */
 const NARROW =
@@ -324,7 +334,7 @@ const columnsFor = (
                     className="text-text-primary line-clamp-2 font-medium wrap-anywhere">
                     {row.item.title}
                 </span>
-                <span className="text-text-tertiary line-clamp-1 text-xs wrap-anywhere">
+                <span className="text-text-tertiary line-clamp-2 text-xs wrap-anywhere @min-[52rem]:line-clamp-1">
                     {[
                         showRepository && repositoryName(row),
                         AREA_LABEL[row.item.area],
@@ -353,7 +363,7 @@ const columnsFor = (
     {
         id: "confidence",
         header: "Confidence",
-        size: 150,
+        size: 190,
         cell: ({ row }) => (
             <span className="text-text-secondary whitespace-nowrap">
                 {confidenceText(row.original)}

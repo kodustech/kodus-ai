@@ -89,7 +89,7 @@ describe("formatScanCoverage", () => {
                 mapFailedLanguages: ["python"],
             }),
         ).toBe(
-            "2000 of 2000 files read in full · 1 file past the plan's limit not read · could not map python files",
+            "2000 of 2000 files read in full · 1 file left out of the scan · could not map python files",
         );
     });
 

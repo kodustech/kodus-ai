@@ -58,8 +58,14 @@ export function repositoryFilter(
     // A link saved before host-less repositories keyed by name holds
     // ["", "", id] (or a platform with no host): read it as the bare id.
     let legacyId = selection;
+    // Never the key itself: it is what shows until the list is loaded.
+    let name = selection;
     try {
         const parsed: unknown = JSON.parse(selection);
+        if (Array.isArray(parsed))
+            name =
+                (parsed[0] === "unknown-instance" && String(parsed[1])) ||
+                "Selected repository";
         if (
             Array.isArray(parsed) &&
             parsed.length === 3 &&
@@ -73,7 +79,7 @@ export function repositoryFilter(
     const legacyKeys = keysById.get(legacyId);
     const value = legacyKeys?.size === 1 ? [...legacyKeys][0] : selection;
     if (value && !options.has(value)) {
-        options.set(value, { id: value, fullName: selection });
+        options.set(value, { id: value, fullName: name });
     }
     return {
         value,

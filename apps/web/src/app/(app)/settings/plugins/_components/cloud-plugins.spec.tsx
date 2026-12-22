@@ -526,7 +526,7 @@ it("leaves the account read to the deep scan and points there", async () => {
     render(<CloudPlugins />);
     fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
     const link = await screen.findByRole("link", {
-        name: /Deep scan, Cloud Environment/,
+        name: /Deep scan, Cloud/,
     });
     expect(link.getAttribute("href")).toBe("/deep-scan?view=cloud");
     expect(screen.queryByRole("button", { name: /Check now/ })).toBeNull();

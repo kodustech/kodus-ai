@@ -352,8 +352,8 @@ export interface ScanFinding {
 export interface FindingSummary {
     /** Who can do what, and to whose data or money. */
     impact?: string;
-    /** The assumption as a question: "yes" means the problem is real. */
-    check?: string;
+    /** When it is a problem, for a finding that depends on something: "Only if ...". */
+    condition?: string;
     fix?: string;
 }
 

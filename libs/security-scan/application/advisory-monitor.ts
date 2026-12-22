@@ -144,7 +144,7 @@ export class AdvisoryMonitor {
             scan.status !== SecurityScanStatus.COMPLETED
         )
             throw new BadRequestException(
-                'A completed Supply Chain report is required.',
+                'A completed Dependencies report is required.',
             );
         const _id = keyOf(scan);
         if (!enabled) {

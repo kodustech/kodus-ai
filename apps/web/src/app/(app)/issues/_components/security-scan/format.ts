@@ -84,7 +84,7 @@ export const formatScanCoverage = (
     }
     if (coverage.filesBeyondPlan) {
         parts.push(
-            `${coverage.filesBeyondPlan} ${coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not read`,
+            `${coverage.filesBeyondPlan} ${coverage.filesBeyondPlan === 1 ? "file" : "files"} left out of the scan`,
         );
     }
     if (coverage.mapFailedLanguages?.length) {

@@ -19,8 +19,8 @@ import { useQueueComparison } from "./security-rows";
 /** The areas with a report of their own, by the `?view=` that opens each. */
 export const COVERAGE_AREAS = {
     dependencies: { area: "supply", title: "Dependencies" },
-    infrastructure: { area: "infrastructure", title: "Infrastructure as code" },
-    cloud: { area: "cloud", title: "Cloud environments" },
+    infrastructure: { area: "infrastructure", title: "Infrastructure" },
+    cloud: { area: "cloud", title: "Cloud" },
 } as const;
 export type CoverageArea = keyof typeof COVERAGE_AREAS;
 

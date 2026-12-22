@@ -242,10 +242,10 @@ it("allows standalone inventories and requires a cloud plugin for new scans", ()
     }
     render(<Form />);
     for (const [label, result, disabled] of [
-        ["Code Security", "empty", true],
-        ["Supply Chain", "supply", false],
+        ["Code", "empty", true],
+        ["Dependencies", "supply", false],
         ["Infrastructure", "supply+infrastructure", false],
-        ["Cloud Environment", "supply+infrastructure+cloud", true],
+        ["Cloud", "supply+infrastructure+cloud", true],
     ] as const) {
         fireEvent.click(screen.getByLabelText(label));
         expect((screen.getByText(result) as HTMLButtonElement).disabled).toBe(
@@ -549,15 +549,13 @@ it("shows only the latest matching report per repository and loads it on demand"
     expect(getSecurityScan).not.toHaveBeenCalled();
 });
 
-it("says what the Cloud environments read covers", () => {
+it("says what the Cloud read covers", () => {
     function Form() {
         const choice = useAnalysisSelection();
         return <ContextOptions choice={choice} disabled={false} />;
     }
     render(<Form />);
-    const blurb = screen.getByText(
-        /security alerts \(Security Hub, GuardDuty\)/,
-    );
+    const blurb = screen.getByText(/alerts from Security Hub and GuardDuty/);
     expect(blurb.textContent).toContain("IAM");
 });
 

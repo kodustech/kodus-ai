@@ -77,7 +77,7 @@ export function DependencyAdvisories({
             </div>
             <p className="text-text-secondary text-xs">
                 Every 15 minutes, Kodus sends to OSV.dev the names and versions
-                of the packages this repository’s latest Supply Chain scan
+                of the packages this repository’s latest Dependencies scan
                 pinned (npm, PyPI, Go, crates.io, RubyGems and Packagist), and
                 the Go version it pins. npm names go as the lockfile has them,
                 private ones included. For the other ecosystems Kodus sends only
@@ -89,8 +89,8 @@ export function DependencyAdvisories({
                 after the first check and go out only for what needs action now:
                 critical, high or malicious in code that ships, or a missed
                 Node.js security release. The rest stays here. Kodus refreshes
-                the list after Supply Chain scans and after merges that change a
-                lockfile. While it is on, this repository’s Supply Chain scans
+                the list after Dependencies scans and after merges that change a
+                lockfile. While it is on, this repository’s Dependencies scans
                 check the same list on OSV.dev too.
             </p>
             {error && (
@@ -110,7 +110,7 @@ export function DependencyAdvisories({
                     <div className="flex items-center justify-between gap-2 text-xs">
                         <span>
                             {state.otherScan
-                                ? "Open the latest completed Supply Chain scan for results."
+                                ? "Open the latest completed Dependencies scan for results."
                                 : state.checkedAt
                                   ? `Last checked ${new Date(state.checkedAt).toLocaleString()} · ${state.tracked} package versions`
                                   : "Waiting for the first successful check."}

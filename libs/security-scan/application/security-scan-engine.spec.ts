@@ -263,7 +263,8 @@ function fakeLlm(plan?: any, rootCause?: RootCauseAnswer) {
         if (req.runName.endsWith('-summary')) {
             return {
                 impact: 'Any customer who is signed in can read the orders of others.',
-                check: 'Does the gateway let a request through without a login?',
+                condition:
+                    'Only if the gateway lets a request through without a login.',
                 fix: 'In findOne, load the order by its id and the caller.',
             };
         }
@@ -434,7 +435,8 @@ describe('SecurityScanEngine', () => {
             );
             expect(result.findings[0].summary).toEqual({
                 impact: 'Any customer who is signed in can read the orders of others.',
-                check: 'Does the gateway let a request through without a login?',
+                condition:
+                    'Only if the gateway lets a request through without a login.',
                 fix: 'In findOne, load the order by its id and the caller.',
             });
         });

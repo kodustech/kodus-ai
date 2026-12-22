@@ -33,6 +33,7 @@ import {
     formatScanSpend,
     SCAN_STATUS_LABEL,
 } from "../../issues/_components/security-scan/format";
+import { PanelClose } from "../../issues/_components/security-scan/panel";
 import { ScanReport } from "./application-context";
 import { CancelScanButton } from "./cancel-scan-button";
 import { ClassCoverage } from "./class-coverage";
@@ -40,6 +41,7 @@ import { DependencyAdvisories } from "./dependency-advisories";
 import { InstructionReview } from "./instruction-review";
 import { NotExaminedAreas } from "./not-examined-areas";
 import { RefutedFindings } from "./refuted-findings";
+import { repositoryKey } from "./repository-filter";
 
 const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
     queued: <CircleDashedIcon className="text-info" />,
@@ -57,13 +59,19 @@ const ENDED: SecurityScanStatus[] = [
 ];
 
 export function ScanHistory({ scans }: { scans: SecurityScan[] }) {
+    const severalRepositories =
+        new Set(scans.map((s) => repositoryKey(s.repository))).size > 1;
     return (
         <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">Recent scans</h2>
             {scans.length ? (
                 <ul className="divide-card-lv3/60 border-card-lv3/60 bg-card-lv1 divide-y rounded-xl border">
                     {scans.map((scan) => (
-                        <ScanRow key={scan.uuid} scan={scan} />
+                        <ScanRow
+                            key={scan.uuid}
+                            scan={scan}
+                            showRepository={severalRepositories}
+                        />
                     ))}
                 </ul>
             ) : (
@@ -93,12 +101,13 @@ export const LinkedScanSheet = () => {
             onOpenChange={(next) => {
                 if (!next) setScanId(null);
             }}>
-            <SheetContent className="w-full gap-0 py-0 sm:max-w-lg">
-                <SheetHeader className="border-card-lv3/60 border-b px-6 pt-5 pb-4">
+            <SheetContent className="w-full gap-0 py-0 md:max-w-xl">
+                <SheetHeader className="border-card-lv3/60 flex-row items-center justify-between border-b py-2 pr-3 pl-6">
                     <SheetTitle>Scan details</SheetTitle>
-                    <SheetDescription>
+                    <SheetDescription className="sr-only">
                         Status, coverage and usage for this scan.
                     </SheetDescription>
+                    <PanelClose />
                 </SheetHeader>
 
                 <ul className="divide-card-lv3/60 min-h-0 flex-1 divide-y overflow-y-auto">
@@ -147,14 +156,17 @@ const partlyRead = (scan: SecurityScan) =>
 const ScanRow = ({
     scan,
     showReport = true,
+    showRepository = true,
     open = false,
 }: {
     scan: SecurityScan;
     showReport?: boolean;
+    /** Off when every row is of the same repository. */
+    showRepository?: boolean;
     /** Shows the details from the start: the row is all there is to see. */
     open?: boolean;
 }) => (
-    <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 px-6 py-3">
+    <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-6">
         <span
             className="mt-0.5 [&_svg]:size-4"
             aria-label={
@@ -170,12 +182,9 @@ const ScanRow = ({
         </span>
         <span className="flex min-w-0 flex-col gap-0.5">
             <span className="text-text-primary text-sm wrap-anywhere">
-                {scan.repository.fullName}
-                <span className="text-text-tertiary">
-                    {" "}
-                    · {SCAN_STATUS_LABEL[scan.status]}
-                    {partlyRead(scan) && ", code partly read"}
-                </span>
+                {showRepository && `${scan.repository.fullName} · `}
+                {SCAN_STATUS_LABEL[scan.status]}
+                {partlyRead(scan) && ", code partly read"}
             </span>
             <span
                 className="text-text-tertiary text-xs"
@@ -195,7 +204,7 @@ const ScanRow = ({
                           .join(" · ")}
             </span>
         </span>
-        <span className="flex flex-col items-end gap-1">
+        <span className="col-start-2 flex flex-col items-start gap-1 sm:col-start-3 sm:items-end">
             <span className="text-text-tertiary text-xs whitespace-nowrap">
                 {formatDistanceToNow(
                     new Date(scan.startedAt ?? scan.createdAt),
@@ -206,8 +215,8 @@ const ScanRow = ({
         </span>
         {(ENDED.includes(scan.status) || scan.instructionReview) && (
             <details className="col-span-full min-w-0 pl-7" open={open}>
-                <summary className="text-primary-light w-fit cursor-pointer py-1 text-xs font-medium">
-                    What was read and what was not
+                <summary className="text-text-secondary hover:text-text-primary focus-visible:ring-ring w-fit cursor-pointer rounded py-1 text-xs font-medium focus-visible:ring-2">
+                    Details
                 </summary>
                 <div className="flex flex-col gap-3 pt-2">
                     <NotExaminedAreas scan={scan} />

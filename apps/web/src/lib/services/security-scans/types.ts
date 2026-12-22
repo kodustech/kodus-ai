@@ -10,10 +10,10 @@ import type { SecurityVulnerabilityClass } from "@services/issues/types";
 
 export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
 export const analysisNames: Record<Analysis, string> = {
-    code: "Code Security",
-    supply: "Supply Chain",
+    code: "Code",
+    supply: "Dependencies",
     infrastructure: "Infrastructure",
-    cloud: "Cloud Environment",
+    cloud: "Cloud",
 };
 export const analysisLabel = (scan: { analyses?: Analysis[] }) =>
     scan.analyses?.map((a) => analysisNames[a]).join(" · ");

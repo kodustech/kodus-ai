@@ -65,7 +65,7 @@ describe("DecisionHistory", () => {
             screen.getByText("Recorded before the history existed"),
         ).toBeTruthy();
         expect(
-            screen.getByText("Revoked by u9 on 2030-04-02 (False positive)"),
+            screen.getByText("Revoked by u9 on 2030-04-02 (Not a real issue)"),
         ).toBeTruthy();
         expect(screen.getByText("Fixed")).toBeTruthy();
     });

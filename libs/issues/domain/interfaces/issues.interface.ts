@@ -164,6 +164,8 @@ export interface IIssue {
     consecutiveScanMisses?: number;
     /** Why a person dismissed a security-scan finding, and when it comes back. */
     dismissal?: IIssueDismissal;
+    /** Who said a security-scan finding makes sense. One entry per person. */
+    agreements?: IIssueAgreement[];
     lastMissedScanId?: string;
     /**
      * Other places of the same root cause a scan folded into this issue: the
@@ -206,6 +208,16 @@ export interface IIssueOccurrence {
     lastSeenAt?: string;
 }
 
+/**
+ * A person's thumbs up on a security-scan finding: it stays open. Flat,
+ * because Mongoose turns a dotted key inside `$pull` into an exact match.
+ */
+export interface IIssueAgreement {
+    userId: string;
+    email?: string;
+    at: string;
+}
+
 /** The decision behind a dismissed security-scan finding (also in the decision log). */
 export interface IIssueDismissal {
     category:
@@ -213,7 +225,8 @@ export interface IIssueDismissal {
         | 'accepted-risk'
         | 'will-not-fix'
         | 'mitigated-elsewhere';
-    reason: string;
+    /** Always there for an accepted risk; a comment otherwise. */
+    reason?: string;
     /** The review date: after it a scan that sees the finding reopens it. */
     until?: string;
     by: { userId?: string; email?: string } | 'system';

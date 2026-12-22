@@ -161,12 +161,12 @@ describe('codeCoverageText', () => {
     };
     it('leads with how much was read, then why it stopped', () => {
         expect(codeCoverageText('stopped_by_budget', stopped)).toBe(
-            'Code: 6 of 2,028 files read in full. The scan stopped at the spending limit. 3,896 files past the plan were never planned.',
+            'Code: 6 of 2,028 files read in full. The scan stopped at the spending limit. 3,896 more files were left out of the scan.',
         );
         expect(
             codeCoverageText('failed', { ...stopped, filesBeyondPlan: 1 }),
         ).toBe(
-            'Code: 6 of 2,028 files read in full. The scan failed. 1 file past the plan was never planned.',
+            'Code: 6 of 2,028 files read in full. The scan failed. 1 more file was left out of the scan.',
         );
     });
     it('says files read in full with both numbers and the noun', () => {
@@ -241,7 +241,7 @@ describe('coverageHeadline', () => {
                     filesBeyondPlan: 3896,
                 },
             }),
-        ).toBe('4 of 2,027 files read in full, 3,896 left out of the plan');
+        ).toBe('4 of 2,027 files read in full, 3,896 left out of the scan');
     });
     it('names the file left out when every planned file was read', () => {
         expect(
@@ -253,7 +253,7 @@ describe('coverageHeadline', () => {
                     filesBeyondPlan: 1,
                 },
             }),
-        ).toBe('6 of 6 files read in full, 1 left out of the plan');
+        ).toBe('6 of 6 files read in full, 1 left out of the scan');
     });
     it('says nothing when all of it was read or nothing is known', () => {
         expect(
@@ -308,7 +308,7 @@ describe('areaReadLine', () => {
                 issues: 2,
                 gap: false,
             }),
-        ).toBeUndefined();
+        ).toBe('Read 312 Terraform files.');
         expect(
             areaReadLine({
                 unit: 'Terraform files',

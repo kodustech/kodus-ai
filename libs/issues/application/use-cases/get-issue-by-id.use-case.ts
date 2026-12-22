@@ -193,6 +193,16 @@ export class GetIssueByIdUseCase implements IUseCase {
                         issue.status === IssueStatus.DISMISSED
                             ? issue.dismissal
                             : undefined,
+                    agreement: issue.agreements?.length
+                        ? {
+                              mine: issue.agreements.some(
+                                  (a) => a.userId === this.request.user.uuid,
+                              ),
+                              by: issue.agreements.map(
+                                  (a) => a.email ?? a.userId,
+                              ),
+                          }
+                        : undefined,
                     // A reopened duplicate is its own issue again.
                     duplicateOf:
                         issue.status === IssueStatus.DISMISSED

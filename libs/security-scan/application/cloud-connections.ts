@@ -530,7 +530,7 @@ export class CloudConnections {
         }
         if (!found)
             throw new BadRequestException(
-                'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
+                'Run a deep scan with Cloud first, or undo older ignored issues.',
             );
         if (
             !history.length &&
@@ -538,7 +538,7 @@ export class CloudConnections {
                 MAX_IGNORED
         )
             throw new BadRequestException(
-                'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
+                'Run a deep scan with Cloud first, or undo older ignored issues.',
             );
         const action = nextAction(state);
         await this.log.insert({

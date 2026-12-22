@@ -2,7 +2,9 @@
 
 import { useMemo } from "react";
 import { Badge } from "@components/ui/badge";
+import { ErrorCard } from "@components/ui/error-card";
 import { Page } from "@components/ui/page";
+import { Skeleton } from "@components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
@@ -69,12 +71,14 @@ export default function DeepScanPage() {
         isLoading,
         isLoadingError: issuesError,
         isRefetchError: issuesStale,
+        refetch: refetchIssues,
     } = useIssues();
     const {
         data: recentScans,
         isFetched: recentFetched,
         isLoadingError: recentError,
         isRefetchError: recentStale,
+        refetch: refetchRecent,
     } = useSecurityScans();
     const { data: scannedRepositories } = useScannedRepositories();
     const allScans = useMemo(
@@ -228,7 +232,15 @@ export default function DeepScanPage() {
                         value={tab}
                         className="min-w-0 gap-5 pt-5">
                         {scansError && (
-                            <p role="alert">Could not load recent scans.</p>
+                            <ErrorCard
+                                role="alert"
+                                message="We couldn’t load the recent scans."
+                                onRetry={() =>
+                                    void (selectedRepository
+                                        ? repositoryScans.refetch()
+                                        : refetchRecent())
+                                }
+                            />
                         )}
                         {(scansStale || issuesStale) && (
                             <p
@@ -246,9 +258,11 @@ export default function DeepScanPage() {
                         )}
                         {tab === "issues" &&
                             (issuesError ? (
-                                <p role="alert">
-                                    Could not load code findings.
-                                </p>
+                                <ErrorCard
+                                    role="alert"
+                                    message="We couldn’t load the issues."
+                                    onRetry={() => void refetchIssues()}
+                                />
                             ) : (
                                 !(neverScanned && !findings.length) && (
                                     <SecurityIssues
@@ -267,7 +281,9 @@ export default function DeepScanPage() {
                                 )
                             ))}
                         {tab !== "issues" && !isFetched && (
-                            <p role="status">Loading recent scans…</p>
+                            <div role="status" aria-label="Loading">
+                                <Skeleton className="h-32 rounded-xl" />
+                            </div>
                         )}
                         {tab === "coverage" &&
                             isFetched &&

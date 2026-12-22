@@ -664,12 +664,12 @@ export function SetupSheet({
                             )}
                             {connected && !editing && !waiting.length && (
                                 <p className="text-text-secondary border-t pt-5 text-xs leading-5">
-                                    Each deep scan with Cloud Environment reads
-                                    this account. What it finds shows in{" "}
+                                    Each deep scan with Cloud reads this
+                                    account. What it finds shows in{" "}
                                     <Link
                                         href="/deep-scan?view=cloud"
                                         className="text-primary-light font-medium hover:underline">
-                                        Deep scan, Cloud Environment
+                                        Deep scan, Cloud
                                     </Link>
                                     .
                                 </p>

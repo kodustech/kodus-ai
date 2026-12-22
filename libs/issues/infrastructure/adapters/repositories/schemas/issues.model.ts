@@ -112,6 +112,9 @@ export class IssuesModel extends CoreDocument {
     @Prop({ type: Object, required: false })
     public dismissal?: IIssue['dismissal'];
 
+    @Prop({ type: [Object], required: false, default: undefined })
+    public agreements?: IIssue['agreements'];
+
     @Prop({ type: [Object], required: false })
     public occurrences?: IIssueOccurrence[];
 

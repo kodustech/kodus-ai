@@ -229,7 +229,7 @@ function AcceptCheck({ row }: { row: SecurityRow }) {
                     const ok = await decideMany(
                         // An image is one place, named by its check.
                         places.length ? places : [row.check!.key],
-                        reason,
+                        reason ?? "",
                         reviewOn ?? inAYear(),
                     );
                     setSaving(false);

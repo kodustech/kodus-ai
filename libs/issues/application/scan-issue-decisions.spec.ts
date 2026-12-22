@@ -26,6 +26,10 @@ function build(found: object | null = issue) {
             dismissal,
         })),
         reopenScanIssue: jest.fn(async (uuid) => ({ uuid })),
+        agreeScanIssue: jest.fn(async (..._a: unknown[]) => undefined),
+        withdrawScanIssueAgreement: jest.fn(
+            async (..._a: unknown[]) => undefined,
+        ),
     };
     const decisions = new ScanIssueDecisions(
         issues as never,
@@ -49,7 +53,7 @@ describe('ScanIssueDecisions', () => {
         );
     });
 
-    it('needs a category and a reason of at least 10 characters', async () => {
+    it('needs a category, and an explanation of at least 10 characters for an accepted risk', async () => {
         const { decisions, issues, fake } = build();
         await expect(
             decisions.dismiss(
@@ -68,10 +72,12 @@ describe('ScanIssueDecisions', () => {
         await expect(
             decisions.dismiss(
                 issue as never,
-                { category: 'false-positive', reason: 'short' },
+                { category: 'accepted-risk', reason: 'short' },
                 who,
             ),
-        ).rejects.toThrow('Say why in at least 10 characters.');
+        ).rejects.toThrow(
+            'Say why the risk is acceptable in at least 10 characters.',
+        );
         await expect(
             decisions.dismiss(
                 issue as never,
@@ -116,6 +122,73 @@ describe('ScanIssueDecisions', () => {
             by: who,
         });
         expect(stored.until).toBe(fake.decisions()[0].until.toISOString());
+    });
+
+    it.each(['false-positive', 'mitigated-elsewhere', 'will-not-fix'])(
+        'takes %s with no comment, and stores none',
+        async (category) => {
+            const { decisions, issues, fake } = build();
+            await decisions.dismiss(issue as never, { category }, who);
+            expect(fake.decisions()[0]).toMatchObject({ category });
+            expect(fake.decisions()[0]).not.toHaveProperty('reason');
+            const [, stored] = issues.dismissScanIssue.mock
+                .calls[0] as unknown as [string, object];
+            expect(stored).not.toHaveProperty('reason');
+        },
+    );
+
+    it('records who agrees and takes it back, and neither closes the finding nor enters the log', async () => {
+        const { decisions, issues, fake } = build();
+        await expect(
+            decisions.agree(issue as never, true, who),
+        ).resolves.toEqual({ agreed: true });
+        expect(issues.agreeScanIssue).toHaveBeenCalledWith(
+            'i1',
+            expect.objectContaining(who),
+        );
+        await expect(
+            decisions.agree(issue as never, false, who),
+        ).resolves.toEqual({ agreed: false });
+        expect(issues.withdrawScanIssueAgreement).toHaveBeenCalledWith(
+            'i1',
+            'u1',
+        );
+        expect(issues.dismissScanIssue).not.toHaveBeenCalled();
+        expect(fake.decisions()).toHaveLength(0);
+    });
+
+    it('takes no agreement on a closed finding, or from nobody', async () => {
+        const { decisions, issues } = build();
+        await expect(
+            decisions.agree(
+                { ...issue, status: IssueStatus.DISMISSED } as never,
+                true,
+                who,
+            ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+            decisions.agree(issue as never, true, undefined),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(issues.agreeScanIssue).not.toHaveBeenCalled();
+    });
+
+    it('takes the agreement back from who then says it is no problem, not from who accepts its risk', async () => {
+        const { decisions, issues } = build();
+        await decisions.dismiss(
+            issue as never,
+            { category: 'accepted-risk', reason: 'Internal tool only' },
+            who,
+        );
+        expect(issues.withdrawScanIssueAgreement).not.toHaveBeenCalled();
+        await decisions.dismiss(
+            issue as never,
+            { category: 'false-positive' },
+            who,
+        );
+        expect(issues.withdrawScanIssueAgreement).toHaveBeenCalledWith(
+            'i1',
+            'u1',
+        );
     });
 
     it('writes no history for a dismissal the issue did not take', async () => {
