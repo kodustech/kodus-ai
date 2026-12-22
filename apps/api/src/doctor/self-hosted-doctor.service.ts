@@ -137,7 +137,7 @@ export function astStatusesParams(
  * truncation without an unbounded scan.
  */
 export const DELIVERED_EVENTS_SQL = `SELECT COUNT(*)::int AS count,
-                ARRAY_REMOVE(ARRAY_AGG(DISTINCT repo), NULL) AS repos
+                COALESCE(ARRAY_REMOVE(ARRAY_AGG(DISTINCT repo), NULL), ARRAY[]::text[]) AS repos
            FROM (SELECT COALESCE(payload->'repository'->>'id',
                                  payload->'project'->>'id',
                                  payload->'resource'->'repository'->>'id',
@@ -157,16 +157,25 @@ export function deliveredEventsParams(
 }
 
 export function toDeliveredEvents(row?: {
-    count?: number;
-    repos?: unknown[];
+    count?: unknown;
+    repos?: unknown;
 }): DeliveredEvents {
-    const count = row?.count ?? 0;
+    if (
+        !row ||
+        typeof row.count !== 'number' ||
+        !Number.isInteger(row.count) ||
+        row.count < 0 ||
+        !Array.isArray(row.repos) ||
+        !row.repos.every(
+            (id) => typeof id === 'string' || typeof id === 'number',
+        )
+    ) {
+        throw new Error('Malformed deliveredEvents query result');
+    }
     return {
-        platformEvents: Math.min(count, WEBHOOK_EVENTS_CAP),
-        repositoryIds: new Set<string>(
-            (row?.repos ?? []).map((id: unknown) => String(id)),
-        ),
-        truncated: count > WEBHOOK_EVENTS_CAP,
+        platformEvents: Math.min(row.count, WEBHOOK_EVENTS_CAP),
+        repositoryIds: new Set<string>(row.repos.map((id) => String(id))),
+        truncated: row.count > WEBHOOK_EVENTS_CAP,
     };
 }
 

@@ -742,33 +742,16 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 }),
             );
             expect(problems(results)).toEqual([]);
-            const webhookLines = results.filter(
-                (r) => r.check === 'git.webhook',
-            );
-            expect(webhookLines).toHaveLength(1);
-            expect(webhookLines[0]).toMatchObject({
-                check: 'git.webhook',
-                status: 'unknown',
-                blocking: true,
-                scope: 'acme/core',
-            });
-            expect(webhookLines[0].title).toContain('GitHub App');
-            expect(webhookLines[0].title).toContain('api');
-            expect(webhookLines[0].title).toContain('recent sample');
-            expect(webhookLines[0].title).toContain('repository ID');
-            expect(webhookLines[0].title).not.toContain(
-                'other GitHub repositories do deliver',
-            );
-            expect(webhookLines[0].title).not.toContain(
-                `in the last ${RECENT_DAYS} days`,
-            );
-            expect(webhookLines[0].title).not.toContain(
-                'No repository webhook',
-            );
-            expect(webhookLines[0].fix).toContain('GitHub Apps');
-            expect(webhookLines[0].fix).toContain(
-                'https://api.acme.dev/github/webhook',
-            );
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                {
+                    check: 'git.webhook',
+                    status: 'unknown',
+                    scope: 'acme/core',
+                    title: 'Could not confirm GitHub App delivery for api. The recent sample of GitHub events showed no matching repository ID.',
+                    fix: 'Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
+                    blocking: true,
+                },
+            ]);
             expect(
                 results.filter((r) => r.status === 'ok').map((r) => r.check),
             ).toEqual(['git.read', 'git.write']);
@@ -784,26 +767,16 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             };
             const results = await gitAccessCheck(git).run(ctx());
             expect(problems(results)).toEqual([]);
-            const webhookLines = results.filter(
-                (r) => r.check === 'git.webhook',
-            );
-            expect(webhookLines).toHaveLength(1);
-            expect(webhookLines[0]).toMatchObject({
-                check: 'git.webhook',
-                status: 'unknown',
-                blocking: true,
-                scope: 'acme/core',
-            });
-            expect(webhookLines[0].title).toContain('GitHub App');
-            expect(webhookLines[0].title).toContain('recent sample');
-            expect(webhookLines[0].title).toContain('repository ID');
-            expect(webhookLines[0].title).not.toContain(
-                'other GitHub repositories do deliver',
-            );
-            expect(webhookLines[0].title).not.toContain(
-                `in the last ${RECENT_DAYS} days`,
-            );
-            expect(webhookLines[0].fix).toContain('GitHub Apps');
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                {
+                    check: 'git.webhook',
+                    status: 'unknown',
+                    scope: 'acme/core',
+                    title: 'Could not confirm GitHub App delivery for api. The recent sample of GitHub events showed no matching repository ID.',
+                    fix: 'Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
+                    blocking: true,
+                },
+            ]);
             expect(
                 results.filter((r) => r.status === 'ok').map((r) => r.check),
             ).toEqual(['git.read', 'git.write']);
@@ -838,24 +811,22 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 }),
             );
             expect(problems(results)).toEqual([]);
-            const webhookLines = results.filter(
-                (r) => r.check === 'git.webhook',
-            );
-            expect(webhookLines).toHaveLength(2);
-            expect(webhookLines.find((r) => r.status === 'ok')).toMatchObject({
-                status: 'ok',
-                title: 'Kodus receives pull request events from 1 repository.',
-            });
-            const unknownLine = webhookLines.find(
-                (r) => r.status === 'unknown',
-            );
-            expect(unknownLine).toMatchObject({
-                status: 'unknown',
-                blocking: true,
-            });
-            expect(unknownLine?.title).toContain('web');
-            expect(unknownLine?.title).toContain('recent sample');
-            expect(unknownLine?.title).not.toContain('api');
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                {
+                    check: 'git.webhook',
+                    status: 'unknown',
+                    scope: 'acme/core',
+                    title: 'Could not confirm GitHub App delivery for web. The recent sample of GitHub events showed no matching repository ID.',
+                    fix: 'Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
+                    blocking: true,
+                },
+                {
+                    check: 'git.webhook',
+                    status: 'ok',
+                    scope: 'acme/core',
+                    title: 'Kodus receives pull request events from 1 repository.',
+                },
+            ]);
         });
 
         it('GitHub App with truncated event sample stays non-blocking unknown and does not flip verdict to UNVERIFIED', async () => {
@@ -884,22 +855,16 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             );
             expect(problems(results)).toEqual([]);
             expect(verdictOf(results)).toBe('OK');
-            const webhookLines = results.filter(
-                (r) => r.check === 'git.webhook',
-            );
-            expect(webhookLines).toHaveLength(1);
-            expect(webhookLines[0]).toMatchObject({
-                check: 'git.webhook',
-                status: 'unknown',
-                blocking: false,
-                scope: 'acme/core',
-            });
-            expect(webhookLines[0].title).toContain('GitHub App');
-            expect(webhookLines[0].title).toContain('api');
-            expect(webhookLines[0].title).toContain(
-                `newest ${WEBHOOK_EVENTS_CAP} GitHub events`,
-            );
-            expect(webhookLines[0].title).toContain('sample capped');
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                {
+                    check: 'git.webhook',
+                    status: 'unknown',
+                    scope: 'acme/core',
+                    title: `Could not confirm GitHub App delivery for api in the newest ${WEBHOOK_EVENTS_CAP} GitHub events (sample capped; older events were not checked).`,
+                    fix: 'Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
+                    blocking: false,
+                },
+            ]);
             expect(
                 results.filter((r) => r.status === 'ok').map((r) => r.check),
             ).toEqual(['git.read', 'git.write']);
@@ -936,23 +901,22 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             );
             expect(problems(results)).toEqual([]);
             expect(verdictOf(results)).toBe('OK');
-            const webhookLines = results.filter(
-                (r) => r.check === 'git.webhook',
-            );
-            expect(webhookLines).toHaveLength(2);
-            expect(webhookLines.find((r) => r.status === 'ok')).toMatchObject({
-                status: 'ok',
-                title: 'Kodus receives pull request events from 1 repository.',
-            });
-            const unknownLine = webhookLines.find(
-                (r) => r.status === 'unknown',
-            );
-            expect(unknownLine).toMatchObject({
-                status: 'unknown',
-                blocking: false,
-            });
-            expect(unknownLine?.title).toContain('web');
-            expect(unknownLine?.title).not.toContain('api');
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                {
+                    check: 'git.webhook',
+                    status: 'unknown',
+                    scope: 'acme/core',
+                    title: `Could not confirm GitHub App delivery for web in the newest ${WEBHOOK_EVENTS_CAP} GitHub events (sample capped; older events were not checked).`,
+                    fix: 'Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
+                    blocking: false,
+                },
+                {
+                    check: 'git.webhook',
+                    status: 'ok',
+                    scope: 'acme/core',
+                    title: 'Kodus receives pull request events from 1 repository.',
+                },
+            ]);
         });
 
         it('GitHub App with exactly WEBHOOK_EVENTS_CAP non-truncated events still reports blocking unknown', async () => {
@@ -967,10 +931,14 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             const results = await gitAccessCheck(git).run(ctx());
             expect(verdictOf(results)).toBe('UNVERIFIED');
             expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
-                expect.objectContaining({
+                {
+                    check: 'git.webhook',
                     status: 'unknown',
+                    scope: 'acme/core',
+                    title: 'Could not confirm GitHub App delivery for api. The recent sample of GitHub events showed no matching repository ID.',
+                    fix: 'Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
                     blocking: true,
-                }),
+                },
             ]);
         });
 
@@ -984,16 +952,16 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             };
             const results = await gitAccessCheck(git).run(ctx());
             expect(problems(results)).toEqual([]);
-            const webhookLines = results.filter(
-                (r) => r.check === 'git.webhook',
-            );
-            expect(webhookLines).toHaveLength(1);
-            expect(webhookLines[0]).toMatchObject({
-                status: 'unknown',
-                blocking: true,
-                title: `The GitHub App delivered no event to Kodus in the last ${RECENT_DAYS} days.`,
-            });
-            expect(webhookLines[0].fix).toContain('GitHub Apps');
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                {
+                    check: 'git.webhook',
+                    status: 'unknown',
+                    scope: 'acme/core',
+                    title: `The GitHub App delivered no event to Kodus in the last ${RECENT_DAYS} days.`,
+                    fix: 'Fine if no pull request was opened. Otherwise check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
+                    blocking: true,
+                },
+            ]);
         });
 
         it('a GitHub App with omitted deliveredEvents defaults to no events and stays unverified', async () => {
@@ -1002,12 +970,14 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             ).run(ctx());
             expect(problems(results)).toEqual([]);
             expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
-                expect.objectContaining({
+                {
                     check: 'git.webhook',
                     status: 'unknown',
-                    blocking: true,
+                    scope: 'acme/core',
                     title: `The GitHub App delivered no event to Kodus in the last ${RECENT_DAYS} days.`,
-                }),
+                    fix: 'Fine if no pull request was opened. Otherwise check the app\'s webhook URL (https://api.acme.dev/github/webhook) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.',
+                    blocking: true,
+                },
             ]);
         });
 
@@ -1068,18 +1038,16 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 }),
             );
             expect(problems(results)).toEqual([]);
-            const webhookLines = results.filter(
-                (r) => r.check === 'git.webhook',
-            );
-            expect(webhookLines).toHaveLength(1);
-            expect(webhookLines[0]).toMatchObject({
-                status: 'unknown',
-                blocking: true,
-            });
-            expect(webhookLines[0].title).toContain('No repository webhook');
-            expect(webhookLines[0].fix).toContain(
-                'organization or group webhook',
-            );
+            expect(results.filter((r) => r.check === 'git.webhook')).toEqual([
+                {
+                    check: 'git.webhook',
+                    status: 'unknown',
+                    scope: 'acme/core',
+                    title: `No repository webhook on api, and no event came from it in the last ${RECENT_DAYS} days (other GitLab repositories do deliver).`,
+                    fix: 'Fine if an organization or group webhook covers it: open a pull request there to confirm. Otherwise deselect and reselect it in Settings > Git.',
+                    blocking: true,
+                },
+            ]);
         });
 
         it('events that could not be read are not "no event arrived": a missing hook is unverified, not failed', async () => {
