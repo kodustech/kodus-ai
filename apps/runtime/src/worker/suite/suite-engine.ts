@@ -764,7 +764,7 @@ export class SuiteEngine {
     private async drive(ctx: RunCtx): Promise<SuiteOutcome> {
         const { req } = ctx;
         if (req.mode !== 'baseline') ctx.baselineLookup = await this.baselineOf(ctx);
-        ctx.knownOnMain = await this.knownQuarantinedFailures(ctx);
+        ctx.knownOnMain = await this.failuresMainHas(ctx);
         await this.firstPass(ctx);
         const firstPass = this.firstPassOf(ctx);
         // A canary in an artifact halts the suite: nothing is re-run or judged.
@@ -2135,6 +2135,29 @@ export class SuiteEngine {
         return known;
     }
 
+    /**
+     * What main already failed, by spec, for the plan of re-runs: the one test and error every stored run of the merge base or, failing
+     * that, of the template's commit agrees on. Main's own re-run would be answered by that same row (`storedMain`), and the PR's would
+     * only tell a flake from a pre-existing failure, which block nothing: a PR that fails the same test the same way runs neither
+     * (prod 2026-12-21: one spec red on main held every result of the day about 5 min). A suite whose check is the raw result
+     * (`ciTests`) still confirms its reds, so it keeps the stricter rule above.
+     */
+    private async failuresMainHas(ctx: RunCtx) {
+        const { req, inputs } = ctx;
+        const store = this.d.mainResults;
+        if (!store || req.mode !== 'ci') return;
+        if (inputs.config.ciTests) return this.knownQuarantinedFailures(ctx);
+        const shas = [...new Set([req.mergeBase, req.mainSha].filter((x): x is string => !!x))];
+        const found = await settled(store.at(req.organizationId, req.environmentId, this.digestOf(ctx), shas, inputs.specs.map((s) => s.path)), 'suite_baseline');
+        const known = new Map<string, { title: string; signature: string }>();
+        for (const [spec, { observations }] of found ?? []) {
+            if (observations.some((o) => o.tests.some((t) => t.status === 'failed' && t.reusable !== true))) continue;
+            const match = consistentFailureAt(observations);
+            if (match && !HOOK_TITLE.test(match.title)) known.set(spec, match);
+        }
+        return known;
+    }
+
     private retryPlan(ctx: RunCtx, firstPass: readonly FirstPassSpec[], baseline?: BaselineEvidence) {
         // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
         const failures: SuiteFailure[] = [];
@@ -2222,6 +2245,8 @@ export class SuiteEngine {
         freshRun?.catch((e: unknown) => degrade('suite_fresh_host', e));
 
         const { baseline, baseDrift } = ctx.baselineLookup ?? (await this.baselineOf(ctx));
+        // Read again: another PR's re-run may have told what main says while the first pass ran.
+        if (firstPass.some((s) => s.status === 'failed')) ctx.knownOnMain = (await this.failuresMainHas(ctx)) ?? ctx.knownOnMain;
         const { failures, plan, usableBaseline } = this.retryPlan(ctx, firstPass, baseline);
         if (ctx.knownOnMain?.size && plan.redOnMainSpecs?.length) {
             this.d.log?.({ msg: 'suite.quarantined_retries_saved', suiteRunId: req.suiteRunId, 'kodus.organization.id': req.organizationId, count: plan.redOnMainSpecs.length });
@@ -2461,9 +2486,9 @@ export class SuiteEngine {
 
     /** What a run saw of each spec on main, kept for reuse and for the history (7.2). Passed and failed only; best effort, never fails the run. */
     private async recordMain(ctx: RunCtx, source: 'baseline' | 'rerun', mainSha: string, results: readonly SpecResult[], planned: readonly string[], retried: ReadonlySet<string> = new Set()): Promise<void> {
-        if (ctx.req.benchmark) return;
         const store = this.d.mainResults;
-        if (this.d.quarantine) {
+        // A benchmark keeps what main said, a fact of main's commit any PR may reuse, and writes nothing of the PR it measures.
+        if (this.d.quarantine && !ctx.req.benchmark) {
             const bySpec = new Map(results.map((result) => [result.spec, result]));
             const observations = [];
             for (const spec of new Set(planned)) {
