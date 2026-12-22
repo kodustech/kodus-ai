@@ -18,7 +18,7 @@ import {
     CODE_BASE_CONFIG_SERVICE_TOKEN,
     type ICodeBaseConfigService,
 } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
-import { MAX_LINKED_REPOSITORIES } from '@libs/ee/linked-repositories/domain/linked-repository.types';
+import { MAX_SCAN_LINKED_REPOSITORIES } from '@libs/ee/linked-repositories/domain/linked-repository.types';
 import {
     LICENSE_SERVICE_TOKEN,
     type ILicenseService,
@@ -68,6 +68,9 @@ type Key = Pick<ContractRepository, 'id' | 'platform' | 'host'>;
 export const sameContractRepo = (a: Key, b: Key) =>
     a.id === b.id && a.platform === b.platform && a.host === b.host;
 type Snapshot = { declarations: Declaration[]; partial: boolean };
+/** Linked repositories read at once: each holds a sandbox of its own. */
+const PREPARE_CONCURRENCY = 3;
+
 type VerifiedLink = {
     repo: {
         id: string;
@@ -404,7 +407,7 @@ export class LinkedRepositories {
                 seen.has(repo.fullName)
             )
                 continue;
-            if (seen.size === MAX_LINKED_REPOSITORIES) {
+            if (seen.size === MAX_SCAN_LINKED_REPOSITORIES) {
                 result.partial = true;
                 break;
             }
@@ -555,19 +558,31 @@ export class LinkedRepositories {
         signal?: AbortSignal,
         recorder?: DataManifestRecorder,
     ): Promise<LinkedSnapshots> {
-        const deadline = AbortSignal.timeout(120_000);
-        const readSignal = signal
-            ? AbortSignal.any([signal, deadline])
-            : deadline;
+        const within = (ms: number) => {
+            const deadline = AbortSignal.timeout(ms);
+            return signal ? AbortSignal.any([signal, deadline]) : deadline;
+        };
         const result: LinkedSnapshots = { snapshots: [], partial: false };
         const org = {
             organizationId: scan.organizationId,
             teamId: scan.teamId,
         };
         try {
-            const verified = await this.resolve(scan, scope, readSignal);
+            const verified = await this.resolve(scan, scope, within(120_000));
             result.partial = verified.partial;
-            for (const { repo, clone, candidates } of verified.links) {
+            const { links } = verified;
+            // A few checkouts at once, with the time of each round: the tenth
+            // repository gets the time the first one gets.
+            const readSignal = within(
+                120_000 * Math.ceil(links.length / PREPARE_CONCURRENCY),
+            );
+            // Kept by position: the report lists them as they are linked.
+            const sources: LinkedSnapshots['sources'] = [];
+            const snapshots: LinkedSnapshots['snapshots'] = [];
+            const readLink = async (
+                { repo, clone, candidates }: VerifiedLink,
+                at: number,
+            ) => {
                 readSignal.throwIfAborted();
                 try {
                     let sandbox: SandboxInstance | undefined;
@@ -611,25 +626,21 @@ export class LinkedRepositories {
                                         a === 'infrastructure',
                                 ))
                         )
-                            (result.sources ??= []).push(
-                                await readContext(
-                                    sandbox,
-                                    key,
-                                    readSignal,
-                                    scan.analyses,
-                                    recorder,
-                                    repo.fullName,
-                                ),
+                            sources[at] = await readContext(
+                                sandbox,
+                                key,
+                                readSignal,
+                                scan.analyses,
+                                recorder,
+                                repo.fullName,
                             );
                         if (!scan.analyses || scan.analyses.includes('code'))
-                            result.snapshots.push(
-                                await snapshot(
-                                    sandbox,
-                                    key,
-                                    readSignal,
-                                    recorder,
-                                    repo.fullName,
-                                ),
+                            snapshots[at] = await snapshot(
+                                sandbox,
+                                key,
+                                readSignal,
+                                recorder,
+                                repo.fullName,
                             );
                     } finally {
                         await sandbox.cleanup();
@@ -650,7 +661,23 @@ export class LinkedRepositories {
                         },
                     });
                 }
-            }
+            };
+            let next = 0;
+            const ended = await Promise.allSettled(
+                Array.from({ length: PREPARE_CONCURRENCY }, async () => {
+                    while (next < links.length) {
+                        const at = next++;
+                        await readLink(links[at], at);
+                    }
+                }),
+            );
+            result.snapshots = snapshots.filter(Boolean);
+            const read = sources.filter(Boolean);
+            if (read.length) result.sources = read;
+            // Past the deadline, what was read is kept and the rest is not.
+            signal?.throwIfAborted();
+            if (ended.some((e) => e.status === 'rejected'))
+                result.partial = true;
         } catch {
             signal?.throwIfAborted();
             result.partial = true;

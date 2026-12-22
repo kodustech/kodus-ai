@@ -77,9 +77,17 @@ const checkout = (
     };
 };
 
-function service(worker: { cleanup: jest.Mock }) {
-    const getCloneParams = jest.fn(async () => ({
-        url: 'https://example.test/org/worker',
+function service(
+    worker: { cleanup: jest.Mock },
+    {
+        ids = ['revoked', 'worker'],
+        acquire = async (..._args: any[]): Promise<any> => ({
+            sandbox: worker,
+        }),
+    } = {},
+) {
+    const getCloneParams = jest.fn(async (args: any, _platform?: unknown) => ({
+        url: 'https://example.test/' + args.repository.fullName,
         auth: { token: 'worker-token' },
     }));
     const linked = new LinkedRepositories(
@@ -90,7 +98,9 @@ function service(worker: { cleanup: jest.Mock }) {
         } as any,
         {
             getRepositoryScope: async ({ action }) =>
-                action === 'create' ? ['api'] : ['api', 'worker'],
+                action === 'create'
+                    ? ['api']
+                    : ['api', ...ids.filter((id) => id !== 'revoked')],
         } as any,
         {
             repositoryScope: async (_org, ids: string[]) => ids.map(key),
@@ -99,13 +109,12 @@ function service(worker: { cleanup: jest.Mock }) {
             findByKey: async () => ({
                 configValue: {
                     configs: {
-                        linkedRepositories: [
-                            { repository: 'org/revoked' },
-                            {
-                                repository: 'org/worker',
+                        linkedRepositories: ids.map((id) => ({
+                            repository: 'org/' + id,
+                            ...(id === 'worker' && {
                                 instructions: 'Consumes the orders API',
-                            },
-                        ],
+                            }),
+                        })),
                     },
                 },
             }),
@@ -115,7 +124,7 @@ function service(worker: { cleanup: jest.Mock }) {
                 {
                     team: { uuid: 'team' },
                     integration: { uuid: 'conn', platform: 'GITHUB' },
-                    configValue: ['worker', 'revoked'].map((id) => ({
+                    configValue: ids.map((id) => ({
                         ...key(id),
                         full_name: 'org/' + id,
                         http_url: 'https://example.test/org/' + id,
@@ -132,7 +141,7 @@ function service(worker: { cleanup: jest.Mock }) {
         } as any,
         {} as any,
         { getDefaultBranch: async () => 'main', getCloneParams } as any,
-        { acquire: async () => ({ sandbox: worker }) } as any,
+        { acquire } as any,
     );
     return { linked, getCloneParams };
 }
@@ -218,6 +227,52 @@ it('lets the auditors read only the linked repositories the owner may, at the ve
         },
     ]);
     expect((await access?.ensureCloned('org/revoked'))?.ok).toBe(false);
+});
+
+it('reads up to ten linked repositories, three at a time, in the order they are linked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'linked-repositories-'));
+    try {
+        const ids = Array.from({ length: 12 }, (_, i) => 'svc-' + i);
+        const worker = checkout(root, 'worker', '');
+        let open = 0;
+        let most = 0;
+        const { linked } = service(worker, {
+            ids,
+            acquire: async (_key, _use, _ttl, clone) => {
+                most = Math.max(most, ++open);
+                const at = Number(/svc-(\d+)/.exec(clone.cloneUrl)?.[1]);
+                // The first ones are the slowest to clone.
+                await new Promise((r) => setTimeout(r, (10 - at) * 5));
+                return {
+                    sandbox: {
+                        ...worker,
+                        cleanup: jest.fn(async () => {
+                            open--;
+                        }),
+                    },
+                };
+            },
+        });
+        const scope = await linked.scope(scan);
+
+        const access = await linked.access(scan, scope, {
+            repoDir: '/home/user/repo',
+        } as any);
+        const ten = ids.slice(0, 10).map((id) => 'org/' + id);
+        expect(access?.list().map((l) => l.repository)).toEqual(ten);
+
+        const prepared = await linked.prepare(scan, scope);
+        expect(
+            prepared.snapshots.map(
+                (s) => s.declarations[0].file.repository.fullName,
+            ),
+        ).toEqual(ten);
+        expect(most).toBe(3);
+        // Two were left out, and the report says it is partial.
+        expect(prepared.partial).toBe(true);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
 });
 
 it('gives the auditors nothing when no linked repository resolves', async () => {

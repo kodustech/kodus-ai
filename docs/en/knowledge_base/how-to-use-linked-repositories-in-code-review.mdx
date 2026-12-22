@@ -11,7 +11,7 @@ This is different from [sharing coding standards across repositories](/en/knowle
 
 ## What it does
 
-For a repository under review, you declare up to **3 linked repositories** in the same organization. During the review:
+For a repository under review, you declare linked repositories in the same organization, and the review reads the **first 3**. During the review:
 
 1. Kody first checks whether the PR diff touches anything boundary-shaped — a fast, fixed check that costs nothing.
 2. If the diff looks like it touches a **contract surface** (DTOs, exports, string literals, status keys, API-shaped paths, and similar), the cross-repo tools are enabled.
@@ -111,7 +111,7 @@ Internal refactors that only move or reformat non-boundary code typically keep t
 - Post review comments on files that exist only in a linked repository
 - Review the entire linked repo as if it were the PR
 - Link repositories outside the organization or that are not connected to Kodus
-- Use more than 3 linked repositories per reviewing repo (in `kodus-config.yml`, entries after the third are dropped)
+- Expect a review to read more than the first 3 linked repositories (you can link up to 10; the others are read only by security scans)
 
 ## What the review shows
 

@@ -4,8 +4,11 @@
  */
 import type { LinkedRepositoryConfig } from "src/app/(app)/settings/code-review/_types";
 
-/** Soft cap mirrored from backend MAX_LINKED_REPOSITORIES (#1576). */
-export const MAX_LINKED_REPOSITORIES_UI = 3;
+/** Most repos one repository can link (backend MAX_SCAN_LINKED_REPOSITORIES). */
+export const MAX_LINKED_REPOSITORIES_UI = 10;
+
+/** How many of them a code review reads, in list order (backend MAX_LINKED_REPOSITORIES). */
+export const REVIEWED_LINKED_REPOSITORIES_UI = 3;
 
 export function normalizeLinkedRepositories(
     value: LinkedRepositoryConfig[] | undefined | null,
