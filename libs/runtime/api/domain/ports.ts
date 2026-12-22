@@ -503,6 +503,8 @@ export interface RuntimeRepoTokenIssuer {
      * never the PAT.
      */
     issue(input: OrgTeam & { repositoryId: string; repositoryName: string; checkout?: RepoCheckout }): Promise<string>;
+    /** `count` tokens of `issue`, each its own, for the claims of one suite: what the commits say of the submodules is read once. */
+    issueMany?(input: OrgTeam & { repositoryId: string; repositoryName: string; checkout?: RepoCheckout }, count: number): Promise<string[]>;
     /**
      * A token for a git submodule's repository, named by owner/name (application/submodule-tokens.ts): GitHub App
      * installations only. Throws naming the repository and the path when the App does not reach it.
