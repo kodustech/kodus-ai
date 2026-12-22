@@ -23,6 +23,7 @@ import type {
 } from '@libs/runtime/contracts/views/environments';
 
 import { effectiveForkPolicy, forkPolicyOf } from '../../domain/fork-policy';
+import { setupRecordAnswering } from '../../domain/setup-in-flight';
 import { effectivePoolSize } from '../../domain/pool';
 import {
     RUNTIME_API_CONFIG,
@@ -396,7 +397,7 @@ export class EnvironmentViewBuilder {
         const rows = await (this.setups?.statuses
             ? this.setups.statuses(organizationId, ids)
             : Promise.all(ids.map((id) => this.setups?.get(organizationId, id) ?? null)).then((list) =>
-                  list.filter((r): r is EnvironmentSetupRecord => !!r).map((r) => ({ environmentId: r.environmentId, state: r.state, requestedAt: r.requestedAt, updatedAt: r.updatedAt, ...(r.progress?.updatedAt ? { progressAt: r.progress.updatedAt } : {}) })),
+                  list.filter((r): r is EnvironmentSetupRecord => !!r).map((r) => ({ environmentId: r.environmentId, state: r.state, requestedAt: r.requestedAt, updatedAt: r.updatedAt, ...(r.finishedAt ? { finishedAt: r.finishedAt } : {}), ...(r.progress?.updatedAt ? { progressAt: r.progress.updatedAt } : {}) })),
               )
         ).catch(() => {
             throw new ServiceUnavailableException('The environment setups could not be read. Try again.');
@@ -404,7 +405,7 @@ export class EnvironmentViewBuilder {
         const setupOf = new Map(rows.map((r) => [r.environmentId, r]));
         return visible.map((e) => {
             const ours = setupOf.get(e.environmentId) ?? null;
-            const state = effectiveState(fromProduct(e), ours);
+            const state = effectiveState(fromProduct(e), ours, this.now());
             return {
                 environmentId: e.environmentId,
                 ...(state ? { state } : {}),
@@ -451,7 +452,7 @@ export class EnvironmentViewBuilder {
         const storedRecipe = env.submittedRecipe?.gitSource || env.submittedRecipe?.followDefaultBranch ? setupContent : env.submittedRecipe?.content ?? setupContent;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
-        const state = effectiveState(env, ours);
+        const state = effectiveState(env, ours, this.now());
         return {
             environmentId: env.environmentId,
             ...(env.name ? { name: env.name } : {}),
@@ -572,11 +573,16 @@ export class EnvironmentViewBuilder {
     }
 }
 
-/** The worker's record wins once it answers the latest request (setup_requested → setting_up → active | blocked). */
+/**
+ * The worker's record wins once it answers the latest request (setup_requested → setting_up → active | blocked), the
+ * API's in-flight rule (setupRecordAnswering): an earlier setup that ended after a request whose own setup never wrote
+ * a record is the answer once that request is past its wait, never "Setting up" for ever.
+ */
 const effectiveState = (
     env: Pick<EnvironmentSource, 'setupRequestedAt' | 'state'>,
-    ours: Pick<EnvironmentSetupRecord, 'requestedAt' | 'state'> | null,
-): RuntimeEnvironmentState | undefined => (ours && (!env.setupRequestedAt || ours.requestedAt >= env.setupRequestedAt) ? ours.state : env.state);
+    ours: Pick<EnvironmentSetupRecord, 'requestedAt' | 'state' | 'finishedAt'> | null,
+    now: Date,
+): RuntimeEnvironmentState | undefined => setupRecordAnswering(env, ours, now)?.state ?? env.state;
 
 /**
  * GET /runtime/environments/status: an environment of the product table, its
