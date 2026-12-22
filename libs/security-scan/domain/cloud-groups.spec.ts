@@ -92,6 +92,29 @@ describe('cloudGroupKey', () => {
 });
 
 describe('cloudOrder and compareCloudGroups', () => {
+    it('puts a critical account setting before a critical package on more resources', () => {
+        const rows = [
+            {
+                kind: 'vulnerability' as const,
+                title: 'zlib',
+                severity: 'critical' as const,
+                origin: 'Security Hub',
+                count: 40,
+            },
+            {
+                kind: 'account' as const,
+                title: 'Hardware MFA should be enabled for the root user',
+                severity: 'critical' as const,
+                origin: 'Security Hub',
+                count: 1,
+            },
+        ];
+        expect(rows.sort(compareCloudGroups).map((r) => r.kind)).toEqual([
+            'account',
+            'vulnerability',
+        ]);
+    });
+
     it('puts attacks, then what Kodus read as open, then the root user, then what Security Hub flags as public, then the rest', () => {
         const groups = [
             group('CVE-2026-1 - zlib', {

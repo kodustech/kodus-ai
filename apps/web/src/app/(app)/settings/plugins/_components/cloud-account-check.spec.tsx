@@ -99,7 +99,7 @@ const renderPanel = (
 
 it("puts exposure first and groups one problem across resources into one issue", async () => {
     renderPanel();
-    const first = await screen.findByRole("region", { name: "Fix first" });
+    const first = await screen.findByRole("region", { name: "Issues" });
     const rows = within(first).getAllByRole("listitem");
     expect(within(rows[0]).getByText("Bucket is public")).toBeTruthy();
     expect(within(rows[0]).getByText("2 resources")).toBeTruthy();
@@ -109,9 +109,11 @@ it("puts exposure first and groups one problem across resources into one issue",
     // One row per package: CVE-2026-1 on 2 images and CVE-2026-2 on 1 are
     // one zlib row on 2 images, with each advisory folded below it.
     const packages = screen.getByRole("region", {
-        name: "Vulnerable packages",
+        name: "Issues",
     });
-    expect(within(packages).getByText("zlib")).toBeTruthy();
+    expect(
+        within(packages).getByText("Known vulnerabilities in zlib"),
+    ).toBeTruthy();
     expect(within(packages).queryByText("CVE-2026-1 - zlib")).toBeNull();
     expect(
         within(packages).getByText("2 advisories · 2 resources"),
@@ -135,13 +137,11 @@ it("puts exposure first and groups one problem across resources into one issue",
     ).toBeTruthy();
 });
 
-it("opens how to fix from Fix first, with the console link and each resource's command", async () => {
+it("opens how to fix from its row, with the console link and each resource's command", async () => {
     renderPanel();
-    const first = await screen.findByRole("region", { name: "Fix first" });
-    fireEvent.click(
-        within(first).getAllByRole("button", { name: "How to fix" })[0],
-    );
-    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    const first = await screen.findByRole("region", { name: "Issues" });
+    fireEvent.click(within(first).getByText("Bucket is public"));
+    const exposed = screen.getByRole("region", { name: "Issues" });
     const link = within(exposed).getByRole("link", {
         name: /Open in the AWS console/,
     });
@@ -165,11 +165,9 @@ it("labels a link as the AWS console only when its host is the console", async (
         };
     }
     renderPanel();
-    const first = await screen.findByRole("region", { name: "Fix first" });
-    fireEvent.click(
-        within(first).getAllByRole("button", { name: "How to fix" })[0],
-    );
-    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    const first = await screen.findByRole("region", { name: "Issues" });
+    fireEvent.click(within(first).getByText("Bucket is public"));
+    const exposed = screen.getByRole("region", { name: "Issues" });
     expect(
         within(exposed).queryByRole("link", {
             name: /Open in the AWS console/,
@@ -201,11 +199,9 @@ it("shows where a resource is declared in Terraform and says to fix it there", a
             /Some of the connection’s Terraform could not be read/,
         ),
     ).toBeTruthy();
-    const first = screen.getByRole("region", { name: "Fix first" });
-    fireEvent.click(
-        within(first).getAllByRole("button", { name: "How to fix" })[0],
-    );
-    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    const first = screen.getByRole("region", { name: "Issues" });
+    fireEvent.click(within(first).getByText("Bucket is public"));
+    const exposed = screen.getByRole("region", { name: "Issues" });
     expect(
         within(exposed).getByText(
             /infra · aws\/s3\.tf:12 · aws_s3_bucket\.assets/,
@@ -217,7 +213,7 @@ it("shows where a resource is declared in Terraform and says to fix it there", a
 it("asks why before not acting on an issue, and lists it apart with undo", async () => {
     renderPanel();
     const exposed = await screen.findByRole("region", {
-        name: "Exposed to anyone",
+        name: "Issues",
     });
     fireEvent.click(within(exposed).getByText("Bucket is public"));
     fireEvent.click(
@@ -258,8 +254,9 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
         },
     });
     // Only the accepted bucket is hidden: the other one still shows.
-    expect(within(exposed).getByText("1 resource")).toBeTruthy();
-    expect(within(exposed).queryByText("assets")).toBeNull();
+    const bucket = within(exposed).getByText("Bucket is public").closest("li")!;
+    expect(within(bucket).getByText("1 resource")).toBeTruthy();
+    expect(within(bucket).queryByText("assets")).toBeNull();
     expect(screen.getByText(/: serves the website/)).toBeTruthy();
     // Undoing asks why, and only then records a revoke (nothing is deleted).
     fireEvent.click(screen.getByRole("button", { name: "Undo accepted" }));
@@ -361,7 +358,7 @@ it("prints the Kodus-side cause and the error name for a failed check", async ()
 
 it("copies one prompt for the cloud issues picked, and only those", async () => {
     renderPanel();
-    await screen.findByRole("region", { name: "Fix first" });
+    await screen.findByRole("region", { name: "Issues" });
     fireEvent.click(
         screen.getByRole("checkbox", { name: "Select Bucket is public" }),
     );
@@ -395,7 +392,7 @@ it("shows account governance under account controls even without Security Hub", 
     ];
     renderPanel(["posture", "threats", "governance"]);
     const controls = await screen.findByRole("region", {
-        name: "Account security controls",
+        name: "Issues",
     });
     expect(within(controls).getByText("Root user has no MFA")).toBeTruthy();
     // Threats were never read: no section claims there are none.
@@ -456,7 +453,7 @@ it("shows Google Cloud governance, exposure included, and names Google Cloud whe
         </QueryClientProvider>,
     );
     const exposed = await screen.findByRole("region", {
-        name: "Exposed to anyone",
+        name: "Issues",
     });
     expect(
         within(exposed).getByText("Firewall opens SSH or RDP to the internet"),
@@ -497,7 +494,7 @@ it("brings an accepted risk back once its review date passed", async () => {
     };
     renderPanel();
     const exposed = await screen.findByRole("region", {
-        name: "Exposed to anyone",
+        name: "Issues",
     });
     expect(within(exposed).getByText("Bucket is public")).toBeTruthy();
     expect(
@@ -521,7 +518,7 @@ it("a mark that names the whole title hides nothing and is listed to review, the
     };
     renderPanel();
     const exposed = await screen.findByRole("region", {
-        name: "Exposed to anyone",
+        name: "Issues",
     });
     // Both buckets are still shown.
     expect(within(exposed).getByText("2 resources")).toBeTruthy();
@@ -638,7 +635,7 @@ describe("emptyText and coverageNotes", () => {
                 threats: { source: "Security Hub", capped: true },
             }),
         ).toEqual([
-            "Read the first 500 findings of this kind in region eu-west-1. More exist: open Security Hub to see them. Counts of security alerts below are a floor: there are at least that many.",
+            'The first 500 from Security Hub in eu-west-1, medium severity and above. There are more, so a count with a "+" is a minimum.',
         ]);
     });
 });
@@ -670,7 +667,7 @@ it("shows the detail and the agent prompt of an IAM account setting, not a produ
     ];
     renderPanel(["posture", "threats", "governance"]);
     const controls = await screen.findByRole("region", {
-        name: "Account security controls",
+        name: "Issues",
     });
     expect(within(controls).getByText(/CIS AWS 1\.5/)).toBeTruthy();
     expect(within(controls).queryByText("ProductNoiseName")).toBeNull();
@@ -714,7 +711,7 @@ describe("grouped cloud findings", () => {
         );
         renderPanel();
         const controls = await screen.findByRole("region", {
-            name: "Account security controls",
+            name: "Issues",
         });
         // The old view listed each finding: 70 rows of the same title.
         expect(
@@ -738,9 +735,9 @@ describe("grouped cloud findings", () => {
         data.findings = [control("secret-a"), control("secret-b")];
         renderPanel();
         const controls = await screen.findByRole("region", {
-            name: "Account security controls",
+            name: "Issues",
         });
-        expect(within(controls).getByText("at least 2 resources")).toBeTruthy();
+        expect(within(controls).getByText("2+ resources")).toBeTruthy();
         expect(
             within(controls).getByText(
                 /These secrets keep the same value until someone changes it by hand/,
@@ -762,11 +759,11 @@ describe("grouped cloud findings", () => {
             ),
         ).toBeTruthy();
         expect(
-            screen.getByText(/Counts of security alerts below are a floor/),
+            screen.getByText(/a count with a "\+" is a minimum/),
         ).toBeTruthy();
     });
 
-    it("orders Fix first by exposure, then the root user, then severity and count, with the reason", async () => {
+    it("orders the issues by exposure, then the root user, then severity and count, with the reason", async () => {
         const data = report.report as Record<string, any>;
         data.modules = { posture: "read", threats: "read", governance: "read" };
         data.findings = [
@@ -786,15 +783,17 @@ describe("grouped cloud findings", () => {
             publicBucket("assets"),
         ];
         renderPanel(["posture", "threats", "governance"]);
-        const first = await screen.findByRole("region", { name: "Fix first" });
-        const rows = within(first).getAllByRole("listitem");
+        const first = await screen.findByRole("region", { name: "Issues" });
+        const rows = [
+            ...first.querySelectorAll<HTMLElement>(":scope > ul > li"),
+        ];
         expect(
             rows.map((r) => r.querySelector("span.font-medium")?.textContent),
         ).toEqual([
             "Bucket is public",
             "Root user has no MFA",
             "EC2 instances should not have a public IPv4 address",
-            "zlib",
+            "Known vulnerabilities in zlib",
         ]);
         expect(
             within(rows[2]).getByText(
@@ -818,10 +817,13 @@ describe("grouped cloud findings", () => {
     it("says an accepted place of a package row covers every advisory of that package there", async () => {
         renderPanel();
         const packages = await screen.findByRole("region", {
-            name: "Vulnerable packages",
+            name: "Issues",
         });
+        const zlib = within(packages)
+            .getByText("Known vulnerabilities in zlib")
+            .closest("li")!;
         fireEvent.click(
-            within(packages).getAllByRole("button", {
+            within(zlib).getAllByRole("button", {
                 name: "Accept this place",
             })[0],
         );
@@ -831,4 +833,34 @@ describe("grouped cloud findings", () => {
             ),
         ).toBeTruthy();
     });
+});
+
+it("filters the one list by kind, and says apart what it looked for and did not find", async () => {
+    renderPanel();
+    const list = await screen.findByRole("region", { name: "Issues" });
+    expect(within(list).getByText("Access logging is off")).toBeTruthy();
+    fireEvent.click(
+        within(list).getByRole("button", { name: /^Vulnerable packages/ }),
+    );
+    expect(within(list).queryByText("Access logging is off")).toBeNull();
+    expect(
+        within(list).getByText("Known vulnerabilities in zlib"),
+    ).toBeTruthy();
+    const none = screen.getByRole("region", { name: "Nothing found" });
+    expect(within(none).getByText(/No signs of an attack found/)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Fix first" })).toBeNull();
+});
+
+it("never says Checked of a read that was cut", async () => {
+    const data = report.report as Record<string, any>;
+    data.posture = { buckets: 5, checked: 3, truncated: false };
+    data.threats = { source: "none" };
+    renderPanel();
+    const rows = within(
+        await screen.findByRole("list", { name: "What was checked" }),
+    ).getAllByRole("listitem");
+    expect(rows[0].textContent).toBe(
+        "Storage settingsPartly checked3 of 5 buckets",
+    );
+    expect(rows[1].textContent).toBe("Security alertsNot checked");
 });

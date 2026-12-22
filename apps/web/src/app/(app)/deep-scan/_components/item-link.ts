@@ -35,6 +35,7 @@ export function cloudOf(report: Report) {
     const ranked = (report.cloudPriorities ?? []).map((p) => ({
         title: p.title,
         fix: p.fix as string | undefined,
+        what: [p.why, p.impact].filter(Boolean).join(" ") as string | undefined,
         findings: p.findings.flatMap((f) => queueFindings(f.account, f)),
         resources: resourcesOf(p.findings),
     }));
@@ -56,6 +57,7 @@ export function cloudOf(report: Report) {
                     ? "Known vulnerabilities in " + issue.title
                     : issue.title,
                 fix: issue.step,
+                what: issue.meaning,
                 findings: findings.flatMap((f) =>
                     queueFindings(account.name, f),
                 ),

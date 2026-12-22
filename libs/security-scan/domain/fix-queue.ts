@@ -488,6 +488,8 @@ export function fixQueue(input: {
     cloud?: {
         title: string;
         fix?: string;
+        /** What is wrong and what can happen, in plain words. */
+        what?: string;
         findings: { severity: string; id?: string }[];
         /** The ids of the cloud resources it is about. */
         resources?: string[];
@@ -619,6 +621,7 @@ export function fixQueue(input: {
                         'low',
                     ),
                 title: c.title,
+                ...(c.what ? { what: c.what } : {}),
                 ...(c.resources?.length
                     ? {
                           where:

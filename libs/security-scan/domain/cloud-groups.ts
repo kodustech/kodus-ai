@@ -214,7 +214,8 @@ export function cloudOrder(g: OrderInput): CloudOrder {
 /**
  * The order to act in: attacks, then what Kodus read as open to anyone,
  * then control of the whole account, then what Security Hub flags as
- * public, then the rest. Within each: severity, then how many resources.
+ * public, then the rest. Within each: severity, then the kind (a setting of
+ * the account before a package), then how many resources.
  */
 export function compareCloudGroups(
     a: OrderInput & { order?: CloudOrder },
@@ -225,8 +226,8 @@ export function compareCloudGroups(
     return (
         ta - tb ||
         SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
-        b.count - a.count ||
         KIND_RANK[a.kind] - KIND_RANK[b.kind] ||
+        b.count - a.count ||
         a.title.localeCompare(b.title)
     );
 }
