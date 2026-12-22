@@ -42,6 +42,8 @@ export type QueueItem = {
     places?: string[];
     /** A sentence for the agent after the data block. */
     promptHint?: string;
+    /** Dependencies only: used in real attacks, so it sorts with the critical ones. */
+    exploited?: true;
     /** Code only: the finding's id, what the copy-fix prompt takes. */
     issueId?: string;
     /** Code only: what the finding needs, as a line (see findingNeeds). */
@@ -413,11 +415,16 @@ const areaRank: Record<QueueArea, number> = {
     cloud: 3,
 };
 
+/** The severity shown stays the published one; only the order moves. */
+const tier = (item: QueueItem) =>
+    item.exploited ? rank.critical : rank[item.severity];
+
 /** Worst first, then how sure, then area: the order of every list of items. */
 export const compareQueueItems = (a: QueueItem, b: QueueItem) =>
-    rank[a.severity] - rank[b.severity] ||
+    tier(a) - tier(b) ||
     orderRank(a) - orderRank(b) ||
-    areaRank[a.area] - areaRank[b.area];
+    areaRank[a.area] - areaRank[b.area] ||
+    Number(!!b.exploited) - Number(!!a.exploited);
 
 const severityOf = (s: string): QueueSeverity =>
     s in rank ? (s as QueueSeverity) : 'low';
@@ -480,6 +487,8 @@ export function fixQueue(input: {
         urgency: string;
         /** `fixed` is the version that fixes it, when one is published. */
         upgradeTo?: string;
+        /** Used in real attacks (see PackageAlert). */
+        exploited?: true;
         advisories: { severity: string; fixed?: string }[];
         /** See PackageReach in advisory-details.ts. */
         reach?: { status: string; file?: string; line?: number };
@@ -592,6 +601,10 @@ export function fixQueue(input: {
                         }
                       : {}),
                 sure: 'reported',
+                // In development only it is planned, not first (see urgencyOf).
+                ...(p.exploited && p.urgency === 'now'
+                    ? { exploited: true as const }
+                    : {}),
                 ...packageFix(p),
                 what:
                     p.advisories.length +
@@ -599,7 +612,8 @@ export function fixQueue(input: {
                     ' listed for ' +
                     p.name +
                     '@' +
-                    p.version,
+                    p.version +
+                    (p.exploited ? ', used in real attacks' : ''),
                 link: {
                     view: 'dependencies',
                     item: p.name + '@' + p.version,

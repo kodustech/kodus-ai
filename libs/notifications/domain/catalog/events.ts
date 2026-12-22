@@ -231,6 +231,8 @@ export interface NotificationPayloadMap {
     [NotificationEvent.DEEP_SCAN_ADVISORIES]: DeepScanPayload & {
         count: number;
         ids: string[];
+        /** How many of them are used in real attacks. */
+        attacked?: number;
     };
     [NotificationEvent.DEEP_SCAN_COMPLETED]: DeepScanPayload;
     [NotificationEvent.DEEP_SCAN_FAILED]: DeepScanPayload;

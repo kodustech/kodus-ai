@@ -192,3 +192,33 @@ it("says where the code uses each package, and never calls an unused one safe", 
         ),
     ).toBeTruthy();
 });
+it("marks what is used in real attacks, and says when that list was not read", () => {
+    render(
+        <DependencyAdvisories
+            scan={scan}
+            initial={{
+                enabled: true,
+                tracked: 1,
+                exploitedUnread: true,
+                packages: [
+                    {
+                        name: "web-lib",
+                        version: "1.0.0",
+                        urgency: "now",
+                        exploited: true,
+                        advisories: [
+                            {
+                                id: "GHSA-1",
+                                severity: "low",
+                                exploitedSince: "2026-01-02",
+                            },
+                        ],
+                    },
+                ],
+            }}
+        />,
+    );
+    expect(screen.getByText("Used in real attacks")).toBeTruthy();
+    expect(screen.getByText(/CISA’s list since 2026-01-02/)).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toMatch(/Couldn’t read/);
+});

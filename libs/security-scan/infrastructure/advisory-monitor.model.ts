@@ -42,6 +42,13 @@ export class AdvisoryMonitorModel {
     @Prop({ type: [Object], default: undefined }) packages?: PackageNotices[];
     /** OSV details of the advisories listed, fetched once each. */
     @Prop({ type: [Object], default: undefined }) details?: AdvisoryDetail[];
+    /** Of the advisories listed, the CVEs used in real attacks (CISA's list). */
+    @Prop({ type: [Object], default: undefined }) exploited?: {
+        cve: string;
+        since: string;
+    }[];
+    /** When that list was last read; absent when it never was. */
+    @Prop({ type: Date }) exploitedAt?: Date;
     /** Pinned Node versions behind a security release or past end of life. */
     @Prop({ type: [Object], default: undefined }) runtimes?: RuntimeAlert[];
     /** Advisories OSV withdrew: not shown and never alerted on. */

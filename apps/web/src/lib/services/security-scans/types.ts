@@ -579,6 +579,8 @@ export type AdvisoryMonitoring = {
     otherScan?: boolean;
     /** Packages with advisories, most urgent first; see advisory-details.ts. */
     packages?: PackageAlert[];
+    /** CISA's list of attacked vulnerabilities was not read lately. */
+    exploitedUnread?: boolean;
     /** Pinned Node versions behind a security release or past end of life. */
     runtimes?: RuntimeAlert[];
     /** The upgrade prompt for what needs action, built by the API. */
