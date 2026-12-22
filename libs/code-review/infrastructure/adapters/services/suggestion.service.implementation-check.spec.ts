@@ -944,11 +944,44 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 pullRequestId: 'pr-doc-1',
             });
 
+            // The batch is refused (code 28) and every suggestion falls back
+            // to its own write: both kinds of write are pinned to the PR.
             const calls = pullRequestService.updateSuggestion.mock.calls;
             expect(calls.map(([id]) => id)).toEqual(
                 expect.arrayContaining(['s-1', 's-2']),
             );
             for (const [, , , options] of calls) {
+                expect(options.pullRequestId).toBe('pr-doc-1');
+            }
+            const batches =
+                pullRequestService.updateSuggestionsOfPullRequest.mock.calls;
+            expect(batches.length).toBeGreaterThan(0);
+            for (const [, , options] of batches) {
+                expect(options.pullRequestId).toBe('pr-doc-1');
+            }
+        });
+
+        it('pins both updates to the PR document it was given', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            pullRequestService.updateSuggestionsOfPullRequest.mockResolvedValue(
+                { files: [] },
+            );
+
+            await service.checkImplementedSuggestions({
+                organizationAndTeamData: org,
+                prNumber: 42,
+                changedFiles: [fileA, fileB] as any,
+                savedSuggestions: [grouped(), sent('s-2', 'app/a.rb')] as any,
+                pullRequestId: 'pr-doc-1',
+            });
+
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
+            // One update adds the grouped locations, one writes the records.
+            const batches =
+                pullRequestService.updateSuggestionsOfPullRequest.mock.calls;
+            expect(batches).toHaveLength(2);
+            for (const [, , options] of batches) {
+                expect(options.pullRequestId).toBe('pr-doc-1');
             }
         });
 
