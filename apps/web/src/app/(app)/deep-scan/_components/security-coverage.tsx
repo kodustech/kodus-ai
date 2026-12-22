@@ -13,6 +13,7 @@ import { RepositoryReports } from "./repository-reports";
 import { ScanHistory } from "./scan-history";
 import { ScanStatusBanner } from "./scan-status-banner";
 import { SecurityOverview } from "./security-overview";
+import { SecurityReportButton } from "./security-report-dialog";
 import { useQueueComparison } from "./security-rows";
 
 /** The areas with a report of their own, by the `?view=` that opens each. */
@@ -84,6 +85,9 @@ export function SecurityCoverage({
                 ["failed", "stopped_by_budget"].includes(
                     scans[0]?.status ?? "",
                 ) && <ScanStatusBanner scans={scans} filtered />}
+            {repository && (
+                <SecurityReportButton scans={scans} findings={findings} />
+            )}
             <SecurityOverview
                 scans={scans}
                 repository={repository}

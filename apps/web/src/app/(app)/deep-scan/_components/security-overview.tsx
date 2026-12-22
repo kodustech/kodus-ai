@@ -44,7 +44,7 @@ export function includesArea(scan: SecurityScan, area: Analysis) {
 }
 
 /** A scan that ended: it may carry a report even when it did not complete. */
-const ENDED = ["completed", "stopped_by_budget", "failed"];
+export const ENDED = ["completed", "stopped_by_budget", "failed"];
 
 /**
  * Whether the scan wrote an application report. The list leaves the report
@@ -78,7 +78,7 @@ const notLookedUp = (scan: SecurityScan, area: Analysis) =>
     area === "supply" &&
     !!scan.readGaps?.some((g) => g === "alerts-off" || g === "advisories");
 
-function statusFor(scan: SecurityScan, area: Analysis) {
+export function statusFor(scan: SecurityScan, area: Analysis) {
     if (scan.status === "stopped_by_budget" || scan.status === "failed") {
         // Only code spends the model budget: the other areas say their own state.
         if (area === "code")

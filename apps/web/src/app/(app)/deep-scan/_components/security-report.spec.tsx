@@ -1,0 +1,169 @@
+/** @jest-environment jsdom */
+import type { IssueListItem } from "@services/issues/types";
+import { getSecurityScan } from "@services/security-scans/fetch";
+import type { SecurityScan } from "@services/security-scans/types";
+import { fireEvent, screen } from "@testing-library/react";
+
+import { reportHtml, securityReport } from "./security-report";
+import { SecurityReportButton } from "./security-report-dialog";
+import type { SecurityRow } from "./security-rows";
+import { renderWithQuery } from "./testing/render-with-query";
+
+jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
+jest.mock("@services/security-scans/fetch", () => ({
+    getSecurityScan: jest.fn(),
+    securityScansPath: () => "/security-scans",
+}));
+jest.mock("src/core/utils/axios", () => ({
+    axiosAuthorized: { post: jest.fn(async () => ({ data: [] })) },
+}));
+jest.mock("./cloud-account-rows", () => ({ CloudAccountRows: () => null }));
+jest.mock("./issue-list", () => ({
+    AREA_LABEL: {
+        code: "Code",
+        dependency: "Dependencies",
+        repository: "Infrastructure",
+        cloud: "Cloud",
+    },
+}));
+
+const repository = { id: "1", name: "app", fullName: "org/app" };
+const scan = (over: object = {}) =>
+    ({
+        uuid: "s1",
+        status: "completed",
+        contextProfile: "repository",
+        analyses: ["code", "supply", "infrastructure"],
+        repository,
+        createdAt: "2026-12-20T10:00:00Z",
+        ...over,
+    }) as unknown as SecurityScan;
+const row = (item: object, over: object = {}) =>
+    ({
+        id: "r",
+        status: "open",
+        found: "",
+        item: { key: "k", area: "code", severity: "high", ...item },
+        ...over,
+    }) as unknown as SecurityRow;
+const make = (over: Partial<Parameters<typeof securityReport>[0]> = {}) =>
+    securityReport({
+        repository: "org/app",
+        scans: [scan()],
+        rows: [],
+        findings: [],
+        now: new Date("2026-12-22T00:00:00Z"),
+        ...over,
+    });
+
+it("counts what was not confirmed apart, and not an unread account", () => {
+    const report = make({
+        rows: [
+            row({ sure: "confirmed", severity: "critical" }),
+            row({ sure: "reported" }),
+            row({ sure: "confirmed", readiness: { tier: "recheck" } }),
+            row({ area: "dependency", sure: "reported" }),
+            row({ area: "cloud", sure: "checked", key: "cloud-unread:a" }),
+            row({ sure: "confirmed" }, { status: "resolved" }),
+        ],
+    });
+    expect(report.open.slice(0, 2)).toEqual([
+        { severity: "Critical", confirmed: 1, unconfirmed: 0 },
+        { severity: "High", confirmed: 1, unconfirmed: 2 },
+    ]);
+    expect(report.summary).toBe("4 open issues: 1 critical, 3 high.");
+});
+
+it("never says where an open problem is", () => {
+    const html = reportHtml(
+        make({
+            rows: [
+                row({
+                    sure: "confirmed",
+                    title: "SECRET-TITLE",
+                    where: "src/SECRET-PATH.ts:3",
+                    places: ["SECRET-PATH"],
+                    what: "SECRET-WHAT",
+                    fix: "SECRET-FIX",
+                    owner: "SECRET-OWNER",
+                }),
+            ],
+            findings: [
+                {
+                    uuid: "f",
+                    title: "SECRET-TITLE",
+                    filePath: "SECRET-PATH",
+                    status: "dismissed",
+                    dismissal: {
+                        category: "accepted-risk",
+                        reason: "SECRET-REASON",
+                        at: "",
+                    },
+                } as unknown as IssueListItem,
+            ],
+        }),
+    );
+    expect(html).toContain("Risk accepted");
+    expect(html).not.toContain("SECRET");
+});
+
+it("does not read as clean when part was not read", () => {
+    const report = make({
+        scans: [
+            scan({
+                status: "stopped_by_budget",
+                analyses: ["code"],
+                coverage: { unitsTotal: 100, unitsDone: 4 },
+            }),
+        ],
+    });
+    expect(report.summary).toBe(
+        "No open issues in what was read. Not everything was read: see What was checked.",
+    );
+    expect(report.checked[0]).toMatchObject({ status: "Partly checked" });
+    expect(report.checked[0].detail).toMatch(/4 of 100/);
+    expect(JSON.stringify(report)).not.toMatch(/spending/);
+    expect(report.checked[1]).toMatchObject({
+        area: "Dependencies",
+        status: "Not checked",
+    });
+});
+
+it("calls fixed only what a checked pull request fixed", () => {
+    const issue = (over: object) =>
+        ({ status: "resolved", ...over }) as unknown as IssueListItem;
+    expect(
+        make({
+            findings: [
+                issue({ verifiedFixes: [{ number: 1, url: "u" }] }),
+                issue({}),
+                issue({ duplicateOf: "x" }),
+            ],
+        }).handled.map((h) => h.count),
+    ).toEqual([1, 1]);
+});
+
+it("writes a repository's name as text, in a file with no script", () => {
+    const html = reportHtml(
+        make({ repository: "<img src=x onerror=alert(1)>" }),
+    );
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<script");
+    expect(html).toContain("default-src 'none'");
+});
+
+it("is not made when the results could not be loaded", async () => {
+    jest.mocked(getSecurityScan).mockRejectedValue(new Error("down"));
+    renderWithQuery(
+        <SecurityReportButton
+            scans={[scan({ hasReport: true })]}
+            findings={[]}
+        />,
+    );
+    expect(getSecurityScan).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Report to share" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+        /the report was not made/,
+    );
+    expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+});
