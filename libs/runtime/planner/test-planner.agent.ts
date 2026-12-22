@@ -12,6 +12,7 @@ import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/i
 import {
     type CheckedPlan,
     checkPlanSubmission,
+    legacyDeclinedCauses,
     planProblems,
     type PlanObservation,
     type ReachCandidate,
@@ -737,7 +738,8 @@ function shown(plan: CheckedPlan) {
         cannotProve: plan.cannotProve,
         ...(plan.changeIntent ? { intent: plan.changeIntent } : {}),
         ...(plan.unreachable.length ? { unreachable: plan.unreachable } : {}),
-        ...(plan.declinedCauses.length ? { declinedCauses: plan.declinedCauses } : {}),
+        // A runtime-worker of the release before refuses a cause it does not know: it reads declinedCauses, a newer one allDeclinedCauses.
+        ...(plan.declinedCauses.length ? { declinedCauses: legacyDeclinedCauses(plan.declinedCauses), allDeclinedCauses: plan.declinedCauses } : {}),
     };
 }
 
