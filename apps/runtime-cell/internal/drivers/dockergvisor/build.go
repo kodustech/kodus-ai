@@ -556,6 +556,12 @@ func declaredDockerfile(b sandbox.Build, args map[string]string, out string) (st
 	if err != nil {
 		return "", nil //nolint:nilerr // best effort, as above
 	}
+	// "<Dockerfile>.dockerignore" is read from the Dockerfile's own directory: a copy without it sends the whole context, and a
+	// change to any ignored file then rebuilds every layer that copies the tree (prod 2026-12-22: a unit test rebuilt a PR's image).
+	ignore, err := dockerfileIgnore(src)
+	if err != nil {
+		return "", nil //nolint:nilerr // an ignore file that is no plain file: BuildKit reads both where they are
+	}
 	dir := out + dockerfileSuffix
 	if err := os.RemoveAll(dir); err != nil {
 		return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
@@ -566,7 +572,35 @@ func declaredDockerfile(b sandbox.Build, args map[string]string, out string) (st
 	if err := os.WriteFile(filepath.Join(dir, filepath.Base(b.Dockerfile)), buildmirror.DeclareArgs(text, names), 0o644); err != nil { //nolint:gosec // G306: the builder runs as another uid and must read the Dockerfile
 		return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
 	}
+	if ignore != nil {
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(b.Dockerfile)+ignoreSuffix), ignore, 0o644); err != nil { //nolint:gosec // G306: the builder runs as another uid
+			return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
+		}
+	}
 	return dir, nil
+}
+
+// ignoreSuffix names the ignore file of one Dockerfile, beside it.
+const ignoreSuffix = ".dockerignore"
+
+// dockerfileIgnore is the ignore file of the Dockerfile at src: nil when it
+// has none, an error when it is not a plain file of at most 1 MiB.
+func dockerfileIgnore(src string) ([]byte, error) {
+	fi, err := os.Lstat(src + ignoreSuffix)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
+		return nil, fmt.Errorf("dockergvisor: %s is not a plain file", filepath.Base(src)+ignoreSuffix)
+	}
+	b, err := os.ReadFile(src + ignoreSuffix) //nolint:gosec // G304: beside a Dockerfile of the claim's checkout, checked by the caller
+	if b == nil && err == nil {
+		b = []byte{}
+	}
+	return b, err
 }
 
 // askedSecrets are the claim's secrets a build asked for (sandbox.Build
