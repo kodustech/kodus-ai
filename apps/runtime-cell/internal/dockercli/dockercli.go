@@ -990,6 +990,12 @@ type BuildRun struct {
 	// drops its default cap, so the state grew without bound (about 3 GB a
 	// template generation, measured on the dev stack 2026-12-19).
 	GCKeepStorage string
+	// StateThrownAway says StateDir is a view this build alone uses and that is
+	// deleted after it: BuildKit's GC is off. Over a state past its cap it
+	// deleted gigabytes of layers in every pull request's build (14 GB and 40 s
+	// on a fast disk, minutes on a slow one; dev 2026-12-22), out of a copy
+	// about to go. The setup's build, which owns the state, collects it.
+	StateThrownAway bool
 	// DiskSize caps the builder's writable layer (ValidDiskSize), where
 	// BuildKit keeps its state when StateDir is empty; empty: none.
 	DiskSize string
@@ -1126,7 +1132,10 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		conf = append(conf, buildkitdHTTPRegistry(b.Push.Registry)...)
 	}
 	var workerOCI string
-	if b.StateDir != "" && b.GCKeepStorage != "" {
+	switch {
+	case b.StateDir != "" && b.StateThrownAway:
+		workerOCI += "  gc = false\n"
+	case b.StateDir != "" && b.GCKeepStorage != "":
 		if !keepStorage.MatchString(b.GCKeepStorage) {
 			return fmt.Errorf("dockercli: gc keep storage %q is not <n>MB|GB|TB", b.GCKeepStorage)
 		}

@@ -49,6 +49,15 @@ func TestRunBuildMountsThePersistedState(t *testing.T) {
 	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  maxUsedSpace = \"20GB\"") || strings.Contains(string(conf), "gckeepstorage") {
 		t.Fatalf("config %q %v", conf, err)
 	}
+	// A view that goes with its build is never collected.
+	b.StateThrownAway = true
+	if err := c.RunBuild(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if conf, err = os.ReadFile(filepath.Join(out, BuildkitdConfig)); err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = false\n") || strings.Contains(string(conf), "maxUsedSpace") {
+		t.Fatalf("a view's config %q %v", conf, err)
+	}
+	b.StateThrownAway = false
 	b.GCKeepStorage = "20GB\"\n[x]"
 	if err := c.RunBuild(context.Background(), b); err == nil {
 		t.Fatal("a bad keep storage reached the config")
