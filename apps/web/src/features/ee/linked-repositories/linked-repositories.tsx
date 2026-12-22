@@ -241,6 +241,13 @@ export const LinkedRepositories = () => {
                                                         <div className="truncate text-sm font-medium">
                                                             {link.repository}
                                                         </div>
+                                                        {index >=
+                                                            REVIEWED_LINKED_REPOSITORIES_UI && (
+                                                            <div className="text-text-secondary text-xs">
+                                                                Security scans
+                                                                only
+                                                            </div>
+                                                        )}
                                                         {!isOpen &&
                                                             hasInstructions && (
                                                                 <div className="text-text-secondary truncate text-xs">
@@ -250,15 +257,6 @@ export const LinkedRepositories = () => {
                                                                 </div>
                                                             )}
                                                     </div>
-                                                    {index >=
-                                                        REVIEWED_LINKED_REPOSITORIES_UI && (
-                                                        <Badge
-                                                            variant="secondary"
-                                                            size="xs"
-                                                            className="shrink-0">
-                                                            Security scans only
-                                                        </Badge>
-                                                    )}
                                                     <span className="text-text-secondary flex shrink-0 items-center gap-1 text-xs">
                                                         <GitBranchIcon className="size-3" />
                                                         {refLabel}
