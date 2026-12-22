@@ -581,6 +581,12 @@ says is kept.
   stored per-test errors, so the classifier sees what a re-run would have said; only the other specs start a main host, and none
   failed-spec left means no host. A spec whose runs at that commit disagree is not reused. Reuse of a result from the merge base does
   not change `baseDrift` (the classifier has one drift per run): D2 still applies as before, conservatively.
+- **A red main already shows is not run again on the PR either.** When every stored run at that commit fails the same single test with
+  the same error, a PR whose spec fails that test with that error is `pre_existing` with no re-run on either side
+  (`failuresMainHas`): main's would be answered by the stored row, and the PR's would only tell `flaky` from `pre_existing`, which
+  block nothing (prod 2026-12-21: one spec red on main held every result about 5 min). With `suite.ci_result: tests` the PR's
+  re-run stays, unless the test is quarantined as pre-existing on the exact merge base.
+- **A benchmark** keeps what main said too: it is a fact of main's commit. It writes nothing about the PR it measures.
 - **History for the classifier.** `mainSpecHistory` over the newest 20 runs of a spec: different outcomes on the same commit mean
   flaky (the industry rule). A PR failure that passed on main's re-run, on a spec that is flaky on main with that very failure
   signature, is class `flaky` (`flakyOnMain`), never a finding; a different failure on a flaky spec is still a regression. The
