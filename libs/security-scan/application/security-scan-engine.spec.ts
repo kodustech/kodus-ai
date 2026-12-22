@@ -518,6 +518,62 @@ describe('SecurityScanEngine', () => {
         });
     });
 
+    describe('one flaw two units running at once both find', () => {
+        const scanWith = async (keep: boolean) => {
+            // Each unit's lens ends while the other's is still being checked.
+            const verify = jest.fn(async () => {
+                await new Promise((r) => setTimeout(r, 20));
+                return { keep, severity: 'high', rationale: '', judged: true };
+            });
+            const unit = (file: string, priority: number) => ({
+                file,
+                relatedFiles: ['src/orders/orders.service.ts'],
+                classes: ['authz'],
+                priority,
+                reason: '',
+            });
+            const result = await new SecurityScanEngine({
+                runLens: fakeLens((_file, cls) =>
+                    cls === 'authz'
+                        ? [
+                              {
+                                  ...IDOR,
+                                  relevantFile: 'src/orders/orders.service.ts',
+                              },
+                          ]
+                        : [],
+                ),
+                llm: fakeLlm({
+                    units: [
+                        unit('src/orders/orders.controller.ts', 90),
+                        unit('src/admin/exec.ts', 80),
+                    ],
+                }),
+                verify: verify as any,
+                collectSurface: jest.fn(async () => SURFACE),
+            }).run({
+                ...baseParams(),
+                maxUnits: 2,
+                sandbox: fakeSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            } as any);
+            return { result, verify };
+        };
+
+        it('takes one check and is reported once', async () => {
+            const { result, verify } = await scanWith(true);
+            expect(verify).toHaveBeenCalledTimes(1);
+            expect(result.findings).toHaveLength(1);
+            expect(result.finished).toBe(true);
+        });
+
+        it('is checked again by the second when the first check refuted it', async () => {
+            const { result, verify } = await scanWith(false);
+            expect(verify).toHaveBeenCalledTimes(2);
+            expect(result.findings).toHaveLength(0);
+        });
+    });
+
     it('audits units at once and folds them in the order of the plan', async () => {
         let running = 0;
         let most = 0;
