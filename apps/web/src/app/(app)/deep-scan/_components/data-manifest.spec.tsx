@@ -29,6 +29,46 @@ const manifest: Manifest = {
 };
 
 describe("DataManifest", () => {
+    const none = {
+        ...manifest,
+        model: "openai_compatible:team/model-x",
+        paths: [],
+        refused: [],
+        totals: {
+            pathsSent: 0,
+            bytesSent: 0,
+            refusedCount: 0,
+            unattributedBytes: 0,
+            promptInputTokens: 900,
+        },
+    };
+
+    it("says in one line that no file was sent, and what the summary was written from", () => {
+        const { container, rerender } = render(
+            <DataManifest scanId="s1" manifest={none} summarized />,
+        );
+        expect(container.textContent).toBe(
+            "No repository file was sent to the model. The summary was written from issue titles, resource names and counts, sent to api.example.test (team/model-x).",
+        );
+        rerender(<DataManifest scanId="s1" manifest={none} />);
+        expect(container.textContent).toBe(
+            "No repository file was sent to the model.",
+        );
+    });
+
+    it("never says no file was sent of output it could not tie to a file", () => {
+        const { container } = render(
+            <DataManifest
+                scanId="s1"
+                manifest={{
+                    ...none,
+                    totals: { ...none.totals, unattributedBytes: 10 },
+                }}
+            />,
+        );
+        expect(container.textContent).not.toContain("No repository file");
+    });
+
     it("shows the summary line collapsed, and the table once opened", () => {
         render(<DataManifest scanId="s1" manifest={manifest} />);
         expect(screen.getByText("What was sent to the model")).toBeTruthy();

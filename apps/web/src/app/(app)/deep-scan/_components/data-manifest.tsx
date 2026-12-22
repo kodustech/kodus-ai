@@ -27,6 +27,10 @@ export function sizeOf(bytes: number): string {
 const plural = (n: number, one: string, many: string) =>
     `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
+/** The model without the way it is called ("openai_compatible:"). */
+const modelName = (model?: string) =>
+    model?.replace(/^[a-z_]+:/, "") || "unknown model";
+
 const labelOf = (item: { path: string; repo?: string }) =>
     item.repo ? `${item.repo}: ${item.path}` : item.path;
 
@@ -50,11 +54,32 @@ function download(scanId: string, manifest: Manifest) {
 export function DataManifest({
     scanId,
     manifest,
+    summarized,
 }: {
     scanId: string;
     manifest?: Manifest;
+    /** The model wrote a summary from the list of what was found. */
+    summarized?: boolean;
 }) {
     const sent = manifest?.totals;
+    // Nothing to list: one line, and what the model did get.
+    if (
+        manifest &&
+        sent &&
+        !sent.pathsSent &&
+        !sent.bytesSent &&
+        !sent.unattributedBytes &&
+        !sent.refusedCount &&
+        !manifest.leftOut?.paths &&
+        !manifest.later?.length
+    )
+        return (
+            <p className="text-text-tertiary text-xs leading-5">
+                No repository file was sent to the model.
+                {summarized &&
+                    ` The summary was written from issue titles, resource names and counts, sent to ${manifest.provider} (${modelName(manifest.model)}).`}
+            </p>
+        );
     return (
         <Collapsible className="border-card-lv3 rounded-xl border">
             <CollapsibleTrigger asChild>
@@ -67,7 +92,7 @@ export function DataManifest({
                         </span>
                         <span className="text-text-secondary min-w-0">
                             {manifest && sent
-                                ? `Sent to ${manifest.provider} (${manifest.model || "unknown model"}): ${plural(sent.pathsSent, "file", "files")}, ${sizeOf(sent.bytesSent)}. Not sent: ${plural(sent.refusedCount, "credential file", "credential files")}.`
+                                ? `Sent to ${manifest.provider} (${modelName(manifest.model)}): ${plural(sent.pathsSent, "file", "files")}, ${sizeOf(sent.bytesSent)}. Not sent: ${plural(sent.refusedCount, "credential file", "credential files")}.`
                                 : "This scan ran before the data record existed."}
                         </span>
                     </span>

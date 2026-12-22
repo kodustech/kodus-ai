@@ -28,6 +28,17 @@ const TONE = {
 const names = (modules: string[]) =>
     modules.map((m) => moduleNames[m as keyof typeof moduleNames] ?? m);
 
+/** The account was opened, and holds more than the scan read of it. */
+export function accountCut({ coverage }: Account) {
+    const { buckets, threats } = coverage ?? {};
+    return (
+        !!threats?.capped ||
+        !!threats?.incomplete ||
+        threats?.source === "none" ||
+        (!!buckets && buckets.read < buckets.total)
+    );
+}
+
 /** What was read and what was not, by module name, then the bucket count. */
 export function readText(account: Account) {
     const entries = Object.entries(account.modules ?? {});
@@ -105,7 +116,10 @@ export function CloudAccountRows({ accounts }: { accounts?: Account[] }) {
             className="bg-card-lv1 border-card-lv3/60 divide-card-lv3/60 divide-y overflow-hidden rounded-xl border text-sm">
             {accounts.map((a) => {
                 const state = accountState(a);
-                const status = STATUS[state];
+                const status =
+                    STATUS[
+                        state === "read" && accountCut(a) ? "partial" : state
+                    ];
                 const tone =
                     TONE[a.cause === "cancelled" ? "warning" : status.tone];
                 const cause = causeText(a);
