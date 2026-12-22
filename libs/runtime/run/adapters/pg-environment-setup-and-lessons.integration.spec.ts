@@ -66,6 +66,25 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await reader.getRevision(active.environmentId,active.organizationId,'failed')).toBeNull();
     });
 
+    // A setup that waited past its limit for an earlier one still running (setup:turn_timeout) saves with
+    // yieldToRunning: it never replaces that setup's row, so the earlier one's end (active, served) still lands.
+    it('a save that yields to a running setup never replaces it, and the running one still ends active and served', async () => {
+        const earlier = setup({ requestedAt: '2026-11-12T10:00:00.000Z' });
+        await setups.save(earlier);
+        const waiter = { ...earlier, key: `setup-${randomUUID()}`, requestedAt: '2026-11-12T13:00:00.000Z', updatedAt: '2026-11-12T16:00:00.000Z' };
+        await setups.save(waiter, { yieldToRunning: true });
+        await setups.save({ ...waiter, state: 'blocked', blockers: [{ kind: 'platform', signature: 'setup:turn_timeout', message: 'timed out', at: '2026-11-12T16:00:00.000Z' }] }, { yieldToRunning: true });
+        expect(await setups.get(earlier.environmentId)).toMatchObject({ key: earlier.key, state: 'setting_up' });
+
+        await setups.save({ ...earlier, state: 'active', imageId: 'image-a', updatedAt: '2026-11-12T16:30:00.000Z' });
+        expect(await setups.get(earlier.environmentId)).toMatchObject({ key: earlier.key, state: 'active', imageId: 'image-a' });
+        expect(await setups.getRevision(earlier.environmentId, earlier.organizationId, earlier.key)).toMatchObject({ imageId: 'image-a' });
+
+        // Once nothing runs, a yielding save is an ordinary one.
+        await setups.save({ ...waiter, state: 'blocked' }, { yieldToRunning: true });
+        expect(await setups.get(earlier.environmentId)).toMatchObject({ key: waiter.key, state: 'blocked' });
+    });
+
     // A setup whose workflow will never end it (cancelled, errored, of a release no worker runs): the worker's sweep
     // finds it and ends it blocked, only while the row still holds that setup running, and never as a serving revision.
     it('lists the setups still running and ends one only while the row still holds it running', async () => {

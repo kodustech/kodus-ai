@@ -37,6 +37,11 @@ export interface SetupExecutionOptions {
     admissionTicket?: PhysicalAdmissionTicket;
     noCapacityWait?: boolean;
     admissionBlocker?: { kind: 'resources' | 'platform' | 'capacity'; signature: string; message: string };
+    /**
+     * Every save of this setup yields to another setup of the environment still running (SetupSaveOptions): a setup
+     * that waited past its limit for that one ends blocked without replacing its record.
+     */
+    yieldToRunning?: boolean;
 }
 
 export interface SetupOptions {
@@ -196,7 +201,7 @@ export function openSetup(
         // The last re-authoring for a new version of the author's instructions: never asked twice for one version.
         ...(previous?.reauthor ? { reauthor: previous.reauthor } : {}),
     };
-    const journal = new SetupJournal(rec, step, { now: deps.now, store: deps.store, metrics: deps.opts.metrics });
+    const journal = new SetupJournal(rec, step, { now: deps.now, store: deps.store, metrics: deps.opts.metrics, ...(execution.yieldToRunning ? { yieldToRunning: true } : {}) });
     return { cmd, deps, step, ...(cancellationSignal ? { cancellationSignal } : {}), execution, previous, rec, journal };
 }
 

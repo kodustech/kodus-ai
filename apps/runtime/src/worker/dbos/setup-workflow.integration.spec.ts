@@ -197,5 +197,7 @@ const sameEnvironment = (environmentId: string, requestedAt: string): RuntimeEnv
             openGate();
         }
         expect(((await DBOS.retrieveWorkflow(id1).getResult()) as any).state).toBe('active');
+        // The first setup's result is the environment's record: the expired one never replaced it while it ran.
+        expect(await store.get(environmentId)).toMatchObject({ key: first.key, state: 'active' });
     }, 60_000);
 });

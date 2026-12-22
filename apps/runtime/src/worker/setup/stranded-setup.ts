@@ -8,7 +8,7 @@ import type { EnvironmentSetupBlocker, EnvironmentSetupRecord } from '@libs/runt
  * - `orphaned`: its workflow belongs to a release no live worker runs (the worker was replaced mid-setup by a deploy);
  * - `lost`: no workflow is known for it any more.
  * - `turn_timeout`: it waited past SETUP_TURN_MAX_WAIT_MS for an earlier setup of its environment to end
- *   (written by the workflow itself, through its journal).
+ *   (written by the workflow itself, through its journal, and never over that earlier setup's record while it runs).
  */
 export type StrandedSetupCause = 'cancelled' | 'failed' | 'orphaned' | 'lost' | 'turn_timeout';
 
