@@ -67,17 +67,17 @@ export function ModuleFields({
                           [
                               "threats",
                               "Security alerts",
-                              "Signs of an attack and known vulnerabilities AWS already reports in this account: Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
+                              "Attacks and known vulnerabilities AWS already reports in this account, from Security Hub or GuardDuty.",
                           ],
                           [
                               "governance",
                               "Account access settings",
-                              "Who can take over the account: whether the root user has MFA or an access key, the password policy, and which users and groups hold AdministratorAccess directly. Read-only IAM calls (GetAccountSummary, GetAccountPasswordPolicy, ListEntitiesForPolicy on AdministratorAccess only); Kodus never creates a credential report and cannot change users or policies.",
+                              "Who could take over the account: root user protection, password policy and who is an administrator. Never changes users or policies.",
                           ],
                           [
                               "keys",
                               "Leaked keys",
-                              "When a scan finds an AWS access key written in your code, Kodus asks this account whether the key is yours, still active, which user owns it and when it was last used. Only the key ID (AKIA…) is sent, never the secret. Kodus never signs in with the key and cannot change keys or users.",
+                              "If a scan finds an AWS key in your code, checks whether it is yours and still active. Only the key ID is sent, never the secret.",
                           ],
                       ]
                     : provider === "gcp"
@@ -85,7 +85,7 @@ export function ModuleFields({
                             [
                                 "governance",
                                 "Account access settings",
-                                "Who can reach the project: project roles granted to everyone or basic roles (Owner, Editor), service account keys and their age, and firewall rules open to the internet. A custom role with only resourcemanager.projects.getIamPolicy, iam.serviceAccounts.list, iam.serviceAccountKeys.list and compute.firewalls.list: Kodus never reads a key and cannot change roles or rules.",
+                                "Who can reach the project: roles open to everyone, owners and editors, service account keys and firewall rules. Never reads a key or changes a role.",
                             ],
                         ]
                       : []) as [CloudModule, string, string][]

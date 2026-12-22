@@ -4,6 +4,7 @@ import {
     fireEvent,
     render as renderBare,
     screen,
+    waitFor,
 } from "@testing-library/react";
 
 import { CloudPlugins } from "./cloud-plugins";
@@ -104,7 +105,7 @@ it("distinguishes saving from testing and shows partial reads", async () => {
         fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fireEvent.click(screen.getByText("Continue"));
     await screen.findByText("Download Terraform ZIP");
-    expect(screen.queryByText(/Access verified/)).toBeNull();
+    expect(screen.queryByText(/Connected\./)).toBeNull();
     fireEvent.click(
         screen.getByRole("link", { name: "Open Infrastructure Manager" }),
     );
@@ -193,7 +194,7 @@ it("verifies Azure on pasting the deployment output", async () => {
     fireEvent.change(await screen.findByLabelText(/Deployment client ID/), {
         target: { value: clientId },
     });
-    await screen.findByText(/Access verified/);
+    await screen.findByText(/Connected\./);
     expect(mockSave).toHaveBeenLastCalledWith("team", {
         operation: "test",
         id: "az",
@@ -233,7 +234,7 @@ it("never shows access verified when the sign-in was refused", async () => {
         target: { value: clientId },
     });
     await screen.findByText(/Sign-in refused/);
-    expect(screen.queryByText(/Access verified/)).toBeNull();
+    expect(screen.queryByText(/Connected\./)).toBeNull();
     expect(screen.queryByText(/Scans read every bucket/)).toBeNull();
 });
 
@@ -254,40 +255,49 @@ it("refuses bucket ARNs before calling the API and says why", async () => {
     expect(mockSave).not.toHaveBeenCalled();
 });
 
-it("offers the AWS deploy as commands for the connection's account, region and template", async () => {
-    mockSave.mockResolvedValue({
+it("asks AWS by itself once the command is copied, and says connected with no click", async () => {
+    const setup = {
         id: "c_0123456789abcdef0123456789abcdef",
         provider: "aws",
         region: "sa-east-1",
         account: "123456789012",
         template: {},
         consoleUrl: "https://console.aws.amazon.com",
-    });
+    };
+    answer(
+        setup,
+        { verified: false, observed: 0, total: 0, cause: "token-rejected" },
+        { verified: false, observed: 0, total: 0, cause: "token-rejected" },
+        { verified: true, observed: 0, total: 0, modules: { posture: true } },
+    );
     render(<CloudPlugins />);
     fireEvent.click(screen.getByRole("button", { name: "Connect AWS" }));
     for (const [label, value] of [
         [/Environment name/, "QA"],
         [/AWS account ID/, "123456789012"],
         [/Region/, "sa-east-1"],
-        [/S3 buckets/, "demo-a"],
     ] as const)
         fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fireEvent.click(screen.getByText("Continue"));
-    fireEvent.click(
-        await screen.findByRole("button", { name: /Prefer the command line/ }),
-    );
-    expect(
-        screen.getByText(
-            "aws cloudformation deploy --region sa-east-1 --stack-name kodus-0123456789abcdef0123 --template-file ~/Downloads/kodus-aws-01234567.json --capabilities CAPABILITY_NAMED_IAM",
-        ),
-    ).toBeTruthy();
-    expect(
-        screen.getByText(/credentials for account 123456789012/),
-    ).toBeTruthy();
-    expect(
-        screen.getByText(/signed in as an administrator of this account/),
-    ).toBeTruthy();
-    expect(screen.getByText(/Finish within 24\s+hours/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("link", { name: /AWS terminal/ }));
+    await screen.findByText(/Waiting for AWS/);
+    const tests = () =>
+        mockSave.mock.calls.filter(([, body]) => body.operation === "test");
+    // Not there yet: it keeps waiting, with no error on the screen.
+    fireEvent.focus(window);
+    await waitFor(() => expect(tests()).toHaveLength(1));
+    expect(screen.queryByText(/Sign-in refused/)).toBeNull();
+    expect(screen.getByText(/Waiting for AWS/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Test connection"));
+    await screen.findByText("Not connected yet.");
+    screen.getByText(/Check that the command finished/);
+    fireEvent.focus(window);
+    await screen.findByText(/Connected\./);
+    expect(screen.queryByText(/Waiting for AWS/)).toBeNull();
+    // Nothing left to follow, and it reads in the words of the form.
+    expect(screen.queryByText("Copy command")).toBeNull();
+    expect(screen.getByText("Storage settings")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
 });
 
 it("connects AWS without a bucket list and verifies by identity", async () => {
@@ -354,7 +364,7 @@ it("sends the chosen modules and the Terraform source with the connection", asyn
         target: { value: "infra/prod" },
     });
     fireEvent.click(screen.getByText("Continue"));
-    await screen.findByText(/Download/);
+    await screen.findByText("Download template");
     const [, payload] = mockSave.mock.calls[0];
     expect(payload.config).toMatchObject({
         provider: "aws",
@@ -388,6 +398,13 @@ it("waits for AWS before turning on a module added to a connected account, and t
                 waiting: ["threats"],
                 deploy: true,
             },
+        },
+        {
+            verified: true,
+            observed: 0,
+            total: 0,
+            modules: { posture: true, threats: false },
+            waiting: ["threats"],
         },
         {
             verified: true,
@@ -438,21 +455,29 @@ it("waits for AWS before turning on a module added to a connected account, and t
             iac: { kind: "terraform", repositories: [{ id: "repo" }] },
         },
     });
-    expect(screen.getByText("Update the grants")).toBeTruthy();
-    expect(screen.getByText(/UPDATE_COMPLETE/)).toBeTruthy();
-    const open = screen.getByRole("link", { name: /Open CloudFormation/ });
+    expect(screen.getByText("Update the access")).toBeTruthy();
+    const open = screen.getByText("Open CloudFormation").closest("a")!;
     expect(open.getAttribute("href")).toContain(
         "#/stacks?filteringText=kodus-" + "a".repeat(20),
     );
     // Back from the console before the update finished: still waiting.
     fireEvent.click(open);
     fireEvent.focus(window);
+    await waitFor(() =>
+        expect(mockSave).toHaveBeenLastCalledWith("team", {
+            operation: "test",
+            id,
+        }),
+    );
+    expect(screen.queryByText(/not granted yet/)).toBeNull();
+    // Asked by hand, it says what is missing.
+    fireEvent.click(screen.getByText("Test connection"));
     await screen.findByText(/not granted yet/);
     expect(screen.getByText("Security alerts: waiting for AWS")).toBeTruthy();
     fireEvent.click(screen.getByText("Test again"));
-    await screen.findByText(/Every module you chose is active/);
+    await screen.findByText(/Everything you chose is active/);
     expect(screen.queryByText("Security alerts: waiting for AWS")).toBeNull();
-    expect(screen.queryByText("Update the grants")).toBeNull();
+    expect(screen.queryByText("Update the access")).toBeNull();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
 
@@ -494,7 +519,7 @@ it("opens a connection with a change still waiting on the stack update, and can 
         screen.getByText(/Security alerts waiting for the stack update/),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
-    await screen.findByText("Update the grants");
+    await screen.findByText("Update the access");
     expect(mockSave).toHaveBeenCalledWith("team", { operation: "setup", id });
     fireEvent.click(screen.getByText("Discard this change"));
     await screen.findByText(/Change discarded/);
@@ -503,7 +528,7 @@ it("opens a connection with a change still waiting on the stack update, and can 
         id,
         config: { discard: true },
     });
-    expect(screen.queryByText("Update the grants")).toBeNull();
+    expect(screen.queryByText("Update the access")).toBeNull();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
 

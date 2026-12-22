@@ -19,12 +19,12 @@ import { CloudMark } from "./cloud-mark";
 import { SetupSheet, type Panel } from "./cloud-setup-sheet";
 
 const hints = {
-    aws: "S3 buckets · CloudFormation",
-    gcp: "Cloud Storage · Infrastructure Manager",
-    azure: "Blob Storage · Azure Resource Manager",
+    aws: "Storage, access, security alerts and leaked keys",
+    gcp: "Storage and access",
+    azure: "Storage",
 };
 const requirements: Record<Provider, string> = {
-    aws: "Enter your AWS account ID and region. Deploy the generated role through CloudFormation.",
+    aws: "Enter your AWS account ID and region, then paste one command in the AWS terminal.",
     gcp: "Enter your Google Cloud project ID and project number. Deploy the generated Terraform ZIP with Infrastructure Manager.",
     azure: "Enter your tenant, subscription and resource group. Deploy the generated template in Azure and paste the client ID from Outputs.",
 };
@@ -36,9 +36,8 @@ export function CloudPlugins() {
             <div>
                 <h2 className="text-base font-semibold">Cloud connections</h2>
                 <p className="text-text-secondary mt-1 text-sm">
-                    Connect each cloud account once. Every Deep Scan in this
-                    team checks versioning on the storage its repository
-                    declares.
+                    Connect each account once. Every deep scan of this team can
+                    read it, and never changes it.
                 </p>
             </div>
             {teamId ? (
@@ -160,15 +159,15 @@ function Connections({ teamId, manage }: { teamId: string; manage: boolean }) {
                                                             ? c.modules
                                                                   .map(
                                                                       (m) =>
-                                                                          m[0].toUpperCase() +
-                                                                          m.slice(
-                                                                              1,
-                                                                          ) +
-                                                                          (c
+                                                                          moduleNames[
+                                                                              m
+                                                                          ] +
+                                                                          (c.verified &&
+                                                                          c
                                                                               .active?.[
                                                                               m
                                                                           ] ===
-                                                                          false
+                                                                              false
                                                                               ? " (not granted)"
                                                                               : ""),
                                                                   )

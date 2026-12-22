@@ -11,6 +11,7 @@ import {
     SheetDescription,
     SheetTitle,
 } from "@components/ui/sheet";
+import { Skeleton } from "@components/ui/skeleton";
 import {
     cloudRequest,
     providers,
@@ -132,6 +133,19 @@ export function testLine(
         .filter(Boolean)
         .join(" ");
 }
+const NOT_FOUND =
+    "AWS does not know Kodus yet. Check that the command finished without an error, then test again. It can take a minute to take effect.";
+const fullText = (test: TestResult) =>
+    test.cause &&
+    signInText(
+        test.cause,
+        undefined,
+        undefined,
+        test.detail,
+        test.issuer,
+        test.stackIssuer,
+        !!test.stackIssuer,
+    );
 const label = (modules: string[]) =>
     modules
         .map(
@@ -164,6 +178,10 @@ export type Panel = {
         | "issuer"
     >;
 };
+/** How often AWS is asked while the person deploys, and for how long. */
+const POLL_MS = 8_000;
+const GIVE_UP_MS = 15 * 60_000;
+
 export function SetupSheet({
     provider,
     connection,
@@ -175,11 +193,11 @@ export function SetupSheet({
     close: () => void;
     refresh: () => Promise<void>;
 }) {
-    // A change still waiting when the panel opens: show the stack update at once.
+    // Not connected yet, or a change still waiting: show what to do at once.
     const [openedWaiting] = useState(
         () =>
-            connection?.verified === true &&
-            (connection.waiting?.length ?? 0) > 0,
+            !!connection &&
+            (!connection.verified || (connection.waiting?.length ?? 0) > 0),
     );
     const waitingSetup = useQuery({
         queryKey: ["cloud-setup", teamId, connection?.id],
@@ -208,6 +226,8 @@ export function SetupSheet({
     const [clientId, setClientId] = useState("");
     const [activated, setActivated] = useState(connection?.verified === true);
     const [launch, setLaunch] = useState(false);
+    /** Asked AWS for long enough: the person tests by hand from here. */
+    const [gaveUp, setGaveUp] = useState(false);
     const [editing, setEditing] = useState(false);
     const [notice, setNotice] = useState("");
     /** Modules saved on this connected account that the cloud has not granted yet. */
@@ -251,31 +271,73 @@ export function SetupSheet({
                 id,
                 ...(needsId ? { clientId: candidate } : {}),
             });
-            setTest(result);
-            if (result.waiting) {
-                setWaiting(result.waiting);
-                if (!result.waiting.length) {
-                    setNotice("Granted. Every module you chose is active now.");
-                    setSetup(null);
-                    await refresh();
-                }
-            }
-            if (result.verified) {
-                setActivated(true);
+            await settle(result);
+        });
+    async function settle(result: TestResult) {
+        setTest(result);
+        if (result.waiting) {
+            setWaiting(result.waiting);
+            if (!result.waiting.length) {
+                setNotice("Granted. Everything you chose is active now.");
+                setSetup(null);
                 await refresh();
             }
-        });
+        }
+        if (result.verified) {
+            setActivated(true);
+            await refresh();
+        }
+    }
+    /** Asks without a word until AWS says yes: a no only means not yet. */
+    const checkQuietly = useEffectEvent(async () => {
+        if (!id || pending.current || document.hidden) return;
+        try {
+            const result = await cloudRequest<TestResult>(teamId, {
+                operation: "test",
+                id,
+            });
+            const done = connected
+                ? result.waiting?.length === 0
+                : result.verified && !result.cause;
+            if (done) await settle(result);
+        } catch {
+            // The next one asks again; Test connection shows the error.
+        }
+    });
     const verifyOnReturn = useEffectEvent(() => verify());
     const awaitingCloud = !activated || waiting.length > 0;
     useEffect(() => {
-        if (!launch || needsId || !awaitingCloud) return;
+        if (!launch || needsId || !awaitingCloud || provider === "aws") return;
         function returned() {
             setLaunch(false);
             verifyOnReturn();
         }
         window.addEventListener("focus", returned, { once: true });
         return () => window.removeEventListener("focus", returned);
-    }, [launch, needsId, awaitingCloud]);
+    }, [launch, needsId, awaitingCloud, provider]);
+    useEffect(() => {
+        if (!launch || !awaitingCloud || provider !== "aws") return;
+        const ask = () => void checkQuietly();
+        const every = setInterval(ask, POLL_MS);
+        const stop = setTimeout(() => {
+            setLaunch(false);
+            setGaveUp(true);
+        }, GIVE_UP_MS);
+        window.addEventListener("focus", ask);
+        return () => {
+            clearInterval(every);
+            clearTimeout(stop);
+            window.removeEventListener("focus", ask);
+        };
+    }, [launch, awaitingCloud, provider]);
+
+    /** Refused before it ever worked, with no better reason: not created yet. */
+    const firstTry = (t: TestResult) =>
+        provider === "aws" &&
+        !connected &&
+        !!t.cause &&
+        [undefined, "other", "no-provider-for-issuer"].includes(t.detail);
+    const settled = !!removed || (!!id && activated && !waiting.length);
 
     return (
         <Sheet
@@ -290,12 +352,10 @@ export function SetupSheet({
                     <div className="min-w-0 flex-1">
                         <SheetTitle className="break-words">
                             {connection?.name ??
-                                (id
-                                    ? "Finish setup"
-                                    : "Connect " + providers[provider])}
+                                "Connect " + providers[provider]}
                         </SheetTitle>
                         <SheetDescription className="mt-1 break-all">
-                            {storage[provider]}
+                            Read-only access
                         </SheetDescription>
                     </div>
                     <SheetClose
@@ -309,7 +369,7 @@ export function SetupSheet({
                     <ol
                         aria-label="Connection progress"
                         className="flex items-center gap-3 border-b px-5 py-3 text-xs">
-                        {["Environment", "Verify access"].map((label, i) => (
+                        {["Account", "Read access"].map((label, i) => (
                             <li
                                 key={label}
                                 aria-current={
@@ -499,15 +559,13 @@ export function SetupSheet({
                             </fieldset>
                             <div className="text-text-secondary mt-5 space-y-1 text-xs leading-5">
                                 <p>
-                                    Next, you deploy a small template in your
-                                    cloud account. It creates one identity that
-                                    can only read whether versioning is on.
-                                    Kodus never reads your files and stores no
-                                    access keys.
+                                    Next, you create a read-only role for Kodus
+                                    in your cloud account. Kodus never reads
+                                    your files and stores no access keys.
                                 </p>
                                 <p>
-                                    Your AI model receives sample resource names
-                                    and versioning states.
+                                    Your AI model receives resource names and
+                                    what was read about them.
                                 </p>
                             </div>
                         </form>
@@ -521,13 +579,9 @@ export function SetupSheet({
                                         {label(waiting)}: waiting for AWS
                                     </p>
                                     <p className="text-text-secondary text-xs leading-5">
-                                        Saved, but Kodus reads nothing new until
-                                        the stack grants it. Update the stack
-                                        with the template below; Kodus tests
-                                        again when you come back, and turns the
-                                        modules on once AWS allows them. Until
-                                        then, the connection keeps working as
-                                        before.
+                                        Saved. Kodus starts reading it once you
+                                        update the role below. Everything else
+                                        keeps working.
                                     </p>
                                     <button
                                         type="button"
@@ -554,7 +608,7 @@ export function SetupSheet({
                                 </div>
                             )}
                             {setup?.consoleUrl &&
-                            (!connected || setup.change?.deploy) ? (
+                            (connected ? setup.change?.deploy : !activated) ? (
                                 <CloudAuthorization
                                     setup={setup}
                                     verified={activated}
@@ -567,9 +621,23 @@ export function SetupSheet({
                                         if (needsId && isClientId(value))
                                             verify(value);
                                     }}
-                                    onOpen={() => setLaunch(true)}
+                                    onOpen={() => {
+                                        setGaveUp(false);
+                                        setLaunch(true);
+                                    }}
+                                    waiting={
+                                        provider !== "aws" || !awaitingCloud
+                                            ? undefined
+                                            : launch
+                                              ? "checking"
+                                              : gaveUp
+                                                ? "stopped"
+                                                : undefined
+                                    }
                                 />
-                            ) : connected ? null : (
+                            ) : activated ? null : waitingSetup.isLoading ? (
+                                <Skeleton className="h-40 rounded-lg" />
+                            ) : (
                                 <Button
                                     variant="helper"
                                     disabled={busy}
@@ -599,9 +667,11 @@ export function SetupSheet({
                                     <div className="flex flex-col gap-2">
                                         <p className="font-medium">
                                             {test.cause
-                                                ? "Sign-in refused."
+                                                ? firstTry(test)
+                                                    ? "Not connected yet."
+                                                    : "Sign-in refused."
                                                 : test.verified
-                                                  ? "Access verified."
+                                                  ? "Connected."
                                                   : test.observed
                                                     ? "Partial access."
                                                     : "Could not verify access."}{" "}
@@ -615,28 +685,34 @@ export function SetupSheet({
                                         </p>
                                         {test.cause && (
                                             <p>
-                                                {signInText(
-                                                    test.cause,
-                                                    undefined,
-                                                    undefined,
-                                                    test.detail,
-                                                    test.issuer,
-                                                    test.stackIssuer,
-                                                    !!test.stackIssuer,
-                                                )}
+                                                {firstTry(test)
+                                                    ? NOT_FOUND
+                                                    : fullText(test)}
                                             </p>
                                         )}
                                         {testLine(test) && (
-                                            <p className="text-text-secondary text-xs">
-                                                {testLine(test)}
-                                            </p>
+                                            <details
+                                                className="text-text-secondary text-xs"
+                                                open={
+                                                    !!test.cause &&
+                                                    !firstTry(test)
+                                                }>
+                                                <summary className="w-fit cursor-pointer">
+                                                    Technical details
+                                                </summary>
+                                                <p className="pt-1 break-all">
+                                                    {firstTry(test) &&
+                                                        `${fullText(test)} `}
+                                                    {testLine(test)}
+                                                </p>
+                                            </details>
                                         )}
                                     </div>
                                 </div>
                             )}
-                            {test?.modules && (
+                            {test?.modules && !test.cause && (
                                 <ul
-                                    aria-label="Modules"
+                                    aria-label="What Kodus reads"
                                     className="space-y-1 rounded-lg border p-3">
                                     {(
                                         Object.entries(test.modules) as [
@@ -646,17 +722,17 @@ export function SetupSheet({
                                     ).map(([module, active]) => (
                                         <li
                                             key={module}
-                                            className="flex items-center gap-2 capitalize">
+                                            className="flex items-center gap-2">
                                             {active ? (
                                                 <CircleCheck className="text-success size-4" />
                                             ) : (
                                                 <CircleAlert className="text-warning size-4" />
                                             )}
-                                            {module}
-                                            <span className="text-text-secondary text-xs normal-case">
+                                            {label([module])}
+                                            <span className="text-text-secondary text-xs">
                                                 {active
                                                     ? "active"
-                                                    : "not granted yet: check the stack shows UPDATE_COMPLETE, then test again"}
+                                                    : "not granted yet: check that the command or the stack finished, then test again"}
                                             </span>
                                         </li>
                                     ))}
@@ -713,9 +789,9 @@ export function SetupSheet({
                                                     );
                                                     setNotice(
                                                         !change?.deploy
-                                                            ? "Saved. The grants did not change, so there is nothing to deploy."
+                                                            ? "Saved. The access did not change, so there is nothing to do in your cloud."
                                                             : !connected
-                                                              ? "Saved. Deploy the updated template below."
+                                                              ? "Saved. Follow the updated steps below."
                                                               : change.waiting
                                                                       .length
                                                                 ? ""
@@ -723,7 +799,7 @@ export function SetupSheet({
                                                                   label(
                                                                       change.removed,
                                                                   ) +
-                                                                  ". Update the stack below to remove the grant from the role too.",
+                                                                  ". Update the role below to remove it there too.",
                                                     );
                                                     setTest(undefined);
                                                     setEditing(false);
@@ -851,8 +927,9 @@ export function SetupSheet({
                 </div>
                 <footer className="bg-card-lv1 flex justify-end gap-2 border-t p-4">
                     <Button
-                        variant="cancel"
+                        variant={settled ? "primary" : "cancel"}
                         size="md"
+                        className={settled ? "order-last" : undefined}
                         disabled={busy}
                         onClick={dismiss}>
                         {removed || (id && activated)
@@ -863,7 +940,11 @@ export function SetupSheet({
                     </Button>
                     {removed ? null : id ? (
                         <Button
-                            variant="primary"
+                            variant={
+                                settled || provider === "aws"
+                                    ? "helper"
+                                    : "primary"
+                            }
                             size="md"
                             loading={busy}
                             disabled={(needsId && !validClient) || busy}
