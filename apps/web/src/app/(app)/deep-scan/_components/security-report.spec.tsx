@@ -65,13 +65,34 @@ it("counts what was not confirmed apart, and not an unread account", () => {
             row({ area: "dependency", sure: "reported" }),
             row({ area: "cloud", sure: "checked", key: "cloud-unread:a" }),
             row({ sure: "confirmed" }, { status: "resolved" }),
+            // As the Issues list says it: "Depends on your setup" and
+            // "Matched by a pattern" are not confirmed.
+            row({
+                sure: "confirmed",
+                severity: "medium",
+                readiness: { tier: "assumes" },
+            }),
+            row({
+                area: "repository",
+                sure: "checked",
+                severity: "medium",
+                key: "secret:x",
+            }),
         ],
     });
-    expect(report.open.slice(0, 2)).toEqual([
+    expect(report.open.slice(0, 3)).toEqual([
         { severity: "Critical", confirmed: 1, unconfirmed: 0 },
         { severity: "High", confirmed: 1, unconfirmed: 2 },
+        { severity: "Medium", confirmed: 0, unconfirmed: 2 },
     ]);
-    expect(report.summary).toBe("4 open issues: 1 critical, 3 high.");
+    expect(report.summary).toBe("6 open issues: 1 critical, 3 high, 2 medium.");
+});
+
+it("says when the cloud issues it counts are from an earlier scan", () => {
+    const said = (r: ReturnType<typeof make>) =>
+        r.limits.some((l) => l.includes("from an earlier scan, of 2026-12-12"));
+    expect(said(make({ earlierCloud: "2026-12-12T12:00:00Z" }))).toBe(true);
+    expect(said(make())).toBe(false);
 });
 
 it("never says where an open problem is", () => {

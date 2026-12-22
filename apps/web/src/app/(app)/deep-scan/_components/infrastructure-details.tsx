@@ -297,7 +297,7 @@ function InventoryTable({
                                     {row.map((value, i) => (
                                         <td
                                             key={i}
-                                            className="first:text-text-primary px-3 py-2.5 wrap-anywhere first:font-medium">
+                                            className="first:text-text-primary px-3 py-2.5 wrap-anywhere first:font-medium nth-2:whitespace-nowrap">
                                             {value}
                                         </td>
                                     ))}
