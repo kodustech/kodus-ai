@@ -4,6 +4,8 @@ Select one or more analyses for a run or a repository’s schedule. All selectio
 
 Starts and schedule saves accept a nonempty, unique `analyses` array drawn from `code`, `supply`, `infrastructure` and `cloud`. A cloud selection requires one to three comma-separated connection IDs or one legacy AWS environment name in `contextProfile`. Each repository has one schedule with a shared cadence for the selected analyses. Legacy runs without `analyses` include code and retain the inventory implied by their profile. Open a report in Overview or the corresponding analysis view to see coverage and revisions.
 
+A selection of `cloud` alone needs no repository: leave `repositoryId` out and the scan is stored against the team's cloud accounts (`domain/cloud-target.ts`), with one history, one active scan and one schedule per team. Only who manages plugins can start, list or open it, and that right is checked again when it runs. Google Cloud and Azure connections with no bucket names have nothing to read there (names otherwise come from the repository's Terraform), so the account reads "not read". Issues lists every stored cloud finding, up to 50 per account; the AI ranking only orders and words them.
+
 ## Business policies
 
 A run or schedule can carry up to three business policies, one per line, with 400 characters per policy. The API accepts a `businessPolicies` array. Omit it to preserve a schedule or send an empty array to clear it. All policies share one extra AI request within the same budget.

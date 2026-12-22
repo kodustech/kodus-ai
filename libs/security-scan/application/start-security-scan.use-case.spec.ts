@@ -719,3 +719,67 @@ describe('StartSecurityScanUseCase — a unit the limit stopped halfway', () => 
         expect(created.coverage.unitsDone).toBe(1);
     });
 });
+
+describe('StartSecurityScanUseCase: Cloud without a repository', () => {
+    const connection = 'c_' + 'a'.repeat(32);
+    const cloud = {
+        repositoryId: undefined,
+        analyses: ['cloud'],
+        contextProfile: connection,
+        requestedBy: { userId: 'u' },
+    };
+    const withConnections = () => {
+        const ctx = useCaseWith(null);
+        const resolve = jest.fn(async () => ({ id: connection }));
+        (ctx.useCase as any).cloudConnections = { resolve };
+        return { ...ctx, resolve };
+    };
+
+    it("scans the team's cloud accounts and asks no Git provider", async () => {
+        const { start, scans, codeManagement, resolve } = withConnections();
+        await start(cloud);
+        expect(scans.create.mock.calls[0][0].repository).toEqual({
+            platform: 'cloud',
+            host: 'cloud',
+            id: 'cloud-t',
+            name: 'Cloud accounts',
+            fullName: 'Cloud accounts',
+            defaultBranch: '',
+        });
+        expect(resolve).toHaveBeenCalledWith(
+            { organizationId: 'org-1', teamId: 't' },
+            connection,
+        );
+        expect(codeManagement.findTypeIntegration).not.toHaveBeenCalled();
+        expect(codeManagement.getDefaultBranch).not.toHaveBeenCalled();
+    });
+
+    it.each([['code'], ['supply'], ['infrastructure']])(
+        'refuses %s without a repository',
+        async (analysis) => {
+            const { start, scans } = withConnections();
+            await expect(
+                start({ ...cloud, analyses: ['cloud', analysis] }),
+            ).rejects.toThrow('Choose a repository.');
+            expect(scans.create).not.toHaveBeenCalled();
+        },
+    );
+
+    it('never reads an empty repository id as none', async () => {
+        const { start } = withConnections();
+        await expect(start({ ...cloud, repositoryId: '' })).rejects.toThrow(
+            'not connected to the team',
+        );
+    });
+
+    it('runs one at a time per team', async () => {
+        const { start, scans } = withConnections();
+        scans.findActive.mockResolvedValue({ uuid: 'other' } as never);
+        await expect(start(cloud)).rejects.toThrow('cloud accounts');
+        expect(scans.findActive).toHaveBeenCalledWith('org-1', {
+            platform: 'cloud',
+            host: 'cloud',
+            id: 'cloud-t',
+        });
+    });
+});

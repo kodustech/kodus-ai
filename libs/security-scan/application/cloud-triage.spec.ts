@@ -171,3 +171,23 @@ it('keeps a critical exposure or threat the ranking left out, in Kodus words', (
     );
     expect(ranked).toHaveLength(1);
 });
+
+it('accepts one priority that covers every finding: one fix can solve them all', () => {
+    const { rows } = triageInput([account(TRIAGE_FINDINGS)]);
+    const priorities = resolveTriage(
+        {
+            priorities: [
+                {
+                    findings: rows.map((_, id) => id),
+                    title: 'Upgrade the kernel',
+                    why: 'x',
+                    impact: 'x',
+                    fix: 'x',
+                },
+            ],
+        },
+        rows,
+    );
+    expect(priorities).toHaveLength(1);
+    expect(priorities[0].findings).toHaveLength(TRIAGE_FINDINGS);
+});

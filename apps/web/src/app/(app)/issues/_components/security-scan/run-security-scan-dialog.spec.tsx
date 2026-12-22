@@ -1,5 +1,11 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+    cleanup,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 
 import { RunSecurityScanButton } from "./run-security-scan-dialog";
 
@@ -9,6 +15,20 @@ jest.mock("@services/security-scans/fetch", () => ({
     startSecurityScan: (...args: unknown[]) => mockStart(...args),
 }));
 jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
+jest.mock("@services/security-scans/cloud", () => ({
+    providers: { aws: "AWS" },
+    useCloudConnections: () => ({
+        data: [
+            {
+                id: "c_" + "a".repeat(32),
+                name: "Production",
+                provider: "aws",
+                count: 0,
+                verified: true,
+            },
+        ],
+    }),
+}));
 jest.mock("@services/codeManagement/hooks", () => ({
     useGetSelectedRepositories: () => ({
         data: [{ id: 1, name: "api", organizationName: "acme" }],
@@ -17,10 +37,11 @@ jest.mock("@services/codeManagement/hooks", () => ({
 }));
 let mockScans: unknown[] = [];
 jest.mock("@services/security-scans/hooks", () => ({
-    useSecurityScans: () => ({ data: mockScans }),
+    useSecurityScans: () => ({ data: mockScans, isFetched: true }),
 }));
 jest.mock("@tanstack/react-query", () => ({
     useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+    useQuery: () => ({}),
 }));
 jest.mock("src/core/providers/auth.provider", () => ({
     useAuth: () => ({ organizationId: "org" }),
@@ -40,13 +61,9 @@ jest.mock("../../../deep-scan/_components/use-scan-models", () => ({
         isLoading: false,
         models: [],
         routingLabel: "Routing",
-        routingName: "Routing",
+        routingName: "Deepseek",
         nameOf: () => "",
     }),
-}));
-jest.mock("../../../deep-scan/_components/application-context", () => ({
-    ...jest.requireActual("../../../deep-scan/_components/application-context"),
-    ContextOptions: () => null,
 }));
 jest.mock("../../../deep-scan/_components/repository-combobox", () => ({
     RepositoryCombobox: ({ onChange }: { onChange: (v: string) => void }) => (
@@ -64,87 +81,107 @@ beforeAll(() => {
     };
 });
 
-const open = () => {
-    render(<RunSecurityScanButton />);
+const open = (props: Parameters<typeof RunSecurityScanButton>[0] = {}) => {
+    render(<RunSecurityScanButton {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "Run deep scan" }));
-    fireEvent.click(screen.getByRole("button", { name: "pick repository" }));
 };
 const start = () =>
     screen.getByRole("button", { name: "Start scan" }) as HTMLButtonElement;
+const tick = (name: string) =>
+    fireEvent.click(screen.getByRole("checkbox", { name }));
+const change = () =>
+    fireEvent.click(screen.getByRole("button", { name: /^Change/ }));
+const payload = async () => {
+    fireEvent.click(start());
+    await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
+    return mockStart.mock.calls[0][0] as Record<string, unknown>;
+};
 
 beforeEach(() => {
-    mockStart.mockClear();
+    mockStart.mockReset().mockResolvedValue({});
     mockScans = [];
 });
 
-it("keeps Start disabled with a reason until a limit is typed or the box is ticked", async () => {
-    open();
-    expect(start().disabled).toBe(true);
-    screen.getByText("Choose a usage limit, or tick Run without a limit.");
-    // No silent default: the field no longer reads "No limit".
-    expect(screen.queryByPlaceholderText("No limit")).toBeNull();
-
-    fireEvent.click(
-        screen.getByRole("checkbox", { name: "Run without a limit" }),
-    );
+it("opens ready to start on the repository the page shows, and stops at $20", async () => {
+    open({ repositoryId: "1" });
+    screen.getByText("Deepseek · stops at $20");
     expect(start().disabled).toBe(false);
-    screen.getByText(
-        "Without a limit the scan reads every planned file and spends what that takes.",
-    );
-    fireEvent.click(start());
-    await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
-    const payload = mockStart.mock.calls[0][0] as Record<string, unknown>;
-    expect(payload).not.toHaveProperty("maxUsd");
-    expect(payload).not.toHaveProperty("maxTokens");
-    expect(payload).toMatchObject({ teamId: "team", repositoryId: "1" });
-});
-
-it("sends the limit typed, and leaves the box alone", async () => {
-    open();
-    fireEvent.change(screen.getByRole("textbox", { name: /Usage limit/ }), {
-        target: { value: "20" },
+    expect(await payload()).toMatchObject({
+        teamId: "team",
+        repositoryId: "1",
+        analyses: ["code", "supply", "infrastructure"],
+        mode: "incremental",
+        maxUsd: 20,
     });
+});
+
+it("scans Cloud alone on the account, without asking for a repository", async () => {
+    const onStarted = jest.fn();
+    open({ repositoryId: "1", onStarted });
+    for (const area of ["Cloud", "Code", "Dependencies", "Infrastructure"])
+        tick(area);
+    expect(screen.queryByText("In which repository?")).toBeNull();
+    screen.getByText("AWS · Production");
+    const sent = await payload();
+    expect(sent).toMatchObject({
+        analyses: ["cloud"],
+        contextProfile: "c_" + "a".repeat(32),
+    });
+    // Not even the one the page was showing.
+    expect(sent).not.toHaveProperty("repositoryId");
+    await waitFor(() => expect(onStarted).toHaveBeenCalled());
+});
+
+it("starts on Cloud alone from the page of the cloud accounts", () => {
+    open({ cloud: true });
+    screen.getByText("In which account?");
+    expect(screen.queryByText("In which repository?")).toBeNull();
     expect(start().disabled).toBe(false);
-    fireEvent.click(start());
-    await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
-    expect(mockStart.mock.calls[0][0]).toMatchObject({ maxUsd: 20 });
 });
 
-it("names what is read, not the whole repository", () => {
-    open();
-    // The visible value and the option list (a hidden native select).
-    expect(
-        screen.getAllByText("Only new or changed files").length,
-    ).toBeGreaterThan(0);
-    expect(screen.getAllByText("All planned files").length).toBeGreaterThan(0);
-    expect(screen.queryByText("Entire repository")).toBeNull();
+it("says what is missing while Start waits", () => {
+    open({ repositoryId: "not-mine" });
+    expect(start().disabled).toBe(true);
+    screen.getByText("Choose a repository.");
+    fireEvent.click(screen.getByRole("button", { name: "pick repository" }));
+    expect(start().disabled).toBe(false);
+    for (const area of ["Code", "Dependencies", "Infrastructure"]) tick(area);
+    screen.getByText("Choose what to check.");
 });
 
-it("says the plan is made when the scan starts for a repository never scanned", () => {
-    open();
+it("sends the limit changed in the options, and never starts without one unless told to", async () => {
+    open({ repositoryId: "1" });
+    change();
+    const limit = () => screen.getByLabelText("Stop at");
+    fireEvent.change(limit(), { target: { value: "" } });
+    expect(start().disabled).toBe(true);
+    fireEvent.change(limit(), { target: { value: "5" } });
+    fireEvent.click(
+        screen.getByRole("button", { name: "Back to what to check" }),
+    );
+    screen.getByText("Deepseek · stops at $5");
+    expect(await payload()).toMatchObject({ maxUsd: 5 });
+});
+
+it("runs without a limit only when the box is ticked, and says what that costs", async () => {
+    open({ repositoryId: "1" });
+    change();
+    tick("Run without a limit");
+    screen.getByText("It spends whatever reading everything takes.");
+    const sent = await payload();
+    expect(sent).not.toHaveProperty("maxUsd");
+    expect(sent).not.toHaveProperty("maxTokens");
+});
+
+it("says the plan is made when the scan starts, only for a repository never scanned", () => {
+    open({ repositoryId: "1" });
+    change();
     screen.getByText(/The plan is made when the scan starts/);
-});
-
-it("does not say the plan is yet to be made for a repository that was scanned", () => {
+    cleanup();
     mockScans = [{ repository: { id: "1" }, status: "completed" }];
-    open();
+    open({ repositoryId: "1" });
+    change();
     expect(
         screen.queryByText(/The plan is made when the scan starts/),
     ).toBeNull();
-});
-
-it("starts on the repository the page shows, only when this person can scan it", () => {
-    const tickNoLimit = () =>
-        fireEvent.click(
-            screen.getByRole("checkbox", { name: "Run without a limit" }),
-        );
-    const { unmount } = render(<RunSecurityScanButton repositoryId="1" />);
-    fireEvent.click(screen.getByRole("button", { name: "Run deep scan" }));
-    tickNoLimit();
-    expect(start().disabled).toBe(false);
-    unmount();
-    render(<RunSecurityScanButton repositoryId="not-mine" />);
-    fireEvent.click(screen.getByRole("button", { name: "Run deep scan" }));
-    tickNoLimit();
-    expect(start().disabled).toBe(true);
 });

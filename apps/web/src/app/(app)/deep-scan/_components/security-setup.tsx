@@ -16,12 +16,15 @@ import { ThreatModel } from "./threat-model";
  */
 export function SecuritySetup({
     repository,
+    cloud = false,
     scan,
     repositories,
     onPick,
 }: {
     /** The repository picked in the header, when one is. */
     repository?: { id: string; fullName: string };
+    /** The cloud accounts are picked: settings of a repository do not apply. */
+    cloud?: boolean;
     /** The latest scan of it: the threat model is built from its map. */
     scan?: SecurityScan;
     repositories: RepositoryOption[];
@@ -45,29 +48,33 @@ export function SecuritySetup({
                         </SettingLink>
                     }
                 />
-                <SettingsRow
-                    title="Linked repositories"
-                    description={
-                        repository
-                            ? "Read together with this one, to confirm what depends on them."
-                            : "Pick a repository above to choose the ones read with it."
-                    }
-                    control={
-                        repository && (
-                            <SettingLink
-                                href={`/settings/code-review/${repository.id}/linked-repositories`}
-                                label="Manage linked repositories">
-                                Manage
-                            </SettingLink>
-                        )
-                    }
-                />
+                {!cloud && (
+                    <SettingsRow
+                        title="Linked repositories"
+                        description={
+                            repository
+                                ? "Read together with this one, to confirm what depends on them."
+                                : "Pick a repository above to choose the ones read with it."
+                        }
+                        control={
+                            repository && (
+                                <SettingLink
+                                    href={`/settings/code-review/${repository.id}/linked-repositories`}
+                                    label="Manage linked repositories">
+                                    Manage
+                                </SettingLink>
+                            )
+                        }
+                    />
+                )}
             </SettingsGroup>
-            <ThreatModel
-                scan={scan}
-                repositories={repository ? [] : repositories}
-                onPick={onPick}
-            />
+            {!cloud && (
+                <ThreatModel
+                    scan={scan}
+                    repositories={repository ? [] : repositories}
+                    onPick={onPick}
+                />
+            )}
         </div>
     );
 }

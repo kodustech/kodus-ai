@@ -31,7 +31,7 @@ import type { Analysis, SecurityScan } from "@services/security-scans/types";
 import { useQueries } from "@tanstack/react-query";
 
 import { formatOwner } from "../../issues/_components/security-scan/format";
-import { cloudOf } from "./item-link";
+import { cloudCut, cloudOf } from "./item-link";
 import { repositoryKey } from "./repository-filter";
 import { includesArea, reportPresent } from "./security-overview";
 
@@ -395,12 +395,14 @@ export function useSecurityRows({
         new Set(sources.map(({ scan }) => repositoryKey(scan.repository)))
             .size > 1;
     const unreadable: SecurityScan[] = [];
+    const cut: ReturnType<typeof cloudCut> = [];
     sources.forEach(({ scan, areas, checks: readChecks }, n) => {
         const report = reports[n]?.data?.applicationReport;
         if (!report) {
             if (reports[n] && !reports[n].isPending) unreadable.push(scan);
             return;
         }
+        if (areas.includes("cloud")) cut.push(...cloudCut(report));
         const checks = readChecks
             ? repositoryChecks(report.sources as never)
             : [];
@@ -471,6 +473,8 @@ export function useSecurityRows({
         loading: reports.some((r) => r.isPending),
         /** Scans whose report could not be read: their rows are missing. */
         unreadable,
+        /** Cloud accounts with more findings than the report lists. */
+        cut,
         capped,
     };
 }

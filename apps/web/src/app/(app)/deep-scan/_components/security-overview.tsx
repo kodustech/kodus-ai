@@ -1,5 +1,6 @@
 "use client";
 
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { imageIssues } from "@services/security-scans/image-issues";
@@ -232,23 +233,28 @@ export function SecurityOverview({
     const cloudScan = scans.find((s) => includesArea(s, "cloud"));
     const severalRepositories =
         new Set(scans.map((s) => repositoryKey(s.repository))).size > 1;
+    // The team's cloud accounts on their own have no code to have read.
+    const cloudOnly =
+        scans.length > 0 && scans.every((s) => isCloudTarget(s.repository));
     return (
         <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">Latest scan by area</h2>
             <div className="bg-card-lv1 border-card-lv3/60 divide-card-lv3/60 divide-y overflow-hidden rounded-xl border">
-                {areas.map(([area, label, Icon, target]) => (
-                    <AreaRow
-                        key={area}
-                        area={area}
-                        label={label}
-                        Icon={Icon}
-                        target={target}
-                        scan={scans.find((s) => includesArea(s, area))}
-                        hasAnyScan={scans.length > 0}
-                        showRepository={severalRepositories}
-                        navigate={navigate}
-                    />
-                ))}
+                {areas
+                    .filter(([area]) => !cloudOnly || area === "cloud")
+                    .map(([area, label, Icon, target]) => (
+                        <AreaRow
+                            key={area}
+                            area={area}
+                            label={label}
+                            Icon={Icon}
+                            target={target}
+                            scan={scans.find((s) => includesArea(s, area))}
+                            hasAnyScan={scans.length > 0}
+                            showRepository={severalRepositories}
+                            navigate={navigate}
+                        />
+                    ))}
             </div>
             {cloudScan && <CloudRows scan={cloudScan} />}
         </section>

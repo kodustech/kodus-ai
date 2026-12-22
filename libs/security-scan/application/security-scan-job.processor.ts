@@ -1,3 +1,4 @@
+import { isCloudTarget } from '../domain/cloud-target';
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
 import { triageCloud } from './cloud-triage';
@@ -697,7 +698,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 });
             }
             // The cloud ranking is a bonus: a failure leaves the review and
-            // the account findings as they are.
+            // the account findings as they are, and Issues lists them.
             let cloudPriorities: Report['cloudPriorities'];
             if (report.accounts?.some((a) => a.findings.length)) {
                 cloudPriorities = await runWithUsageMeter(
@@ -715,8 +716,14 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         teamId: scan.teamId,
                         repositoryId: scan.repository.id,
                     },
-                ).catch(() => {
+                ).catch((error) => {
                     signal?.throwIfAborted();
+                    logger.warn({
+                        message: `Security scan ${scan.uuid} cloud ranking not written`,
+                        context: SecurityScanJobProcessor.name,
+                        error,
+                        metadata: { scanId: scan.uuid },
+                    });
                     return undefined;
                 });
             }
@@ -773,7 +780,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 !scope.some((key) => sameContractRepo(key, scan.repository))
             ) {
                 throw new ScanFailure(
-                    'The scan owner no longer has access to the selected repository.',
+                    isCloudTarget(scan.repository)
+                        ? "The person who started this scan no longer manages this team's cloud connections."
+                        : 'The scan owner no longer has access to the selected repository.',
                 );
             }
             if (scan.includeLinkedRepositories && !scan.contractReport) {

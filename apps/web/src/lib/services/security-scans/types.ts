@@ -513,8 +513,11 @@ export type SecurityScanMode = "incremental" | "full";
 
 export type StartSecurityScanPayload = {
     teamId: string;
-    /** Git provider repository id, the same as `issue.repository.id`. */
-    repositoryId: string;
+    /**
+     * Git provider repository id, the same as `issue.repository.id`. Left out,
+     * a scan of Cloud alone reads the team's cloud accounts.
+     */
+    repositoryId?: string;
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
@@ -548,7 +551,8 @@ export type SecurityScanSchedule = {
 
 export type SaveScanSchedulePayload = {
     teamId: string;
-    repositoryId: string;
+    /** Left out for a schedule of Cloud alone. */
+    repositoryId?: string;
     cadence: ScanCadence;
     mode?: SecurityScanMode;
     modelId?: string;

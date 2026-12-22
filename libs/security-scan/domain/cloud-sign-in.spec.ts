@@ -63,6 +63,7 @@ it('has a sentence for every cause and calls only the transient ones transient',
             'internal',
             'read-error',
             'all-modules-denied',
+            'no-buckets',
         ].sort(),
     );
     expect(causes.filter(isTransient).sort()).toEqual(

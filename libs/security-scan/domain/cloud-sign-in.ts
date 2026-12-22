@@ -171,7 +171,8 @@ export type AccountCause =
     | 'cancelled'
     | 'internal'
     | 'read-error'
-    | 'all-modules-denied';
+    | 'all-modules-denied'
+    | 'no-buckets';
 
 /** The category of an error thrown while reading an account, never its message. */
 export function failureCause(
@@ -224,6 +225,8 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'all-modules-denied':
         'AWS signed Kodus in but refused every read. Edit the connection and deploy the stack it gives as an update: it grants the read-only access again.',
     'cancelled': 'The scan was cancelled before this account was read.',
+    'no-buckets':
+        'This connection names no buckets, so nothing was read. Edit the connection and list the ones to check, or run the scan on the repository whose Terraform declares them.',
 };
 
 /** Details with their own sentence; 'other' is built in signInText from what is known. */
@@ -245,6 +248,7 @@ const AFTER_SIGN_IN: AccountCause[] = [
     'all-modules-denied',
     'internal',
     'cancelled',
+    'no-buckets',
 ];
 
 /**

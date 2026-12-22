@@ -894,3 +894,38 @@ describe('report-only read', () => {
         expect(scanReadParts(v)).toBe(v === 'report' ? 'report' : undefined);
     });
 });
+
+describe("scans of the team's cloud accounts", () => {
+    const cloudScan = {
+        organizationId: 'org',
+        repository: { id: 'cloud-t', platform: 'cloud', host: 'cloud' },
+        analyses: ['cloud'],
+        contextProfile: 'c_' + 'a'.repeat(32),
+        applicationReport: { sources: [], buckets: [], accounts: [{}] },
+    };
+    it('are found only by who manages the connections, whatever repositories they see', async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(cloudScan as never);
+        for (const scope of [undefined, ['123']])
+            await expect(useCase.get('org', id, scope)).rejects.toThrow(
+                'Security scan not found',
+            );
+        const seen = await useCase.get('org', id, ['123'], [], {
+            cloudAccounts: true,
+        });
+        expect(seen.applicationReport?.accounts).toHaveLength(1);
+    });
+    it('are asked of the store only for who manages the connections', async () => {
+        const { useCase, scans } = setup();
+        await useCase.list('org', undefined);
+        expect(scans.findRecent).toHaveBeenLastCalledWith('org', undefined, 20);
+        await useCase.list('org', undefined, 20, [], { cloudAccounts: true });
+        expect(scans.findRecent).toHaveBeenLastCalledWith(
+            'org',
+            undefined,
+            20,
+            undefined,
+            true,
+        );
+    });
+});

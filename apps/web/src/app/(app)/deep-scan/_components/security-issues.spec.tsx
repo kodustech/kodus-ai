@@ -488,6 +488,75 @@ describe("opening a row", () => {
     });
 });
 
+describe("what the cloud read found", () => {
+    const cve = (id: string, resource: string) => ({
+        severity: "critical",
+        kind: "vulnerability",
+        module: "threats",
+        title: `${id} - zlib`,
+        package: "zlib",
+        resource,
+        source: "Security Hub",
+    });
+    const account = (findings: unknown[], total = findings.length) => ({
+        accounts: [
+            {
+                connectionId: "c1",
+                name: "prod",
+                status: "read",
+                total,
+                findings,
+            },
+        ],
+    });
+
+    it("lists every finding when the ranking failed, one row per check", async () => {
+        report(
+            "s",
+            [],
+            account([
+                bucket,
+                cve("CVE-2026-1", "arn:aws:ec2:us-east-1:123:instance/i-1"),
+                cve("CVE-2026-2", "arn:aws:ec2:us-east-1:123:instance/i-2"),
+            ]),
+        );
+        show({ scans: [scan("s", { analyses: ["cloud"] })] });
+        await waitFor(() =>
+            expect(titles()).toEqual([
+                "Known vulnerabilities in zlib",
+                "Public bucket",
+            ]),
+        );
+        expect(rowOf("Known vulnerabilities in zlib").textContent).toContain(
+            "instance/i-1 +1",
+        );
+    });
+
+    it("lists what the ranking left out beside what it chose, once each", async () => {
+        report("s", [], {
+            ...buckets(),
+            ...account([bucket, cve("CVE-2026-1", "i-1")]),
+        });
+        show({ scans: [scan("s", { analyses: ["cloud"] })] });
+        await waitFor(() =>
+            expect(titles()).toEqual([
+                "Known vulnerabilities in zlib",
+                "Make buckets private",
+            ]),
+        );
+    });
+
+    it("says how many findings the account has beyond the ones listed", async () => {
+        report("s", [], account([bucket], 1025));
+        show({ scans: [scan("s", { analyses: ["cloud"] })] });
+        expect(
+            await screen.findByText(
+                /Showing the 1 most severe of 1,025 cloud findings in prod/,
+            ),
+        ).toBeTruthy();
+    });
+});
+
 describe("what an empty list means", () => {
     const whole = { unitsTotal: 10, unitsDone: 10, unitsFailed: 0 };
 
@@ -540,6 +609,6 @@ describe("what an empty list means", () => {
                 scan("a", { coverage: whole }),
                 scan("b", { repository: other, status: "failed" }),
             ]),
-        ).toMatch(/^1 of 2 repositories/);
+        ).toMatch(/^1 of 2 latest scans did not read everything/);
     });
 });

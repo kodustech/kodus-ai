@@ -1007,3 +1007,54 @@ describe('credential files and owners', () => {
         expect(source).not.toHaveProperty('ownerOf');
     });
 });
+
+describe('a scan of Cloud alone on a connection that names no buckets', () => {
+    const id = 'c_' + 'b'.repeat(32);
+    const run = (over: Record<string, unknown>, sources: unknown[] = []) =>
+        buildReport(
+            {
+                organizationId: 'org',
+                teamId: 'team',
+                repository: {
+                    id: 'cloud-team',
+                    platform: 'cloud',
+                    host: 'cloud',
+                },
+                requestedBy: { userId: 'u' },
+                analyses: ['cloud'],
+                contextProfile: id,
+            } as any,
+            sources as any,
+            false,
+            undefined,
+            {
+                resolve: async () => ({
+                    id,
+                    name: 'Data',
+                    provider: 'gcp',
+                    modules: { posture: true },
+                    buckets: [],
+                    ...over,
+                }),
+                readAccountForScan: jest.fn(async () => ({
+                    checkedAt: '',
+                    modules: { governance: 'read' },
+                    findings: [],
+                })),
+            } as any,
+        );
+
+    it('says the account was not read and why, never a clean read', async () => {
+        const report = await run({});
+        expect(report.partial).toBe(true);
+        expect(report.accounts).toMatchObject([
+            { connectionId: id, status: 'failed', cause: 'no-buckets' },
+        ]);
+    });
+
+    it('keeps the account read when the connection has one', async () => {
+        const report = await run({ modules: { governance: true } });
+        expect(report.accounts).toHaveLength(1);
+        expect(report.accounts![0].status).toBe('read');
+    });
+});

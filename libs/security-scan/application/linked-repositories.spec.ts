@@ -303,3 +303,24 @@ it('leaves a credential file out of the contract read, and records what it read 
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+it("holds a scan of the cloud accounts to who still manages the team's cloud connections", async () => {
+    const { linked } = service({ cleanup: jest.fn() });
+    const cloudScan = {
+        ...scan,
+        contextProfile: 'c_' + 'a'.repeat(32),
+        repository: { id: 'cloud-team', platform: 'cloud', host: 'cloud' },
+    } as any;
+    const check = jest.fn(async () => false);
+    (linked as any).authorization.check = check;
+    // Nothing in scope: the job refuses to run it.
+    expect(await linked.scope(cloudScan)).toEqual([]);
+    expect(check).toHaveBeenCalledWith(
+        expect.objectContaining({
+            action: 'manage',
+            resource: 'plugin_settings',
+        }),
+    );
+    check.mockResolvedValue(true);
+    expect(await linked.scope(cloudScan)).toBeUndefined();
+});

@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { readContext } from './application-context';
+import { isCloudTarget } from '../domain/cloud-target';
 import {
     isDeepScanDeniedPath,
     type DataManifestRecorder,
@@ -257,6 +258,16 @@ export class LinkedRepositories {
             }));
         if (!owner) return [];
         const user = owner.toObject();
+        // No repository to scope to: the accounts belong to who manages the
+        // team's cloud connections, still true when the scan runs.
+        if (isCloudTarget(scan.repository))
+            return (await this.authorization.check({
+                user,
+                action: Action.Manage,
+                resource: ResourceType.PluginSettings,
+            }))
+                ? undefined
+                : [];
         const [createScope, ...readScopes] = await Promise.all([
             this.authorization.getRepositoryScope({
                 user,

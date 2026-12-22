@@ -669,6 +669,28 @@ export async function buildReport(
                 return summary;
             }),
     );
+    // Without the account read, these connections check only the buckets they
+    // name or the repository declares: a scan of Cloud alone reads no
+    // repository, so one with no list reads nothing, and says so.
+    const unlisted: AccountSummary[] = sources.length
+        ? []
+        : profiles
+              .filter(
+                  (p) =>
+                      p.provider !== 'aws' &&
+                      p.id !== 'legacy' &&
+                      !modulesOf(p).includes('governance') &&
+                      !p.buckets.length,
+              )
+              .map((profile) => ({
+                  connectionId: profile.id,
+                  name: profile.name ?? profile.id,
+                  enabled: modulesOf(profile),
+                  status: 'failed',
+                  cause: 'no-buckets',
+                  total: 0,
+                  findings: [],
+              }));
     const groups = await Promise.all(
         profiles.map(async (profile) => {
             const observations = await readStorage(
@@ -738,7 +760,7 @@ export async function buildReport(
                     : source,
             ),
         );
-    const read = await accounts;
+    const read = [...(await accounts), ...unlisted];
     signal?.throwIfAborted();
     // Interleave connections so a large environment cannot crowd others out of the AI sample.
     const buckets: ApplicationReport['buckets'] = [];

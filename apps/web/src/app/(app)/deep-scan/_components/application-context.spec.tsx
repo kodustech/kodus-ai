@@ -5,53 +5,11 @@ import { fireEvent, screen } from "@testing-library/react";
 
 import {
     ApplicationResults,
-    ContextOptions,
     cyclone,
     sharedPackages,
-    useAnalysisSelection,
 } from "./application-context";
 import { renderWithQuery as render } from "./testing/render-with-query";
 
-jest.mock("@services/security-scans/cloud", () => ({
-    providers: { aws: "AWS", azure: "Microsoft Azure", gcp: "Google Cloud" },
-    useCloudConnections: () => ({
-        data: ["aws", "azure", "gcp"].map((provider, i) => ({
-            id: "c_" + String(i).repeat(32),
-            name: "QA",
-            provider,
-        })),
-    }),
-}));
-it("selects and removes connected environments in a single scan", () => {
-    function Form() {
-        const choice = useAnalysisSelection({ analyses: ["cloud"] });
-        return (
-            <>
-                <ContextOptions
-                    choice={choice}
-                    teamId="t"
-                    repositoryId="r"
-                    disabled={false}
-                />
-                <output>
-                    {choice.valid ? choice.contextProfile : "invalid"}
-                </output>
-            </>
-        );
-    }
-    render(<Form />);
-    const aws = screen.getByLabelText("AWS · QA");
-    fireEvent.click(aws);
-    fireEvent.click(screen.getByLabelText("Microsoft Azure · QA"));
-    fireEvent.click(screen.getByLabelText("Google Cloud · QA"));
-    expect(screen.getByRole("status").textContent).toBe(
-        [0, 1, 2].map((i) => "c_" + String(i).repeat(32)).join(","),
-    );
-    fireEvent.click(aws);
-    expect(screen.getByRole("status").textContent).toBe(
-        [1, 2].map((i) => "c_" + String(i).repeat(32)).join(","),
-    );
-});
 jest.mock("@services/security-scans/accepted-risks", () => ({
     useAcceptedRisks: () => ({ marks: [] }),
 }));
@@ -226,67 +184,6 @@ it("preserves edges from scoped parents in a truncated lockfile", () => {
     expect(bom.dependencies).toEqual([
         { ref: parent, dependsOn: ["child@2.0.0"] },
     ]);
-});
-
-it("allows standalone inventories and requires a cloud plugin for new scans", () => {
-    function Form() {
-        const choice = useAnalysisSelection();
-        return (
-            <>
-                <ContextOptions choice={choice} disabled={false} />
-                <button disabled={!choice.valid}>
-                    {choice.analyses.join("+") || "empty"}
-                </button>
-            </>
-        );
-    }
-    render(<Form />);
-    for (const [label, result, disabled] of [
-        ["Code", "empty", true],
-        ["Dependencies", "supply", false],
-        ["Infrastructure", "supply+infrastructure", false],
-        ["Cloud", "supply+infrastructure+cloud", true],
-    ] as const) {
-        fireEvent.click(screen.getByLabelText(label));
-        expect((screen.getByText(result) as HTMLButtonElement).disabled).toBe(
-            disabled,
-        );
-    }
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByText("Legacy AWS environment")).toBeNull();
-    fireEvent.click(screen.getByLabelText("AWS · QA"));
-    expect(
-        (screen.getByText("supply+infrastructure+cloud") as HTMLButtonElement)
-            .disabled,
-    ).toBe(false);
-});
-
-it("keeps a saved profile until explicitly cleared or replaced with a plugin", () => {
-    function Form() {
-        const choice = useAnalysisSelection({
-            analyses: ["cloud"],
-            contextProfile: "staging",
-        });
-        return (
-            <>
-                <ContextOptions
-                    choice={choice}
-                    repositoryId="r"
-                    disabled={false}
-                />
-                <output>
-                    {choice.valid ? choice.contextProfile : "invalid"}
-                </output>
-            </>
-        );
-    }
-    render(<Form />);
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("staging");
-    fireEvent.click(screen.getByText("Saved environment · Clear"));
-    expect(screen.getByRole("status").textContent).toBe("invalid");
-    fireEvent.click(screen.getByLabelText("Google Cloud · QA"));
-    expect(screen.getByRole("status").textContent).toBe("c_" + "2".repeat(32));
 });
 
 it("shows only the selected analysis and expands long dependency lists in batches", async () => {
@@ -547,16 +444,6 @@ it("shows only the latest matching report per repository and loads it on demand"
     expect(screen.getAllByText("org/api")).toHaveLength(1);
     expect(screen.getByText("org/ui")).toBeTruthy();
     expect(getSecurityScan).not.toHaveBeenCalled();
-});
-
-it("says what the Cloud read covers", () => {
-    function Form() {
-        const choice = useAnalysisSelection();
-        return <ContextOptions choice={choice} disabled={false} />;
-    }
-    render(<Form />);
-    const blurb = screen.getByText(/alerts from Security Hub and GuardDuty/);
-    expect(blurb.textContent).toContain("IAM");
 });
 
 it("shows a scan stopped at the spending limit as partly read, not as clean", () => {

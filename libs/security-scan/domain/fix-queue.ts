@@ -376,6 +376,9 @@ export const findingIds = (
           )
         : [cloudFindingId(account, f)];
 
+/** An ARN without its partition, region and account: what tells it apart. */
+const resourceName = (id: string) => id.replace(/^arn:(?:[^:]*:){4}/, '');
+
 /** A short stable hash (FNV-1a) of the sorted ids: one key per set of findings. */
 function memberKey(ids: string[]) {
     let h = 0x811c9dc5;
@@ -486,6 +489,8 @@ export function fixQueue(input: {
         title: string;
         fix?: string;
         findings: { severity: string; id?: string }[];
+        /** The ids of the cloud resources it is about. */
+        resources?: string[];
     }[];
     /** Accounts whose sign-in or read failed; `cause` is the sentence to show. */
     unreadAccounts?: { name: string; connectionId?: string; cause: string }[];
@@ -614,6 +619,16 @@ export function fixQueue(input: {
                         'low',
                     ),
                 title: c.title,
+                ...(c.resources?.length
+                    ? {
+                          where:
+                              resourceName(c.resources[0]) +
+                              (c.resources.length > 1
+                                  ? ' +' + (c.resources.length - 1)
+                                  : ''),
+                          places: c.resources.slice(0, 200),
+                      }
+                    : {}),
                 sure: 'checked',
                 ...(c.fix
                     ? {

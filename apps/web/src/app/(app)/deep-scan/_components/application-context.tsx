@@ -9,7 +9,6 @@ import {
     agentUnreadPaths,
     agentUnreadSummary,
 } from "@services/security-scans/agent-inventory";
-import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import {
     cloudRequestedOf,
     liveCheckOf,
@@ -42,8 +41,6 @@ import {
 } from "@services/security-scans/types";
 import {
     BookMarked,
-    Boxes,
-    Check,
     ChevronDown,
     CircleAlert,
     CircleCheck,
@@ -51,8 +48,6 @@ import {
     Download,
     FileSearch,
     GitCommitHorizontal,
-    Layers3,
-    ShieldCheck,
     Sparkles,
 } from "lucide-react";
 
@@ -75,19 +70,14 @@ import { ReportChanges } from "./report-changes";
 import { repositoryKey } from "./repository-filter";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
-const icons = {
-    code: ShieldCheck,
-    supply: Boxes,
-    infrastructure: Layers3,
-    cloud: Cloud,
-};
-const descriptions: Record<Analysis, string> = {
-    code: "Vulnerabilities in source code",
-    supply: "Packages with known vulnerabilities",
-    infrastructure: "Terraform, Docker, K8s, Helm",
-    cloud: "S3 buckets, IAM access, and alerts from Security Hub and GuardDuty",
-};
 const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
+
+/** The connections a selection names; none for a legacy environment's name. */
+export const cloudSelection = (value: string) =>
+    pluginSelection.test(value) ? value.split(",") : [];
+
+/** What a new scan starts with: all a repository can be checked for. */
+const REPOSITORY_ANALYSES: Analysis[] = ["code", "supply", "infrastructure"];
 
 export function useAnalysisSelection(initial?: {
     analyses?: Analysis[];
@@ -98,12 +88,14 @@ export function useAnalysisSelection(initial?: {
         profile && profile !== "repository" ? profile : "",
     );
     const [analyses, setAnalyses] = useState<Analysis[]>(
-        initial?.analyses ??
-            (profile
-                ? profile === "repository"
-                    ? ["code", "supply", "infrastructure"]
-                    : ["code", "supply", "infrastructure", "cloud"]
-                : ["code"]),
+        !initial
+            ? REPOSITORY_ANALYSES
+            : (initial.analyses ??
+                  (profile
+                      ? profile === "repository"
+                          ? REPOSITORY_ANALYSES
+                          : [...REPOSITORY_ANALYSES, "cloud"]
+                      : ["code"])),
     );
     const code = analyses.includes("code");
     const cloud = analyses.includes("cloud");
@@ -127,166 +119,6 @@ export function useAnalysisSelection(initial?: {
               : "",
         linked: analyses.some((a) => a !== "cloud"),
     };
-}
-export function ContextOptions({
-    choice,
-    teamId,
-    repositoryId,
-    disabled,
-}: {
-    teamId?: string;
-    repositoryId?: string;
-    choice: ReturnType<typeof useAnalysisSelection>;
-    disabled: boolean;
-}) {
-    const { analyses, setAnalyses, cloud, environment, setEnvironment } =
-        choice;
-    return (
-        <fieldset disabled={disabled} className="space-y-2 text-sm">
-            <legend className="text-text-primary font-medium">Analyses</legend>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-                {(Object.keys(analysisNames) as Analysis[]).map((id) => {
-                    const checked = analyses.includes(id);
-                    const Icon = icons[id];
-                    return (
-                        <label
-                            key={id}
-                            className="group border-card-lv3 hover:bg-card-lv2 has-checked:border-primary-light/70 has-checked:bg-primary-light/5 has-focus-visible:ring-primary-light relative grid cursor-pointer grid-cols-[1fr_auto] content-start items-center gap-x-2 gap-y-1.5 rounded-xl border p-3.5 has-focus-visible:ring-2">
-                            <input
-                                className="peer sr-only"
-                                type="checkbox"
-                                aria-label={analysisNames[id]}
-                                checked={checked}
-                                onChange={() =>
-                                    setAnalyses(
-                                        checked
-                                            ? analyses.filter((a) => a !== id)
-                                            : [...analyses, id],
-                                    )
-                                }
-                            />
-                            <span className="flex items-center gap-2 font-medium">
-                                <Icon
-                                    aria-hidden
-                                    className={
-                                        checked
-                                            ? "text-primary-light size-[18px] shrink-0"
-                                            : "text-text-secondary size-[18px] shrink-0"
-                                    }
-                                />
-                                {analysisNames[id]}
-                            </span>
-                            <span
-                                aria-hidden
-                                className="border-card-lv3 peer-checked:bg-primary-light peer-checked:border-primary-light text-background grid size-3.5 place-items-center rounded-[4px] border">
-                                {checked && (
-                                    <Check
-                                        className="size-2.5"
-                                        strokeWidth={3}
-                                    />
-                                )}
-                            </span>
-                            <span className="text-text-secondary col-span-2 text-xs">
-                                {descriptions[id]}
-                            </span>
-                        </label>
-                    );
-                })}
-            </div>
-            {!analyses.length && (
-                <p role="alert">Select at least one analysis.</p>
-            )}
-            {cloud && (
-                <EnvironmentPicker
-                    teamId={teamId}
-                    repositoryId={repositoryId}
-                    value={environment}
-                    change={setEnvironment}
-                />
-            )}
-        </fieldset>
-    );
-}
-
-function EnvironmentPicker({
-    teamId,
-    repositoryId,
-    value,
-    change,
-}: {
-    teamId?: string;
-    repositoryId?: string;
-    value: string;
-    change: (value: string) => void;
-}) {
-    const {
-        data: connections = [],
-        isLoading,
-        isError,
-    } = useCloudConnections(teamId, repositoryId);
-    const data = connections.filter((c) => c.verified !== false);
-    const selected = pluginSelection.test(value) ? value.split(",") : [];
-    return (
-        <div className="bg-card-lv2 space-y-2 rounded-lg p-3">
-            <div className="flex justify-between gap-2">
-                <span>Cloud environments · up to 3</span>
-                <a
-                    className="text-primary-light"
-                    href="/settings/plugins#cloud"
-                    target="_blank"
-                    rel="noopener noreferrer">
-                    Manage plugins
-                </a>
-            </div>
-            {!repositoryId ? (
-                <p>Choose a repository first.</p>
-            ) : isLoading ? (
-                <p>Loading environments…</p>
-            ) : isError ? (
-                <p role="alert">Could not load connections.</p>
-            ) : !data.length ? (
-                <p>
-                    {connections.length
-                        ? "Verify access in Plugins to enable these environments."
-                        : "No cloud plugins connected."}
-                </p>
-            ) : null}
-            {data.map((c) => (
-                <label className="flex items-center gap-2" key={c.id}>
-                    <input
-                        type="checkbox"
-                        checked={selected.includes(c.id)}
-                        disabled={
-                            selected.length >= 3 && !selected.includes(c.id)
-                        }
-                        onChange={(e) =>
-                            change(
-                                (e.target.checked
-                                    ? [...selected, c.id]
-                                    : selected.filter((id) => id !== c.id)
-                                ).join(","),
-                            )
-                        }
-                    />
-                    {providers[c.provider]} · {c.name}
-                </label>
-            ))}
-            {!isLoading &&
-                !!value &&
-                (!selected.length ||
-                    selected.some((id) => !data.some((c) => c.id === id))) && (
-                    <button
-                        type="button"
-                        className="text-warning"
-                        onClick={() => change("")}>
-                        {selected.length
-                            ? "Unavailable selection"
-                            : "Saved environment"}{" "}
-                        · Clear
-                    </button>
-                )}
-        </div>
-    );
 }
 /** Lockfiles not opened, plus those the read budget stopped inside. */
 const unreadLockfiles = (source: Report["sources"][number]) => [

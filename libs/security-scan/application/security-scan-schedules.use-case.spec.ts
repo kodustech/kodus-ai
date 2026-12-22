@@ -642,3 +642,97 @@ it('keeps the creator for ordinary scheduled scan notifications', async () => {
         expect.objectContaining({ requestedBy: { userId: 'creator' } }),
     );
 });
+
+describe("a schedule of the team's cloud accounts", () => {
+    const connection = 'c_' + 'a'.repeat(32);
+    const cloudKey = { platform: 'cloud', host: 'cloud', id: 'cloud-team-1' };
+    const cloudSchedule = schedule({
+        repository: cloudKey,
+        analyses: ['cloud'],
+        contextProfile: connection,
+        createdBy: { userId: 'owner' },
+    });
+    const withUsers = (allowed: boolean) => {
+        const ctx = setup();
+        const authorization = { check: jest.fn(async () => allowed) };
+        const useCase = new SecurityScanSchedulesUseCase(
+            ctx.schedules as any,
+            ctx.start as any,
+            ctx.gate as any,
+            ctx.scans as any,
+            { resolve: jest.fn(async () => ({})) } as any,
+            {
+                findOne: jest.fn(async () => ({ toObject: () => ({}) })),
+            } as any,
+            authorization as any,
+        );
+        ctx.schedules.findDue.mockResolvedValue([cloudSchedule as never]);
+        return { ...ctx, useCase, authorization };
+    };
+    const orgTeam = { organizationId: 'org-1', teamId: 'team-1' };
+
+    it('is saved, paused and removed without any repository', async () => {
+        const { useCase, schedules, start } = withUsers(true);
+        await useCase.save({
+            organizationAndTeamData: orgTeam,
+            cadence: 'weekly',
+            budget: { maxUsd: 5 },
+            analyses: ['cloud'],
+            contextProfile: connection,
+            requestedBy: { userId: 'owner' },
+        });
+        expect(schedules.save.mock.calls[0][1]).toEqual(cloudKey);
+        schedules.find.mockResolvedValue(cloudSchedule);
+        await useCase.setEnabled(orgTeam, 'cloud-team-1', false);
+        expect(schedules.setEnabled.mock.calls[0][1]).toEqual(cloudKey);
+        await useCase.remove(orgTeam, 'cloud-team-1');
+        expect(schedules.remove).toHaveBeenCalledWith('org-1', cloudKey);
+        expect(start.repositoryKeyOf).not.toHaveBeenCalled();
+    });
+
+    it('is refused with an analysis that reads code', async () => {
+        const { useCase } = withUsers(true);
+        await expect(
+            useCase.save({
+                organizationAndTeamData: orgTeam,
+                cadence: 'weekly',
+                budget: { maxUsd: 5 },
+                analyses: ['cloud', 'code'],
+                contextProfile: connection,
+                requestedBy: { userId: 'owner' },
+            }),
+        ).rejects.toThrow('Choose a repository.');
+    });
+
+    it('is listed only for who manages the connections', async () => {
+        const { useCase, schedules } = withUsers(true);
+        schedules.list.mockResolvedValue([cloudSchedule as never]);
+        await expect(useCase.list('org-1')).resolves.toEqual([]);
+        await expect(useCase.list('org-1', ['r'], true)).resolves.toEqual([
+            cloudSchedule,
+        ]);
+    });
+
+    it('starts without a repository while its creator manages the connections', async () => {
+        const { useCase, start, authorization } = withUsers(true);
+        await expect(useCase.runDue(now)).resolves.toBe(1);
+        expect(authorization.check).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action: 'manage',
+                resource: 'plugin_settings',
+            }),
+        );
+        expect(start.execute.mock.calls[0][0]).not.toHaveProperty(
+            'repositoryId',
+        );
+        const lost = withUsers(false);
+        await expect(lost.useCase.runDue(now)).resolves.toBe(0);
+        expect(lost.schedules.recordRun).toHaveBeenCalledWith(
+            'sch-1',
+            expect.objectContaining({
+                lastError: expect.stringContaining('cloud connections'),
+                lastErrorCode: 'creator-access-lost',
+            }),
+        );
+    });
+});

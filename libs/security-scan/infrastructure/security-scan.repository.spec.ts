@@ -801,4 +801,28 @@ describe('SecurityScanRepository, one repository of many', () => {
             $or: [expect.objectContaining({ 'repository.id': '1' })],
         });
     });
+
+    it("leaves out the scans of the team's cloud accounts unless they are asked for", async () => {
+        const chain: any = {};
+        for (const step of ['find', 'select', 'sort', 'limit', 'lean'])
+            chain[step] = jest.fn(() => chain);
+        chain.exec = jest.fn(async () => []);
+        const repository = new SecurityScanRepository(chain);
+        const cloud = { 'repository.platform': 'cloud' };
+        const only = { id: 'cloud-t', platform: 'cloud' };
+        const asked = async (...rest: [any, boolean?]) => {
+            await repository.findRecent('org', rest[0], 20, only, rest[1]);
+            return chain.find.mock.calls.at(-1)[0];
+        };
+        // Naming the target does not bring them back.
+        expect(await asked(undefined)).toMatchObject({
+            ...cloud,
+            $nor: [cloud],
+        });
+        expect((await asked(visible)).$or).toHaveLength(1);
+        const all = await asked(undefined, true);
+        expect(all).toMatchObject(cloud);
+        expect(all).not.toHaveProperty('$nor');
+        expect((await asked([], true)).$or).toEqual([cloud]);
+    });
 });

@@ -57,7 +57,7 @@ export function unreadNote(scans: SecurityScan[]): string | undefined {
     );
     if (!incomplete.length) return undefined;
     if (last.length > 1)
-        return `${incomplete.length} of ${last.length} repositories were not read in full by their last scan.`;
+        return `${incomplete.length} of ${last.length} latest scans did not read everything.`;
     const [scan] = incomplete;
     const read = coverageHeadline(scan);
     if (scan.status === "failed")
@@ -96,6 +96,7 @@ export function SecurityIssues({
         rows,
         loading: reading,
         unreadable,
+        cut,
         capped,
     } = useSecurityRows({ scans, findings });
     const cwes = useMemo(
@@ -132,6 +133,10 @@ export function SecurityIssues({
         unread,
         unreadable.length > 0 &&
             "Part of the last scan's report could not be loaded, so some issues are missing here.",
+        ...cut.map(
+            (a) =>
+                `Showing the ${a.listed.toLocaleString("en-US")} most severe of ${a.total.toLocaleString("en-US")} cloud findings in ${a.name}.`,
+        ),
         capped &&
             `Dependencies and infrastructure are listed for the ${MAX_REPOSITORIES} repositories scanned last. Pick a repository to see its own.`,
     ].filter((note): note is string => !!note);

@@ -15,6 +15,7 @@ import {
 
 import { SecurityScanModel } from './security-scan.model';
 import { SecurityScanCoverageModel } from './security-scan-coverage.model';
+import { CLOUD_TARGET_PLATFORM } from '../domain/cloud-target';
 import type { CoverageEntry } from '../domain/coverage-ledger';
 import type { CountedReport } from '../domain/report-changes';
 import { readGaps } from '../domain/read-gaps';
@@ -157,11 +158,14 @@ export interface ISecurityScanRepository {
         limit: number,
         /** Only this repository's, within `repositories`. */
         only?: RepositorySelection,
+        /** With the scans of the team's cloud accounts, made without a repository. */
+        cloudAccounts?: boolean,
     ): Promise<SecurityScanRecord[]>;
     /** Every repository a scan ran on, by its latest scan's name. */
     findScannedRepositories(
         organizationId: string,
         repositories: ScanRepositoryKey[] | undefined,
+        cloudAccounts?: boolean,
     ): Promise<ScannedRepository[]>;
     /**
      * The repository's latest scan that finished reading code (completed or
@@ -410,6 +414,26 @@ const sameRepository = (repository: ScanRepositoryKey) => ({
     'repository.host': repository.host,
     'repository.id': repository.id,
 });
+
+/**
+ * The scans a reader may list: those of `repositories` (all when undefined),
+ * and those made on the cloud accounts without a repository only when asked,
+ * so a reader who forgets to ask never sees one.
+ */
+const listed = (
+    repositories: ScanRepositoryKey[] | undefined,
+    cloudAccounts: boolean,
+) => {
+    const cloud = { 'repository.platform': CLOUD_TARGET_PLATFORM };
+    if (!repositories)
+        // As $nor: it never overwrites the platform a caller narrows to.
+        return cloudAccounts ? {} : { $nor: [cloud] };
+    const any = [
+        ...repositories.map(sameRepository),
+        ...(cloudAccounts ? [cloud] : []),
+    ];
+    return any.length ? { $or: any } : { _id: { $in: [] } };
+};
 
 export const STALE_SCAN_ERROR =
     'Interrupted: the worker running this scan stopped. Its findings so far are kept; run the scan again to cover the rest.';
@@ -742,6 +766,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         repositories: ScanRepositoryKey[] | undefined,
         limit: number,
         only?: RepositorySelection,
+        cloudAccounts = false,
     ): Promise<SecurityScanRecord[]> {
         const docs = await this.model
             .find({
@@ -753,11 +778,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                     }),
                     ...(only.host && { 'repository.host': only.host }),
                 }),
-                ...(repositories
-                    ? repositories.length
-                        ? { $or: repositories.map(sameRepository) }
-                        : { _id: { $in: [] } }
-                    : {}),
+                ...listed(repositories, cloudAccounts),
             })
             // The plan and the per-unit progress can be large; the list does
             // not show them.
@@ -799,8 +820,9 @@ export class SecurityScanRepository implements ISecurityScanRepository {
     async findScannedRepositories(
         organizationId: string,
         repositories: ScanRepositoryKey[] | undefined,
+        cloudAccounts = false,
     ): Promise<ScannedRepository[]> {
-        if (repositories && !repositories.length) return [];
+        if (repositories && !repositories.length && !cloudAccounts) return [];
         const rows = await this.model
             .aggregate<{
                 _id: { platform?: string; host?: string; id: string };
@@ -810,9 +832,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 {
                     $match: {
                         organizationId,
-                        ...(repositories && {
-                            $or: repositories.map(sameRepository),
-                        }),
+                        ...listed(repositories, cloudAccounts),
                     },
                 },
                 // Only the name: a stored report is large, and is not read.

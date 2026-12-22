@@ -1,4 +1,5 @@
 import { CloudConnections, resolveCloud } from './cloud-connections';
+import { CLOUD_TARGET_NAME, cloudTargetKey } from '../domain/cloud-target';
 import { selection } from '../domain/scan-analyses';
 
 import {
@@ -60,6 +61,12 @@ import {
 const ALREADY_RUNNING =
     'A security scan of this repository is already running. Cancel it to start another.';
 
+const CLOUD_ALREADY_RUNNING =
+    "A scan of this team's cloud accounts is already running. Cancel it to start another.";
+
+export const REPOSITORY_REQUIRED_MESSAGE =
+    'Choose a repository. Only a scan of Cloud alone runs without one.';
+
 interface ConfiguredRepository {
     id: string;
     name: string;
@@ -72,7 +79,11 @@ interface ConfiguredRepository {
 
 export interface StartSecurityScanInput {
     organizationAndTeamData: OrganizationAndTeamData;
-    repositoryId: string;
+    /**
+     * Left out, a Cloud-only scan runs on the team's cloud accounts. The
+     * caller checks that the person manages the cloud connections.
+     */
+    repositoryId?: string;
     budget: SecurityScanBudget;
     requestedBy?: { userId?: string; email?: string };
     /**
@@ -172,22 +183,26 @@ export class StartSecurityScanUseCase {
     async execute(input: StartSecurityScanInput): Promise<SecurityScanRecord> {
         const orgTeam = input.organizationAndTeamData;
 
-        const repository = await this.configuredRepository(
-            orgTeam,
-            input.repositoryId,
-        );
-
         const { code, inventory, contextProfile } = selection(input);
+        const repository =
+            input.repositoryId === undefined
+                ? undefined
+                : await this.configuredRepository(orgTeam, input.repositoryId);
+        if (!repository && (code || inventory)) {
+            throw new BadRequestException(REPOSITORY_REQUIRED_MESSAGE);
+        }
         const { model, rates } = await this.scanModelFor(
             orgTeam,
             input.budget,
             input.modelId,
         );
 
-        const { platform, repositoryKey } = await this.keyOf(
-            orgTeam,
-            repository,
-        );
+        const git = repository && (await this.keyOf(orgTeam, repository));
+        const repositoryKey =
+            git?.repositoryKey ?? cloudTargetKey(orgTeam.teamId);
+        const alreadyRunning = repository
+            ? ALREADY_RUNNING
+            : CLOUD_ALREADY_RUNNING;
 
         await this.assertQueueAvailable();
 
@@ -197,7 +212,7 @@ export class StartSecurityScanUseCase {
             repositoryKey,
         );
         if (active) {
-            throw new ConflictException(ALREADY_RUNNING);
+            throw new ConflictException(alreadyRunning);
         }
         // One organization's scans take a bounded share of the scan workers.
         if (
@@ -221,11 +236,12 @@ export class StartSecurityScanUseCase {
                       repositoryKey,
                       model.modelName,
                   );
-        const fullName =
-            repository.full_name ||
-            (repository.name.includes('/')
-                ? repository.name
-                : `${repository.organizationName ?? ''}/${repository.name}`);
+        const fullName = !repository
+            ? CLOUD_TARGET_NAME
+            : repository.full_name ||
+              (repository.name.includes('/')
+                  ? repository.name
+                  : `${repository.organizationName ?? ''}/${repository.name}`);
         // The branch the provider serves as default now: the one stored when
         // the repository was connected can have been renamed or replaced
         // since, and a guess would scan an old branch to a clean finish.
@@ -234,8 +250,8 @@ export class StartSecurityScanUseCase {
         // that answers empty on errors (Bitbucket Cloud does), so its message
         // names both.
         const defaultBranch =
-            !code && !inventory
-                ? (repository.default_branch ?? '')
+            !git || (!code && !inventory)
+                ? (repository?.default_branch ?? '')
                 : await this.codeManagementService
                       .getDefaultBranch(
                           {
@@ -248,7 +264,7 @@ export class StartSecurityScanUseCase {
                               // as the default; only a confirmed branch is.
                               strict: true,
                           },
-                          platform,
+                          git.platform,
                       )
                       .catch(() => {
                           throw new ServiceUnavailableException(
@@ -272,7 +288,7 @@ export class StartSecurityScanUseCase {
                 teamId: orgTeam.teamId,
                 repository: {
                     id: repositoryKey.id,
-                    name: repository.name,
+                    name: repository?.name ?? CLOUD_TARGET_NAME,
                     fullName,
                     platform: repositoryKey.platform,
                     host: repositoryKey.host,
@@ -327,7 +343,7 @@ export class StartSecurityScanUseCase {
                         repositoryKey,
                     ))
                 ) {
-                    throw new ConflictException(ALREADY_RUNNING);
+                    throw new ConflictException(alreadyRunning);
                 }
                 throw error;
             });

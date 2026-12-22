@@ -1,5 +1,10 @@
 import { CloudConnections, resolveCloud } from './cloud-connections';
 import { selection } from '../domain/scan-analyses';
+import {
+    cloudTargetKey,
+    isCloudTarget,
+    isCloudTargetId,
+} from '../domain/cloud-target';
 
 /**
  * A repository's deep scan on a clock: daily or weekly, within a spend limit,
@@ -45,7 +50,10 @@ import {
 } from '../infrastructure/security-scan-schedule.repository';
 import { DEEP_SCAN_NOT_ENABLED_MESSAGE, DeepScanGate } from './deep-scan.gate';
 import { GetSecurityScansUseCase } from './get-security-scans.use-case';
-import { StartSecurityScanUseCase } from './start-security-scan.use-case';
+import {
+    REPOSITORY_REQUIRED_MESSAGE,
+    StartSecurityScanUseCase,
+} from './start-security-scan.use-case';
 
 const logger = createLogger('SecurityScanSchedules');
 
@@ -59,6 +67,15 @@ export const CREATOR_ACCESS_LOST_MESSAGE =
 export class CreatorAccessLostError extends ForbiddenException {
     constructor() {
         super(CREATOR_ACCESS_LOST_MESSAGE);
+    }
+}
+
+export const CLOUD_CREATOR_ACCESS_LOST_MESSAGE =
+    "The person who created this schedule no longer manages this team's cloud connections. Ask someone who does to save the schedule again.";
+
+export class CloudCreatorAccessLostError extends ForbiddenException {
+    constructor() {
+        super(CLOUD_CREATOR_ACCESS_LOST_MESSAGE);
     }
 }
 
@@ -86,7 +103,8 @@ export const MAX_SCHEDULED_STARTS_PER_RUN = 20;
 
 export interface SaveScheduleInput {
     organizationAndTeamData: OrganizationAndTeamData;
-    repositoryId: string;
+    /** Left out, a Cloud-only schedule scans the team's cloud accounts. */
+    repositoryId?: string;
     cadence: ScanCadence;
     budget: SecurityScanBudget;
     mode?: SecurityScanMode;
@@ -142,33 +160,60 @@ export class SecurityScanSchedulesUseCase {
             uuid: userId,
             organization: { uuid: schedule.organizationId },
         });
+        const cloud = isCloudTarget(schedule.repository);
         const allowed =
             !!owner &&
             (await this.authorization.check({
                 user: owner.toObject(),
-                action: Action.Create,
-                resource: ResourceType.SecurityScan,
-                repoIds: [schedule.repository.id],
+                ...(cloud
+                    ? {
+                          action: Action.Manage,
+                          resource: ResourceType.PluginSettings,
+                      }
+                    : {
+                          action: Action.Create,
+                          resource: ResourceType.SecurityScan,
+                          repoIds: [schedule.repository.id],
+                      }),
             }));
-        if (!allowed) throw new CreatorAccessLostError();
+        if (!allowed)
+            throw cloud
+                ? new CloudCreatorAccessLostError()
+                : new CreatorAccessLostError();
     }
 
     /**
      * The organization's schedules, within the repositories the caller sees,
      * matched on platform, host and id as the scans listing is: an id alone
-     * can name a repository on another server.
+     * can name a repository on another server. The schedule of a team's
+     * cloud accounts is listed only to who manages them.
      */
     async list(
         organizationId: string,
         visibleRepositoryIds?: string[],
+        cloudAccounts = false,
     ): Promise<SecurityScanSchedule[]> {
         const [all, scope] = await Promise.all([
             this.schedules.list(organizationId),
             this.scans.repositoryScope(organizationId, visibleRepositoryIds),
         ]);
-        if (!scope) return all;
-        const visible = new Set(scope.map(repositoryIdentity));
-        return all.filter((s) => visible.has(repositoryIdentity(s.repository)));
+        const visible = scope && new Set(scope.map(repositoryIdentity));
+        return all.filter((s) =>
+            isCloudTarget(s.repository)
+                ? cloudAccounts
+                : !visible || visible.has(repositoryIdentity(s.repository)),
+        );
+    }
+
+    /** The schedule's target: the team's cloud accounts, or a repository of it. */
+    private targetKey(
+        orgTeam: OrganizationAndTeamData,
+        repositoryId: string | undefined,
+    ) {
+        return repositoryId === undefined ||
+            isCloudTargetId(repositoryId, orgTeam.teamId)
+            ? cloudTargetKey(orgTeam.teamId)
+            : this.startSecurityScan.repositoryKeyOf(orgTeam, repositoryId);
     }
 
     async save(
@@ -180,7 +225,10 @@ export class SecurityScanSchedulesUseCase {
                 `cadence must be one of ${SCAN_CADENCES.join(', ')}.`,
             );
         }
-        const { contextProfile } = selection(input);
+        const { contextProfile, code, inventory } = selection(input);
+        if (input.repositoryId === undefined && (code || inventory)) {
+            throw new BadRequestException(REPOSITORY_REQUIRED_MESSAGE);
+        }
         requireScheduleBudget(input.budget);
         // Refused now, as a run would refuse it: a limit the model cannot be
         // held to, or a picked model that is gone.
@@ -189,7 +237,7 @@ export class SecurityScanSchedulesUseCase {
             input.budget,
             input.modelId,
         );
-        const repositoryKey = await this.startSecurityScan.repositoryKeyOf(
+        const repositoryKey = await this.targetKey(
             input.organizationAndTeamData,
             input.repositoryId,
         );
@@ -297,7 +345,7 @@ export class SecurityScanSchedulesUseCase {
         enabled: boolean,
         now = new Date(),
     ): Promise<SecurityScanSchedule> {
-        const repositoryKey = await this.startSecurityScan.repositoryKeyOf(
+        const repositoryKey = await this.targetKey(
             organizationAndTeamData,
             repositoryId,
         );
@@ -325,7 +373,7 @@ export class SecurityScanSchedulesUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
         repositoryId: string,
     ): Promise<boolean> {
-        const repositoryKey = await this.startSecurityScan.repositoryKeyOf(
+        const repositoryKey = await this.targetKey(
             organizationAndTeamData,
             repositoryId,
         );
@@ -383,7 +431,9 @@ export class SecurityScanSchedulesUseCase {
                         organizationId: schedule.organizationId,
                         teamId: schedule.teamId,
                     },
-                    repositoryId: schedule.repository.id,
+                    ...(!isCloudTarget(schedule.repository) && {
+                        repositoryId: schedule.repository.id,
+                    }),
                     budget: schedule.budget,
                     mode: schedule.mode,
                     modelId: schedule.modelId,
@@ -416,7 +466,10 @@ export class SecurityScanSchedulesUseCase {
                 // same schedules would lose it every day.
                 const busy =
                     error instanceof HttpException
-                        ? BUSY_REASONS.get(error.getStatus())
+                        ? error.getStatus() === HttpStatus.CONFLICT &&
+                          isCloudTarget(schedule.repository)
+                            ? 'These cloud accounts are already being scanned.'
+                            : BUSY_REASONS.get(error.getStatus())
                         : undefined;
                 const retryAt = new Date(now.getTime() + BUSY_RETRY_MS);
                 if (busy && retryAt < next) {
@@ -444,7 +497,8 @@ export class SecurityScanSchedulesUseCase {
                         lastRunAt,
                         lastError: message,
                         lastErrorCode:
-                            error instanceof CreatorAccessLostError
+                            error instanceof CreatorAccessLostError ||
+                            error instanceof CloudCreatorAccessLostError
                                 ? ('creator-access-lost' as ScheduleErrorCode)
                                 : ('start-failed' as ScheduleErrorCode),
                     })

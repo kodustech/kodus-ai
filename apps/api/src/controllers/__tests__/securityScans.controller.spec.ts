@@ -103,6 +103,7 @@ describe('SecurityScansController.cancel', () => {
         };
         const authorizationService = {
             getRepositoryScope: jest.fn(async () => allowed),
+            check: jest.fn(async () => false),
         };
         const controller = new SecurityScansController(
             { user: { uuid: 'u-1', organization: { uuid: 'org-1' } } } as any,
@@ -137,9 +138,13 @@ describe('SecurityScansController.cancel', () => {
                 resource: ResourceType.SecurityScan,
             }),
         );
-        expect(getSecurityScans.get).toHaveBeenCalledWith('org-1', scan.uuid, [
-            'repo-allowed',
-        ]);
+        expect(getSecurityScans.get).toHaveBeenCalledWith(
+            'org-1',
+            scan.uuid,
+            ['repo-allowed'],
+            [],
+            { cloudAccounts: false },
+        );
         expect(cancelSecurityScan.execute).toHaveBeenCalledWith({
             organizationId: 'org-1',
             scanId: scan.uuid,
@@ -156,6 +161,8 @@ describe('SecurityScansController.cancel', () => {
             'org-1',
             scan.uuid,
             undefined,
+            [],
+            { cloudAccounts: false },
         );
         expect(cancelSecurityScan.execute).toHaveBeenCalled();
     });
@@ -207,6 +214,7 @@ describe('SecurityScansController — reads by a member granted some Git connect
             {} as any,
             {} as any,
             {
+                check: jest.fn(async () => false),
                 getRepositoryScope: jest.fn().mockResolvedValue(['repo-gh']),
             } as any,
             { isEnabledFor: jest.fn().mockResolvedValue(true) } as any,
@@ -697,6 +705,7 @@ describe('SecurityScansController.list', () => {
         expect(getSecurityScans.scannedRepositories).toHaveBeenCalledWith(
             'org-1',
             ['repo-allowed'],
+            { cloudAccounts: false },
         );
     });
 
@@ -706,5 +715,71 @@ describe('SecurityScansController.list', () => {
         expect((getSecurityScans.list.mock.calls as any)[0][4]).toEqual({
             cloudAccounts: false,
         });
+    });
+});
+
+describe("SecurityScansController on the team's cloud accounts", () => {
+    const setup = (manages: boolean) => {
+        const start = { execute: jest.fn(async () => ({ uuid: 's' })) };
+        const schedules = {
+            save: jest.fn(),
+            setEnabled: jest.fn(),
+            remove: jest.fn(),
+        };
+        const ensure = jest.fn(async ({ action, resource }: any) => {
+            // Someone who may scan every repository, and manages no plugin.
+            if (resource === ResourceType.PluginSettings && !manages)
+                throw new ForbiddenException();
+            expect([action, resource]).toEqual(
+                manages
+                    ? [Action.Manage, ResourceType.PluginSettings]
+                    : [Action.Create, ResourceType.SecurityScan],
+            );
+        });
+        const controller = new SecurityScansController(
+            { user: { uuid: 'u', organization: { uuid: 'org' } } } as any,
+            start as any,
+            {} as any,
+            {} as any,
+            { ensure } as any,
+            { isEnabledFor: jest.fn(async () => true) } as any,
+            schedules as any,
+        );
+        const calls = [
+            () => controller.start({ teamId: 't', analyses: ['cloud'] } as any),
+            () => controller.saveSchedule({ teamId: 't' } as any),
+            () =>
+                controller.setScheduleEnabled('cloud-t', {
+                    teamId: 't',
+                    enabled: true,
+                }),
+            () => controller.removeSchedule('cloud-t', 't'),
+        ];
+        return { calls, start, schedules };
+    };
+
+    it('lets only who manages the cloud connections scan or schedule them', async () => {
+        const refused = setup(false);
+        for (const call of refused.calls)
+            await expect(call()).rejects.toThrow(ForbiddenException);
+        expect(refused.start.execute).not.toHaveBeenCalled();
+        expect(refused.schedules.save).not.toHaveBeenCalled();
+        const allowed = setup(true);
+        for (const call of allowed.calls) await call();
+        expect(allowed.start.execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts a body without a repository, never an empty or null one', () => {
+        const errors = (repositoryId?: unknown) =>
+            validateSync(
+                Object.assign(new StartSecurityScanDto(), {
+                    teamId: 't',
+                    ...(repositoryId !== undefined && { repositoryId }),
+                }),
+            ).length;
+        expect(errors()).toBe(0);
+        expect(errors('r')).toBe(0);
+        expect(errors('')).toBe(1);
+        expect(errors(null)).toBe(1);
     });
 });

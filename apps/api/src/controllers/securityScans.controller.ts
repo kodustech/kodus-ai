@@ -3,6 +3,7 @@ import { CloudConnections } from '@libs/security-scan/application/cloud-connecti
 import { AcceptedRisks } from '@libs/security-scan/application/accepted-risks';
 import { ScanIssueDecisions } from '@libs/issues/application/scan-issue-decisions';
 import { ThreatModels } from '@libs/security-scan/application/threat-models';
+import { isCloudTargetId } from '@libs/security-scan/domain/cloud-target';
 import {
     ANALYSES,
     type Analysis,
@@ -34,6 +35,7 @@ import {
     IsBoolean,
     IsObject,
     IsIn,
+    IsNotEmpty,
     IsNumber,
     IsOptional,
     IsPositive,
@@ -43,6 +45,7 @@ import {
     IsArray,
     ArrayNotEmpty,
     ArrayUnique,
+    ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -56,10 +59,7 @@ import {
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
-import {
-    checkPermissions,
-    checkRepoPermissions,
-} from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
+import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { StartSecurityScanUseCase } from '@libs/security-scan/application/start-security-scan.use-case';
 import {
@@ -81,9 +81,15 @@ export class StartSecurityScanDto {
     @IsString()
     teamId: string;
 
-    @ApiProperty({ description: "The repository's id on the git provider." })
+    @ApiPropertyOptional({
+        description:
+            "The repository's id on the git provider. Left out, a scan of Cloud alone reads the team's cloud accounts, for who manages its cloud connections.",
+    })
+    // Only left out, never null or empty: either names no repository.
+    @ValidateIf((body) => body.repositoryId !== undefined)
     @IsString()
-    repositoryId: string;
+    @IsNotEmpty()
+    repositoryId?: string;
 
     @ApiPropertyOptional({
         description:
@@ -175,9 +181,15 @@ export class SaveSecurityScanScheduleDto {
     @IsString()
     teamId: string;
 
-    @ApiProperty({ description: "The repository's id on the git provider." })
+    @ApiPropertyOptional({
+        description:
+            "The repository's id on the git provider. Left out, a scan of Cloud alone reads the team's cloud accounts, for who manages its cloud connections.",
+    })
+    // Only left out, never null or empty: either names no repository.
+    @ValidateIf((body) => body.repositoryId !== undefined)
     @IsString()
-    repositoryId: string;
+    @IsNotEmpty()
+    repositoryId?: string;
 
     @ApiProperty({ enum: ['daily', 'weekly'] })
     @IsIn(['daily', 'weekly'])
@@ -336,19 +348,16 @@ export class SetScheduleEnabledDto {
     enabled: boolean;
 }
 
-// A scan spends the organization's model budget on one repository.
-const canStartScan = checkRepoPermissions({
+// Starting or scheduling a scan spends the organization's model budget. Which
+// grant it takes depends on the target (a repository the caller may scan, or
+// the team's cloud accounts), so ensureMayScan checks it first in each handler.
+const canStartScan = checkPermissions({
     action: Action.Create,
     resource: ResourceType.SecurityScan,
-    repo: { key: { body: 'repositoryId' } },
 });
-
-// A schedule spends the organization's model budget on one repository, on a
-// clock: the same grant as starting a scan, on that repository.
-const canScheduleScan = checkRepoPermissions({
+const canScheduleScan = checkPermissions({
     action: Action.Create,
     resource: ResourceType.SecurityScan,
-    repo: { key: { body: 'repositoryId', params: 'repositoryId' } },
 });
 
 // The scans list says which repositories were scanned and what each found,
@@ -422,6 +431,23 @@ export class SecurityScansController {
             user: this.request.user,
             action: Action.Manage,
             resource: ResourceType.PluginSettings,
+        });
+    }
+
+    /**
+     * The right to scan this target: the repository, or the team's cloud
+     * accounts when none is named, which only their managers scan.
+     */
+    private async ensureMayScan(teamId: string, repositoryId?: string) {
+        const cloud =
+            repositoryId === undefined || isCloudTargetId(repositoryId, teamId);
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: cloud ? Action.Manage : Action.Create,
+            resource: cloud
+                ? ResourceType.PluginSettings
+                : ResourceType.SecurityScan,
+            ...(!cloud && { repoIds: [repositoryId] }),
         });
     }
 
@@ -634,12 +660,7 @@ export class SecurityScansController {
     @CheckPolicies(canStartScan)
     async start(@Body() body: StartSecurityScanDto) {
         // On the very repository the scan runs on: the id the use case reads.
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [body.repositoryId],
-        });
+        await this.ensureMayScan(body.teamId, body.repositoryId);
         return this.startSecurityScan.execute({
             organizationAndTeamData: {
                 organizationId: await this.organizationId(),
@@ -724,6 +745,7 @@ export class SecurityScansController {
         return this.getSecurityScans.scannedRepositories(
             await this.organizationId(),
             (await this.visibleRepositories()) ?? undefined,
+            { cloudAccounts: await this.managesPlugins() },
         );
     }
 
@@ -794,6 +816,7 @@ export class SecurityScansController {
         return this.schedules.list(
             await this.organizationId(),
             (await this.visibleRepositories()) ?? undefined,
+            await this.managesPlugins(),
         );
     }
 
@@ -806,12 +829,7 @@ export class SecurityScansController {
     @UseGuards(PolicyGuard)
     @CheckPolicies(canScheduleScan)
     async saveSchedule(@Body() body: SaveSecurityScanScheduleDto) {
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [body.repositoryId],
-        });
+        await this.ensureMayScan(body.teamId, body.repositoryId);
         return this.schedules.save({
             organizationAndTeamData: {
                 organizationId: await this.organizationId(),
@@ -856,12 +874,7 @@ export class SecurityScansController {
         @Param('repositoryId') repositoryId: string,
         @Body() body: SetScheduleEnabledDto,
     ) {
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [repositoryId],
-        });
+        await this.ensureMayScan(body.teamId, repositoryId);
         return this.schedules.setEnabled(
             {
                 organizationId: await this.organizationId(),
@@ -885,12 +898,7 @@ export class SecurityScansController {
         if (!teamId) {
             throw new BadRequestException('teamId is required');
         }
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [repositoryId],
-        });
+        await this.ensureMayScan(teamId, repositoryId);
         return {
             removed: await this.schedules.remove(
                 { organizationId: await this.organizationId(), teamId },
@@ -952,6 +960,8 @@ export class SecurityScansController {
             organizationId,
             id,
             writeRepos ?? undefined,
+            [],
+            { cloudAccounts: await this.managesPlugins() },
         );
         const cancelled = await this.cancelSecurityScan.execute({
             organizationId,

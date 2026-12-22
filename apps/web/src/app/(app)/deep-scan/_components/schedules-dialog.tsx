@@ -26,6 +26,10 @@ import {
     SheetTitle,
 } from "@components/ui/sheet";
 import { Switch } from "@components/ui/switch";
+import {
+    CLOUD_TARGET_NAME,
+    isCloudTarget,
+} from "@libs/security-scan/domain/cloud-target";
 import { nextRunAt } from "@libs/security-scan/domain/scan-schedule";
 import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
 import { usePermission } from "@services/permissions/hooks";
@@ -58,13 +62,19 @@ import {
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
 import { PanelClose } from "../../issues/_components/security-scan/panel";
-import { ContextOptions, useAnalysisSelection } from "./application-context";
+import { useAnalysisSelection } from "./application-context";
 import {
     BusinessPolicies,
     policyError,
     policyLines,
 } from "./custom-instructions";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
+import {
+    DependencyAlertsNote,
+    useScanTarget,
+    WhatToCheck,
+    WhichAccount,
+} from "./scan-choices";
 import { useScanModels } from "./use-scan-models";
 
 const ROUTING_MODEL = "__routing";
@@ -141,8 +151,11 @@ const SchedulesPanel = () => {
                   ),
         [allRepositories, organizationId, permissions],
     );
-    const nameOf = (id: string) =>
-        repositories.find((r) => String(r.id) === id)?.name ?? id;
+    const nameOf = (s: SecurityScanSchedule) =>
+        isCloudTarget(s.repository)
+            ? CLOUD_TARGET_NAME
+            : (repositories.find((r) => String(r.id) === s.repository.id)
+                  ?.name ?? s.repository.id);
 
     const [composing, setComposing] = useState<Composing | null>(null);
     const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -206,7 +219,8 @@ const SchedulesPanel = () => {
                 <div className="min-w-0 flex-1 space-y-1.5">
                     <SheetTitle>Scheduled scans</SheetTitle>
                     <SheetDescription>
-                        Each repository has one schedule, at 03:00 UTC.
+                        One schedule per repository, and one for your cloud
+                        accounts. All run at 03:00 UTC.
                     </SheetDescription>
                 </div>
                 {!showComposer && (
@@ -258,7 +272,7 @@ const SchedulesPanel = () => {
                             <ScheduleRow
                                 key={s.uuid}
                                 schedule={s}
-                                name={nameOf(s.repository.id)}
+                                name={nameOf(s)}
                                 model={
                                     s.modelId
                                         ? (scanModels.nameOf(s.modelId) ??
@@ -436,7 +450,9 @@ const Composer = ({
     const businessPolicies = policyLines(policies);
     const [clearLegacyNote, setClearLegacyNote] = useState(false);
     const [repositoryId, setRepositoryId] = useState(
-        schedule?.repository.id ?? "",
+        schedule && !isCloudTarget(schedule.repository)
+            ? schedule.repository.id
+            : "",
     );
     const [cadence, setCadence] = useState<ScanCadence>(
         schedule?.cadence ?? "weekly",
@@ -456,12 +472,18 @@ const Composer = ({
               ? String(schedule.budget.maxUsd)
               : schedule
                 ? ""
-                : "10",
+                : "20",
     );
     const [mode, setMode] = useState<SecurityScanMode>(
         schedule?.mode ?? "incremental",
     );
     const choice = useAnalysisSelection(schedule);
+    const target = useScanTarget(choice);
+    const { cloudOnly } = target;
+    // A saved schedule keeps what it runs on: anything else is another one.
+    const onAccounts = !!schedule && isCloudTarget(schedule.repository);
+    const needsRepository = schedule ? !onAccounts : target.needsRepository;
+    const movedTarget = onAccounts && !cloudOnly;
     const [includeLinkedRepositories, setIncludeLinkedRepositories] = useState(
         schedule?.includeLinkedRepositories ?? false,
     );
@@ -490,7 +512,8 @@ const Composer = ({
     const ready =
         !policyError(businessPolicies) &&
         !!owner &&
-        !!repositoryId &&
+        (!needsRepository || !!repositoryId) &&
+        !movedTarget &&
         choice.valid &&
         limit !== undefined &&
         !limitError;
@@ -504,7 +527,7 @@ const Composer = ({
                 teamId: owner,
                 businessPolicies,
                 ...(clearLegacyNote && { customInstructions: "" }),
-                repositoryId,
+                ...(needsRepository && { repositoryId }),
                 cadence,
                 analyses: choice.analyses,
                 includeLinkedRepositories:
@@ -548,22 +571,24 @@ const Composer = ({
 
             <div className={line}>
                 <span>Scan</span>
-                <Slot
-                    label="Repository"
-                    value={repositoryId}
-                    disabled={saving || !!schedule}
-                    placeholder="a repository"
-                    onChange={(v) => {
-                        choice.setEnvironment("");
-                        setRepositoryId(v);
-                        setPolicies("");
-                    }}>
-                    {repositories.map((repo) => (
-                        <SelectItem key={repo.id} value={String(repo.id)}>
-                            {repo.name}
-                        </SelectItem>
-                    ))}
-                </Slot>
+                {needsRepository ? (
+                    <Slot
+                        label="Repository"
+                        value={repositoryId}
+                        disabled={saving || !!schedule}
+                        placeholder="a repository"
+                        onChange={setRepositoryId}>
+                        {repositories.map((repo) => (
+                            <SelectItem key={repo.id} value={String(repo.id)}>
+                                {repo.name}
+                            </SelectItem>
+                        ))}
+                    </Slot>
+                ) : (
+                    <span className="text-text-primary font-medium">
+                        your cloud accounts
+                    </span>
+                )}
                 <span>every</span>
                 <Slot
                     label="Cadence"
@@ -592,12 +617,26 @@ const Composer = ({
                 )}
             </div>
 
-            <ContextOptions
-                teamId={owner}
-                repositoryId={repositoryId}
-                choice={choice}
-                disabled={saving}
-            />
+            <WhatToCheck choice={choice} disabled={saving} />
+            {needsRepository &&
+                repositoryId &&
+                choice.analyses.includes("supply") && (
+                    <DependencyAlertsNote
+                        key={repositoryId}
+                        repositoryId={repositoryId}
+                    />
+                )}
+            {choice.cloud && (
+                <WhichAccount
+                    teamId={owner}
+                    repositoryId={
+                        needsRepository ? repositoryId || undefined : undefined
+                    }
+                    choice={choice}
+                    cloudOnly={cloudOnly}
+                    disabled={saving}
+                />
+            )}
             {choice.linked && (
                 <IncludeLinkedRepositories
                     code={choice.code}
@@ -691,19 +730,23 @@ const Composer = ({
 
             <div className="border-card-lv3/60 mt-3 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
                 <p className="text-text-tertiary min-w-0 flex-1 text-xs">
-                    {!ready
-                        ? "Pick a repository and a limit to see when it first runs."
-                        : `${
-                              schedule && !schedule.enabled
-                                  ? "Paused: saving keeps it paused until it is turned back on."
-                                  : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(firstRun)}.`
-                          } Each run stops at ${limitText}${
-                              !choice.code
-                                  ? "."
-                                  : mode === "incremental"
-                                    ? " and reads only files changed since the last."
-                                    : " and reads the whole repository."
-                          }`}
+                    {movedTarget
+                        ? "This schedule reads only your cloud accounts. To check a repository, add another schedule."
+                        : !ready
+                          ? needsRepository
+                              ? "Pick a repository and a limit to see when it first runs."
+                              : "Pick an account and a limit to see when it first runs."
+                          : `${
+                                schedule && !schedule.enabled
+                                    ? "Paused: saving keeps it paused until it is turned back on."
+                                    : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(firstRun)}.`
+                            } Each run stops at ${limitText}${
+                                !choice.code
+                                    ? "."
+                                    : mode === "incremental"
+                                      ? " and reads only files changed since the last."
+                                      : " and reads the whole repository."
+                            }`}
                 </p>
                 <div className="flex shrink-0 gap-2">
                     {canCancel && (

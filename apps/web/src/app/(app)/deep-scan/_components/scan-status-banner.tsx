@@ -6,6 +6,7 @@ import {
     type PropsWithChildren,
     type ReactNode,
 } from "react";
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import { signInText } from "@services/security-scans/cloud-sign-in";
 import {
     coverageSummaryLines,
@@ -259,7 +260,9 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
     const waiting = scan.status === "queued" && !scan.startedAt;
     const step =
         scan.analyses?.includes("code") === false
-            ? "reading the repository"
+            ? isCloudTarget(scan.repository)
+                ? "reading the accounts"
+                : "reading the repository"
             : !total
               ? "mapping the repository"
               : forecast?.lensRuns

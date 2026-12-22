@@ -4,22 +4,89 @@ import {
     type QueueItem,
 } from "@libs/security-scan/domain/fix-queue";
 import { repositoryChecks } from "@libs/security-scan/domain/repository-checks";
+import type { AccountFinding } from "@services/security-scans/cloud";
+import { groupIssues } from "@services/security-scans/cloud-issues";
 import type { SecurityScan } from "@services/security-scans/types";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 
-/** The cloud priorities as the queue takes them. */
-export const cloudOf = (report: Report) =>
-    report.cloudPriorities?.map((p) => ({
-        title: p.title,
-        fix: p.fix,
-        findings: p.findings.flatMap((f) =>
-            findingIds(f.account, f).map((id) => ({
-                severity: f.severity,
-                id,
-            })),
+type Finding = NonNullable<
+    NonNullable<Report["accounts"]>[number]["findings"]
+>[number] & { fixText?: string };
+
+/** One finding per resource, as the queue takes them. */
+const queueFindings = (account: string, f: Finding) =>
+    findingIds(account, f).map((id) => ({ severity: f.severity, id }));
+
+const resourcesOf = (findings: Finding[]) => [
+    ...new Set(
+        findings.flatMap((f) =>
+            f.resources?.length ? f.resources : [f.resource],
         ),
+    ),
+];
+
+/**
+ * Everything the account read found, as the queue takes it. The AI ranking
+ * words the items it chose; it is short and can fail, so what it left out is
+ * listed too, one item per check. A list without them would read as clean.
+ */
+export function cloudOf(report: Report) {
+    const ranked = (report.cloudPriorities ?? []).map((p) => ({
+        title: p.title,
+        fix: p.fix as string | undefined,
+        findings: p.findings.flatMap((f) => queueFindings(f.account, f)),
+        resources: resourcesOf(p.findings),
     }));
+    const covered = new Set(ranked.flatMap((r) => r.findings.map((f) => f.id)));
+    const rest = (report.accounts ?? []).flatMap((account) => {
+        const groups = new Map<string, Finding[]>();
+        for (const f of account.findings ?? []) {
+            if (findingIds(account.name, f).every((id) => covered.has(id)))
+                continue;
+            const [issue] = groupIssues([asAccountFinding(f)]);
+            // Kinds the product no longer reports.
+            if (!issue) continue;
+            groups.set(issue.key, [...(groups.get(issue.key) ?? []), f]);
+        }
+        return [...groups.values()].map((findings) => {
+            const [issue] = groupIssues(findings.map(asAccountFinding));
+            return {
+                title: issue.advisories
+                    ? "Known vulnerabilities in " + issue.title
+                    : issue.title,
+                fix: issue.step,
+                findings: findings.flatMap((f) =>
+                    queueFindings(account.name, f),
+                ),
+                resources: resourcesOf(findings),
+            };
+        });
+    });
+    return [...ranked, ...rest];
+}
+
+/** A finding as the scan stored it, in the shape the account check groups. */
+const asAccountFinding = (f: Finding) =>
+    ({
+        ...f,
+        ...(f.fixText ? { fix: { text: f.fixText } } : {}),
+    }) as unknown as AccountFinding;
+
+/**
+ * Accounts with more findings than the report keeps: the list holds the
+ * worst of them, never all.
+ */
+export const cloudCut = (report: Report) =>
+    (report.accounts ?? []).flatMap((a) => {
+        const listed = (a.findings ?? []).reduce(
+            (n, f) => n + (f.resources?.length || 1),
+            0,
+        );
+        return a.total > listed
+            ? [{ name: a.name, listed, total: a.total }]
+            : [];
+    });
 
 /** Every check and cloud key the report lists, development places included. */
 export function reportItemKeys(report: Report): Set<string> {

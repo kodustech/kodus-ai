@@ -11,7 +11,8 @@ import { isNonProductionPath } from '../domain/scan-units';
 /** Findings the review sees, and priorities it may return. */
 export const TRIAGE_FINDINGS = 40;
 export const TRIAGE_PRIORITIES = 8;
-const outputLimit = 4_096;
+// Room for a reasoning model to think (up to 15,000 tokens) and still answer.
+const outputLimit = 20_000;
 // oxlint-disable-next-line no-control-regex -- strip C0 controls from provider and repository text
 const CONTROLS = /[\x00-\x1f\x7f]/g;
 const text = (value: string, max: number) =>
@@ -21,7 +22,8 @@ export const cloudTriageSchema = z.object({
     priorities: z
         .array(
             z.object({
-                findings: z.array(z.number().int()).min(1).max(12),
+                // Up to all of them: one upgrade can fix every one.
+                findings: z.array(z.number().int()).min(1).max(TRIAGE_FINDINGS),
                 title: z.string().trim().min(1).max(140),
                 why: z.string().trim().min(1).max(500),
                 impact: z.string().trim().min(1).max(300),

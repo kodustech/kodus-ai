@@ -1,3 +1,4 @@
+import { isCloudTarget } from '../domain/cloud-target';
 import { AcceptedRisks } from './accepted-risks';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { repositoryHost } from '@libs/issues/domain/scan-fingerprint';
@@ -143,10 +144,12 @@ export class GetSecurityScansUseCase {
     async scannedRepositories(
         organizationId: string,
         repositoryIds: string[] | undefined,
+        { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
     ): Promise<ScannedRepository[]> {
         return this.scans.findScannedRepositories(
             organizationId,
             await this.repositoryScope(organizationId, repositoryIds),
+            cloudAccounts,
         );
     }
 
@@ -167,11 +170,16 @@ export class GetSecurityScansUseCase {
     ): Promise<SecurityScanRecord[]> {
         await this.scans.failStale(organizationId, STALE_SCAN_AFTER);
         const scope = await this.repositoryScope(organizationId, repositoryIds);
+        const listOptions: [RepositorySelection?, boolean?] = cloudAccounts
+            ? [repository, true]
+            : repository
+              ? [repository]
+              : [];
         const records = await this.scans.findRecent(
             organizationId,
             scope,
             Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 100) : 20,
-            ...(repository ? [repository] : []),
+            ...listOptions,
         );
         if (
             !records.some(
@@ -256,8 +264,14 @@ export class GetSecurityScansUseCase {
         if (
             !scan ||
             scan.organizationId !== organizationId ||
-            (scope &&
-                !scope.some((r) => this.matchesRepository(r, scan.repository)))
+            // The team's cloud accounts are no repository: who manages the
+            // connections sees their scans, whatever repositories they see.
+            (isCloudTarget(scan.repository)
+                ? !cloudAccounts
+                : scope &&
+                  !scope.some((r) =>
+                      this.matchesRepository(r, scan.repository),
+                  ))
         ) {
             throw new NotFoundException('Security scan not found.');
         }
@@ -429,6 +443,8 @@ export class GetSecurityScansUseCase {
         issues: ScanRepositoryKey[] | undefined,
         cloudAccounts = false,
     ): SecurityScanRecord {
+        // Read from the accounts alone, and only their managers load it.
+        if (isCloudTarget(scan.repository) && cloudAccounts) return scan;
         // A running scan's cloud outcomes name accounts: managers only.
         if (scan.cloudProgress && !cloudAccounts) {
             const { cloudProgress: _progress, ...rest } = scan;

@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { Button } from "@components/ui/button";
 import { toast } from "@components/ui/toaster/use-toast";
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
@@ -30,10 +31,12 @@ export const RerunCloudAccount = ({
     connectionId: string;
 }) => {
     const queryClient = useQueryClient();
+    // The team's cloud accounts have no repository: their managers scan them.
+    const cloud = isCloudTarget(scan.repository);
     const canStart = usePermission(
-        Action.Create,
-        ResourceType.SecurityScan,
-        scan.repository.id,
+        cloud ? Action.Manage : Action.Create,
+        cloud ? ResourceType.PluginSettings : ResourceType.SecurityScan,
+        cloud ? undefined : scan.repository.id,
     );
     const [starting, setStarting] = useState(false);
     const running = isSecurityScanActive(scan);
@@ -44,7 +47,7 @@ export const RerunCloudAccount = ({
         try {
             await startSecurityScan({
                 teamId: scan.teamId,
-                repositoryId: scan.repository.id,
+                ...(!cloud && { repositoryId: scan.repository.id }),
                 analyses: ["cloud"],
                 contextProfile: connectionId,
             });

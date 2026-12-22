@@ -6,6 +6,7 @@ import { ErrorCard } from "@components/ui/error-card";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
@@ -203,7 +204,11 @@ export default function DeepScanPage() {
     const running = scans.some(isSecurityScanActive);
     const neverScanned = scans.length === 0 && isFetched && !scansError;
     const picked = repositories.find((r) => r.id === selectedRepository);
-    const pickedId = repositoryOfKey(selectedRepository)?.id;
+    // The team's cloud accounts are listed beside the repositories, and are
+    // none: the settings of a repository do not apply to them.
+    const target = repositoryOfKey(selectedRepository);
+    const cloud = isCloudTarget(target);
+    const pickedId = cloud ? undefined : target?.id;
     return (
         <Page.Root>
             <Page.Header>
@@ -213,7 +218,16 @@ export default function DeepScanPage() {
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
                     {repositoryPicker}
-                    <RunSecurityScanButton repositoryId={pickedId} />
+                    <RunSecurityScanButton
+                        repositoryId={pickedId}
+                        cloud={cloud}
+                        onStarted={(scan) => {
+                            // Show the scan just started, not another
+                            // repository's page.
+                            if (selectedRepository)
+                                setRepositoryId(repositoryKey(scan.repository));
+                        }}
+                    />
                 </div>
             </Page.Header>
             <Page.Content>
@@ -301,6 +315,7 @@ export default function DeepScanPage() {
                             )}
                         {tab === "setup" && isFetched && !scansError && (
                             <SecuritySetup
+                                cloud={cloud}
                                 repository={
                                     picked && pickedId
                                         ? {
@@ -310,11 +325,14 @@ export default function DeepScanPage() {
                                         : undefined
                                 }
                                 scan={
-                                    selectedRepository
+                                    pickedId
                                         ? scans.find((s) => s.teamId)
                                         : undefined
                                 }
-                                repositories={repositories}
+                                repositories={repositories.filter(
+                                    (r) =>
+                                        !isCloudTarget(repositoryOfKey(r.id)),
+                                )}
                                 onPick={setRepositoryId}
                             />
                         )}
