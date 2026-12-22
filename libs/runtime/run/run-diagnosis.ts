@@ -255,6 +255,16 @@ const PHASE_MAX_MS = 86_400_000;
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const phaseMs = (ms: number | undefined) => (ms === undefined || !Number.isFinite(ms) ? undefined : Math.min(PHASE_MAX_MS, Math.max(0, Math.round(ms))));
 
+/**
+ * A PR boot the egress proxy stopped (bootFailure.deniedHosts, written by the worker's prBootDenied): the hosts the
+ * check asks to approve, at most 5, each at most 253 characters. Never on a regression. The report's `prEgressDenied`
+ * and the diagnosis read it from here, so the Run page and the report name the same cause as the check.
+ */
+export function prEgressDeniedOf(state: string, f: { side?: string; deniedHosts?: readonly string[] } | null | undefined): { hosts: string[] } | undefined {
+    if (state === 'regression' || f?.side !== 'pr' || !f.deniedHosts?.length) return undefined;
+    return { hosts: f.deniedHosts.slice(0, 5).map((h) => (h.length > 253 ? h.slice(0, 253) : h)) };
+}
+
 export function diagnoseRun(input: RunDiagnosisInput): RunDiagnosis {
     const core = coreOf(input);
     const phases: RunDiagnosisPhases = {};

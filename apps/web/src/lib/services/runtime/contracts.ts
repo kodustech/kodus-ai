@@ -205,6 +205,8 @@ export type RunBootFailure = {
     errorLine?: string;
     logTail: string[];
     at: string;
+    /** A PR side the egress proxy stopped: the hosts it denied (libs/runtime/run/boot-failure.ts). */
+    deniedHosts?: string[];
 };
 
 export const RUN_STATES = [
