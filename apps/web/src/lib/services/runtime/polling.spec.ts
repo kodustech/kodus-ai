@@ -153,7 +153,7 @@ describe("environmentsRefetchInterval", () => {
     it("polls while a setup is requested or running, from the merged state", () => {
         expect(
             environmentsRefetchInterval(
-                [{ state: "setup_requested", updatedAt: ago(1_000) }],
+                [{ state: "setup_requested", setupRequestedAt: ago(1_000), updatedAt: ago(1_000) }],
                 { now },
             ),
         ).toBe(3_000);
@@ -172,6 +172,7 @@ describe("environmentsRefetchInterval", () => {
                 [
                     {
                         state: "setup_requested",
+                        setupRequestedAt: ago(2_000),
                         updatedAt: ago(2_000),
                         setup: {
                             state: "active",

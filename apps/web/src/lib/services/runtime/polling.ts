@@ -193,7 +193,10 @@ const setupAge = (
  */
 export const environmentsRefetchInterval = (
     envs:
-        | Array<Pick<RuntimeEnvironment, "state" | "setup" | "updatedAt">>
+        | Array<
+              Pick<RuntimeEnvironment, "state" | "setup" | "updatedAt"> &
+                  Partial<Pick<RuntimeEnvironment, "setupRequestedAt">>
+          >
         | null
         | undefined,
     opts: { now: number; failures?: number },
