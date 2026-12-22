@@ -1,10 +1,9 @@
 /**
  * What an application context scan could not read, so no view shows it as
  * clean (see ApplicationReport): a cloud account that refused or only partly answered, packages
- * never matched against advisories, files left out of the inventory. Pure,
- * imports only the forecast wording: the web bundles both.
+ * never matched against advisories, files left out of the inventory. Pure:
+ * the web bundles it.
  */
-import { codeReadSentence } from './plan-forecast';
 
 export type ReadGap =
     | 'cloud'
@@ -51,37 +50,53 @@ export function codeReadGap(coverage?: CodeCoverage): boolean {
 }
 
 /**
+ * How much of the code was read, against every file the scan could have
+ * read: one that fell outside its plan is a file not read, never a second
+ * count beside a full one ('6 of 6 files read, 1 left out').
+ */
+function filesRead(c: CodeCoverage) {
+    const n = (v: number) => v.toLocaleString('en-US');
+    const planned = c.unitsTotal ?? 0;
+    const total = planned + (c.filesBeyondPlan ?? 0);
+    const done = Math.min(planned, c.unitsDone ?? 0);
+    const partly = Math.min(planned - done, c.unitsPartly ?? 0);
+    return {
+        total,
+        text:
+            `${n(done)} of ${n(total)} files read` +
+            (partly ? ` in full, ${n(partly)} more in part` : ''),
+    };
+}
+
+/**
  * The code line of a scan that did not read all of it: how much was read,
- * then why it stopped. Empty when nothing is missing or nothing is known.
+ * then why. Empty when nothing is missing or nothing is known.
  */
 export function codeCoverageText(
     status: string,
     coverage?: CodeCoverage,
 ): string {
-    if (!coverage) return '';
-    const total = coverage.unitsTotal ?? 0;
-    const done = coverage.unitsDone ?? 0;
+    if (!coverage || !codeReadGap(coverage)) return '';
+    const { total, text } = filesRead(coverage);
+    if (total <= 0) return '';
     const beyond = coverage.filesBeyondPlan ?? 0;
-    if (done >= total && !codeReadGap(coverage)) return '';
-    const n = (v: number) => v.toLocaleString('en-US');
-    if (total <= 0 && !beyond) return '';
-    const reason =
-        status === 'stopped_by_budget'
-            ? ' The scan stopped at the spending limit.'
-            : status === 'failed'
-              ? ' The scan failed.'
-              : '';
-    const head = codeReadSentence({
-        unitsTotal: total,
-        unitsDone: done,
-        unitsPartly: coverage.unitsPartly,
-    });
-    const past = beyond
-        ? beyond === 1
-            ? ' 1 more file was left out of the scan.'
-            : ` ${n(beyond)} more files were left out of the scan.`
-        : '';
-    return head + reason + past;
+    const planRead = (coverage.unitsDone ?? 0) >= (coverage.unitsTotal ?? 0);
+    const languages = coverage.mapFailedLanguages ?? [];
+    return [
+        `${text}.`,
+        status === 'stopped_by_budget' &&
+            'The scan stopped at the spending limit.',
+        status === 'failed' && 'The scan failed.',
+        // Only the plan is short: say so, or the missing file has no reason.
+        status === 'completed' &&
+            planRead &&
+            beyond > 0 &&
+            `${beyond.toLocaleString('en-US')} ${beyond === 1 ? 'was' : 'were'} not in this scan's plan.`,
+        languages.length > 0 &&
+            `The search for ${languages.join(', ')} files failed, so some may be missing.`,
+    ]
+        .filter(Boolean)
+        .join(' ');
 }
 
 /**
@@ -93,20 +108,8 @@ export function coverageHeadline(scan: {
     coverage?: CodeCoverage;
 }): string | undefined {
     const c = scan.coverage;
-    if (!c || !codeReadGap(c)) return undefined;
-    const total = c.unitsTotal ?? 0;
-    if (total <= 0) return undefined;
-    const n = (v: number) => v.toLocaleString('en-US');
-    const done = c.unitsDone ?? 0;
-    const partly = Math.min(Math.max(0, total - done), c.unitsPartly ?? 0);
-    const beyond = c.filesBeyondPlan ?? 0;
-    return [
-        `${n(done)} of ${n(total)} files read in full`,
-        partly && `${n(partly)} more in part`,
-        beyond && `${n(beyond)} left out of the scan`,
-    ]
-        .filter(Boolean)
-        .join(', ');
+    if (!c || !codeReadGap(c) || (c.unitsTotal ?? 0) <= 0) return undefined;
+    return filesRead(c).text;
 }
 
 /** What the cloud account says about itself; see AccountSummary. */
@@ -150,7 +153,7 @@ export function accountState(
 
 /**
  * The cloud row of the overview, from the accounts: all not read is 'Not
- * read', some is 'Partly read: 1 of 2 accounts not read'. Undefined when every
+ * checked', some is 'Partly checked: 1 of 2 accounts not read'. Undefined when every
  * account was opened: the stored gaps decide then.
  */
 export function cloudAreaState(
@@ -159,8 +162,8 @@ export function cloudAreaState(
     if (!accounts?.length) return undefined;
     const failed = accounts.filter((a) => accountState(a) === 'failed').length;
     if (!failed) return undefined;
-    if (failed === accounts.length) return 'Not read';
-    return `Partly read: ${failed} of ${accounts.length} accounts not read`;
+    if (failed === accounts.length) return 'Not checked';
+    return `Partly checked: ${failed} of ${accounts.length} accounts not read`;
 }
 
 /**

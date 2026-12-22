@@ -579,7 +579,7 @@ describe("what an empty list means", () => {
         expect(
             await screen.findByText("No open issues in what was read"),
         ).toBeTruthy();
-        expect(screen.getByText(/4 of 2,027 files read in full/)).toBeTruthy();
+        expect(screen.getByText(/4 of 2,027 files read/)).toBeTruthy();
         fireEvent.click(screen.getByText("See coverage"));
         expect(onCoverage).toHaveBeenCalledWith();
     });

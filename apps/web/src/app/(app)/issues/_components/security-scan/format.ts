@@ -58,16 +58,18 @@ export const formatScanSpend = ({
 };
 
 /**
- * "38 of 40 files read in full · 2 not read at the limit", and what the
- * plan could not hold: files past its limit, languages it could not map.
+ * "38 of 40 files read · 2 not finished at the limit", and the languages the
+ * plan could not map. Files past the plan's limit count as not read.
  */
 export const formatScanCoverage = (
     coverage: SecurityScan["coverage"],
 ): string | undefined => {
     if (!coverage || coverage.unitsTotal === 0) return undefined;
 
+    // A file outside the plan was not read either.
+    const total = coverage.unitsTotal + (coverage.filesBeyondPlan ?? 0);
     const parts = [
-        `${coverage.unitsDone} of ${coverage.unitsTotal} ${coverage.unitsTotal === 1 ? "file" : "files"} read in full`,
+        `${coverage.unitsDone} of ${total} ${total === 1 ? "file" : "files"} read`,
     ];
     if (coverage.unitsSkippedByBudget > 0) {
         parts.push(
@@ -80,11 +82,6 @@ export const formatScanCoverage = (
     if (coverage.unchangedFiles) {
         parts.push(
             `${coverage.unchangedFiles} ${coverage.unchangedFiles === 1 ? "file" : "files"} unchanged since an earlier scan`,
-        );
-    }
-    if (coverage.filesBeyondPlan) {
-        parts.push(
-            `${coverage.filesBeyondPlan} ${coverage.filesBeyondPlan === 1 ? "file" : "files"} left out of the scan`,
         );
     }
     if (coverage.mapFailedLanguages?.length) {

@@ -27,10 +27,10 @@ const partial = {
     coverage: { buckets: { total: 52, read: 41 } },
 };
 
-it("shows a failed account as Not read in danger and a partial one as Partly read in warning", () => {
+it("shows a failed account as Not checked in danger and a partial one as Partly checked in warning", () => {
     render(<CloudAccountRows accounts={[failed, partial]} />);
-    const not = screen.getByText("Not read");
-    const partly = screen.getByText("Partly read");
+    const not = screen.getByText("Not checked");
+    const partly = screen.getByText("Partly checked");
     expect(not.className).toContain("text-danger");
     expect(partly.className).toContain("text-warning");
     expect(not.className).not.toEqual(partly.className);
@@ -86,7 +86,7 @@ it("names the region and the threat filter the account was read with", () => {
     );
     expect(
         screen.getByText(
-            "Read: Security alerts. Security alerts from Security Hub: medium severity and above, page limit reached. Region: us-east-1.",
+            "Read: Security alerts. Security alerts from Security Hub: medium severity and above; there are more alerts than the scan reads. Region: us-east-1.",
         ),
     ).toBeTruthy();
 });

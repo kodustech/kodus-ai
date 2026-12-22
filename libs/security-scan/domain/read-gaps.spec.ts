@@ -153,6 +153,27 @@ describe('codeReadGap', () => {
 });
 
 describe('codeCoverageText', () => {
+    it('counts a file outside the plan as not read, and says why', () => {
+        expect(
+            codeCoverageText('completed', {
+                unitsTotal: 6,
+                unitsDone: 6,
+                filesBeyondPlan: 1,
+            }),
+        ).toBe("6 of 7 files read. 1 was not in this scan's plan.");
+    });
+    it('names a language whose files could not be searched', () => {
+        expect(
+            codeCoverageText('completed', {
+                unitsTotal: 6,
+                unitsDone: 6,
+                mapFailedLanguages: ['python'],
+            }),
+        ).toBe(
+            '6 of 6 files read. The search for python files failed, so some may be missing.',
+        );
+    });
+
     const stopped = {
         unitsTotal: 2028,
         unitsDone: 6,
@@ -161,13 +182,11 @@ describe('codeCoverageText', () => {
     };
     it('leads with how much was read, then why it stopped', () => {
         expect(codeCoverageText('stopped_by_budget', stopped)).toBe(
-            'Code: 6 of 2,028 files read in full. The scan stopped at the spending limit. 3,896 more files were left out of the scan.',
+            '6 of 5,924 files read. The scan stopped at the spending limit.',
         );
         expect(
             codeCoverageText('failed', { ...stopped, filesBeyondPlan: 1 }),
-        ).toBe(
-            'Code: 6 of 2,028 files read in full. The scan failed. 1 more file was left out of the scan.',
-        );
+        ).toBe('6 of 2,029 files read. The scan failed.');
     });
     it('says files read in full with both numbers and the noun', () => {
         expect(
@@ -175,23 +194,21 @@ describe('codeCoverageText', () => {
                 unitsTotal: 100,
                 unitsDone: 0,
             }),
-        ).toBe(
-            'Code: 0 of 100 files read in full. The scan stopped at the spending limit.',
-        );
+        ).toBe('0 of 100 files read. The scan stopped at the spending limit.');
         expect(
             codeCoverageText('completed', {
                 unitsTotal: 10000,
                 unitsDone: 1,
                 unitsSkippedByBudget: 1,
             }),
-        ).toBe('Code: 1 of 10,000 files read in full.');
+        ).toBe('1 of 10,000 files read.');
         expect(
             codeCoverageText('completed', {
                 unitsTotal: 3,
                 unitsDone: 2,
                 unitsFailed: 1,
             }),
-        ).toBe('Code: 2 of 3 files read in full.');
+        ).toBe('2 of 3 files read.');
     });
     it('is empty when nothing is missing or coverage is unknown', () => {
         expect(
@@ -221,7 +238,7 @@ describe('codeCoverageText with files read in part', () => {
                 unitsSkippedByBudget: 3,
             }),
         ).toBe(
-            'Code: 4 of 2,028 files read in full, 5 more read in part, 2,019 not read. The scan stopped at the spending limit.',
+            '4 of 2,028 files read in full, 5 more in part. The scan stopped at the spending limit.',
         );
         expect(
             coverageHeadline({
@@ -241,7 +258,7 @@ describe('coverageHeadline', () => {
                     filesBeyondPlan: 3896,
                 },
             }),
-        ).toBe('4 of 2,027 files read in full, 3,896 left out of the scan');
+        ).toBe('4 of 5,923 files read');
     });
     it('names the file left out when every planned file was read', () => {
         expect(
@@ -253,7 +270,7 @@ describe('coverageHeadline', () => {
                     filesBeyondPlan: 1,
                 },
             }),
-        ).toBe('6 of 6 files read in full, 1 left out of the scan');
+        ).toBe('6 of 7 files read');
     });
     it('says nothing when all of it was read or nothing is known', () => {
         expect(
@@ -278,13 +295,13 @@ describe('one state per cloud account', () => {
         expect(accountState({ status: 'partial' })).toBe('partial');
         expect(accountState({ status: 'read' })).toBe('read');
     });
-    it('names the area: all failed is Not read, some is Partly read with the count', () => {
+    it('names the area: all failed is Not checked, some is Partly checked with the count', () => {
         const ok = { status: 'read' };
         const bad = { status: 'failed' };
-        expect(cloudAreaState([bad])).toBe('Not read');
-        expect(cloudAreaState([bad, bad])).toBe('Not read');
+        expect(cloudAreaState([bad])).toBe('Not checked');
+        expect(cloudAreaState([bad, bad])).toBe('Not checked');
         expect(cloudAreaState([ok, bad])).toBe(
-            'Partly read: 1 of 2 accounts not read',
+            'Partly checked: 1 of 2 accounts not read',
         );
         expect(cloudAreaState([ok, { status: 'partial' }])).toBeUndefined();
         expect(cloudAreaState(undefined)).toBeUndefined();

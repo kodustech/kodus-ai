@@ -73,7 +73,7 @@ describe("formatScanCoverage", () => {
                 unitsFailed: 0,
                 unitsSkippedByBudget: 2,
             }),
-        ).toBe("38 of 40 files read in full · 2 not finished at the limit");
+        ).toBe("38 of 40 files read · 2 not finished at the limit");
     });
 
     it("says what the plan could not hold, so a completed scan is not read as full", () => {
@@ -88,9 +88,7 @@ describe("formatScanCoverage", () => {
                 filesBeyondPlan: 1,
                 mapFailedLanguages: ["python"],
             }),
-        ).toBe(
-            "2000 of 2000 files read in full · 1 file left out of the scan · could not map python files",
-        );
+        ).toBe("2000 of 2001 files read · could not map python files");
     });
 
     it("says nothing before the scan has planned its areas", () => {
@@ -271,7 +269,7 @@ describe("deep scan v2 wording", () => {
                 unchangedFiles: 42,
             }),
         ).toBe(
-            "10 of 10 files read in full · 42 files unchanged since an earlier scan",
+            "10 of 10 files read · 42 files unchanged since an earlier scan",
         );
     });
 

@@ -66,9 +66,11 @@ it("shows the latest run per area and separates incomplete coverage from missing
     );
     expect(screen.queryByText("older/repo")).toBeNull();
     expect(screen.getAllByText("No recent scan")).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: /Code.*Partly read/ }));
     fireEvent.click(
-        screen.getByRole("button", { name: /Dependencies.*Completed/ }),
+        screen.getByRole("button", { name: /Code.*Partly checked/ }),
+    );
+    fireEvent.click(
+        screen.getByRole("button", { name: /Dependencies.*Checked/ }),
     );
     fireEvent.click(screen.getByRole("button", { name: /Cloud/ }));
     expect(navigate.mock.calls).toEqual([
@@ -86,7 +88,7 @@ it("takes a failed scan to its history instead of a previous report", () => {
         />,
     );
     fireEvent.click(
-        screen.getByRole("button", { name: /Dependencies.*Not read/ }),
+        screen.getByRole("button", { name: /Dependencies.*Not checked/ }),
     );
     expect(navigate).toHaveBeenCalledWith("coverage");
 });
@@ -105,12 +107,12 @@ it("shows an area the scan only partly read as partial, with what was not read, 
             navigate={jest.fn()}
         />,
     );
-    screen.getByRole("button", { name: /Dependencies.*Partly read/ });
-    screen.getByRole("button", { name: /Cloud.*Partly read/ });
-    screen.getByRole("button", { name: /Infrastructure.*Partly read/ });
-    screen.getByText(/turn on Dependency alerts/);
+    screen.getByRole("button", { name: /Dependencies.*Not checked/ });
+    screen.getByRole("button", { name: /Cloud.*Partly checked/ });
+    screen.getByRole("button", { name: /Infrastructure.*Partly checked/ });
+    screen.getByText(/Dependency alerts are off/);
     screen.getByText(/possible secrets may be missing/i);
-    expect(screen.queryByText("Completed")).toBeNull();
+    expect(screen.queryByText("Checked")).toBeNull();
     // No scan reviewed the code: the row says how to get it.
     screen.getByText(/Select Code when you run a scan/);
 });
@@ -121,7 +123,7 @@ it("keeps an area completed when nothing was left unread", () => {
             navigate={jest.fn()}
         />,
     );
-    screen.getByRole("button", { name: /Dependencies.*Completed/ });
+    screen.getByRole("button", { name: /Dependencies.*Checked/ });
 });
 
 const cloudScan = {
@@ -142,9 +144,9 @@ it("names accounts and causes only to plugin managers; others learn only that on
     render(<SecurityOverview scans={[cloudScan]} navigate={jest.fn()} />);
     expect(screen.getByText("Prod")).toBeTruthy();
     // The account row and the area row say the same: one state per account.
-    expect(screen.getAllByText("Not read")).toHaveLength(2);
-    screen.getByRole("button", { name: /Cloud.*Not read/ });
-    expect(screen.queryByText(/Partly read/)).toBeNull();
+    expect(screen.getAllByText("Not checked")).toHaveLength(2);
+    screen.getByRole("button", { name: /Cloud.*Not checked/ });
+    expect(screen.queryByText(/Partly checked/)).toBeNull();
 });
 
 const stopped = {
@@ -169,11 +171,11 @@ it("shows what a scan stopped at the spending limit did and did not read, per ar
         name: /Code.*Stopped at the spending limit/,
     });
     screen.getByText(
-        "6 of 2,028 files read in full. The scan stopped at the spending limit. 3,896 more files were left out of the scan.",
+        "6 of 5,924 files read. The scan stopped at the spending limit.",
     );
-    screen.getByRole("button", { name: /Dependencies.*Partly read/ });
-    screen.getByRole("button", { name: /Cloud.*Not read/ });
-    screen.getByText(/turn on Dependency alerts/);
+    screen.getByRole("button", { name: /Dependencies.*Not checked/ });
+    screen.getByRole("button", { name: /Cloud.*Not checked/ });
+    screen.getByText(/Dependency alerts are off/);
     expect(screen.getByText("Prod")).toBeTruthy();
 });
 
@@ -193,9 +195,9 @@ it("says a failed scan without a report read none of the other areas, and does n
         />,
     );
     screen.getByRole("button", { name: /Code.*Failed/ });
-    screen.getByRole("button", { name: /Dependencies.*Not read/ });
-    screen.getByRole("button", { name: /Infrastructure.*Not read/ });
-    screen.getByRole("button", { name: /Cloud.*Not read/ });
+    screen.getByRole("button", { name: /Dependencies.*Not checked/ });
+    screen.getByRole("button", { name: /Infrastructure.*Not checked/ });
+    screen.getByRole("button", { name: /Cloud.*Not checked/ });
     expect(
         screen.getAllByText("The scan ended before it read this area."),
     ).toHaveLength(3);
@@ -204,7 +206,7 @@ it("says a failed scan without a report read none of the other areas, and does n
     );
 });
 
-it("never says Completed for an area of a failed scan: no stored gap is not proof it was read", () => {
+it("never says Checked for an area of a failed scan: no stored gap is not proof it was read", () => {
     mockManage.mockReturnValue(false);
     render(
         <SecurityOverview
@@ -221,11 +223,11 @@ it("never says Completed for an area of a failed scan: no stored gap is not proo
     );
     screen.getByRole("button", { name: /Code.*Failed/ });
     screen.getByRole("button", { name: /Dependencies.*Not confirmed/ });
-    expect(screen.queryByText("Completed")).toBeNull();
+    expect(screen.queryByText("Checked")).toBeNull();
     screen.getByText(/The scan failed\./);
 });
 
-it("says Partly read with the count only when some accounts were opened", () => {
+it("says Partly checked with the count only when some accounts were opened", () => {
     mockManage.mockReturnValue(true);
     mockReport = {
         accounts: [
@@ -235,7 +237,7 @@ it("says Partly read with the count only when some accounts were opened", () => 
     };
     render(<SecurityOverview scans={[cloudScan]} navigate={jest.fn()} />);
     screen.getByRole("button", {
-        name: /Cloud.*Partly read: 1 of 2 accounts not read/,
+        name: /Cloud.*Partly checked: 1 of 2 accounts not read/,
     });
 });
 
@@ -256,7 +258,7 @@ describe("what an area read and found clean", () => {
     it("says Read 312 Terraform files: no issues only with no gap and no items", () => {
         mockReport = { sources: [source()] };
         render(<SecurityOverview scans={[infra]} navigate={jest.fn()} />);
-        screen.getByText("Read 312 Terraform files: no issues");
+        screen.getByText(/Read 312 Terraform files: no issues\./);
     });
 
     it("says the container files were read and no Terraform was found when only the package list was cut", () => {
@@ -276,8 +278,8 @@ describe("what an area read and found clean", () => {
                 navigate={jest.fn()}
             />,
         );
-        screen.getByText("Read 34 Dockerfiles and compose files: no issues");
-        screen.getByText("No Terraform files found.");
+        screen.getByText(/Read 34 Docker files: no issues\./);
+        screen.getByText(/No Terraform files found\./);
     });
 
     it("never says no issues of a Dockerfile whose image is not pinned", () => {
@@ -299,8 +301,8 @@ describe("what an area read and found clean", () => {
             ],
         };
         render(<SecurityOverview scans={[infra]} navigate={jest.fn()} />);
-        screen.getByText("Read 1 Dockerfile or compose file.");
-        screen.getByText("No Terraform files found.");
+        screen.getByText(/Read 1 Docker file\./);
+        screen.getByText(/No Terraform files found\./);
         expect(screen.queryByText(/no issues/)).toBeNull();
     });
 
@@ -324,9 +326,9 @@ describe("what an area read and found clean", () => {
             />,
         );
         screen.getByText(
-            "Read 33 of 34 Dockerfiles and compose files: 2 issues. 1 not read: deploy/docker-compose.yml.",
+            /Read 33 of 34 Docker files: 2 issues\. 1 not read: deploy\/docker-compose\.yml\./,
         );
-        expect(screen.queryByText("No Terraform files found.")).toBeNull();
+        expect(screen.queryByText(/No Terraform files found\./)).toBeNull();
     });
 
     it("says what was not read when the area has a gap, and nothing clean", () => {
@@ -347,7 +349,7 @@ describe("what an area read and found clean", () => {
         );
         expect(screen.queryByText(/Terraform files: no issues/)).toBeNull();
         screen.getByText(
-            "Read 8 of 10 workflow and agent files: 0 issues. 2 not read.",
+            /Read 8 of 10 workflow and agent files: 0 issues\. 2 not read\./,
         );
     });
 
@@ -360,10 +362,23 @@ describe("what an area read and found clean", () => {
         const { unmount } = render(
             <SecurityOverview scans={[supply]} navigate={jest.fn()} />,
         );
-        screen.getByText("Read 1 package: no advisories");
+        screen.getByText(/Read 1 package: no advisories\./);
         unmount();
         mockReport = { sources: [source({ packages: [pkg] })] };
         render(<SecurityOverview scans={[supply]} navigate={jest.fn()} />);
         expect(screen.queryByText(/no advisories/)).toBeNull();
     });
+});
+
+it("leaves Cloud out for a repository whose scans never read the accounts", () => {
+    const { rerender } = render(
+        <SecurityOverview
+            scans={[scan]}
+            repository="acme/api"
+            navigate={jest.fn()}
+        />,
+    );
+    expect(screen.queryByRole("button", { name: /Cloud/ })).toBeNull();
+    rerender(<SecurityOverview scans={[scan]} navigate={jest.fn()} />);
+    screen.getByRole("button", { name: /Cloud.*No recent scan/ });
 });

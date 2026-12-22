@@ -69,6 +69,14 @@ export function gapsFor(scan: SecurityScan, area: Analysis) {
         .map((g) => READ_GAP_TEXT[g]);
 }
 
+/**
+ * The packages were listed and none was looked up: the one thing the area is
+ * for did not happen, so it is not partly checked.
+ */
+const notLookedUp = (scan: SecurityScan, area: Analysis) =>
+    area === "supply" &&
+    !!scan.readGaps?.some((g) => g === "alerts-off" || g === "advisories");
+
 function statusFor(scan: SecurityScan, area: Analysis) {
     if (scan.status === "stopped_by_budget" || scan.status === "failed") {
         // Only code spends the model budget: the other areas say their own state.
@@ -76,17 +84,19 @@ function statusFor(scan: SecurityScan, area: Analysis) {
             return scan.status === "failed"
                 ? "Failed"
                 : "Stopped at the spending limit";
-        if (!reportPresent(scan)) return "Not read";
+        if (!reportPresent(scan)) return "Not checked";
         // The scan did not finish: no stored gap is not proof the area was
-        // read, so it never says "Completed".
-        return gapsFor(scan, area).length ? "Partly read" : "Not confirmed";
+        // read, so it never says "Checked".
+        if (notLookedUp(scan, area)) return "Not checked";
+        return gapsFor(scan, area).length ? "Partly checked" : "Not confirmed";
     }
     if (scan.status !== "completed") return SCAN_STATUS_LABEL[scan.status];
+    if (notLookedUp(scan, area)) return "Not checked";
     const partial =
         area === "code"
             ? codeReadGap(scan.coverage)
             : gapsFor(scan, area).length || scan.applicationReport?.partial;
-    return partial ? "Partly read" : "Completed";
+    return partial ? "Partly checked" : "Checked";
 }
 
 /**
@@ -178,10 +188,7 @@ export function readLines(
                 gap: gap || sources.some((s) => s.terraformIncomplete),
             }),
             areaReadLine({
-                unit:
-                    containerFiles === 1
-                        ? "Dockerfile or compose file"
-                        : "Dockerfiles and compose files",
+                unit: containerFiles === 1 ? "Docker file" : "Docker files",
                 read: Math.max(containerFiles - unreadContainers.length, 0),
                 total: containerFiles,
                 // An image not pinned is an issue of the file that names it.
@@ -225,9 +232,12 @@ export function readLines(
 
 export function SecurityOverview({
     scans,
+    repository = "",
     navigate,
 }: {
     scans: SecurityScan[];
+    /** The picked repository's key; empty for all. */
+    repository?: string;
     navigate: (view: string) => void;
 }) {
     const cloudScan = scans.find((s) => includesArea(s, "cloud"));
@@ -241,7 +251,13 @@ export function SecurityOverview({
             <h2 className="text-base font-semibold">Latest scan by area</h2>
             <div className="bg-card-lv1 border-card-lv3/60 divide-card-lv3/60 divide-y overflow-hidden rounded-xl border">
                 {areas
-                    .filter(([area]) => !cloudOnly || area === "cloud")
+                    // The accounts are the team's, scanned on their own: a
+                    // repository that never read them does not miss them.
+                    .filter(([area]) =>
+                        area === "cloud"
+                            ? !repository || !!cloudScan
+                            : !cloudOnly,
+                    )
                     .map(([area, label, Icon, target]) => (
                         <AreaRow
                             key={area}
@@ -322,7 +338,7 @@ function AreaRowView({
             ? gapsFor(scan, area)
             : [];
     // One state per account: when every account failed the row says so,
-    // never "Partly read".
+    // never "Partly checked".
     const cloudState =
         area === "cloud" && manage && ended
             ? cloudAreaState(report?.accounts)
@@ -348,12 +364,20 @@ function AreaRowView({
           ? "Select Code when you run a scan: it reviews the code and fills the threat model."
           : area === "code" && codeText
             ? codeText
-            : gaps.length
-              ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}.`
-              : undefined;
+            : scan?.readGaps?.includes("alerts-off") && area === "supply"
+              ? "Dependency alerts are off, so vulnerable packages were not looked up. Open to turn them on."
+              : gaps.length
+                ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}.`
+                : undefined;
     const reads = ended
         ? readLines(area, report?.sources, gaps.length > 0)
         : [];
+
+    // One line per area: what was read, or why not.
+    const summary = [hint, ...reads]
+        .filter((line): line is string => !!line)
+        .map((line) => (/[.!?]$/.test(line) ? line : `${line}.`))
+        .join(" ");
 
     return (
         <button
@@ -368,22 +392,35 @@ function AreaRowView({
                         : target,
                 )
             }
-            className="hover:bg-card-lv2 focus-visible:ring-primary-light grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 px-4 py-4 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-inset md:grid-cols-[auto_minmax(12rem,1fr)_minmax(0,1.5fr)_9rem_9rem_auto]">
+            className="hover:bg-card-lv2 focus-visible:ring-primary-light grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 px-4 py-4 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-inset md:grid-cols-[auto_minmax(0,1fr)_10rem_8rem_auto]">
             <Icon aria-hidden className="text-text-secondary size-4" />
-            <span className="font-medium">{label}</span>
-            <span className="text-text-secondary col-start-2 row-start-2 truncate text-xs md:col-auto md:row-auto md:text-sm">
-                {showRepository && scan?.repository.fullName}
+            <span className="min-w-0 space-y-1">
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span className="font-medium">{label}</span>
+                    {showRepository &&
+                        scan &&
+                        !isCloudTarget(scan.repository) && (
+                            <span className="text-text-tertiary min-w-0 truncate text-xs">
+                                {scan.repository.fullName}
+                            </span>
+                        )}
+                </span>
+                {summary && (
+                    <span className="text-text-secondary block text-xs leading-5">
+                        {summary}
+                    </span>
+                )}
             </span>
-            <span className="text-text-secondary col-start-2 row-start-3 flex items-center gap-2 text-xs md:col-auto md:row-auto">
+            <span className="text-text-secondary col-start-2 row-start-2 flex items-center gap-2 text-xs md:col-auto md:row-auto">
                 {scan && (
                     <span
                         aria-hidden
-                        className={`size-1.5 shrink-0 rounded-full ${status === "Completed" ? "bg-success" : scan.status === "failed" ? "bg-danger" : isSecurityScanActive(scan) ? "bg-info" : "bg-warning"}`}
+                        className={`size-1.5 shrink-0 rounded-full ${status === "Checked" ? "bg-success" : scan.status === "failed" ? "bg-danger" : isSecurityScanActive(scan) ? "bg-info" : "bg-warning"}`}
                     />
                 )}
                 {status}
             </span>
-            <span className="text-text-tertiary col-start-2 row-start-4 text-xs md:col-auto md:row-auto">
+            <span className="text-text-tertiary col-start-2 row-start-3 text-xs md:col-auto md:row-auto">
                 {date && (
                     <time dateTime={date}>
                         {formatDistanceToNow(new Date(date), {
@@ -396,18 +433,6 @@ function AreaRowView({
                 aria-hidden
                 className="text-text-tertiary col-start-4 row-span-2 row-start-1 size-4 md:col-auto md:row-auto"
             />
-            {hint && (
-                <span className="text-text-secondary col-span-3 col-start-2 text-xs md:col-span-5 md:col-start-2">
-                    {area === "code" ? hint.replace(/^Code: /, "") : hint}
-                </span>
-            )}
-            {reads.map((line) => (
-                <span
-                    key={line}
-                    className="text-text-secondary col-span-3 col-start-2 text-xs md:col-span-5 md:col-start-2">
-                    {line}
-                </span>
-            ))}
         </button>
     );
 }

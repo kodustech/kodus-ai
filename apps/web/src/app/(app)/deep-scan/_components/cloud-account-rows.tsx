@@ -15,9 +15,9 @@ type Account = NonNullable<
 >[number];
 
 const STATUS = {
-    read: { label: "Read", tone: "success" },
-    partial: { label: "Partly read", tone: "warning" },
-    failed: { label: "Not read", tone: "danger" },
+    read: { label: "Checked", tone: "success" },
+    partial: { label: "Partly checked", tone: "warning" },
+    failed: { label: "Not checked", tone: "danger" },
 } as const;
 const TONE = {
     success: { dot: "bg-success", text: "text-success" },
@@ -67,7 +67,7 @@ export function readText(account: Account) {
             `No findings in the modules that were read (${read.length} of ${asked}).`,
         threats &&
             threats.source !== "none" &&
-            `Security alerts from ${threats.source}${threats.filter ? `: ${threats.filter}` : ""}${threats.capped ? ", page limit reached" : ""}${threats.incomplete ? ", not read to the end (the service did not answer)" : ""}.`,
+            `Security alerts from ${threats.source}${threats.filter ? `: ${threats.filter}` : ""}${threats.capped ? "; there are more alerts than the scan reads" : ""}${threats.incomplete ? ", not read to the end (the service did not answer)" : ""}.`,
         region && `Region: ${region}.`,
     ]
         .filter(Boolean)

@@ -84,7 +84,11 @@ export function SecurityCoverage({
                 ["failed", "stopped_by_budget"].includes(
                     scans[0]?.status ?? "",
                 ) && <ScanStatusBanner scans={scans} filtered />}
-            <SecurityOverview scans={scans} navigate={navigate} />
+            <SecurityOverview
+                scans={scans}
+                repository={repository}
+                navigate={navigate}
+            />
             <EarlierFindings
                 scans={scans}
                 findings={findings}

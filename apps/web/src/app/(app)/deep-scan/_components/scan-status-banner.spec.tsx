@@ -102,7 +102,7 @@ describe("ScanStatusBanner", () => {
         const { container } = render(<ScanStatusBanner scans={[part]} />);
 
         expect(
-            screen.getByText(/acme\/big: 4 of 2,027 files read/),
+            screen.getByText(/acme\/big: 4 of 5,923 files read/),
         ).toBeTruthy();
         expect(screen.queryByText(/was scanned/)).toBeNull();
         expect(container.firstElementChild?.className).toContain(
