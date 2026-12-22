@@ -8,13 +8,9 @@ import {
 } from "react";
 import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import { signInText } from "@services/security-scans/cloud-sign-in";
-import {
-    coverageSummaryLines,
-    forecastOneLine,
-} from "@services/security-scans/plan-forecast";
+import { forecastOneLine } from "@services/security-scans/plan-forecast";
 import {
     accountState,
-    codeCoverageText,
     codeReadGap,
     coverageHeadline,
 } from "@services/security-scans/read-gaps";
@@ -108,32 +104,23 @@ export const ScanStatusBanner = ({
     // A scan that read only part of the code is not a clean pass, whatever
     // its status: the headline says how much was read.
     const readGap = ended && codeReadGap(last.coverage);
+    const stopped = last.status === "stopped_by_budget";
     const readHeadline =
-        last.status === "completed" ? coverageHeadline(last) : undefined;
-    // A scan the limit stopped says how far it read in its own lines.
-    const stoppedLines = last.status === "stopped_by_budget" && !!last.coverage;
+        last.status === "completed" || stopped
+            ? coverageHeadline(last)
+            : undefined;
     // What the plan itself could not hold: a clean pass over the rest is
     // still not full coverage.
     const planGaps =
         last.coverage && ended
             ? [
-                  last.coverage?.filesBeyondPlan && !stoppedLines
+                  last.coverage?.filesBeyondPlan && !stopped
                       ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} left out of the scan`
                       : "",
                   last.coverage?.mapFailedLanguages?.length
                       ? `could not map ${last.coverage.mapFailedLanguages.join(", ")} files`
                       : "",
               ].filter(Boolean)
-            : [];
-    // A scan the limit stopped: how far it read comes first, in files, and
-    // the files the plan never held are shown beside it.
-    const coverageLines =
-        last.status === "stopped_by_budget" && last.coverage
-            ? coverageSummaryLines(
-                  last.coverage,
-                  last.budget?.maxUsd,
-                  last.status,
-              )
             : [];
     const partial = failedAreas > 0 || planGaps.length > 0 || readGap;
     const tone =
@@ -154,13 +141,14 @@ export const ScanStatusBanner = ({
         ) : (
             <ShieldCheckIcon />
         );
+    const outcome = formatScanOutcome(last.outcome);
     const headline =
         last.status === "failed"
             ? `The last scan of ${last.repository.fullName} failed`
             : last.status === "cancelled"
               ? `The last scan of ${last.repository.fullName} was cancelled`
-              : last.status === "stopped_by_budget"
-                ? `The last scan of ${last.repository.fullName} stopped at its spend limit`
+              : stopped
+                ? `${last.repository.fullName}: ${readHeadline ?? "the last scan stopped at its spend limit"}`
                 : readHeadline
                   ? `${last.repository.fullName}: ${readHeadline}, ${ago(last.finishedAt ?? last.updatedAt)}`
                   : `${last.repository.fullName} was scanned ${ago(last.finishedAt ?? last.updatedAt)}`;
@@ -169,37 +157,34 @@ export const ScanStatusBanner = ({
             ? [last.error, ...planGaps].filter(Boolean).join(" · ")
             : last.status === "cancelled"
               ? undefined
-              : [
-                    last.analyses?.includes("code") !== false &&
-                        formatScanOutcome(last.outcome),
-                    analysisLabel(last),
-                    formatScanSpend(last),
-                    last.status !== "completed" &&
-                        !coverageLines.length &&
-                        codeCoverageText(last.status, last.coverage),
-                    failedAreas > 0
-                        ? `${failedAreas} ${failedAreas === 1 ? "file was" : "files were"} not read to the end; run it again to retry`
-                        : "",
-                    ...planGaps,
-                ]
-                    .filter(Boolean)
-                    .join(" · ");
+              : stopped
+                ? // Two lines: what was read, and what to do. The counts of
+                  // checks and the forecast are in Coverage. "No findings"
+                  // over files nobody read would sound like a clean pass.
+                  [
+                      `Stopped at its spend limit, ${formatScanSpend(last)}. Raise the limit to read more.`,
+                      outcome && outcome !== "No findings" && `${outcome}.`,
+                      ...planGaps,
+                  ]
+                      .filter(Boolean)
+                      .join(" ")
+                : [
+                      last.analyses?.includes("code") !== false && outcome,
+                      analysisLabel(last),
+                      formatScanSpend(last),
+                      failedAreas > 0
+                          ? `${failedAreas} ${failedAreas === 1 ? "file was" : "files were"} not read to the end; run it again to retry`
+                          : "",
+                      ...planGaps,
+                  ]
+                      .filter(Boolean)
+                      .join(" · ");
 
     return (
         <Banner tone={tone} icon={icon}>
             <p className="text-text-primary text-sm font-medium wrap-anywhere">
                 {headline}
             </p>
-            {coverageLines.map((line, i) => (
-                <p
-                    key={line}
-                    className={cn(
-                        "text-sm",
-                        i === 0 ? "text-text-primary" : "text-text-secondary",
-                    )}>
-                    {line}
-                </p>
-            ))}
             {detail && <ClampedText text={detail} />}
         </Banner>
     );
