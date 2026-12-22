@@ -1,19 +1,19 @@
 import { z } from 'zod';
 import type { ScanUnit } from './security-scan.types';
-import type {
-    SurfaceHit,
-    SurfaceMap,
-    VulnClass,
-} from './surface/surface.types';
+import { maskCredentials } from './credential-shapes';
+import type { SurfaceMap, VulnClass } from './surface/surface.types';
 
 /**
- * A repository's threat model: the areas a scan's pattern map found (entry
- * points, auth checks, dangerous operations) and what the team says about
- * them. The team picks from fixed lists; only Kodus's own sentences built
- * from those picks reach the agents (`teamFacts`). A team's note is for
- * people and never leaves the page. A mark raises where the scan looks
- * first; it never lowers a severity, drops a finding or hides a file:
- * that is an accepted risk, with a review date.
+ * What Kodus understands about a repository: its sensitive areas, who can
+ * reach each one and the data it handles. The scan's planner fills it in
+ * (`kodus`); the team corrects it (`team`), and the team's version wins and
+ * stays. Both only raise where the scan looks first: neither lowers a
+ * severity, drops a finding or hides a file.
+ *
+ * The team picks from fixed lists, and only Kodus's own sentences built from
+ * those picks reach the agents (`teamFacts`). What the planner deduced never
+ * reaches them: it is a model's reading of repository text, so it orders the
+ * plan and its reason is for people. A team's note is for people too.
  */
 export const EXPOSURES = ['public', 'internal', 'unknown'] as const;
 export const ASSETS = [
@@ -29,33 +29,34 @@ export type Exposure = (typeof EXPOSURES)[number];
 export type Asset = (typeof ASSETS)[number];
 export type Criticality = (typeof CRITICALITIES)[number];
 
-/** Areas kept per repository, found and marked together. */
+/** Areas the team may mark on one repository. */
 export const MAX_AREAS = 300;
+/** Areas one scan may deduce: a list a person reads, not an inventory. */
+export const MAX_DEDUCED_AREAS = 10;
 /** Files of the team's high areas a plan takes in beyond the planner's pick. */
 export const TEAM_FILES_ADDED = 10;
 
-/** What the last scan's pattern map saw in one file. */
-export type SeenArea = {
-    path: string;
-    entryPoints: number;
-    authChecks: number;
-    sinks: number;
-    classes: VulnClass[];
-    frameworks: string[];
-};
 export type TeamMark = {
     exposure?: Exposure;
     assets?: Asset[];
     criticality?: Criticality;
     /** For people: shown on the page, never sent to an agent. */
     note?: string;
+    /** The team says this is not an area: hidden, and not deduced again. */
+    removed?: true;
 };
+/** What a scan's planner deduced about an area, from the same fixed lists. */
+export type DeducedMark = {
+    exposure: Exposure;
+    assets: Asset[];
+    /** For people, in the model's words: never sent to an agent. */
+    reason?: string;
+};
+export type DeducedArea = DeducedMark & { path: string };
 export type ThreatArea = {
     /** A file, or a folder ending in `/`. */
     path: string;
-    seen?: Omit<SeenArea, 'path'> & { at: string };
-    /** The last complete map did not see it: kept, never dropped silently. */
-    notSeen?: true;
+    kodus?: DeducedMark & { at: string };
     team?: TeamMark & { by?: string; at: string };
 };
 
@@ -69,6 +70,7 @@ export const teamMarkInput = z
         assets: z.array(z.enum(ASSETS)).max(ASSETS.length).optional(),
         criticality: z.enum(CRITICALITIES).optional(),
         note: z.string().trim().max(300).optional(),
+        removed: z.literal(true).optional(),
     })
     .strict();
 
@@ -76,39 +78,86 @@ export const teamMarkInput = z
 export const covers = (path: string, file: string) =>
     path.endsWith('/') ? file.startsWith(path) : path === file;
 
+const REASON_CHARS = 140;
+const plainReason = (reason: string) => {
+    const text = maskCredentials(
+        // oxlint-disable-next-line no-control-regex -- strip control characters
+        reason.replace(/[\x00-\x1f\x7f]+/g, ' '),
+    )
+        .replace(/\s+/g, ' ')
+        .trim();
+    return text.length > REASON_CHARS
+        ? text.slice(0, REASON_CHARS - 1).trimEnd() + '…'
+        : text;
+};
+
 /**
- * The draft the pattern map gives: files with an entry point or a dangerous
- * operation, most exposed first. No model text: the planner's reasons stay
- * out, so nothing a model wrote comes back to the agents through the team.
+ * The planner's areas, checked in code: a path that holds files of this
+ * repository, marks from the lists, and only areas that say something. An
+ * area inside one the team removed stays out.
  */
-export function seenAreas(
-    surface: Pick<SurfaceMap, 'files' | 'hits'>,
-): SeenArea[] {
-    const frameworks = new Map<string, Set<string>>();
-    for (const hit of surface.hits as SurfaceHit[])
-        if (hit.framework)
-            frameworks.set(
-                hit.file,
-                (frameworks.get(hit.file) ?? new Set()).add(hit.framework),
-            );
-    return Object.entries(surface.files)
-        .filter(([, f]) => f.entryPoints > 0 || f.sinks > 0)
-        .map(([path, f]) => ({
+export function deducedAreas(
+    answer: Array<{
+        path: string;
+        exposure: string;
+        assets: string[];
+        reason: string;
+    }>,
+    files: Iterable<string>,
+    known: ThreatArea[] = [],
+): DeducedArea[] {
+    const listing = [...files];
+    const removed = known.filter((a) => a.team?.removed);
+    const out = new Map<string, DeducedArea>();
+    for (const area of answer) {
+        if (out.size >= MAX_DEDUCED_AREAS) break;
+        const given = area.path.trim().replace(/^(\.\/)+/, '');
+        const path =
+            given.endsWith('/') || listing.includes(given)
+                ? given
+                : given + '/';
+        if (!PATH.test(path) || out.has(path)) continue;
+        if (!listing.some((f) => covers(path, f))) continue;
+        if (removed.some((r) => covers(r.path, path))) continue;
+        const exposure =
+            EXPOSURES.find((e) => e === area.exposure) ?? 'unknown';
+        const assets = ASSETS.filter((a) => area.assets.includes(a));
+        if (exposure === 'unknown' && !assets.length) continue;
+        const reason = plainReason(area.reason);
+        out.set(path, {
             path,
-            entryPoints: f.entryPoints,
-            authChecks: f.authChecks,
-            sinks: f.sinks,
-            classes: [...f.classes],
-            frameworks: [...(frameworks.get(path) ?? [])].slice(0, 5),
-        }))
-        .filter((a) => PATH.test(a.path))
-        .sort(
-            (a, b) =>
-                b.entryPoints - a.entryPoints ||
-                b.sinks - a.sinks ||
-                a.path.localeCompare(b.path),
-        )
-        .slice(0, MAX_AREAS);
+            exposure,
+            assets,
+            ...(reason ? { reason } : {}),
+        });
+    }
+    return [...out.values()];
+}
+
+/**
+ * The areas known before this plan, with what it deduced in their place. A
+ * plan that read the whole repository replaces the last deduction; one with
+ * nothing to say, or that read only what changed, keeps it.
+ */
+export function withDeduced(
+    areas: ThreatArea[],
+    deduced: DeducedArea[],
+    whole: boolean,
+    at: string,
+): ThreatArea[] {
+    const byPath = new Map<string, ThreatArea>();
+    for (const { kodus, ...area } of areas)
+        byPath.set(area.path, {
+            ...area,
+            ...(kodus && !(whole && deduced.length) ? { kodus } : {}),
+        });
+    for (const { path, ...kodus } of deduced)
+        byPath.set(path, {
+            ...byPath.get(path),
+            path,
+            kodus: { ...kodus, at },
+        });
+    return [...byPath.values()];
 }
 
 const assetWords: Record<Asset, string> = {
@@ -175,10 +224,21 @@ export function teamWeight(team?: TeamMark): number {
 }
 
 /**
- * The plan with the team's marked areas first: their weight on top of the
- * planner's priority, highest first. Files of a high area the plan left out
- * that the map tied to some class come in, up to TEAM_FILES_ADDED, as
- * revisits for those classes. Nothing leaves the plan.
+ * How much an area rises in the plan: the team's version when there is one,
+ * else what Kodus deduced, at half the weight, as it is a guess. A guess
+ * alone never brings in files the plan left out (`teamRevisits`).
+ */
+export function areaWeight(area: ThreatArea): number {
+    if (area.team) return teamWeight(area.team);
+    if (!area.kodus) return 0;
+    const { exposure, assets } = area.kodus;
+    return teamWeight({ exposure, assets }) / 2;
+}
+
+/**
+ * Files of an area the team marked high that the plan left out and the map
+ * tied to some class: they come in, up to TEAM_FILES_ADDED, as revisits for
+ * those classes.
  */
 export function teamRevisits(
     areas: ThreatArea[],
@@ -206,18 +266,22 @@ export function teamRevisits(
             })),
         );
 }
-export function withTeamPriority(
+/**
+ * The plan with the exposed and sensitive areas first: their weight on top
+ * of the planner's priority. Nothing leaves the plan.
+ */
+export function withAreaPriority(
     units: ScanUnit[],
     areas: ThreatArea[],
 ): ScanUnit[] {
-    const marked = areas.filter((a) => teamWeight(a.team) > 0);
+    const marked = areas.filter((a) => areaWeight(a) > 0);
     if (!marked.length) return units;
     const weightOf = (file: string) =>
         Math.max(
             0,
             ...marked
                 .filter((a) => covers(a.path, file))
-                .map((a) => teamWeight(a.team)),
+                .map((a) => areaWeight(a)),
         );
     return units
         .map((u, i) => ({ u, i, w: weightOf(u.file) }))

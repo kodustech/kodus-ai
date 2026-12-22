@@ -363,7 +363,7 @@ function AreaRowView({
     const hint = unread
         ? "The scan ended before it read this area."
         : !scan && area === "code" && hasAnyScan
-          ? "Select Code when you run a scan: it reviews the code and fills the threat model."
+          ? "Select Code when you run a scan: it reviews the code and learns its sensitive areas."
           : area === "code" && codeText
             ? codeText
             : scan?.readGaps?.includes("alerts-off") && area === "supply"

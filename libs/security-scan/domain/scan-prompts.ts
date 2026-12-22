@@ -1,5 +1,6 @@
 import type { SurfaceHit, VulnClass } from './surface/surface.types';
 import type { ScanUnit } from './security-scan.types';
+import { ASSETS, EXPOSURES, MAX_DEDUCED_AREAS } from './threat-model';
 import { fenced } from '@libs/common/utils/markdown-fence';
 import { truncateKeepingSurrogatePairs } from '@libs/common/utils/truncate-text';
 
@@ -318,6 +319,12 @@ Rules:
 - Tie a file to the few files its auditors will need to follow the data (the service a controller calls, the repository a service calls). At most 5.
 - You may add a file the pattern scan missed when the listing makes it obvious (for example a custom query helper every service uses, or the app's settings or factory module for misconfiguration), and say why.
 
+Also say what you understood of the repository, for its developers to read and correct:
+- areas: the 5 to 10 parts that matter most to someone attacking it, fewer in a small repository. Each path is a folder that holds the files, ending in "/", or one file when the part is a single file. Prefer the most specific folder over a broad one, and never list the same part twice.
+- exposure: "public" when code you were given shows it answers requests from outside, "internal" when it shows it only runs inside (a command line, a job, a script), otherwise "unknown". A guess is "unknown".
+- assets: only the kinds of data the code you were given shows it handles.
+- reason: what in the code shows it, under 15 words, in plain English for a developer who is not a security specialist. Say what the part does, not what may be wrong with it. Never copy a value from the code.
+
 ${DATA_NOT_INSTRUCTIONS}`;
 
 export function buildMapUserPrompt(params: {
@@ -350,7 +357,8 @@ ${candidates ? fenced(candidates) : '(none)'}
 File listing (may be truncated):
 ${fenced(params.listing.join('\n'))}
 
-Return at most ${params.maxUnits} units, highest priority first. Each unit: file, relatedFiles, classes (from: ${VULN_CLASSES.join(', ')}), priority (0-100), reason.`;
+Return at most ${params.maxUnits} units, highest priority first. Each unit: file, relatedFiles, classes (from: ${VULN_CLASSES.join(', ')}), priority (0-100), reason.
+Return at most ${MAX_DEDUCED_AREAS} areas, the most sensitive first. Each area: path, exposure (from: ${EXPOSURES.join(', ')}), assets (from: ${ASSETS.join(', ')}; empty when none), reason.`;
 }
 
 /**

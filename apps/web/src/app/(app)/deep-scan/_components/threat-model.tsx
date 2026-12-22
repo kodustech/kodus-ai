@@ -14,7 +14,6 @@ import {
     SelectValue,
 } from "@components/ui/select";
 import { Skeleton } from "@components/ui/skeleton";
-import { classQuestion } from "@libs/security-scan/domain/class-words";
 import {
     useThreatModel,
     type TeamMark,
@@ -25,35 +24,39 @@ import type { SecurityScan } from "@services/security-scans/types";
 import type { RepositoryOption } from "./repository-combobox";
 
 const exposures = {
-    public: "Reachable from the internet",
-    internal: "Internal only",
+    public: "Public",
+    internal: "Internal use",
     unknown: "Not sure",
 } as const;
 const assets = {
-    credentials: "Credentials",
-    payment: "Payment",
+    credentials: "Logins and passwords",
+    payment: "Payment data",
     personal: "Personal data",
-    health: "Health",
+    health: "Health data",
     secrets: "Secrets or keys",
-    business: "Business-critical",
+    business: "Business-critical operations",
 } as const;
 const criticalities = { high: "High", medium: "Medium", low: "Low" } as const;
 
-/** What the team says about an area, in words. */
-export function markSummary(team: TeamMark) {
+type Mark = (path: string, marks?: TeamMark) => Promise<boolean>;
+
+/** The data an area handles, who reaches it and how much it matters. */
+export function areaSummary(mark: TeamMark) {
     return [
-        team.exposure && exposures[team.exposure],
-        ...(team.assets ?? []).map((a) => assets[a]),
-        team.criticality && criticalities[team.criticality] + " criticality",
+        ...(mark.assets ?? []).map((a) => assets[a]),
+        mark.exposure &&
+            mark.exposure !== "unknown" &&
+            exposures[mark.exposure],
+        mark.criticality && criticalities[mark.criticality] + " importance",
     ]
         .filter(Boolean)
         .join(" · ");
 }
 
 /**
- * The repository's threat model: what the last scan's map saw (entry
- * points, auth checks, dangerous operations) and the team's marks. A mark
- * makes scans look at the area first and tells the auditors about it.
+ * What Kodus understood about a repository: its sensitive areas, filled in
+ * by each scan with Code. Nothing here is required; the team corrects what
+ * is wrong, and its version wins over later scans.
  */
 export function ThreatModel({
     scan,
@@ -73,8 +76,8 @@ export function ThreatModel({
     if (!scan)
         return repositories.length && onPick ? (
             <SettingsGroup
-                title="Threat model"
-                description="Pick a repository to say which of its files matter most.">
+                title="What Kodus understood about your code"
+                description="Pick a repository to see its sensitive areas and correct what is wrong.">
                 <ul className="divide-card-lv3/60 divide-y text-sm">
                     {repositories.map((repository) => (
                         <li key={repository.id}>
@@ -90,15 +93,17 @@ export function ThreatModel({
             </SettingsGroup>
         ) : (
             <SettingsGroup
-                title="Threat model"
-                description="Run a deep scan with Code to see the files that take outside input, and mark the ones that matter most."
+                title="What Kodus understood about your code"
+                description="A deep scan with Code fills this in: the sensitive areas, who can reach them and the data they handle."
             />
         );
+    const shown = areas.filter((a) => !a.team?.removed);
+    const removed = areas.filter((a) => a.team?.removed);
     return (
         <SettingsGroup
-            aria-label="Threat model"
-            title="Threat model"
-            description="Marked files are read first in the next scan. A mark never hides an issue or lowers its severity."
+            aria-label="What Kodus understood about this repository"
+            title="What Kodus understood about this repository"
+            description="Each deep scan with Code fills this in and reads the exposed and sensitive areas first. Edit what is wrong: scans keep your version."
             action={
                 mark &&
                 !adding && (
@@ -106,14 +111,14 @@ export function ThreatModel({
                         size="sm"
                         variant="helper"
                         onClick={() => setAdding(true)}>
-                        Mark an area
+                        Add an area
                     </Button>
                 )
             }>
             {loading && (
                 <div
                     role="status"
-                    aria-label="Loading the threat model"
+                    aria-label="Loading the areas"
                     className="p-5 sm:px-6">
                     <Skeleton className="h-14 rounded-xl" />
                 </div>
@@ -121,7 +126,7 @@ export function ThreatModel({
             {failed && (
                 <ErrorCard
                     role="alert"
-                    message="We couldn’t load the threat model."
+                    message="We couldn’t load the areas of this repository."
                 />
             )}
             {mark && adding && (
@@ -138,17 +143,35 @@ export function ThreatModel({
             )}
             {!loading && !failed && !areas.length && !adding && (
                 <div className="flex flex-col gap-1 px-5 py-4 text-sm sm:px-6">
-                    <p className="font-medium">Nothing mapped yet</p>
+                    <p className="font-medium">Nothing here yet</p>
                     <p className="text-text-secondary">
-                        Files that take outside input show up here after a deep
-                        scan with Code.
+                        The next deep scan with Code fills this in.
                     </p>
                 </div>
             )}
             {areas.length > 0 && (
                 <ul className="divide-card-lv3/60 divide-y text-sm">
-                    {areas.map((area) => (
+                    {shown.map((area) => (
                         <AreaRow key={area.path} area={area} mark={mark} />
+                    ))}
+                    {removed.map((area) => (
+                        <li
+                            key={area.path}
+                            className="text-text-secondary flex flex-wrap items-center gap-2 px-5 py-3 sm:px-6">
+                            <p className="min-w-0 flex-1 text-xs">
+                                <code className="break-all">{area.path}</code>{" "}
+                                removed by your team
+                            </p>
+                            {mark && (
+                                <Button
+                                    size="sm"
+                                    variant="cancel"
+                                    aria-label={`Restore ${area.path}`}
+                                    onClick={() => mark(area.path)}>
+                                    Restore
+                                </Button>
+                            )}
+                        </li>
                     ))}
                 </ul>
             )}
@@ -156,89 +179,63 @@ export function ThreatModel({
     );
 }
 
-function AreaRow({
-    area,
-    mark,
-}: {
-    area: ThreatArea;
-    mark?: (path: string, marks?: TeamMark) => Promise<boolean>;
-}) {
+function AreaRow({ area, mark }: { area: ThreatArea; mark?: Mark }) {
     const [editing, setEditing] = useState(false);
-    const seen = area.seen;
-    // What the map counted; a count of nothing is left out.
-    const counted = (n: number, one: string, many: string) =>
-        n > 0 && `${n} ${n === 1 ? one : many}`;
-    const facts = [
-        ...(seen
-            ? [
-                  counted(seen.entryPoints, "entry point", "entry points"),
-                  counted(seen.authChecks, "access check", "access checks"),
-                  seen.entryPoints > 0 &&
-                      seen.authChecks === 0 &&
-                      "no access check seen in this file",
-                  counted(
-                      seen.sinks,
-                      "dangerous operation",
-                      "dangerous operations",
-                  ),
-                  // Questions to check, never a claim: this is the map, not a finding.
-                  seen.classes.length > 0 &&
-                      "to check: " +
-                          seen.classes
-                              .map((c) => {
-                                  const q = classQuestion(c);
-                                  return q[0].toUpperCase() + q.slice(1) + "?";
-                              })
-                              .join(" "),
-                  ...seen.frameworks,
-              ]
-            : []),
-        area.notSeen && "not seen in the last scan",
-    ].filter(Boolean);
+    // The team's version is the whole answer, never mixed with ours.
+    const says: TeamMark = area.team ?? {
+        exposure: area.kodus?.exposure,
+        assets: area.kodus?.assets,
+    };
+    const why = area.team ? area.team.note : area.kodus?.reason;
+    const close = async (saved: Promise<boolean>) => {
+        const ok = await saved;
+        if (ok) setEditing(false);
+        return ok;
+    };
     return (
-        <li className="flex flex-col gap-1 px-5 py-3 sm:px-6">
-            <div className="flex flex-wrap items-center gap-2">
-                <code className="min-w-0 flex-1 break-all">{area.path}</code>
+        <li className="flex flex-col gap-2 px-5 py-3 sm:px-6">
+            <div className="flex items-start gap-3">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <code className="break-all">{area.path}</code>
+                    <p>{areaSummary(says) || "Nothing sensitive"}</p>
+                    {(why || area.team) && (
+                        <p className="text-text-secondary text-xs break-words">
+                            {[why, area.team && "Edited by your team"]
+                                .filter(Boolean)
+                                .join(" · ")}
+                        </p>
+                    )}
+                </div>
                 {mark && !editing && (
                     <Button
                         size="sm"
                         variant="cancel"
-                        aria-label={`${area.team ? "Change the mark on" : "Mark"} ${area.path}`}
+                        aria-label={`Edit ${area.path}`}
                         onClick={() => setEditing(true)}>
-                        {area.team ? "Change" : "Mark"}
-                    </Button>
-                )}
-                {mark && area.team && !editing && (
-                    <Button
-                        size="sm"
-                        variant="cancel"
-                        aria-label={`Clear the mark on ${area.path}`}
-                        onClick={() => mark(area.path)}>
-                        Clear
+                        Edit
                     </Button>
                 )}
             </div>
-            {facts.length > 0 && (
-                <p className="text-text-secondary text-xs">
-                    {facts.join(" · ")}
-                </p>
-            )}
-            {area.team && (
-                <p className="text-xs">
-                    Marked by your team: {markSummary(area.team)}
-                    {area.team.note ? `. ${area.team.note}` : ""}
-                </p>
-            )}
             {mark && editing && (
                 <MarkForm
                     path={area.path}
-                    initial={area.team}
+                    initial={says}
                     onCancel={() => setEditing(false)}
-                    onSave={async (path, marks) => {
-                        const ok = await mark(path, marks);
-                        if (ok) setEditing(false);
-                        return ok;
-                    }}
+                    onSave={(path, marks) => close(mark(path, marks))}
+                    onRemove={() =>
+                        // One only the team wrote is deleted; one Kodus
+                        // found is remembered, so no scan brings it back.
+                        close(
+                            area.kodus
+                                ? mark(area.path, { removed: true })
+                                : mark(area.path),
+                        )
+                    }
+                    onReset={
+                        area.team && area.kodus
+                            ? () => close(mark(area.path))
+                            : undefined
+                    }
                 />
             )}
         </li>
@@ -250,11 +247,16 @@ function MarkForm({
     initial,
     onSave,
     onCancel,
+    onRemove,
+    onReset,
 }: {
     path?: string;
     initial?: TeamMark;
     onSave: (path: string, marks: TeamMark) => Promise<boolean>;
     onCancel: () => void;
+    onRemove?: () => Promise<boolean>;
+    /** Back to what Kodus understood. */
+    onReset?: () => Promise<boolean>;
 }) {
     const [path, setPath] = useState(fixedPath ?? "");
     const [exposure, setExposure] = useState(initial?.exposure ?? "");
@@ -290,15 +292,15 @@ function MarkForm({
             )}
             <div className="flex flex-wrap gap-2">
                 <Choice
-                    label="Exposure"
-                    placeholder="Exposure"
+                    label="Who can reach it"
+                    placeholder="Who can reach it"
                     value={exposure}
                     onChange={setExposure}
                     options={exposures}
                 />
                 <Choice
-                    label="Criticality"
-                    placeholder="Criticality"
+                    label="Importance"
+                    placeholder="Importance"
                     value={criticality}
                     onChange={setCriticality}
                     options={criticalities}
@@ -336,10 +338,10 @@ function MarkForm({
             />
             {error && (
                 <p role="alert" className="text-danger text-xs">
-                    Could not save. Use a path of this repository, without ..
+                    Could not save. Check the path and try again.
                 </p>
             )}
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
                 <Button
                     size="xs"
                     variant="primary"
@@ -354,6 +356,24 @@ function MarkForm({
                     onClick={onCancel}>
                     Cancel
                 </Button>
+                {onReset && (
+                    <Button
+                        size="xs"
+                        variant="cancel"
+                        type="button"
+                        onClick={async () => setError(!(await onReset()))}>
+                        Use Kodus’s version
+                    </Button>
+                )}
+                {onRemove && (
+                    <Button
+                        size="xs"
+                        variant="cancel"
+                        type="button"
+                        onClick={async () => setError(!(await onRemove()))}>
+                        Remove area
+                    </Button>
+                )}
             </div>
         </form>
     );

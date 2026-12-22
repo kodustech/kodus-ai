@@ -21,11 +21,12 @@ import {
 import { cloudRevisits, factsFor } from '../domain/cloud-facts';
 import { sameCauseByEvidence } from '../domain/root-cause';
 import {
-    seenAreas,
+    deducedAreas,
+    withDeduced,
     teamFacts,
     teamRevisits,
-    withTeamPriority,
-    type SeenArea,
+    withAreaPriority,
+    type DeducedArea,
     type ThreatArea,
 } from '../domain/threat-model';
 import { z } from 'zod';
@@ -329,13 +330,13 @@ export interface SecurityScanEngineParams {
      */
     cloud?: ReadonlyMap<string, string[]>;
     /**
-     * The repository's threat model (threat-models.ts): the team's marks
-     * raise their areas in the plan and reach the lenses and the verifier
-     * in Kodus's words (`teamFacts`); never a severity or a finding.
+     * What is known of the repository's areas (threat-models.ts): each one
+     * rises in the plan, and the team's own marks reach the lenses and the
+     * verifier in Kodus's words (`teamFacts`); never a severity or a finding.
      */
     threatModel?: ThreatArea[];
-    /** What the pattern map saw, and whether it read every language. */
-    onMapped?: (areas: SeenArea[], complete: boolean) => Promise<void>;
+    /** What the planner deduced, and whether it read the whole repository. */
+    onUnderstood?: (areas: DeducedArea[], whole: boolean) => Promise<void>;
     /**
      * A finding's own issue identity (ownFingerprintOf): names the issue a
      * finding folded into another is one more place of. Without it no
@@ -435,6 +436,12 @@ export interface SecurityScanEngineResult {
     lensTrace: ScanLensTrace;
 }
 
+const MAP_AREA_SCHEMA = z.object({
+    path: z.string(),
+    exposure: z.string(),
+    assets: z.array(z.string()),
+    reason: z.string(),
+});
 const MAP_SCHEMA = z.object({
     units: z.array(
         z.object({
@@ -444,6 +451,15 @@ const MAP_SCHEMA = z.object({
             priority: z.number(),
             reason: z.string(),
         }),
+    ),
+    // For people and for the reading order: an answer that lacks them or
+    // gets one wrong loses those, never the plan.
+    areas: z.preprocess(
+        (v) =>
+            Array.isArray(v)
+                ? v.filter((a) => MAP_AREA_SCHEMA.safeParse(a).success)
+                : [],
+        z.array(MAP_AREA_SCHEMA),
     ),
 });
 
@@ -660,20 +676,6 @@ export class SecurityScanEngine {
             });
             throw new ScanFailure(SCAN_MAP_FAILED_MESSAGE);
         }
-        // The threat model's draft: what the map saw. Never fails the scan.
-        await params
-            .onMapped?.(seenAreas(surface), !surface.errors.length)
-            .catch((error) =>
-                logger.warn({
-                    message: 'Security scan could not record its threat model',
-                    context: SecurityScanEngine.name,
-                    error,
-                    metadata: {
-                        organizationId: params.organizationId,
-                        repositoryId: params.repositoryId,
-                    },
-                }),
-            );
         // A file leaves the plan only when every class the map ties it to
         // still holds: a class whose lens failed last time, or one the lenses
         // gained since, brings it back.
@@ -736,16 +738,40 @@ export class SecurityScanEngine {
             // An empty file (a bare `__init__.py`) holds nothing to audit:
             // every lens on it was requests spent reading nothing.
             const empty = emptyFilesOf(blobs);
-            const mapped = await this.plan(
+            const { units: mapped, areas } = await this.plan(
                 params,
                 toRead,
                 listing.filter((f) => readable.has(f) && !empty.has(f)),
                 readable,
                 languages,
             );
-            // The team's high areas: in the plan, and first. Nothing leaves it.
-            const threatModel = params.threatModel ?? [];
-            units = withTeamPriority(
+            // What the planner understood of the repository, kept for people
+            // to correct. Never fails the scan.
+            const known = params.threatModel ?? [];
+            const deduced = deducedAreas(areas, readable, known);
+            await params
+                .onUnderstood?.(deduced, !unchanged.size)
+                .catch((error) =>
+                    logger.warn({
+                        message:
+                            'Security scan could not record what it understood of the repository',
+                        context: SecurityScanEngine.name,
+                        error,
+                        metadata: {
+                            organizationId: params.organizationId,
+                            repositoryId: params.repositoryId,
+                        },
+                    }),
+                );
+            // The exposed and sensitive areas first, the team's word over
+            // ours; the team's high areas join the plan. Nothing leaves it.
+            const threatModel = withDeduced(
+                known,
+                deduced,
+                !unchanged.size,
+                new Date(this.now()).toISOString(),
+            );
+            units = withAreaPriority(
                 withoutHeldClasses(
                     withRevisits(
                         mapped,
@@ -1747,7 +1773,10 @@ export class SecurityScanEngine {
         listing: string[],
         existingFiles: Set<string>,
         languages: string[],
-    ): Promise<ScanUnit[]> {
+    ): Promise<{
+        units: ScanUnit[];
+        areas: z.infer<typeof MAP_SCHEMA>['areas'];
+    }> {
         // As many candidates as the plan may hold: a cut below it would drop
         // files from the plan, and from every scan run after it.
         const candidates = rankCandidates(
@@ -1782,12 +1811,15 @@ export class SecurityScanEngine {
                 runName: `${SCAN_RUN_NAME}-map`,
                 organizationId: params.organizationId,
             });
-            return mergeMapPlan({
-                plan: plan?.units ?? [],
-                candidates,
-                existingFiles,
-                maxUnits: params.maxUnits,
-            });
+            return {
+                units: mergeMapPlan({
+                    plan: plan?.units ?? [],
+                    candidates,
+                    existingFiles,
+                    maxUnits: params.maxUnits,
+                }),
+                areas: plan?.areas ?? [],
+            };
         } catch (error) {
             // The map is a ranking aid; without it the scan still runs on the
             // pattern scan's own order.
@@ -1802,7 +1834,10 @@ export class SecurityScanEngine {
                     repositoryId: params.repositoryId,
                 },
             });
-            return heuristicUnits(candidates, params.maxUnits);
+            return {
+                units: heuristicUnits(candidates, params.maxUnits),
+                areas: [],
+            };
         }
     }
 

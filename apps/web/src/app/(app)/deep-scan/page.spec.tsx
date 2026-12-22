@@ -311,7 +311,7 @@ it("asks for the picked repository's own scans, one outside the recent list incl
                 <DeepScanPage />
             </NuqsTestingAdapter>,
         );
-        // With no repository picked, the threat model offers them.
+        // With no repository picked, Setup offers them.
         fireEvent.click(
             await screen.findByRole("button", { name: "acme/old" }),
         );
@@ -323,7 +323,7 @@ it("asks for the picked repository's own scans, one outside the recent list incl
             }),
         );
         expect(
-            await screen.findByText(/Run a deep scan with Code to see/),
+            await screen.findByText(/A deep scan with Code fills this in/),
         ).toBeTruthy();
     } finally {
         mockScannedRepositories = [];

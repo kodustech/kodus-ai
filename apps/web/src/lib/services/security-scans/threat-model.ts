@@ -17,7 +17,7 @@ async function request<T>(payload: Record<string, unknown>) {
     return res.data;
 }
 
-/** A repository's threat model, and how to mark or clear an area. */
+/** What Kodus understood about a repository, and how to correct it. */
 export function useThreatModel(teamId?: string, repositoryId?: string) {
     const client = useQueryClient();
     const key = ["threat-model", teamId, repositoryId];
@@ -32,7 +32,7 @@ export function useThreatModel(teamId?: string, repositoryId?: string) {
                 operation: "list",
             }),
     });
-    /** Marks for a path, or none to clear them; false when it failed. */
+    /** The team's version of an area, or none to go back; false when it failed. */
     const mark = async (path: string, marks?: TeamMark) => {
         try {
             await request({
