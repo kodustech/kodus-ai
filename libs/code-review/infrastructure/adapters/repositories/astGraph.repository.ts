@@ -711,15 +711,17 @@ export class AstGraphRepository {
      * `excludeFiles`, test nodes left out, as a JSON array in the same shape
      * as the subgraph export. At most `limit` of them, taken round-robin per
      * name (every name's first definition, then every name's second, ...),
-     * so a name defined in many files cannot use up the others' share. Within
-     * a name, definitions in `preferFiles` (the files the changed code
-     * imports or already calls into) come first, then those whose parent is
-     * in `preferTypes` (every name in the changed files, which also covers a
-     * class imported through a barrel index), then those under `preferDirs`
-     * (the directories of the barrels it imports, each ending in `/`), so a
-     * cut does not drop the one a call resolves to. The files outrank the
-     * types because a large changed file can name more classes that define a
-     * name than the name's share holds.
+     * so a name defined in many files cannot use up the others' share.
+     *
+     * The definitions whose parent is in `receiverTypes` (the types of the
+     * objects the added lines call into) are the ones a call resolves to: the
+     * first two of each class come before the round-robin, so no share cuts
+     * them, however many classes the added lines call. The rest are only
+     * likely, and rank within their name in this order: parent in
+     * `signatureTypes` (types the changed functions take or return), file in
+     * `preferFiles` (imported or already called), parent in `preferTypes`
+     * (every name in the changed files), file under `preferDirs` (the
+     * directories of the imported barrels, each ending in `/`), path.
      * Served by idx_ast_nodes_repo_name.
      */
     async exportNamedNodesJsonString(
@@ -730,6 +732,8 @@ export class AstGraphRepository {
         preferFiles: string[] = [],
         preferTypes: string[] = [],
         preferDirs: string[] = [],
+        receiverTypes: string[] = [],
+        signatureTypes: string[] = [],
     ): Promise<string> {
         if (names.length === 0 || limit <= 0) return '[]';
 
@@ -749,12 +753,18 @@ export class AstGraphRepository {
                 'modifiers', n.modifiers
             ))), '[]'::json)::text AS nodes_json
             FROM (
-                SELECT *
+                SELECT *, of_receiver AND row_number() OVER (
+                    PARTITION BY name, parent_name ORDER BY rn
+                ) <= 2 AS resolves
                 FROM (
-                    SELECT *, row_number() OVER (
+                    SELECT *,
+                    -- IS TRUE: a NULL parent_name must not sort first.
+                    (parent_name = ANY($8::text[])) IS TRUE AS of_receiver,
+                    row_number() OVER (
                         PARTITION BY name
-                        -- IS TRUE: a NULL parent_name must not sort first.
-                        ORDER BY file_path = ANY($5::text[]) DESC,
+                        ORDER BY (parent_name = ANY($8::text[])) IS TRUE DESC,
+                                 (parent_name = ANY($9::text[])) IS TRUE DESC,
+                                 file_path = ANY($5::text[]) DESC,
                                  (parent_name = ANY($6::text[])) IS TRUE DESC,
                                  EXISTS (SELECT 1 FROM unnest($7::text[]) dir
                                          WHERE starts_with(file_path, dir)) DESC,
@@ -767,7 +777,7 @@ export class AstGraphRepository {
                       AND kind <> 'Test'
                       AND NOT (file_path = ANY($3::text[]))
                 ) ranked
-                ORDER BY rn, name, file_path, line_start
+                ORDER BY resolves DESC, rn, name, file_path, line_start
                 LIMIT $4
             ) n`,
             [
@@ -778,6 +788,8 @@ export class AstGraphRepository {
                 preferFiles,
                 preferTypes,
                 preferDirs,
+                receiverTypes,
+                signatureTypes,
             ],
         );
 

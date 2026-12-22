@@ -587,6 +587,9 @@ describe('GraphContextService', () => {
                 ['src/b.ts'],
                 expect.arrayContaining(['helperB', 'clamp', 'helperA']),
                 [],
+                // Nothing is called on an object, and no graph.json was read.
+                [],
+                [],
             );
             const base = writtenBaseGraph();
             expect(base.nodes.map((n: any) => n.qualified_name).sort()).toEqual(
@@ -1211,6 +1214,108 @@ describe('GraphContextService', () => {
             expect(preferTypes).toEqual(
                 expect.arrayContaining(['d1499', 'v5999', 'OrderService']),
             );
+        });
+
+        describe('the classes the added lines call into', () => {
+            const receiverTypes = async (...files: FileChange[]) => {
+                await service.generateContext(mockSandbox, files, REPO_ID);
+                return (
+                    mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock
+                ).mock.calls[0][7] as string[];
+            };
+            const changedFile = (
+                path: string,
+                fileContent: string,
+                ...added: string[]
+            ) => ({ ...patchOf(path, ...added)[0], fileContent });
+
+            it.each([
+                [
+                    'a constructor with one parameter per line',
+                    'constructor(\n  private readonly createOrder: CreateOrder,\n  private readonly updateOrder: UpdateOrder,\n) {}',
+                ],
+                [
+                    'a constructor on one line',
+                    'constructor(private createOrder: CreateOrder, private updateOrder: UpdateOrder) {}',
+                ],
+            ])('are read from %s, the siblings left out', async (_, text) => {
+                const types = await receiverTypes(
+                    changedFile(
+                        'src/a.ts',
+                        text,
+                        '    await this.updateOrder.execute(input);',
+                    ),
+                );
+                expect(types).toContain('UpdateOrder');
+                expect(types).not.toContain('CreateOrder');
+            });
+
+            it('are read across a line break before the dot, from new Foo() and from other languages', async () => {
+                const types = await receiverTypes(
+                    changedFile(
+                        'src/a.ts',
+                        'private readonly updateOrder: UpdateOrder,\nnew FooUseCase().run(input);',
+                        '    await this.updateOrder',
+                        '        .execute(input);',
+                        '    new FooUseCase().run(input);',
+                    ),
+                    changedFile(
+                        'app/views.py',
+                        'svc = OrderService()\nother = OtherService()',
+                        '    return svc.save(order)',
+                    ),
+                    changedFile(
+                        'src/A.java',
+                        'private Mailer mailer;\nprivate Queue queue;',
+                        '        mailer.send(order);',
+                    ),
+                );
+                expect(types).toEqual(
+                    expect.arrayContaining([
+                        'UpdateOrder',
+                        'FooUseCase',
+                        'OrderService',
+                        'Mailer',
+                    ]),
+                );
+                expect(types).not.toContain('OtherService');
+                expect(types).not.toContain('Queue');
+            });
+
+            it('are read from the file that makes the call, not from another one that uses the same name', async () => {
+                const types = await receiverTypes(
+                    changedFile(
+                        'src/a.ts',
+                        'private readonly service: OrderService,',
+                        '    this.service.save(order);',
+                    ),
+                    changedFile(
+                        'src/users.ts',
+                        'private readonly service: UserService,',
+                        "    log('x');",
+                    ),
+                );
+                expect(types).toContain('OrderService');
+                expect(types).not.toContain('UserService');
+            });
+        });
+
+        it('sends the types the changed functions take or return apart from the other names', async () => {
+            mockSandbox.readFile.mockImplementation(async (path: string) =>
+                String(path).endsWith('/graph.json')
+                    ? JSON.stringify({ nodes: [run], edges: [] })
+                    : '<context/>',
+            );
+            await service.generateContext(
+                mockSandbox,
+                withPatch('@@ -1,1 +1,1 @@\n+uc.execute(input);'),
+                REPO_ID,
+            );
+            // run is (x: number): number.
+            expect(
+                (mockAstGraphRepo.exportNamedNodesJsonString as jest.Mock).mock
+                    .calls[0][8],
+            ).toEqual(['number']);
         });
 
         it('writes the subgraph as exported when the added lines name nothing', async () => {
