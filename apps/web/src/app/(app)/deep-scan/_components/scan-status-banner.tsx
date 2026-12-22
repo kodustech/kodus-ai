@@ -88,18 +88,13 @@ export const ScanStatusBanner = ({
 
     if (running.length > 0) {
         return (
-            <Banner tone="info" icon={<ScanRadar />}>
-                {running.length > 1 && (
-                    <p className="text-text-primary mb-1 text-sm font-medium">
-                        {running.length} scans running
-                    </p>
-                )}
-                <ul className="divide-info/15 flex flex-col divide-y">
-                    {running.map((scan) => (
-                        <RunningScan key={scan.uuid} scan={scan} />
-                    ))}
-                </ul>
-            </Banner>
+            <ul
+                aria-label="Scans running"
+                className="bg-card-lv1 divide-card-lv2 flex flex-col divide-y rounded-xl px-4">
+                {running.map((scan) => (
+                    <RunningScan key={scan.uuid} scan={scan} />
+                ))}
+            </ul>
         );
     }
 
@@ -166,7 +161,7 @@ export const ScanStatusBanner = ({
               : last.status === "stopped_by_budget"
                 ? `The last scan of ${last.repository.fullName} stopped at its spend limit`
                 : readHeadline
-                  ? `${last.repository.fullName}: ${readHeadline} ${ago(last.finishedAt ?? last.updatedAt)}`
+                  ? `${last.repository.fullName}: ${readHeadline}, ${ago(last.finishedAt ?? last.updatedAt)}`
                   : `${last.repository.fullName} was scanned ${ago(last.finishedAt ?? last.updatedAt)}`;
     const detail =
         last.status === "failed"
@@ -261,41 +256,24 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
         return () => clearInterval(timer);
     }, []);
 
+    const waiting = scan.status === "queued" && !scan.startedAt;
+    const step =
+        scan.analyses?.includes("code") === false
+            ? "reading the repository"
+            : !total
+              ? "mapping the repository"
+              : forecast?.lensRuns
+                ? `at least ${checks} of ${forecast.lensRuns} checks`
+                : `${done} of ${total} ${total === 1 ? "file" : "files"}`;
+
     return (
-        <li className="flex items-start gap-3 py-2 first:pt-0 last:pb-0">
-            <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <p className="text-text-primary text-sm font-medium wrap-anywhere">
-                        {/* Queued again between two jobs: already started. */}
-                        {scan.status === "queued" && !scan.startedAt
-                            ? `Starting a scan of ${scan.repository.fullName}`
-                            : `Scanning ${scan.repository.fullName}`}
-                    </p>
-                    <span className="text-text-secondary text-xs">
-                        {[
-                            scan.analyses?.includes("code") === false
-                                ? "Analyzing inventory"
-                                : total
-                                  ? `${done} of ${total} ${total === 1 ? "file" : "files"} finished${
-                                        !done && checks
-                                            ? `, at least ${checks} of ${forecast!.lensRuns} checks done`
-                                            : ""
-                                    }`
-                                  : "mapping the repository",
-                            analysisLabel(scan),
-                            formatScanSpend(scan),
-                            scan.analyses?.includes("code") !== false &&
-                                formatScanOutcome(scan.outcome),
-                            `started ${formatDistance(
-                                new Date(scan.startedAt ?? scan.createdAt),
-                                now,
-                                { addSuffix: true },
-                            )}`,
-                        ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                    </span>
-                </div>
+        <li className="py-2.5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <p className="text-text-primary min-w-0 text-sm font-medium wrap-anywhere">
+                    {/* Queued again between two jobs: already started. */}
+                    {waiting ? "Starting a scan of " : "Scanning "}
+                    {scan.repository.fullName}
+                </p>
                 <ScanProgressBar
                     percent={
                         total
@@ -303,17 +281,25 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                             : undefined
                     }
                 />
-                {scan.coverage?.forecast && total > 0 && (
-                    <p className="text-text-tertiary mt-1.5 text-xs">
-                        {forecastOneLine(
-                            scan.coverage.forecast,
-                            scan.budget?.maxUsd,
-                        )}
-                    </p>
-                )}
-                <FailedAccounts scan={scan} />
+                <span
+                    className="text-text-secondary text-xs tabular-nums"
+                    title={
+                        forecast && total > 0
+                            ? forecastOneLine(forecast, scan.budget?.maxUsd)
+                            : undefined
+                    }>
+                    {[
+                        step,
+                        formatScanSpend(scan),
+                        formatDistance(
+                            new Date(scan.startedAt ?? scan.createdAt),
+                            now,
+                        ),
+                    ].join(" · ")}
+                </span>
+                <CancelScanButton scan={scan} size="xs" />
             </div>
-            <CancelScanButton scan={scan} />
+            <FailedAccounts scan={scan} />
         </li>
     );
 };
@@ -346,31 +332,8 @@ const FailedAccounts = ({ scan }: { scan: SecurityScan }) => {
     );
 };
 
-const ScanRadar = () => (
-    <span
-        aria-hidden="true"
-        className="border-info/40 bg-info/5 relative block size-10 rounded-full border sm:size-12">
-        <span className="border-info/30 absolute inset-[16%] rounded-full border" />
-        <span className="border-info/30 absolute inset-[32%] rounded-full border" />
-        <span className="bg-info/20 absolute inset-x-0 top-1/2 h-px" />
-        <span className="bg-info/20 absolute inset-y-0 left-1/2 w-px" />
-        <span
-            className="absolute inset-0 rounded-full motion-safe:animate-[spin_3s_linear_infinite]"
-            style={{
-                background:
-                    "conic-gradient(from 0deg, transparent 72%, color-mix(in srgb, currentColor 45%, transparent) 100%)",
-            }}>
-            <span className="bg-info absolute bottom-1/2 left-1/2 h-1/2 w-px" />
-        </span>
-        <span className="absolute inset-[46%] rounded-full bg-current shadow-[0_0_6px_currentColor]" />
-        <span className="absolute top-[26%] left-[68%] size-1 rounded-full bg-current shadow-[0_0_5px_currentColor]" />
-        <span className="absolute top-[62%] left-[21%] size-1 rounded-full bg-current opacity-60" />
-    </span>
-);
-
 const toneClassnames = {
     neutral: "border-card-lv3/60 [--tone:var(--color-text-secondary)]",
-    info: "border-info/30 bg-info/5 [--tone:var(--color-info)]",
     success: "border-success/30 bg-success/5 [--tone:var(--color-success)]",
     warning: "border-warning/30 bg-warning/5 [--tone:var(--color-warning)]",
     danger: "border-danger/30 bg-danger/5 [--tone:var(--color-danger)]",
@@ -404,7 +367,7 @@ const ScanProgressBar = ({ percent }: { percent?: number }) => (
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        className="bg-card-lv3 mt-2.5 h-1 w-full overflow-hidden rounded-full">
+        className="bg-card-lv3 h-1 min-w-24 flex-1 overflow-hidden rounded-full">
         <div
             className={cn(
                 "bg-info h-full rounded-full duration-500 motion-safe:transition-[width]",

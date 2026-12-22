@@ -74,7 +74,7 @@ it("shows the latest run per area and separates incomplete coverage from missing
     );
     fireEvent.click(screen.getByRole("button", { name: /Cloud environments/ }));
     expect(navigate.mock.calls).toEqual([
-        ["findings"],
+        ["issues"],
         ["dependencies"],
         ["cloud"],
     ]);
@@ -90,7 +90,7 @@ it("takes a failed scan to its history instead of a previous report", () => {
     fireEvent.click(
         screen.getByRole("button", { name: /Dependencies.*Not read/ }),
     );
-    expect(navigate).toHaveBeenCalledWith("scans");
+    expect(navigate).toHaveBeenCalledWith("coverage");
 });
 
 it("shows an area the scan only partly read as partial, with what was not read, though the list carries no report", () => {
@@ -281,6 +281,29 @@ describe("what an area read and found clean", () => {
         );
         screen.getByText("Read 34 Dockerfiles and compose files: no issues");
         screen.getByText("No Terraform files found.");
+    });
+
+    it("never says no issues of a Dockerfile whose image is not pinned", () => {
+        mockReport = {
+            sources: [
+                source({
+                    terraformFiles: undefined,
+                    containerFiles: 1,
+                    repository: { id: "1", fullName: "acme/api" },
+                    resources: [
+                        {
+                            kind: "image",
+                            name: "python:3.12-slim",
+                            path: "Dockerfile",
+                            line: 1,
+                        },
+                    ],
+                }),
+            ],
+        };
+        render(<SecurityOverview scans={[infra]} navigate={jest.fn()} />);
+        screen.getByText("No Terraform files found.");
+        expect(screen.queryByText(/no issues/)).toBeNull();
     });
 
     it("counts a compose file that did not parse and names it", () => {

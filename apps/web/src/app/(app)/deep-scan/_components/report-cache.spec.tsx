@@ -4,7 +4,7 @@ import type { SecurityScan } from "@services/security-scans/types";
 import { screen, waitFor } from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
-import { FixQueue } from "./fix-queue";
+import { SecurityIssues } from "./security-issues";
 import { SecurityOverview } from "./security-overview";
 import { renderWithQuery } from "./testing/render-with-query";
 
@@ -13,6 +13,10 @@ jest.mock("@services/permissions/hooks", () => ({
 }));
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
+    securityScansPath: () => "/security-scans",
+}));
+jest.mock("../../issues/_components/issue-details-right-sheet", () => ({
+    IssueDetailsRightSheet: () => null,
 }));
 jest.mock("../../settings/plugins/_components/cloud-account-check", () => ({
     moduleNames: {},
@@ -30,7 +34,7 @@ const latest = {
     createdAt: "2026-12-17T12:00:00Z",
 } as unknown as SecurityScan;
 
-it("reads the latest scan's report once for the fix queue and the overview together", async () => {
+it("reads the latest scan's report once for the issues and the overview together", async () => {
     jest.mocked(getSecurityScan).mockResolvedValue({
         ...latest,
         applicationReport: { catalog: false, partial: false, sources: [] },
@@ -38,7 +42,13 @@ it("reads the latest scan's report once for the fix queue and the overview toget
     renderWithQuery(
         <NuqsTestingAdapter hasMemory>
             <SecurityOverview scans={[latest]} navigate={jest.fn()} />
-            <FixQueue scans={[latest]} findings={[]} />
+            <SecurityIssues
+                scans={[latest]}
+                findings={[]}
+                loading={false}
+                showRepository={false}
+                onCoverage={jest.fn()}
+            />
         </NuqsTestingAdapter>,
     );
     expect(await screen.findByText("Latest scan by area")).toBeTruthy();

@@ -24,21 +24,20 @@ async function request<T>(payload: Record<string, unknown>) {
     return res.data;
 }
 
+/** One cache entry per repository, whoever reads its accepted checks. */
+export const acceptedRisksQuery = (teamId?: string, repositoryId?: string) => ({
+    queryKey: ["accepted-risks", teamId, repositoryId],
+    enabled: !!(teamId && repositoryId),
+    retry: false,
+    queryFn: () =>
+        request<AcceptedRisk[]>({ teamId, repositoryId, operation: "list" }),
+});
+
 /** The repository's accepted checks, and how to accept or undo one. */
 export function useAcceptedRisks(teamId?: string, repositoryId?: string) {
     const client = useQueryClient();
-    const key = ["accepted-risks", teamId, repositoryId];
-    const query = useQuery({
-        queryKey: key,
-        enabled: !!(teamId && repositoryId),
-        retry: false,
-        queryFn: () =>
-            request<AcceptedRisk[]>({
-                teamId,
-                repositoryId,
-                operation: "list",
-            }),
-    });
+    const { queryKey: key } = acceptedRisksQuery(teamId, repositoryId);
+    const query = useQuery(acceptedRisksQuery(teamId, repositoryId));
     const decide = async (checkKey: string, reason: string, until?: string) => {
         try {
             await request({

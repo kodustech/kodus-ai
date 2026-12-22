@@ -40,7 +40,6 @@ import { DependencyAdvisories } from "./dependency-advisories";
 import { InstructionReview } from "./instruction-review";
 import { NotExaminedAreas } from "./not-examined-areas";
 import { RefutedFindings } from "./refuted-findings";
-import { SchedulesButton } from "./schedules-dialog";
 
 const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
     queued: <CircleDashedIcon className="text-info" />,
@@ -60,10 +59,7 @@ const ENDED: SecurityScanStatus[] = [
 export function ScanHistory({ scans }: { scans: SecurityScan[] }) {
     return (
         <section className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold">Recent scans</h2>
-                <SchedulesButton />
-            </div>
+            <h2 className="text-base font-semibold">Recent scans</h2>
             {scans.length ? (
                 <ul className="divide-card-lv3/60 border-card-lv3/60 bg-card-lv1 divide-y rounded-xl border">
                     {scans.map((scan) => (

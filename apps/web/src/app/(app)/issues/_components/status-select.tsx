@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Button } from "@components/ui/button";
 import { ConfirmModal } from "@components/ui/confirm-modal";
 import {
     Select,
@@ -86,6 +87,64 @@ export const useIssueStatusChange = (issueId: string) => {
     });
 };
 
+/** Dismisses a scan finding with why: the dialog's state and its request. */
+const useDismissFinding = (issueId: string, onDone: () => void) => {
+    const queryClient = useQueryClient();
+    const [saving, setSaving] = useState(false);
+    const dismiss = async (input: Dismissal) => {
+        setSaving(true);
+        try {
+            await dismissIssue({ issueId, ...input });
+            applyStatus(queryClient, issueId, "dismissed");
+            onDone();
+        } catch (err) {
+            toast({
+                variant: "warning",
+                title: apiErrorMessage(err) ?? "Failed to dismiss the finding",
+            });
+        } finally {
+            setSaving(false);
+        }
+    };
+    return { dismiss, saving };
+};
+
+/** Dismiss as a button; nothing for a person who cannot change the issue. */
+export const DismissButton = ({
+    issueId,
+    repoId,
+    label = "Dismiss",
+}: {
+    issueId: string;
+    repoId: string;
+    label?: string;
+}) => {
+    const canEdit = usePermission(Action.Update, ResourceType.Issues, repoId);
+    const [open, setOpen] = useState(false);
+    const { dismiss, saving } = useDismissFinding(issueId, () =>
+        setOpen(false),
+    );
+    if (!canEdit) return null;
+
+    return (
+        <>
+            <Button
+                type="button"
+                size="sm"
+                variant="helper"
+                onClick={() => setOpen(true)}>
+                {label}
+            </Button>
+            <DismissFindingDialog
+                open={open}
+                loading={saving}
+                onCancel={() => setOpen(false)}
+                onConfirm={dismiss}
+            />
+        </>
+    );
+};
+
 export const StatusSelect = ({
     issueId,
     status,
@@ -99,28 +158,13 @@ export const StatusSelect = ({
     source?: IssueSource;
 }) => {
     const canEdit = usePermission(Action.Update, ResourceType.Issues, repoId);
-    const queryClient = useQueryClient();
     const [changeIssueParameterAction, { loading }] =
         useIssueStatusChange(issueId);
     const [dialog, setDialog] = useState<"dismiss" | "reopen" | null>(null);
-    const [saving, setSaving] = useState(false);
     const scan = source === "security_scan";
-
-    const dismiss = async (input: Dismissal) => {
-        setSaving(true);
-        try {
-            await dismissIssue({ issueId, ...input });
-            applyStatus(queryClient, issueId, "dismissed");
-            setDialog(null);
-        } catch (err) {
-            toast({
-                variant: "warning",
-                title: apiErrorMessage(err) ?? "Failed to dismiss the finding",
-            });
-        } finally {
-            setSaving(false);
-        }
-    };
+    const { dismiss, saving } = useDismissFinding(issueId, () =>
+        setDialog(null),
+    );
 
     return (
         <>

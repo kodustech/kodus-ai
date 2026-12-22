@@ -1,0 +1,530 @@
+/** @jest-environment jsdom */
+import { TooltipProvider } from "@components/ui/tooltip";
+import { placeKey } from "@libs/security-scan/domain/repository-checks";
+import type { IssueListItem } from "@services/issues/types";
+import { getSecurityScan } from "@services/security-scans/fetch";
+import type { SecurityScan } from "@services/security-scans/types";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { axiosAuthorized } from "src/core/utils/axios";
+
+import { SecurityIssues, unreadNote } from "./security-issues";
+import { renderWithQuery } from "./testing/render-with-query";
+
+global.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+};
+Element.prototype.scrollIntoView = jest.fn();
+jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
+jest.mock("@services/security-scans/fetch", () => ({
+    getSecurityScan: jest.fn(),
+    securityScansPath: () => "/security-scans",
+}));
+jest.mock("src/core/utils/axios", () => ({
+    axiosAuthorized: { post: jest.fn() },
+}));
+jest.mock("../../settings/plugins/_components/cloud-account-check", () => ({
+    moduleNames: {},
+}));
+jest.mock("@components/ui/syntax-highlight", () => ({
+    SyntaxHighlight: () => null,
+}));
+jest.mock("../../issues/_components/copy-fix-prompt-button", () => ({
+    CopyFixPromptButton: ({ label, ids }: { label: string; ids: string[] }) => (
+        <button type="button">
+            {label}: {ids.join(",")}
+        </button>
+    ),
+}));
+jest.mock("../../issues/_components/issue-details-right-sheet", () => ({
+    IssueDetailsRightSheet: ({
+        navigation,
+    }: {
+        navigation: { onNext?: () => void };
+    }) => {
+        const { useQueryState } = jest.requireActual("nuqs");
+        const [peek] = useQueryState("peek");
+        return peek ? (
+            <div data-testid="finding-panel">
+                {peek}
+                <button type="button" onClick={navigation.onNext}>
+                    next
+                </button>
+            </div>
+        ) : null;
+    },
+}));
+
+const repository = {
+    id: "1",
+    platform: "GITHUB",
+    host: "github.com",
+    name: "app",
+    fullName: "org/app",
+};
+const other = { ...repository, id: "2", name: "web", fullName: "org/web" };
+const source = (repo = repository, extra: Record<string, unknown> = {}) => ({
+    repository: repo,
+    packages: [],
+    resources: [],
+    partial: false,
+    secretRisks: [],
+    ...extra,
+});
+const secret = {
+    secretRisks: [
+        {
+            rule: "repository-secret",
+            severity: "high",
+            path: "src/config.ts",
+            line: 3,
+        },
+    ],
+};
+const lodash = {
+    monitoring: {
+        enabled: true,
+        packages: [
+            {
+                name: "lodash",
+                version: "4.17.0",
+                urgency: "now",
+                upgradeTo: "4.17.21",
+                advisories: [{ id: "A", severity: "medium", fixed: "4.17.21" }],
+            },
+        ],
+    },
+};
+const bucket = {
+    severity: "high",
+    kind: "exposure",
+    title: "Public bucket",
+    resource: "b1",
+};
+const buckets = (title = "Make buckets private") => ({
+    accounts: [
+        {
+            connectionId: "c1",
+            name: "prod",
+            status: "read",
+            total: 1,
+            findings: [bucket],
+        },
+    ],
+    cloudPriorities: [
+        {
+            title,
+            why: "",
+            impact: "",
+            fix: "Turn on block public access.",
+            findings: [{ account: "prod", ...bucket }],
+        },
+    ],
+});
+const reports: Record<string, unknown> = {};
+const report = (id: string, sources: unknown[], extra = {}) => {
+    reports[id] = {
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources,
+            ...extra,
+        },
+    };
+};
+const scan = (uuid: string, over: Record<string, unknown> = {}) =>
+    ({
+        uuid,
+        status: "completed",
+        contextProfile: "repository_cloud",
+        teamId: "team",
+        analyses: ["code", "supply", "infrastructure", "cloud"],
+        repository,
+        createdAt: "2026-12-15T12:00:00Z",
+        ...over,
+    }) as unknown as SecurityScan;
+const finding = (uuid: string, over: Record<string, unknown> = {}) =>
+    ({
+        uuid,
+        title: `Bug ${uuid}`,
+        severity: "high",
+        status: "open",
+        source: "security_scan",
+        filePath: `src/${uuid}.ts`,
+        startLine: 7,
+        repository,
+        createdAt: "2026-12-10T12:00:00Z",
+        evidence: { verified: true },
+        ...over,
+    }) as unknown as IssueListItem;
+
+const show = (
+    props: Partial<React.ComponentProps<typeof SecurityIssues>>,
+    searchParams = {},
+) => {
+    const onCoverage = jest.fn();
+    renderWithQuery(
+        <NuqsTestingAdapter hasMemory searchParams={searchParams}>
+            <TooltipProvider>
+                <SecurityIssues
+                    scans={[]}
+                    findings={[]}
+                    loading={false}
+                    showRepository={false}
+                    onCoverage={onCoverage}
+                    {...props}
+                />
+            </TooltipProvider>
+        </NuqsTestingAdapter>,
+    );
+    return onCoverage;
+};
+const titles = () =>
+    screen.queryAllByTestId("issue-title").map((e) => e.textContent);
+const rowOf = (title: string | RegExp) =>
+    screen
+        .getAllByTestId("issue-title")
+        .find((e) =>
+            typeof title === "string"
+                ? e.textContent === title
+                : title.test(e.textContent!),
+        )!
+        .closest("button")!;
+const filter = (name: string, group: string) => {
+    if (!screen.queryByRole("group", { name: group }))
+        fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+    fireEvent.click(
+        within(screen.getByRole("group", { name: group })).getByRole("button", {
+            name,
+        }),
+    );
+};
+
+let marks: unknown[] = [];
+beforeEach(() => {
+    marks = [];
+    for (const key of Object.keys(reports)) delete reports[key];
+    jest.mocked(getSecurityScan).mockReset();
+    jest.mocked(getSecurityScan).mockImplementation((async (id: string) => {
+        if (!(id in reports)) throw new Error("gone");
+        return reports[id];
+    }) as never);
+    jest.mocked(axiosAuthorized.post).mockReset();
+    jest.mocked(axiosAuthorized.post).mockImplementation((async () => ({
+        data: marks,
+    })) as never);
+});
+
+describe("one list for everything", () => {
+    it("puts code, dependencies, infrastructure and cloud in one order, each with how sure it is", async () => {
+        report("s", [source(repository, secret)], { ...lodash, ...buckets() });
+        show({ scans: [scan("s")], findings: [finding("idor")] });
+
+        await screen.findByText("lodash@4.17.0");
+        expect(titles()).toEqual([
+            "Bug idor",
+            "Credential written in the repository",
+            "Make buckets private",
+            "lodash@4.17.0",
+        ]);
+        expect(rowOf("Bug idor").textContent).toMatch(
+            /Code · src\/idor\.ts:7.*Confirmed/,
+        );
+        expect(rowOf("lodash@4.17.0").textContent).toMatch(
+            /Dependencies.*Published advisory/,
+        );
+        expect(rowOf("Make buckets private").textContent).toMatch(
+            /Cloud.*Found by a check/,
+        );
+        expect(screen.getByText("4 issues")).toBeTruthy();
+    });
+
+    it("says how sure in plain words, and never the claim of a finding with no evidence", () => {
+        show({
+            findings: [
+                finding("proven"),
+                finding("assumed", {
+                    evidence: {
+                        verified: true,
+                        assumption: "the port is open",
+                    },
+                }),
+                finding("blocked", {
+                    title: "Secret claim",
+                    evidence: { verified: false },
+                }),
+                finding("old", {
+                    evidence: {
+                        verified: true,
+                        provenAt: {
+                            commitSha: "c1",
+                            files: [{ path: "a", blob: "1" }],
+                        },
+                        seenAt: {
+                            commitSha: "c2",
+                            files: [{ path: "a", blob: "2" }],
+                        },
+                    },
+                }),
+            ],
+        });
+        expect(rowOf("Bug proven").textContent).toContain("Confirmed");
+        expect(rowOf("Bug assumed").textContent).toContain("Check 1 thing");
+        expect(rowOf("Bug old").textContent).toContain("Check again");
+        expect(rowOf(/^Open question/).textContent).toContain("Open question");
+        expect(document.body.textContent).not.toContain("Secret claim");
+        // Nor by searching for it.
+        fireEvent.change(screen.getByLabelText("Search issues"), {
+            target: { value: "Secret claim" },
+        });
+        expect(titles()).toEqual([]);
+    });
+
+    it("keeps the dependencies of an earlier scan when the latest read the code alone", async () => {
+        report("all", [source()], lodash);
+        report("infra", [source(repository, secret)]);
+        show({
+            scans: [
+                scan("infra", { analyses: ["infrastructure"] }),
+                scan("all", { createdAt: "2026-12-01T12:00:00Z" }),
+            ],
+        });
+        await screen.findByText("lodash@4.17.0");
+        expect(titles()).toContain("Credential written in the repository");
+    });
+
+    it("lists every repository's checks, named, and the team's cloud once", async () => {
+        report("a", [source(repository, secret)], buckets());
+        report("b", [source(other, secret)], buckets());
+        show({
+            showRepository: true,
+            scans: [scan("a"), scan("b", { repository: other })],
+        });
+        await waitFor(() =>
+            expect(titles()).toEqual([
+                "Credential written in the repository",
+                "Credential written in the repository",
+                "Make buckets private",
+            ]),
+        );
+        expect(document.body.textContent).toContain("app · Infrastructure");
+        expect(document.body.textContent).toContain("web · Infrastructure");
+    });
+
+    it("marks what the latest scan added since a comparable one", async () => {
+        report("new", [source(repository, secret)]);
+        report("old", [source()]);
+        show({
+            scans: [
+                scan("new"),
+                scan("old", { createdAt: "2026-12-01T12:00:00Z" }),
+            ],
+        });
+        await screen.findByText("Credential written in the repository");
+        await waitFor(() =>
+            expect(
+                rowOf("Credential written in the repository").textContent,
+            ).toMatch(/New$/),
+        );
+    });
+
+    it("lists an account that could not be read as an issue", async () => {
+        report("s", [source()], {
+            accounts: [
+                {
+                    connectionId: "c9",
+                    name: "staging",
+                    status: "failed",
+                    cause: "expired",
+                    total: 0,
+                    findings: [],
+                },
+            ],
+        });
+        show({ scans: [scan("s")] });
+        expect(
+            await screen.findByText("Cloud account staging was not read"),
+        ).toBeTruthy();
+    });
+});
+
+describe("filters", () => {
+    const findings = [
+        finding("one", { cwe: "CWE-89" }),
+        finding("two", { severity: "low" }),
+        finding("three", { status: "dismissed" }),
+    ];
+
+    it("starts at the open ones, and each filter is a chip that clears it", () => {
+        show({ findings });
+        expect(titles()).toEqual(["Bug one", "Bug two"]);
+        filter("Dismissed", "Status");
+        expect(titles()).toEqual(["Bug three"]);
+        fireEvent.click(
+            screen.getByRole("button", { name: "Remove Status: Dismissed" }),
+        );
+        expect(titles()).toEqual(["Bug one", "Bug two"]);
+        filter("Low", "Severity");
+        expect(titles()).toEqual(["Bug two"]);
+    });
+
+    it("searches titles, paths and CWEs", () => {
+        show({ findings });
+        const search = screen.getByLabelText("Search issues");
+        fireEvent.change(search, { target: { value: "cwe-89" } });
+        expect(titles()).toEqual(["Bug one"]);
+        fireEvent.change(search, { target: { value: "src/two" } });
+        expect(titles()).toEqual(["Bug two"]);
+        fireEvent.change(search, { target: { value: "nothing" } });
+        expect(screen.getByText("No issues match these filters")).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+        expect(titles()).toHaveLength(2);
+    });
+
+    it("offers one prompt for the code issues of one repository, not of several", () => {
+        show({ findings });
+        expect(
+            screen.getByText("Copy fix prompt for 2 code issues: one,two"),
+        ).toBeTruthy();
+    });
+
+    it("offers none across repositories", () => {
+        show({
+            findings: [finding("one"), finding("two", { repository: other })],
+        });
+        expect(screen.queryByText(/Copy fix prompt for/)).toBeNull();
+    });
+});
+
+describe("opening a row", () => {
+    it("opens a finding in its panel, and next goes on to whatever comes after", async () => {
+        report("s", [source(repository, secret)]);
+        show({ scans: [scan("s")], findings: [finding("idor")] });
+        await screen.findByText("Credential written in the repository");
+        fireEvent.click(rowOf("Bug idor"));
+        expect(
+            (await screen.findByTestId("finding-panel")).textContent,
+        ).toContain("idor");
+        fireEvent.click(screen.getByText("next"));
+        const panel = await screen.findByRole("dialog");
+        expect(panel.textContent).toContain(
+            "Credential written in the repository",
+        );
+        expect(screen.queryByTestId("finding-panel")).toBeNull();
+    });
+
+    it("tells a check's fix and place, copies its prompt, and opens its report", async () => {
+        const { ClipboardHelpers } = jest.requireActual(
+            "src/core/utils/clipboard",
+        );
+        const copy = jest.fn();
+        ClipboardHelpers.copyTextToClipboard = copy;
+        report("s", [source(repository, secret)]);
+        const onCoverage = show(
+            { scans: [scan("s")] },
+            { item: "secret:repository-secret" },
+        );
+        const panel = within(await screen.findByRole("dialog"));
+        expect(panel.getByText("How to fix")).toBeTruthy();
+        expect(panel.getByText("src/config.ts:3")).toBeTruthy();
+        fireEvent.click(panel.getByRole("button", { name: "Copy fix prompt" }));
+        expect(copy.mock.calls[0][0]).toContain("src/config.ts:3");
+        expect(copy.mock.calls[0][0]).toContain("repository: org/app");
+        fireEvent.click(
+            panel.getByRole("button", { name: "Open the full report" }),
+        );
+        expect(onCoverage).toHaveBeenCalledWith(
+            "infrastructure",
+            "secret:repository-secret",
+        );
+    });
+
+    it("takes a check the team accepted out of the open ones, with who and why under Dismissed", async () => {
+        report("s", [source(repository, secret)]);
+        marks = [
+            {
+                key: placeKey("secret", "repository-secret", "src/config.ts"),
+                reason: "Test fixture value",
+                by: "ops@example.com",
+                at: "2026-12-01T00:00:00Z",
+                until: "2099-03-01T23:59:59Z",
+            },
+        ];
+        show({ scans: [scan("s")], findings: [finding("idor")] });
+        // Listed once its report and the team's decisions are read.
+        filter("Dismissed", "Status");
+        await waitFor(() =>
+            expect(titles()).toEqual(["Credential written in the repository"]),
+        );
+        filter("Open", "Status");
+        expect(titles()).toEqual(["Bug idor"]);
+        filter("Dismissed", "Status");
+        fireEvent.click(rowOf("Credential written in the repository"));
+        const panel = await screen.findByRole("dialog", {
+            name: "Credential written in the repository",
+        });
+        expect(panel.textContent).toContain("Test fixture value");
+        expect(panel.textContent).toContain("ops@example.com");
+        expect(within(panel).getByText("Reopen")).toBeTruthy();
+        expect(within(panel).queryByText("Dismiss")).toBeNull();
+    });
+});
+
+describe("what an empty list means", () => {
+    const whole = { unitsTotal: 10, unitsDone: 10, unitsFailed: 0 };
+
+    it("is clean only after a scan that read everything", async () => {
+        report("s", [source()]);
+        show({ scans: [scan("s", { coverage: whole })] });
+        expect(await screen.findByText("No open issues")).toBeTruthy();
+        expect(screen.queryByText("See coverage")).toBeNull();
+    });
+
+    it("never reads as clean when only part of the code was read", async () => {
+        report("s", [source()]);
+        const onCoverage = show({
+            scans: [
+                scan("s", {
+                    coverage: { ...whole, unitsTotal: 2027, unitsDone: 4 },
+                }),
+            ],
+        });
+        expect(
+            await screen.findByText("No open issues in what was read"),
+        ).toBeTruthy();
+        expect(screen.getByText(/4 of 2,027 files read in full/)).toBeTruthy();
+        fireEvent.click(screen.getByText("See coverage"));
+        expect(onCoverage).toHaveBeenCalledWith();
+    });
+
+    it("never reads as clean before a scan finished, or when a report is missing", async () => {
+        show({ scans: [scan("r", { status: "running" })] });
+        expect(screen.getByText("No scan has finished yet")).toBeTruthy();
+        document.body.innerHTML = "";
+        show({ scans: [scan("lost", { coverage: whole })] });
+        expect(await screen.findByText(/could not be loaded/)).toBeTruthy();
+        expect(
+            screen.getByText("No open issues in what was read"),
+        ).toBeTruthy();
+    });
+
+    it("says why the last scan cannot speak for the rest", () => {
+        const note = (over: Record<string, unknown>) =>
+            unreadNote([scan("s", over)]);
+        expect(note({ coverage: whole })).toBeUndefined();
+        expect(note({ status: "failed" })).toMatch(/failed before it finished/);
+        expect(note({ status: "stopped_by_budget" })).toMatch(/spending limit/);
+        expect(note({ coverage: whole, readGaps: ["packages"] })).toMatch(
+            /did not read everything/,
+        );
+        expect(
+            unreadNote([
+                scan("a", { coverage: whole }),
+                scan("b", { repository: other, status: "failed" }),
+            ]),
+        ).toMatch(/^1 of 2 repositories/);
+    });
+});

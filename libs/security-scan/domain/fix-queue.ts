@@ -213,17 +213,78 @@ export function guardFindingDescription(
     readiness: FindingReadiness,
     place: FindingPlace = {},
 ): string {
+    const parts = splitFindingDescription(description);
+    if (parts.fix === undefined) return description;
+    return (
+        parts.text + findingFixText(parts.fix, readiness, place) + parts.meta
+    );
+}
+
+/**
+ * The parts of a stored deep scan description, as buildIssueDescription
+ * writes it: everything up to the fix ("**Fix**" included), the fix, and the
+ * closing CWE or "found at" line. The three joined are the description.
+ */
+export function splitFindingDescription(description: string): {
+    text: string;
+    fix?: string;
+    meta: string;
+} {
     const mark = '**Fix**\n';
     const at = description.indexOf(mark);
-    if (at < 0) return description;
-    const head = description.slice(0, at + mark.length);
+    if (at < 0) return { text: description, meta: '' };
+    const text = description.slice(0, at + mark.length);
     const rest = description.slice(at + mark.length);
     const tail = /\n\n((?:CWE-\d+)?(?: · )?(?:found at [0-9a-f]+)?)$/.exec(
         rest,
     );
     const meta = tail && tail[1] ? tail[0] : '';
-    const fix = meta ? rest.slice(0, rest.length - meta.length) : rest;
-    return head + findingFixText(fix, readiness, place) + meta;
+    return {
+        text,
+        fix: meta ? rest.slice(0, rest.length - meta.length) : rest,
+        meta,
+    };
+}
+
+/** The longest "what can happen" sentence the panel opens with. */
+const IMPACT_MAX = 220;
+
+/**
+ * What can happen, in one sentence, from the "Impact:" part a scan writes in
+ * a finding's description. The scan's own words, cut at the end of a clause
+ * or a word; nothing when the description has no such part. Never for a
+ * blocked finding: its report is not shown.
+ */
+export function findingImpact(
+    description: string,
+    readiness: FindingReadiness,
+): string | undefined {
+    if (readiness.tier === 'blocked') return undefined;
+    const part =
+        /(?:^|\s)(?:\*\*)?Impact:?(?:\*\*)?:?\s+([\s\S]+?)(?=\s(?:\*\*)?Fix\b(?:\*\*)?:?|$)/.exec(
+            description,
+        )?.[1];
+    // "e.g." is no end of a sentence, and reads worse than the words.
+    const words = (part ?? '')
+        .replace(/\be\.g\.,?\s/g, 'for example ')
+        .replace(/\bi\.e\.,?\s/g, 'that is ');
+    const sentence = clean(firstSentence(words), 5000);
+    if (!sentence) return undefined;
+    let text = sentence;
+    if (text.length > IMPACT_MAX) {
+        const head = text.slice(0, IMPACT_MAX);
+        const clause = Math.max(
+            head.lastIndexOf('; '),
+            head.lastIndexOf(' \u2014 '),
+        );
+        text =
+            clause > 40
+                ? text.slice(0, clause) + '.'
+                : text
+                      .slice(0, text.slice(0, IMPACT_MAX - 1).lastIndexOf(' '))
+                      .replace(/[\s,;(]+$/, '') + '…';
+    }
+    return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
@@ -348,6 +409,12 @@ const areaRank: Record<QueueArea, number> = {
     dependency: 2,
     cloud: 3,
 };
+
+/** Worst first, then how sure, then area: the order of every list of items. */
+export const compareQueueItems = (a: QueueItem, b: QueueItem) =>
+    rank[a.severity] - rank[b.severity] ||
+    orderRank(a) - orderRank(b) ||
+    areaRank[a.area] - areaRank[b.area];
 
 const severityOf = (s: string): QueueSeverity =>
     s in rank ? (s as QueueSeverity) : 'low';
@@ -576,12 +643,7 @@ export function fixQueue(input: {
             },
         })),
     ];
-    return items.sort(
-        (a, b) =>
-            rank[a.severity] - rank[b.severity] ||
-            orderRank(a) - orderRank(b) ||
-            areaRank[a.area] - areaRank[b.area],
-    );
+    return items.sort(compareQueueItems);
 }
 
 /** Keys the earlier scan listed that the latest no longer does. */

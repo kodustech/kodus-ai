@@ -389,9 +389,9 @@ export function SecretChecks({
 }) {
     const issues = secretIssues(sources, live);
     const unread = sources.some((s) => s.secretsUnread);
-    if (!issues.length && !unread) return null;
     // Counts are of the places still shown, not the ones accepted.
     const { marks } = useContext(Accepted);
+    if (!issues.length && !unread) return null;
     const shown = acceptedView(issues, marks).issues;
     const places = shown.reduce((n, i) => n + i.resources.length, 0);
     const samples =

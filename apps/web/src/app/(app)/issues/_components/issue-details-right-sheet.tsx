@@ -27,13 +27,8 @@ import {
 } from "@components/ui/tooltip";
 import { usePrevious } from "@hooks/use-previous";
 import { useShortcut } from "@hooks/use-shortcut";
-import { guardFindingDescription } from "@libs/security-scan/domain/fix-queue";
 import { useIssue } from "@services/issues/hooks";
 import type { IssueListItem } from "@services/issues/types";
-import {
-    categoryLabel,
-    issueHistory,
-} from "@services/security-scans/decisions";
 import { useQueryClient } from "@tanstack/react-query";
 import {
     ArrowDownIcon,
@@ -53,22 +48,19 @@ import { ClipboardHelpers } from "src/core/utils/clipboard";
 import { cn } from "src/core/utils/components";
 import { generateQueryKey } from "src/core/utils/reactQuery";
 
-import { DecisionHistory } from "../../deep-scan/_components/decision-history";
 import { CopyFixPromptButton } from "./copy-fix-prompt-button";
-import { FindingTierBadge } from "./security-scan/finding-tier-badge";
-import { issuePlace, issueReadiness } from "./security-scan/format";
-import {
-    IssueSecurityEvidence,
-    IssueSecurityFacts,
-} from "./security-scan/issue-security-details";
-import { SecurityScanBadge } from "./security-scan/security-scan-badge";
+import { FindingPanel } from "./security-scan/finding-panel";
+import type { PanelNavigation } from "./security-scan/panel";
 import { SeverityLevelSelect } from "./severity-level-select";
 import { StatusSelect } from "./status-select";
 
 export const IssueDetailsRightSheet = ({
     issues,
+    navigation,
 }: {
     issues: IssueListItem[];
+    /** Replaces previous and next among `issues`: a list that mixes sources. */
+    navigation?: PanelNavigation;
 }) => {
     const queryClient = useQueryClient();
     const [peek, setPeek] = useQueryState("peek");
@@ -100,36 +92,37 @@ export const IssueDetailsRightSheet = ({
         });
     }, [peek]);
 
-    useShortcut(
-        "escape",
-        () => {
-            setPeek(null);
-        },
-        { enabled: !!peek },
-    );
-
-    useShortcut(
-        "k",
-        () => {
-            setPeek(previousIssueId!);
-        },
-        { enabled: !!peek && !!previousIssueId },
-    );
-
-    useShortcut(
-        "j",
-        () => {
-            setPeek(nextIssueId!);
-        },
-        { enabled: !!peek && !!nextIssueId },
-    );
+    // A scan finding's panel has its own, over the list it was opened from.
+    const shortcuts = !!peek && issue?.source !== "security_scan";
+    useShortcut("escape", () => setPeek(null), { enabled: shortcuts });
+    useShortcut("k", () => setPeek(previousIssueId!), {
+        enabled: shortcuts && !!previousIssueId,
+    });
+    useShortcut("j", () => setPeek(nextIssueId!), {
+        enabled: shortcuts && !!nextIssueId,
+    });
 
     if (!peek || !issue) return null;
 
-    const isSecurityScan = issue.source === "security_scan";
-    // How ready a deep scan finding is to act on. A blocked one shows only
-    // its open question; a fix that cannot be undone shows only when proven.
-    const readiness = isSecurityScan ? issueReadiness(issue) : undefined;
+    const nav: PanelNavigation = navigation ?? {
+        onPrevious: previousIssueId
+            ? () => setPeek(previousIssueId)
+            : undefined,
+        onNext: nextIssueId ? () => setPeek(nextIssueId) : undefined,
+    };
+
+    // A scan finding reads by what can happen and what to do, not as one
+    // description: it has a panel of its own.
+    if (issue.source === "security_scan")
+        return (
+            <FindingPanel
+                key={peek}
+                issue={issue}
+                issueId={peek}
+                onClose={() => setPeek(null)}
+                {...nav}
+            />
+        );
 
     return (
         <Sheet modal={false} open>
@@ -231,9 +224,7 @@ export const IssueDetailsRightSheet = ({
 
                 <SheetHeader>
                     <SheetTitle>
-                        <Markdown className="font-bold">
-                            {readiness?.question ?? issue.title}
-                        </Markdown>
+                        <Markdown className="font-bold">{issue.title}</Markdown>
                     </SheetTitle>
 
                     <SheetDescription>Opened {issue.age}</SheetDescription>
@@ -244,10 +235,6 @@ export const IssueDetailsRightSheet = ({
                             severity={issue.severity}
                             repoId={issue.repository.id}
                         />
-                        {isSecurityScan && <SecurityScanBadge />}
-                        {readiness && (
-                            <FindingTierBadge readiness={readiness} />
-                        )}
                     </div>
                 </SheetHeader>
 
@@ -303,34 +290,7 @@ export const IssueDetailsRightSheet = ({
                                 {issue.fileLink.label}
                             </Link>
                         </div>
-
-                        {isSecurityScan && <IssueSecurityFacts issue={issue} />}
                     </div>
-
-                    {isSecurityScan && (
-                        <IssueSecurityEvidence issue={issue} issueId={peek} />
-                    )}
-
-                    {isSecurityScan && (
-                        <div className="mt-6 space-y-2 px-6 text-sm">
-                            {issue.status === "dismissed" &&
-                                issue.security?.dismissal && (
-                                    <p className="text-text-secondary">
-                                        {categoryLabel(
-                                            issue.security.dismissal.category,
-                                        )}
-                                        : {issue.security.dismissal.reason}
-                                        {issue.security.dismissal.until
-                                            ? ` It reopens on ${issue.security.dismissal.until.slice(0, 10)}.`
-                                            : ""}
-                                    </p>
-                                )}
-                            <DecisionHistory
-                                queryKey={["issue-decisions", peek]}
-                                load={() => issueHistory(peek)}
-                            />
-                        </div>
-                    )}
 
                     <div className="mt-10 px-6">
                         <Heading variant="h3" className="mb-2">
@@ -338,98 +298,71 @@ export const IssueDetailsRightSheet = ({
                         </Heading>
 
                         <div className="mb-10 flex flex-col gap-4">
-                            {/* A scan's description is structured markdown
-                                (lists, fenced code): splitting it on sentences
-                                would cut through code blocks. */}
-                            {readiness?.tier === "blocked" ? (
-                                <p
-                                    className="text-text-secondary"
-                                    data-testid="finding-open-question">
-                                    {readiness.question} Its report is not shown
-                                    until the evidence is there: read the code
-                                    at this place first.
-                                </p>
-                            ) : isSecurityScan && readiness ? (
-                                <Markdown className="text-text-secondary">
-                                    {guardFindingDescription(
-                                        issue.description,
-                                        readiness,
-                                        issuePlace(issue),
-                                    )}
-                                </Markdown>
-                            ) : (
-                                issue.description
-                                    // break after `. ` that is not inside double quotes
-                                    .split(new RegExp(/(?![^"]*"\B)[.]\s/g))
-                                    .map((p, i) => (
-                                        <Markdown
-                                            key={i}
-                                            className="text-text-secondary">
-                                            {/* splitted string cut a `. ` in the end of each part */}
-                                            {p.endsWith("..") ||
-                                            !p.endsWith(".")
-                                                ? `${p}.`
-                                                : p}
-                                        </Markdown>
-                                    ))
-                            )}
+                            {issue.description
+                                // break after `. ` that is not inside double quotes
+                                .split(new RegExp(/(?![^"]*"\B)[.]\s/g))
+                                .map((p, i) => (
+                                    <Markdown
+                                        key={i}
+                                        className="text-text-secondary">
+                                        {/* splitted string cut a `. ` in the end of each part */}
+                                        {p.endsWith("..") || !p.endsWith(".")
+                                            ? `${p}.`
+                                            : p}
+                                    </Markdown>
+                                ))}
                         </div>
                     </div>
                 </ScrollArea>
 
-                {/* PR reactions: a scan finding has no PR to react on. */}
-                {!isSecurityScan && (
-                    <>
-                        <Separator />
+                <Separator />
 
-                        <SheetFooter className="mt-4">
-                            <Card className="text-sm" color="lv1">
-                                <CardHeader className="flex flex-row items-center justify-between gap-6 py-4">
-                                    <p>Team feedback from PR reactions</p>
+                <SheetFooter className="mt-4">
+                    <Card className="text-sm" color="lv1">
+                        <CardHeader className="flex flex-row items-center justify-between gap-6 py-4">
+                            <p>Team feedback from PR reactions</p>
 
-                                    <div className="flex items-center gap-1">
-                                        <Badge
-                                            size="xs"
-                                            variant="helper"
-                                            className="pointer-events-none min-w-16"
-                                            leftIcon={
-                                                <ThumbsUpIcon className="text-success mr-1" />
-                                            }>
-                                            {issue.reactions.thumbsUp}
-                                        </Badge>
+                            <div className="flex items-center gap-1">
+                                <Badge
+                                    size="xs"
+                                    variant="helper"
+                                    className="pointer-events-none min-w-16"
+                                    leftIcon={
+                                        <ThumbsUpIcon className="text-success mr-1" />
+                                    }>
+                                    {issue.reactions.thumbsUp}
+                                </Badge>
 
-                                        <Badge
-                                            size="xs"
-                                            variant="helper"
-                                            className="pointer-events-none min-w-16"
-                                            leftIcon={
-                                                <ThumbsDownIcon className="text-danger mr-1" />
-                                            }>
-                                            {issue.reactions.thumbsDown}
-                                        </Badge>
-                                    </div>
-                                </CardHeader>
+                                <Badge
+                                    size="xs"
+                                    variant="helper"
+                                    className="pointer-events-none min-w-16"
+                                    leftIcon={
+                                        <ThumbsDownIcon className="text-danger mr-1" />
+                                    }>
+                                    {issue.reactions.thumbsDown}
+                                </Badge>
+                            </div>
+                        </CardHeader>
 
-                                <Progress
-                                    data-value={issue.reactions.thumbsUp}
-                                    data-max={
-                                        issue.reactions.thumbsUp +
-                                        issue.reactions.thumbsDown
-                                    }
-                                    className={cn(
-                                        "h-1",
-                                        "[--progress-background:var(--color-danger)]",
-                                        "[--progress-foreground:var(--color-success)]",
+                        <Progress
+                            data-value={issue.reactions.thumbsUp}
+                            data-max={
+                                issue.reactions.thumbsUp +
+                                issue.reactions.thumbsDown
+                            }
+                            className={cn(
+                                "h-1",
+                                "[--progress-background:var(--color-danger)]",
+                                "[--progress-foreground:var(--color-success)]",
 
-                                        !issue.reactions.thumbsUp &&
-                                            !issue.reactions.thumbsDown &&
-                                            "[--progress-background:var(--color-card-lv3)]",
-                                    )}
-                                />
-                            </Card>
-                        </SheetFooter>
-                    </>
-                )}
+                                !issue.reactions.thumbsUp &&
+                                    !issue.reactions.thumbsDown &&
+                                    "[--progress-background:var(--color-card-lv3)]",
+                            )}
+                        />
+                    </Card>
+                </SheetFooter>
             </SheetContent>
         </Sheet>
     );

@@ -2,6 +2,7 @@
 
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import { imageIssues } from "@services/security-scans/image-issues";
 import {
     areaReadLine,
     cloudAreaState,
@@ -22,15 +23,16 @@ import { Boxes, ChevronRight, Cloud, Layers3, ShieldCheck } from "lucide-react";
 
 import { SCAN_STATUS_LABEL } from "../../issues/_components/security-scan/format";
 import { CloudAccountRows } from "./cloud-account-rows";
+import { repositoryKey } from "./repository-filter";
 
 const areas = [
-    ["code", "Code security", ShieldCheck, "findings"],
+    ["code", "Code security", ShieldCheck, "issues"],
     ["supply", "Dependencies", Boxes, "dependencies"],
     ["infrastructure", "Infrastructure as code", Layers3, "infrastructure"],
     ["cloud", "Cloud environments", Cloud, "cloud"],
 ] as const;
 
-function includesArea(scan: SecurityScan, area: Analysis) {
+export function includesArea(scan: SecurityScan, area: Analysis) {
     if (scan.analyses) return scan.analyses.includes(area);
     return (
         area === "code" ||
@@ -58,7 +60,7 @@ export function reportPresent(scan: SecurityScan) {
  * leaves the report out, so this reads the gaps stored beside it; the code
  * gap is worked out from the scan's coverage, never stored.
  */
-function gapsFor(scan: SecurityScan, area: Analysis) {
+export function gapsFor(scan: SecurityScan, area: Analysis) {
     if (area === "code")
         return codeReadGap(scan.coverage) ? [READ_GAP_TEXT.code] : [];
     return (scan.readGaps ?? [])
@@ -168,16 +170,25 @@ export function readLines(
         const terraformFiles = sum((s) => s.terraformFiles ?? 0);
         lines.push(
             areaReadLine({
-                unit: "Terraform files",
+                unit:
+                    terraformFiles === 1 ? "Terraform file" : "Terraform files",
                 read: terraformFiles,
                 issues: sum((s) => s.terraformRisks?.length ?? 0),
                 gap: gap || sources.some((s) => s.terraformIncomplete),
             }),
             areaReadLine({
-                unit: "Dockerfiles and compose files",
+                unit:
+                    containerFiles === 1
+                        ? "Dockerfile or compose file"
+                        : "Dockerfiles and compose files",
                 read: Math.max(containerFiles - unreadContainers.length, 0),
                 total: containerFiles,
-                issues: sum((s) => s.containerRisks?.length ?? 0),
+                // An image not pinned is an issue of the file that names it.
+                issues:
+                    sum((s) => s.containerRisks?.length ?? 0) +
+                    imageIssues(
+                        sources.filter((s) => s.resources) as never,
+                    ).filter((i) => !i.group).length,
                 gap,
                 unreadPaths: unreadContainers,
             }),
@@ -225,6 +236,8 @@ export function SecurityOverview({
     navigate: (view: string) => void;
 }) {
     const cloudScan = scans.find((s) => includesArea(s, "cloud"));
+    const severalRepositories =
+        new Set(scans.map((s) => repositoryKey(s.repository))).size > 1;
     return (
         <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">Latest scan by area</h2>
@@ -238,6 +251,7 @@ export function SecurityOverview({
                         target={target}
                         scan={scans.find((s) => includesArea(s, area))}
                         hasAnyScan={scans.length > 0}
+                        showRepository={severalRepositories}
                         navigate={navigate}
                     />
                 ))}
@@ -254,6 +268,7 @@ type AreaRowProps = {
     target: string;
     scan?: SecurityScan;
     hasAnyScan: boolean;
+    showRepository: boolean;
     navigate: (view: string) => void;
 };
 
@@ -292,6 +307,7 @@ function AreaRowView({
     target,
     scan,
     hasAnyScan,
+    showRepository,
     navigate,
     manage,
     report,
@@ -333,7 +349,7 @@ function AreaRowView({
           : area === "code" && codeText
             ? codeText
             : gaps.length
-              ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}. Not reading something is not the same as clean.`
+              ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}.`
               : undefined;
     const warn = gaps.length > 0 || !!codeText || unread;
     const reads = ended
@@ -349,7 +365,7 @@ function AreaRowView({
                         (isSecurityScanActive(scan) ||
                             scan.status === "failed" ||
                             scan.status === "cancelled")
-                        ? "scans"
+                        ? "coverage"
                         : target,
                 )
             }
@@ -357,7 +373,7 @@ function AreaRowView({
             <Icon aria-hidden className="text-text-secondary size-4" />
             <span className="font-medium">{label}</span>
             <span className="text-text-secondary col-start-2 row-start-2 truncate text-xs md:col-auto md:row-auto md:text-sm">
-                {scan?.repository.fullName}
+                {showRepository && scan?.repository.fullName}
             </span>
             <span className="text-text-secondary flex items-center gap-2 text-xs">
                 {scan && (

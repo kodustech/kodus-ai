@@ -1,5 +1,6 @@
 "use client";
 
+import { Fragment, type ReactNode } from "react";
 import { Button } from "@components/ui/button";
 import {
     Collapsible,
@@ -7,14 +8,8 @@ import {
     CollapsibleIndicator,
     CollapsibleTrigger,
 } from "@components/ui/collapsible";
-import { Heading } from "@components/ui/heading";
 import { Link } from "@components/ui/link";
 import { SyntaxHighlight } from "@components/ui/syntax-highlight";
-import {
-    findingNeeds,
-    findingTouches,
-    touchesText,
-} from "@libs/security-scan/domain/fix-queue";
 import type {
     IssueFixCheck,
     IssueItem,
@@ -22,19 +17,10 @@ import type {
 } from "@services/issues/types";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import {
-    BracesIcon,
-    FlaskConicalIcon,
-    ShieldCheckIcon,
-    ShieldIcon,
-    UserIcon,
-} from "lucide-react";
-import { cn } from "src/core/utils/components";
 
 import { useIssueStatusChange } from "../status-select";
 import {
     cweUrl,
-    findingProof,
     FIX_CHECK_RULE,
     fixCheckSummary,
     formatOwner,
@@ -47,9 +33,9 @@ import {
     readerKindLabel,
     readerLink,
     reproductionStatus,
-    VULNERABILITY_CLASS_LABEL,
     VULNERABILITY_CLASS_TECHNICAL,
 } from "./format";
+import { PanelDetail, PlaceList } from "./panel";
 
 const linkClassName =
     "text-text-secondary link-hover:text-primary-light link-focused:text-primary-light underline";
@@ -60,7 +46,37 @@ const toneClassName = {
     neutral: "text-text-secondary",
 } as const;
 
-/** Rows for the issue sheet's link block: CWE and class, function, owner. */
+/** Pull requests that may fix it, or did: links under the title. */
+export const IssueFixLinks = ({
+    security,
+}: {
+    security: IssueItem["security"];
+}) => (
+    <>
+        {security?.candidateFixes?.map((pr) => (
+            <a
+                className={linkClassName}
+                target="_blank"
+                rel="noreferrer"
+                key={pr.number}
+                href={pr.url}>
+                Possible fix · PR #{pr.number}
+            </a>
+        ))}
+        {security?.verifiedFixes?.map((pr) => (
+            <a
+                className={linkClassName}
+                target="_blank"
+                rel="noreferrer"
+                key={pr.sha}
+                href={pr.url}>
+                Fix verified in PR #{pr.number} · {pr.sha.slice(0, 7)}
+            </a>
+        ))}
+    </>
+);
+
+/** The technical names: class, CWE, function, and who said who owns it. */
 export const IssueSecurityFacts = ({
     issue,
 }: {
@@ -69,12 +85,6 @@ export const IssueSecurityFacts = ({
     const { security, owner } = issue;
     const cwe = security?.cwe;
     const cweLink = cwe ? cweUrl(cwe) : undefined;
-    // An unproven finding is told only as its open question: no sentence
-    // says what may happen, so the class shows by its technical name alone.
-    const vulnerabilityClass =
-        security?.vulnerabilityClass && issueReadiness(issue).tier !== "blocked"
-            ? VULNERABILITY_CLASS_LABEL[security.vulnerabilityClass]
-            : undefined;
     const technical = security?.vulnerabilityClass
         ? VULNERABILITY_CLASS_TECHNICAL[security.vulnerabilityClass]
         : undefined;
@@ -82,97 +92,61 @@ export const IssueSecurityFacts = ({
     const ownerNote = owner?.origin
         ? OWNER_ORIGIN_NOTE[owner.origin]
         : undefined;
+    const rows: [string, ReactNode][] = [];
+    if (technical || cwe)
+        rows.push([
+            "Kind",
+            <>
+                {technical}
+                {technical && cwe && " · "}
+                {cwe &&
+                    (cweLink ? (
+                        <Link
+                            target="_blank"
+                            href={cweLink}
+                            className={linkClassName}>
+                            {cwe}
+                        </Link>
+                    ) : (
+                        cwe
+                    ))}
+            </>,
+        ]);
+    if (symbol) rows.push(["Function", <code key="symbol">{symbol}</code>]);
+    if (owner)
+        rows.push([
+            "Owner",
+            <>
+                {formatOwner(owner)}
+                {ownerNote && ` (${ownerNote})`}
+            </>,
+        ]);
+    if (!rows.length) return null;
 
     return (
-        <>
-            {security?.candidateFixes?.map((pr) => (
-                <a
-                    className="text-primary-light underline"
-                    target="_blank"
-                    rel="noreferrer"
-                    key={pr.number}
-                    href={pr.url}>
-                    Possible fix · PR #{pr.number}
-                </a>
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+            {rows.map(([name, value]) => (
+                <Fragment key={name}>
+                    <dt className="text-text-tertiary">{name}</dt>
+                    <dd>{value}</dd>
+                </Fragment>
             ))}
-            {security?.verifiedFixes?.map((pr) => (
-                <a
-                    className="text-primary-light underline"
-                    target="_blank"
-                    rel="noreferrer"
-                    key={pr.sha}
-                    href={pr.url}>
-                    Fix verified in PR #{pr.number} · {pr.sha.slice(0, 7)}
-                </a>
-            ))}
-            {(cwe || vulnerabilityClass) && (
-                <div className="flex gap-3">
-                    <ShieldIcon className="text-secondary-light size-4.5 shrink-0" />
-                    <span className="text-text-secondary">
-                        {/* What can happen first; the technical names after it. */}
-                        {vulnerabilityClass && (
-                            <span className="text-text-primary">
-                                {vulnerabilityClass}
-                            </span>
-                        )}
-                        {(technical || cwe) && (
-                            <span className="text-text-tertiary">
-                                {vulnerabilityClass && " · "}
-                                {technical}
-                                {technical && cwe && " · "}
-                                {cwe &&
-                                    (cweLink ? (
-                                        <Link
-                                            target="_blank"
-                                            href={cweLink}
-                                            className={linkClassName}>
-                                            {cwe}
-                                        </Link>
-                                    ) : (
-                                        cwe
-                                    ))}
-                            </span>
-                        )}
-                    </span>
-                </div>
-            )}
-
-            {symbol && (
-                <div className="flex gap-3">
-                    <BracesIcon className="text-secondary-light size-4.5 shrink-0" />
-                    <code className="text-text-secondary">{symbol}</code>
-                </div>
-            )}
-
-            {owner && (
-                <div className="flex gap-3">
-                    <UserIcon className="text-secondary-light size-4.5 shrink-0" />
-                    <span className="text-text-secondary">
-                        {formatOwner(owner)}
-                        {ownerNote && (
-                            <span className="text-text-tertiary">
-                                {" "}
-                                ({ownerNote})
-                            </span>
-                        )}
-                    </span>
-                </div>
-            )}
-        </>
+        </dl>
     );
 };
 
-/** Attack path and reproduction, above the description. */
+/**
+ * What backs a finding, in closed sections: the way in, the other places,
+ * who else reads the code, the test and the fix checks. Each names in a few
+ * words what it holds, so the panel is read without opening any.
+ */
 export const IssueSecurityEvidence = ({
     issue,
     issueId,
 }: {
     issue: Pick<IssueItem, "security" | "language"> &
         Partial<
-            Pick<
-                IssueItem,
-                "fileLink" | "status" | "repository" | "severity" | "owner"
-            >
+            Pick<IssueItem, "fileLink" | "status" | "repository" | "severity">
         >;
     /** Set where the issue can be reopened. */
     issueId?: string;
@@ -181,157 +155,39 @@ export const IssueSecurityEvidence = ({
     const readerCheck = evidence?.readerCheck;
     const attackPath = evidence?.attackPath ?? [];
     const reproduction = evidence?.reproduction;
-    const assumption = evidence?.assumption?.trim();
     // A blocked finding shows no text of its own report: where, not what.
     const blocked = issueReadiness(issue).tier === "blocked";
-    // Line one: what the finding needs, else where it starts. Never invented.
-    // The assumption has its own section below: not told twice.
-    const needs =
-        blocked || (assumption && !evidence?.foothold?.trim())
-            ? undefined
-            : findingNeeds(evidence);
-    const touches = findingTouches(evidence);
-    const owner = issue.owner ? formatOwner(issue.owner) : undefined;
+    const foothold = blocked ? undefined : evidence?.foothold?.trim();
     const occurrences = issue.security?.occurrences ?? [];
-    const duplicateOf = issue.security?.duplicateOf;
-    const proof = findingProof(evidence);
     const fixChecks = issue.security?.fixChecks ?? [];
     const closedWithoutEvidence =
         issue.status === "resolved" &&
         issue.security?.verifiedFixes?.at(-1) !== undefined &&
         !issue.security.verifiedFixes.at(-1)?.evidence;
-
-    if (
-        fixChecks.length === 0 &&
-        !closedWithoutEvidence &&
-        !proof &&
-        !needs &&
-        attackPath.length === 0 &&
-        !reproduction &&
-        !assumption &&
-        !readerCheck &&
-        occurrences.length === 0 &&
-        !duplicateOf
-    )
-        return null;
-
     const status = reproduction ? reproductionStatus(reproduction) : undefined;
+    const plural = (n: number, one: string) =>
+        `${n} ${one}${n === 1 ? "" : "s"}`;
 
     return (
-        <div className="mt-10 flex flex-col gap-10 px-6">
-            {(needs || touches || owner) && (
-                <div className="flex flex-col gap-1 text-sm">
-                    {needs && (
-                        <p
-                            className="text-text-primary font-medium break-words"
-                            data-testid="finding-needs">
-                            {needs}
-                        </p>
-                    )}
-                    {(touches || owner) && (
-                        <p className="text-text-secondary text-xs">
-                            {[
-                                touches ? touchesText(touches) : undefined,
-                                owner ? `Owner: ${owner}` : undefined,
-                            ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                        </p>
-                    )}
-                </div>
-            )}
-
-            {proof && (
-                <p
-                    className={cn(
-                        "flex items-center gap-2 text-sm",
-                        toneClassName[proof.tone],
-                    )}>
-                    <ShieldCheckIcon className="size-4 shrink-0" />
-                    {proof.label}
-                </p>
-            )}
-
-            {(fixChecks.length > 0 || closedWithoutEvidence) && (
-                <FixCheckBlock
-                    checks={fixChecks}
-                    oldClosure={closedWithoutEvidence}
-                    reopen={
-                        issue.status === "resolved" &&
-                        issueId &&
-                        issue.repository
-                            ? { issueId, repoId: issue.repository.id }
+        <>
+            {(attackPath.length > 0 || foothold) && (
+                <PanelDetail
+                    title="How the attack works"
+                    summary={
+                        attackPath.length
+                            ? plural(attackPath.length, "step")
                             : undefined
-                    }
-                />
-            )}
-
-            {duplicateOf && (
-                <p className="text-text-secondary text-sm">
-                    Folded into another issue with the same root cause: fix that
-                    one.
-                </p>
-            )}
-
-            {occurrences.length > 0 && (
-                <div>
-                    <Heading variant="h3" className="mb-2">
-                        Also at ({occurrences.length})
-                    </Heading>
-
-                    <ul className="text-text-secondary list-outside list-disc space-y-2 pl-5 text-sm">
-                        {occurrences.map((place) => (
-                            <li key={place.fingerprint}>
-                                <code className="text-text-primary break-all">
-                                    {place.filePath}:{place.startLine}
-                                    {place.endLine !== place.startLine &&
-                                        `-${place.endLine}`}
-                                </code>
-                                {place.title && !blocked && (
-                                    <> — {place.title}</>
-                                )}
-                                {place.severity &&
-                                    place.severity.toLowerCase() !==
-                                        issue.severity?.toLowerCase() && (
-                                        <span className="ml-2 text-xs">
-                                            This place alone:{" "}
-                                            {place.severity
-                                                .charAt(0)
-                                                .toUpperCase() +
-                                                place.severity.slice(1)}
-                                        </span>
-                                    )}
-                            </li>
-                        ))}
-                    </ul>
-                </div>
-            )}
-
-            {assumption && (
-                <div className="flex flex-col gap-2 text-sm">
-                    <Heading variant="h3">Depends on</Heading>
-                    <p className="text-text-secondary">{assumption}</p>
-                </div>
-            )}
-
-            {readerCheck && (
-                <ReaderCheckBlock
-                    check={readerCheck}
-                    fileLink={issue.fileLink}
-                />
-            )}
-
-            {attackPath.length > 0 && (
-                <div>
-                    <Heading variant="h3" className="mb-2">
-                        Attack path
-                    </Heading>
-
-                    <ol className="text-text-secondary list-outside list-decimal space-y-2 pl-5 text-sm">
+                    }>
+                    {foothold && (
+                        <p data-testid="finding-foothold">
+                            An attacker needs: {foothold}
+                        </p>
+                    )}
+                    <ol className="list-outside list-decimal space-y-2 pl-5">
                         {attackPath.map((step, i) => (
                             <li key={`${step.file}:${step.line}:${i}`}>
                                 <code
-                                    className="text-text-primary break-all"
+                                    className="text-text-primary"
                                     title={
                                         step.located === "near"
                                             ? "The code this note describes is in the same function, a few lines from this line."
@@ -344,25 +200,61 @@ export const IssueSecurityEvidence = ({
                                         (approximate line)
                                     </span>
                                 )}
-                                {step.note && !blocked && <> — {step.note}</>}
+                                {step.note && !blocked && (
+                                    <span className="block">{step.note}</span>
+                                )}
                             </li>
                         ))}
                     </ol>
-                </div>
+                </PanelDetail>
+            )}
+
+            {occurrences.length > 0 && (
+                <PanelDetail
+                    title="Also in"
+                    summary={plural(occurrences.length, "place")}>
+                    <PlaceList
+                        places={occurrences.map((place) => (
+                            <Fragment key={place.fingerprint}>
+                                <code className="text-text-primary">
+                                    {place.filePath}:{place.startLine}
+                                    {place.endLine !== place.startLine &&
+                                        `-${place.endLine}`}
+                                </code>
+                                {place.severity &&
+                                    place.severity.toLowerCase() !==
+                                        issue.severity?.toLowerCase() && (
+                                        <span className="ml-2 text-xs">
+                                            This place alone:{" "}
+                                            {place.severity
+                                                .charAt(0)
+                                                .toUpperCase() +
+                                                place.severity.slice(1)}
+                                        </span>
+                                    )}
+                                {place.title && !blocked && (
+                                    <span className="block">{place.title}</span>
+                                )}
+                            </Fragment>
+                        ))}
+                    />
+                </PanelDetail>
+            )}
+
+            {readerCheck && (
+                <PanelDetail
+                    title="Other code the fix may affect"
+                    summary={readersSummary(readerCheck)}>
+                    <ReaderCheckBlock
+                        check={readerCheck}
+                        fileLink={issue.fileLink}
+                    />
+                </PanelDetail>
             )}
 
             {reproduction && status && (
-                <div className="flex flex-col gap-3 text-sm">
-                    <Heading variant="h3">Reproduction</Heading>
-
-                    <p
-                        className={cn(
-                            "flex items-center gap-2",
-                            toneClassName[status.tone],
-                        )}>
-                        <FlaskConicalIcon className="size-4 shrink-0" />
-                        {status.label}
-                    </p>
+                <PanelDetail title="Test" summary={status.label}>
+                    <p className={toneClassName[status.tone]}>{status.label}</p>
 
                     {reproduction.command && (
                         <SyntaxHighlight language="bash" wrap={false}>
@@ -386,11 +278,43 @@ export const IssueSecurityEvidence = ({
                             {reproduction.output}
                         </CodeCollapsible>
                     )}
-                </div>
+                </PanelDetail>
             )}
-        </div>
+
+            {(fixChecks.length > 0 || closedWithoutEvidence) && (
+                <PanelDetail
+                    title="Fix check"
+                    summary={
+                        fixChecks.length
+                            ? plural(fixChecks.length, "check")
+                            : undefined
+                    }>
+                    <FixCheckBlock
+                        checks={fixChecks}
+                        oldClosure={closedWithoutEvidence}
+                        reopen={
+                            issue.status === "resolved" &&
+                            issueId &&
+                            issue.repository
+                                ? { issueId, repoId: issue.repository.id }
+                                : undefined
+                        }
+                    />
+                </PanelDetail>
+            )}
+        </>
     );
 };
+
+/** In few words, what is known of the code that reads what the fix changes. */
+function readersSummary(check: IssueReaderCheck) {
+    const { stale, unchecked, breaks, empty } = readerCheckSummary(check, "");
+    if (stale) return "out of date";
+    if (breaks) return "the smallest fix breaks one";
+    if (unchecked === "nothing-to-search") return "not checked";
+    if (empty) return "none found by name";
+    return `${check.readers.length} ${check.readers.length === 1 ? "place" : "places"}`;
+}
 
 const FixCheckBlock = ({
     checks,
@@ -402,8 +326,6 @@ const FixCheckBlock = ({
     reopen?: { issueId: string; repoId: string };
 }) => (
     <div className="flex flex-col gap-3 text-sm">
-        <Heading variant="h3">Fix check</Heading>
-
         {[...checks].reverse().map((check) => {
             const summary = fixCheckSummary(check);
             return (

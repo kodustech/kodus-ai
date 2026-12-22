@@ -46,11 +46,14 @@ export const validDismissal = (category: string, reason: string) =>
  */
 export function DismissFindingDialog({
     open,
+    withCategory = true,
     loading,
     onCancel,
     onConfirm,
 }: {
     open: boolean;
+    /** False for a repository check: its decision keeps a reason only. */
+    withCategory?: boolean;
     loading?: boolean;
     onCancel: () => void;
     onConfirm: (input: Dismissal) => void;
@@ -58,7 +61,9 @@ export function DismissFindingDialog({
     const [category, setCategory] = useState("");
     const [reason, setReason] = useState("");
     const [reviewOn, setReviewOn] = useState("");
-    const ok = validDismissal(category, reason);
+    const ok = withCategory
+        ? validDismissal(category, reason)
+        : reason.trim().length >= MIN_DISMISS_REASON;
     return (
         <Dialog open={open} onOpenChange={(o) => !o && onCancel()}>
             <DialogContent className="max-w-md">
@@ -69,20 +74,22 @@ export function DismissFindingDialog({
                     </DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-col gap-4">
-                    <Select value={category} onValueChange={setCategory}>
-                        <SelectTrigger
-                            size="md"
-                            aria-label="Why is this finding dismissed?">
-                            <SelectValue placeholder="Why is this finding dismissed?" />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {DECISION_CATEGORIES.map((c) => (
-                                <SelectItem key={c.value} value={c.value}>
-                                    {c.label}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
+                    {withCategory && (
+                        <Select value={category} onValueChange={setCategory}>
+                            <SelectTrigger
+                                size="md"
+                                aria-label="Why is this finding dismissed?">
+                                <SelectValue placeholder="Why is this finding dismissed?" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {DECISION_CATEGORIES.map((c) => (
+                                    <SelectItem key={c.value} value={c.value}>
+                                        {c.label}
+                                    </SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                    )}
                     <FormControl.Root>
                         <FormControl.Label htmlFor="dismiss-reason">
                             Reason (required)

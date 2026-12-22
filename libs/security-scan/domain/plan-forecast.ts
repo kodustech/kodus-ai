@@ -373,7 +373,14 @@ export function codeReadSentence(coverage: {
         return `Code: ${n(full)} of ${n(total)} files read in full.`;
     }
     const part = Math.min(total - full, coverage.unitsPartly);
-    return `Code: ${n(full)} of ${n(total)} files read in full, ${n(part)} more read in part, ${n(total - full - part)} not read.`;
+    const unread = total - full - part;
+    return `Code: ${[
+        `${n(full)} of ${n(total)} files read in full`,
+        part && `${n(part)} more read in part`,
+        unread && `${n(unread)} not read`,
+    ]
+        .filter(Boolean)
+        .join(', ')}.`;
 }
 
 /** The checks line: one check is one file for one type of vulnerability. */

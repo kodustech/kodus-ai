@@ -6,6 +6,7 @@ import {
     fixedSince,
     fixQueue,
     findingFixText,
+    findingImpact,
     findingReadiness,
     guardFindingDescription,
     refutedReopenWhen,
@@ -879,4 +880,51 @@ it('cuts a long assumption at a word, and shows it was cut', () => {
     expect(findingNeeds({ assumption: 'port 9000 is public' })).toBe(
         'Needs: port 9000 is public',
     );
+});
+
+describe('what can happen, in one sentence', () => {
+    const proven = { tier: 'proven' } as const;
+
+    it('reads the Impact part of a stored description, not the whole report', () => {
+        expect(
+            findingImpact(
+                'Entry: a.py:18. Attacker: a member.\nImpact: any logged-in member can issue refunds for orders of any tenant. Combined with the header it is fraud.\nFix: do not trust it.\n\n**Fix**\nVerify the token.',
+                proven,
+            ),
+        ).toBe(
+            'Any logged-in member can issue refunds for orders of any tenant.',
+        );
+    });
+
+    it('stops before the fix, and does not end at an abbreviation', () => {
+        expect(
+            findingImpact(
+                'Path: x. Impact: a member can read all rows, e.g. emails Fix: check it',
+                proven,
+            ),
+        ).toBe('A member can read all rows, for example emails');
+    });
+
+    it('cuts a long one at a clause, else at a word, and shows it was cut', () => {
+        const clause = 'one request returns all orders of another tenant';
+        expect(
+            findingImpact(`Impact: ${clause}; ${'more '.repeat(60)}.`, proven),
+        ).toBe('One request returns all orders of another tenant.');
+        expect(
+            findingImpact(
+                `Impact: ${clause} \u2014 and ${'more '.repeat(60)}.`,
+                proven,
+            ),
+        ).toBe('One request returns all orders of another tenant.');
+        const cut = findingImpact(`Impact: ${'word '.repeat(80)}.`, proven)!;
+        expect(cut.length).toBeLessThanOrEqual(220);
+        expect(cut.endsWith('word…')).toBe(true);
+    });
+
+    it('says nothing when the report has no such part, or cannot be shown', () => {
+        expect(findingImpact('No such part here.', proven)).toBeUndefined();
+        expect(
+            findingImpact('Impact: rows leak.', { tier: 'blocked' }),
+        ).toBeUndefined();
+    });
 });

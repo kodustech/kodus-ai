@@ -47,7 +47,6 @@ describe("ScanStatusBanner", () => {
             />,
         );
 
-        expect(screen.getByText("2 scans running")).toBeTruthy();
         expect(screen.getByText("Scanning acme/api")).toBeTruthy();
         expect(screen.getByText("Scanning acme/web")).toBeTruthy();
         expect(screen.getAllByRole("progressbar")).toHaveLength(2);
@@ -65,25 +64,22 @@ describe("ScanStatusBanner", () => {
             render(<ScanStatusBanner scans={[early]} />);
 
             expect(
-                screen.getByText(
-                    /0 of 10 files finished, at least 6 of 20 checks done/,
-                ),
+                screen.getByText(/^at least 6 of 20 checks · /),
             ).toBeTruthy();
-            expect(screen.queryByText(/5 minutes ago/)).toBeNull();
+            expect(screen.queryByText(/5 minutes/)).toBeNull();
             act(() => {
                 jest.advanceTimersByTime(5 * 60_000);
             });
-            expect(screen.getByText(/5 minutes ago/)).toBeTruthy();
+            expect(screen.getByText(/5 minutes/)).toBeTruthy();
         } finally {
             jest.useRealTimers();
         }
     });
 
-    it("shows a single running scan without a count", () => {
+    it("counts files when the scan made no plan of its checks", () => {
         render(<ScanStatusBanner scans={[scan("a", "acme/api", "running")]} />);
 
-        expect(screen.queryByText(/scans running/)).toBeNull();
-        expect(screen.getByText("Scanning acme/api")).toBeTruthy();
+        expect(screen.getByText(/^4 of 10 files · \$0\.50 · /)).toBeTruthy();
     });
 
     it("shows the last scan when none is running", () => {
@@ -165,25 +161,14 @@ describe("ScanStatusBanner filtered to a repository", () => {
 it("keeps mapping indeterminate and respects reduced motion", () => {
     const mapping = scan("a", "acme/api", "running");
     delete mapping.coverage;
-    const { container, rerender } = render(
-        <ScanStatusBanner scans={[mapping]} />,
-    );
+    render(<ScanStatusBanner scans={[mapping]} />);
     expect(screen.getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(
         false,
     );
-    const sweep = () =>
-        container
-            .getElementsByClassName(
-                "motion-safe:animate-[spin_3s_linear_infinite]",
-            )
-            .item(0);
-    expect(sweep()).toBeTruthy();
-    rerender(<ScanStatusBanner scans={[scan("a", "acme/api", "running")]} />);
-    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
-        "40",
-    );
-    rerender(<ScanStatusBanner scans={[scan("a", "acme/api", "completed")]} />);
-    expect(sweep()).toBeNull();
+    expect(screen.getByText(/^mapping the repository · /)).toBeTruthy();
+    expect(
+        screen.getByRole("progressbar").firstElementChild!.className,
+    ).toContain("motion-safe:animate-pulse");
 });
 
 it("does not call a scan clean when the plan could not hold every file", () => {
@@ -286,7 +271,7 @@ describe("ScanStatusBanner forecast and stopped scans", () => {
         expect(paragraphs[1]).toMatch(/^Code: 4 of 10 files read in full\./);
     });
 
-    it("shows the forecast under the progress bar once the plan is made, as a range with its basis", () => {
+    it("keeps the forecast behind the progress once the plan is made, as a range with its basis", () => {
         const running = scan("a", "acme/api", "running");
         running.budget = { maxUsd: 3 };
         running.coverage = {
@@ -299,7 +284,7 @@ describe("ScanStatusBanner forecast and stopped scans", () => {
         render(<ScanStatusBanner scans={[running]} />);
 
         expect(
-            screen.getByText(
+            screen.getByTitle(
                 "USD 3 reads about 7-10 of 2,028 files. Based on the last scan of this repository.",
             ),
         ).toBeTruthy();
@@ -310,7 +295,7 @@ describe("ScanStatusBanner forecast and stopped scans", () => {
         running.coverage = { ...running.coverage, unitsTotal: 0 };
         render(<ScanStatusBanner scans={[running]} />);
 
-        expect(screen.queryByText(/files with a route/)).toBeNull();
+        expect(screen.queryByTitle(/reads about/)).toBeNull();
     });
 });
 

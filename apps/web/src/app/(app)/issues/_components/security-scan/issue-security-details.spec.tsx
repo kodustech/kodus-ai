@@ -2,6 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 
 import {
+    IssueFixLinks,
     IssueSecurityEvidence,
     IssueSecurityFacts,
 } from "./issue-security-details";
@@ -19,7 +20,7 @@ jest.mock("@services/permissions/hooks", () => ({
 it("distinguishes possible fixes from verified merge history", () => {
     const pr = { number: 7, url: "https://github.com/acme/repo/pull/7" };
     const { rerender } = render(
-        <IssueSecurityFacts issue={{ security: { candidateFixes: [pr] } }} />,
+        <IssueFixLinks security={{ candidateFixes: [pr] }} />,
     );
     expect(
         screen
@@ -27,13 +28,9 @@ it("distinguishes possible fixes from verified merge history", () => {
             .getAttribute("href"),
     ).toBe(pr.url);
     rerender(
-        <IssueSecurityFacts
-            issue={{
-                security: {
-                    verifiedFixes: [
-                        { ...pr, sha: "abc123456", at: "2026-01-01" },
-                    ],
-                },
+        <IssueFixLinks
+            security={{
+                verifiedFixes: [{ ...pr, sha: "abc123456", at: "2026-01-01" }],
             }}
         />,
     );
@@ -407,20 +404,21 @@ describe("fix check", () => {
     });
 });
 
-describe("what a finding needs on line one", () => {
-    const path = [
-        { file: "src/a.ts", line: 3, note: "POST /claims reaches the handler" },
-        { file: "src/b.ts", line: 9, note: "the id goes to the query" },
-    ];
-    const show = (evidence: object, owner?: object) =>
+describe("what a finding needs", () => {
+    const show = (evidence: object) =>
         render(
             <IssueSecurityEvidence
                 issue={{
                     language: "typescript",
-                    ...(owner ? { owner: owner as never } : {}),
                     security: {
                         evidence: {
-                            attackPath: path,
+                            attackPath: [
+                                {
+                                    file: "src/a.ts",
+                                    line: 3,
+                                    note: "POST /claims reaches the handler",
+                                },
+                            ],
                             verified: true,
                             ...evidence,
                         },
@@ -429,44 +427,23 @@ describe("what a finding needs on line one", () => {
             />,
         );
 
-    it("puts the foothold first, then the files touched and the owner", () => {
-        const { container } = show(
-            { foothold: "code already running inside a claim" },
-            { gitId: "x", username: "billing", origin: "codeowners" },
+    it("opens the way in with what an attacker must already have", () => {
+        show({ foothold: "code already running inside a claim" });
+        expect(screen.getByTestId("finding-foothold").textContent).toBe(
+            "An attacker needs: code already running inside a claim",
         );
-        expect(screen.getByTestId("finding-needs").textContent).toBe(
-            "Needs: code already running inside a claim",
-        );
-        expect(container.textContent).toContain("Touches 2 files");
-        expect(container.textContent).toContain("Owner: @billing");
-        expect(
-            container.firstElementChild!.firstElementChild!.contains(
-                screen.getByTestId("finding-needs"),
-            ),
-        ).toBe(true);
+        // Closed, with what it holds in few words.
+        const section = screen
+            .getByText("How the attack works")
+            .closest("details")!;
+        expect(section.open).toBe(false);
+        expect(section.textContent).toContain("1 step");
     });
 
-    it("tells the assumption once, else the entry point, never a placeholder", () => {
-        const { unmount } = show({ assumption: "port 9000 is public" });
-        expect(screen.getAllByText(/port 9000 is public/)).toHaveLength(1);
-        unmount();
+    it("never invents one when the evidence names none", () => {
         show({});
-        expect(screen.getByTestId("finding-needs").textContent).toBe(
-            "Entry: POST /claims reaches the handler (src/a.ts:3)",
-        );
-    });
-
-    it("shows no line when the evidence names nothing", () => {
-        render(
-            <IssueSecurityEvidence
-                issue={{
-                    language: "typescript",
-                    security: { evidence: { attackPath: [], verified: true } },
-                }}
-            />,
-        );
-        expect(screen.queryByTestId("finding-needs")).toBeNull();
-        expect(document.body.textContent).not.toMatch(/Needs:|Entry:|unknown/i);
+        expect(screen.queryByTestId("finding-foothold")).toBeNull();
+        expect(document.body.textContent).not.toMatch(/needs:|unknown/i);
     });
 });
 
@@ -496,41 +473,25 @@ describe("a finding whose evidence is missing", () => {
         expect(document.body.textContent).not.toMatch(
             /unchecked|signed-in user/,
         );
-        expect(screen.queryByTestId("finding-needs")).toBeNull();
+        expect(screen.queryByTestId("finding-foothold")).toBeNull();
     });
 });
 
-describe("what kind of finding it is", () => {
-    it("says what can happen first, with the technical names after it", () => {
-        const { container } = render(
-            <IssueSecurityFacts
-                issue={{
-                    security: {
-                        vulnerabilityClass: "ssrf",
-                        cwe: "CWE-918",
-                        evidence: { verified: true, attackPath: [] },
-                    },
-                }}
-            />,
-        );
-        expect(container.textContent).toContain(
-            "The server may be made to call addresses it should not reach · SSRF · CWE-918",
-        );
-    });
-
-    it("says no 'may happen' sentence for a finding no check confirmed", () => {
-        const { container } = render(
-            <IssueSecurityFacts
-                issue={{
-                    security: {
-                        vulnerabilityClass: "ssrf",
-                        cwe: "CWE-918",
-                        evidence: { verified: false, attackPath: [] },
-                    },
-                }}
-            />,
-        );
-        expect(container.textContent).not.toMatch(/\bmay\b/);
-        expect(container.textContent).toContain("SSRF · CWE-918");
-    });
+it("tells the technical names as details: class, CWE and function", () => {
+    const { container } = render(
+        <IssueSecurityFacts
+            issue={{
+                security: {
+                    vulnerabilityClass: "ssrf",
+                    cwe: "CWE-918",
+                    symbol: "fetchUrl",
+                    evidence: { verified: false, attackPath: [] },
+                },
+            }}
+        />,
+    );
+    expect(container.textContent).toContain("SSRF · CWE-918");
+    expect(container.textContent).toContain("fetchUrl");
+    // What may happen is the panel's to say, and never for this one.
+    expect(container.textContent).not.toMatch(/\bmay\b/);
 });

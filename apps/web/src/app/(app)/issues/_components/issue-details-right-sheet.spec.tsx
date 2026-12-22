@@ -48,9 +48,18 @@ jest.mock("@components/ui/tooltip", () => {
     return { Tooltip: Pass, TooltipContent: () => null, TooltipTrigger: Pass };
 });
 jest.mock("./copy-fix-prompt-button", () => ({
-    CopyFixPromptButton: () => null,
+    CopyFixPromptButton: ({ variant }: { variant?: string }) => (
+        <button type="button" data-variant={variant}>
+            Copy fix prompt
+        </button>
+    ),
 }));
-jest.mock("./status-select", () => ({ StatusSelect: () => null }));
+jest.mock("./status-select", () => ({
+    StatusSelect: () => null,
+    DismissButton: ({ label = "Dismiss" }: { label?: string }) => (
+        <button type="button">{label}</button>
+    ),
+}));
 jest.mock("./severity-level-select", () => ({
     SeverityLevelSelect: () => null,
 }));
@@ -58,6 +67,7 @@ jest.mock("../../deep-scan/_components/decision-history", () => ({
     DecisionHistory: () => null,
 }));
 jest.mock("./security-scan/issue-security-details", () => ({
+    IssueFixLinks: () => null,
     IssueSecurityEvidence: () => null,
     IssueSecurityFacts: () => null,
 }));
@@ -95,7 +105,9 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         expect(screen.getByTestId("sheet-title").textContent).toBe(
             "Open question: at src/keys.ts:7, can a credential or an identity be used by someone else (secret or identity)? The independent check could not judge it.",
         );
-        expect(screen.getByText("Open question")).toBeTruthy();
+        expect(screen.getByText("No, dismiss")).toBeTruthy();
+        expect(screen.queryByText("What can happen")).toBeNull();
+        expect(screen.queryByText("How to fix")).toBeNull();
         expect(document.body.textContent).not.toMatch(
             /Signing key committed|signing key is in the repository|Rotate/,
         );
@@ -111,7 +123,11 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         expect(screen.getByTestId("sheet-title").textContent).toBe(
             "Signing key committed",
         );
-        expect(screen.getByText("Holds if")).toBeTruthy();
+        const check = screen.getByRole("region", {
+            name: "Check first: is this true?",
+        });
+        expect(check.textContent).toContain("The key signs production tokens.");
+        expect(check.textContent).toContain("No, dismiss");
         expect(document.body.textContent).toContain(
             "Check first that this holds: The key signs production tokens.",
         );
@@ -122,9 +138,39 @@ describe("IssueDetailsRightSheet readiness of a deep scan finding", () => {
         mockIssue = issue({ verified: true });
         render(<IssueDetailsRightSheet issues={[]} />);
 
-        expect(screen.getByText("Proven")).toBeTruthy();
+        expect(screen.queryByText(/Check first/)).toBeNull();
         expect(document.body.textContent).toContain(
             "Rotate the signing key and delete it from the history.",
         );
+    });
+
+    it("opens with what can happen in one sentence; the whole report stays closed", () => {
+        mockIssue = {
+            ...issue({ verified: true }),
+            description:
+                "Entry: src/keys.ts:7. Attacker: anyone with the repository.\nImpact: anyone with a clone can sign in as any user. It never expires.\nFix: move it.\n\n**Fix**\nMove the key to the secret store.\n\nCWE-798 · found at 0123456789ab",
+        };
+        render(<IssueDetailsRightSheet issues={[]} />);
+
+        expect(screen.getByTestId("finding-impact").textContent).toBe(
+            "Anyone with a clone can sign in as any user.",
+        );
+        expect(
+            screen.getByText("Move the key to the secret store."),
+        ).toBeTruthy();
+        const report = screen.getByText(/It never expires/).closest("details")!;
+        expect(report.open).toBe(false);
+        // One primary action.
+        expect(
+            document.querySelectorAll('[data-variant="primary"]'),
+        ).toHaveLength(1);
+    });
+
+    it("says what kind of harm it is when the report has no impact sentence", () => {
+        mockIssue = issue({ verified: true });
+        render(<IssueDetailsRightSheet issues={[]} />);
+        expect(
+            screen.getByTestId("finding-impact").textContent!.length,
+        ).toBeGreaterThan(10);
     });
 });

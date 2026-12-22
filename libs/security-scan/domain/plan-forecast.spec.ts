@@ -8,6 +8,7 @@ import {
     buildForecast,
     COST_SPREAD,
     filesWithin,
+    codeReadSentence,
     coverageSummaryLines,
     forecastBasisText,
     forecastFromLast,
@@ -347,6 +348,23 @@ describe('lastScanCostPerLens', () => {
 });
 
 describe('coverageSummaryLines', () => {
+    it.each([
+        [4, 1, 'Code: 4 of 5 files read in full, 1 more read in part.'],
+        [4, 0, 'Code: 4 of 5 files read in full, 1 not read.'],
+        [5, 0, 'Code: 5 of 5 files read in full.'],
+    ])(
+        'names only what happened: %i in full, %i in part',
+        (done, part, line) => {
+            expect(
+                codeReadSentence({
+                    unitsTotal: 5,
+                    unitsDone: done,
+                    unitsPartly: part,
+                }),
+            ).toBe(line);
+        },
+    );
+
     const forecast = {
         plan: 2028,
         hitBearing: 537,

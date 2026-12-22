@@ -1,14 +1,16 @@
 /** @jest-environment jsdom */
-import {
-    fireEvent,
-    render,
-    screen,
-    waitFor,
-    within,
-} from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
+import { renderWithQuery as render } from "./_components/testing/render-with-query";
 import DeepScanPage from "./page";
+
+global.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+};
+Element.prototype.scrollIntoView = jest.fn();
 
 jest.mock("src/core/providers/auth.provider", () => ({
     useAuth: () => ({ organizationId: "org" }),
@@ -18,6 +20,29 @@ jest.mock("src/core/providers/permissions.provider", () => ({
 }));
 jest.mock("src/core/utils/permission-map", () => ({
     hasPermission: () => true,
+}));
+jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
+jest.mock("@services/security-scans/fetch", () => ({
+    getSecurityScan: jest.fn(async () => ({
+        applicationReport: { catalog: false, partial: false, sources: [] },
+    })),
+    securityScansPath: () => "/security-scans",
+}));
+jest.mock("src/core/utils/axios", () => ({
+    axiosAuthorized: { post: jest.fn(async () => ({ data: [] })) },
+}));
+jest.mock("../settings/plugins/_components/cloud-account-check", () => ({
+    moduleNames: {},
+}));
+jest.mock("@components/ui/syntax-highlight", () => ({
+    SyntaxHighlight: () => null,
+}));
+jest.mock("./_components/application-context", () => ({
+    ApplicationResults: ({ view, focus }: { view: string; focus?: string }) => (
+        <p>
+            {view} report at {focus || "the top"}
+        </p>
+    ),
 }));
 let mockScans: unknown[] = [];
 const mockAsked: unknown[] = [];
@@ -70,13 +95,6 @@ jest.mock("./_components/cloud-accounts", () => ({
 jest.mock("@services/security-scans/threat-model", () => ({
     useThreatModel: () => ({}),
 }));
-jest.mock("./_components/fix-queue", () => ({
-    FixQueue: ({ navigate }: { navigate: (view: string) => void }) => (
-        <button type="button" onClick={() => navigate("dependencies")}>
-            queue navigate
-        </button>
-    ),
-}));
 jest.mock("./_components/schedules-dialog", () => ({
     SchedulesButton: () => null,
 }));
@@ -86,9 +104,6 @@ jest.mock("./_components/scan-history", () => ({
 }));
 jest.mock("./_components/scan-status-banner", () => ({
     ScanStatusBanner: () => <p>scan status banner</p>,
-}));
-jest.mock("./_components/severity-summary", () => ({
-    SeveritySummary: () => null,
 }));
 // The real copy button: what reaches the clipboard is what is asserted.
 jest.mock("@services/issues/fetch", () => ({
@@ -106,9 +121,6 @@ jest.mock("@components/ui/toaster/use-toast", () => ({ toast: jest.fn() }));
 jest.mock("src/core/utils/clipboard", () => ({
     copySelectedText: () => false,
 }));
-jest.mock("../issues/_components/status-badge", () => ({
-    StatusBadge: () => null,
-}));
 jest.mock("@components/system/issue-severity-level-badge", () => ({
     IssueSeverityLevelBadge: () => null,
 }));
@@ -117,83 +129,75 @@ jest.mock("@components/ui/page", () => ({
 }));
 jest.mock("@components/ui/badge", () => ({ Badge: "span" }));
 
-it("selects a repository on Overview and scopes the count and copy action", async () => {
-    global.ResizeObserver = class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-    };
-    Element.prototype.scrollIntoView = jest.fn();
+const openTab = () => screen.getByRole("tab", { selected: true }).textContent;
+
+it("scopes the list and its prompt to the picked repository", async () => {
     render(
         <NuqsTestingAdapter hasMemory>
             <DeepScanPage />
         </NuqsTestingAdapter>,
     );
     expect(screen.getByText("Security")).toBeTruthy();
-    expect(screen.getByText("2 open code findings")).toBeTruthy();
+    expect(screen.getByText("2 issues")).toBeTruthy();
     fireEvent.click(screen.getByRole("combobox", { name: "All repositories" }));
     fireEvent.click(await screen.findByRole("option", { name: "shop" }));
-    fireEvent.click(
-        await screen.findByRole("button", { name: /View findings/ }),
-    );
-    const section = (
-        await screen.findByRole("heading", { name: "Code findings" })
-    ).closest("section")!;
-    const writeText = jest.fn(async () => undefined);
-    Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: { writeText },
-    });
-    fireEvent.click(
-        await within(section).findByRole("button", { name: /Copy fix prompt/ }),
-    );
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("fix shop"));
-    expect(within(section).queryByText("billing finding")).toBeNull();
-    expect(within(section).getByRole("tab", { name: /Open\s*1/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole("combobox", { name: "shop" }));
-    fireEvent.click(
-        await screen.findByRole("option", { name: "All repositories" }),
-    );
-    expect(await within(section).findByText("billing finding")).toBeTruthy();
+    expect(await screen.findByText("1 issue")).toBeTruthy();
+    expect(screen.getByText("shop finding")).toBeTruthy();
+    expect(screen.queryByText("billing finding")).toBeNull();
 });
 
 it.each([
-    ["code", "Findings"],
-    ["supply", "Dependencies"],
-    ["cloud", "Infrastructure"],
-    ["infrastructure", "Infrastructure"],
-    ["unknown", "Overview"],
+    ["", "Issues"],
+    ["overview", "Issues"],
+    ["findings", "Issues"],
+    ["code", "Issues"],
+    ["unknown", "Issues"],
+    ["scans", "Coverage"],
+    ["threats", "Setup"],
 ])("keeps the %s link on %s", (view, label) => {
     render(
         <NuqsTestingAdapter searchParams={{ view }}>
             <DeepScanPage />
         </NuqsTestingAdapter>,
     );
-    expect(
-        screen.getByRole("tab", { name: label, selected: true }),
-    ).toBeTruthy();
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    expect(openTab()).toBe(label);
 });
 
 it.each([
-    ["stopped_by_budget", true],
-    ["failed", true],
+    ["supply", "supply"],
+    ["dependencies", "supply"],
+    ["infrastructure", "infrastructure"],
+    ["cloud", "cloud"],
+])("opens the %s link at that report, at its row", async (view, report) => {
+    mockScans = [anyRepositoryScan("shop", "completed")];
+    try {
+        render(
+            <NuqsTestingAdapter
+                hasMemory
+                searchParams={{ view, item: "lodash@4" }}>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        expect(openTab()).toBe("Coverage");
+        expect(screen.getByText(`${report} report at lodash@4`)).toBeTruthy();
+        fireEvent.click(
+            screen.getByRole("button", { name: "Back to coverage" }),
+        );
+        expect(await screen.findByText("Latest scan by area")).toBeTruthy();
+        expect(screen.queryByText(/report at/)).toBeNull();
+    } finally {
+        mockScans = [];
+    }
+});
+
+it.each([
+    ["running", true],
+    ["stopped_by_budget", false],
+    ["failed", false],
     ["completed", false],
-])("shows the scan status banner for a newest %s scan: %s", (status, shown) => {
-    global.ResizeObserver = class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-    };
-    mockScans = [
-        {
-            uuid: "s",
-            organizationId: "org",
-            status,
-            analyses: ["code"],
-            repository: { id: "shop", fullName: "acme/shop" },
-            createdAt: "2026-12-17",
-        },
-    ];
+])("puts a %s scan above the list: %s", (status, shown) => {
+    mockScans = [anyRepositoryScan("shop", status)];
     try {
         render(
             <NuqsTestingAdapter hasMemory>
@@ -206,70 +210,23 @@ it.each([
     }
 });
 
-it("hands the fix queue a navigate that switches the tab", () => {
-    render(
-        <NuqsTestingAdapter hasMemory>
-            <DeepScanPage />
-        </NuqsTestingAdapter>,
-    );
-    fireEvent.click(screen.getByText("queue navigate"));
-    expect(
-        screen.getByRole("tab", { name: "Dependencies", selected: true }),
-    ).toBeTruthy();
-});
-
 it("says so when nothing was scanned yet: fetched, no scans, no error", () => {
     mockScans = [];
-    render(
-        <NuqsTestingAdapter hasMemory>
-            <DeepScanPage />
-        </NuqsTestingAdapter>,
-    );
-    expect(screen.getByText("scan status banner")).toBeTruthy();
-});
-
-it("never reads 'No open code findings' as clean when only part of the code was read", () => {
     mockNoIssues = true;
-    mockScans = [
-        {
-            uuid: "s",
-            organizationId: "org",
-            status: "completed",
-            analyses: ["code"],
-            repository: { id: "shop", fullName: "acme/shop" },
-            createdAt: "2026-12-17",
-            coverage: {
-                unitsTotal: 2027,
-                unitsDone: 4,
-                unitsFailed: 0,
-                unitsSkippedByBudget: 0,
-                filesBeyondPlan: 3896,
-            },
-        },
-    ];
     try {
         render(
             <NuqsTestingAdapter hasMemory>
                 <DeepScanPage />
             </NuqsTestingAdapter>,
         );
-        expect(
-            screen.getByText(
-                "No open code findings in the 4 of 2,027 files read in full",
-            ),
-        ).toBeTruthy();
+        expect(screen.getByText("scan status banner")).toBeTruthy();
+        expect(screen.queryByLabelText("Search issues")).toBeNull();
     } finally {
         mockNoIssues = false;
-        mockScans = [];
     }
 });
 
 it("shows the cloud accounts of the newest scan that kept its cloud read, a budget stop included", () => {
-    global.ResizeObserver = class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-    };
     const scan = (
         uuid: string,
         status: string,
@@ -323,34 +280,6 @@ const anyRepositoryScan = (id: string, status: string) => ({
     createdAt: "2026-12-17",
 });
 
-it("puts what to fix above how the last scan ended, across repositories", () => {
-    mockScans = [anyRepositoryScan("shop", "failed")];
-    const { unmount } = render(
-        <NuqsTestingAdapter hasMemory>
-            <DeepScanPage />
-        </NuqsTestingAdapter>,
-    );
-    const follows = () =>
-        screen
-            .getByText("queue navigate")
-            .compareDocumentPosition(screen.getByText("scan status banner")) &
-        Node.DOCUMENT_POSITION_FOLLOWING;
-    try {
-        expect(follows()).toBeTruthy();
-        unmount();
-        // A scan running now stays on top.
-        mockScans = [anyRepositoryScan("shop", "running")];
-        render(
-            <NuqsTestingAdapter hasMemory>
-                <DeepScanPage />
-            </NuqsTestingAdapter>,
-        );
-        expect(follows()).toBeFalsy();
-    } finally {
-        mockScans = [];
-    }
-});
-
 it("asks for the picked repository's own scans, one outside the recent list included", async () => {
     // Scanned long ago: neither a recent scan nor an open finding names it.
     mockScannedRepositories = [
@@ -397,7 +326,7 @@ it("keeps what loaded when a refresh fails, and says it may be old", () => {
                 <DeepScanPage />
             </NuqsTestingAdapter>,
         );
-        expect(screen.getByText("queue navigate")).toBeTruthy();
+        expect(screen.getByText("shop finding")).toBeTruthy();
         expect(screen.getByText(/Could not refresh/)).toBeTruthy();
         expect(screen.queryByText("Could not load recent scans.")).toBeNull();
     } finally {
