@@ -651,7 +651,7 @@ func (d *Driver) buildCacheInput(ctx context.Context, ref driver.MachineRef, b s
 	cacheDir := d.envCacheDir(ctx, org, env, b.Service)
 	if held {
 		release = func() { d.states.Release(st) }
-		run.StateDir, run.GCKeepStorage = st.Dir, d.cfg.BuildStateKeep
+		run.StateDir, run.GCKeepStorage, run.StateThrownAway = st.Dir, d.cfg.BuildStateKeep, st.Mode == buildstate.ModeOverlay
 		cacheInput = stateOverlay
 		if st.Mode == buildstate.ModeSeed {
 			cacheInput = "state_seed"

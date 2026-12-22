@@ -360,3 +360,16 @@ func TestAWorkloadMachineWarmsItsEnvironmentsState(t *testing.T) {
 		t.Fatalf("the state was not read ahead: %s", out)
 	}
 }
+
+// BuildKit's GC runs on the state a setup owns, never on a pull request's view
+// of it, which is deleted with the build.
+func TestOnlyASetupsBuildCollectsTheState(t *testing.T) {
+	d, docker, build, pr := overlayPR(t)
+	if last := docker.builds[len(docker.builds)-1]; last.StateDir == "" || last.StateThrownAway {
+		t.Fatalf("the setup's build: state %q, thrown away %v", last.StateDir, last.StateThrownAway)
+	}
+	boot(t, d, pr, build)
+	if last := docker.builds[len(docker.builds)-1]; last.StateDir == "" || !last.StateThrownAway {
+		t.Fatalf("the pull request's build: state %q, thrown away %v", last.StateDir, last.StateThrownAway)
+	}
+}
