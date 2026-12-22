@@ -59,3 +59,22 @@ it("shows a read that missed a region as partly checked, on its own row only", (
     expect(storage).toMatch(/Checked2 of 2 buckets/);
     expect(servers).toMatch(/Partly checked.*Not read: eu-west-1/);
 });
+
+it("asks for the internet and ways-in reads, and says what each left out", () => {
+    const form = new FormData();
+    form.set("network", "on");
+    form.set("access", "on");
+    expect(sourceConfig(form).modules).toEqual({
+        posture: true,
+        network: true,
+        access: true,
+    });
+    const notes = coverageNotes({
+        network: { regions: 17, notRead: ["eu-west-1"] },
+        access: { region: "us-east-1", notRead: ["people"] },
+    });
+    expect(notes).toEqual([
+        "Network read in 16 of 17 regions. Not read: eu-west-1.",
+        "Not read: users, second factors and keys.",
+    ]);
+});

@@ -32,6 +32,7 @@ const current = (): ApplicationReport =>
 
 it('marks what moved since the last completed scan of the repository', async () => {
     const scans = {
+        findEarlierReports: jest.fn().mockResolvedValue([]),
         findPreviousReport: jest.fn().mockResolvedValue({
             scanId: 'before',
             at: '2026-12-12T00:00:00.000Z',
@@ -76,7 +77,10 @@ it('marks what moved since the last completed scan of the repository', async () 
 it('marks nothing on the first report of a repository', async () => {
     const report = current();
     await compareReports(
-        { findPreviousReport: jest.fn().mockResolvedValue(null) },
+        {
+            findEarlierReports: jest.fn().mockResolvedValue([]),
+            findPreviousReport: jest.fn().mockResolvedValue(null),
+        },
         scan,
         report,
     );

@@ -423,6 +423,8 @@ export function SetupSheet({
                                     governance: _governance,
                                     instances: _instances,
                                     activity: _activity,
+                                    network: _network,
+                                    access: _access,
                                     iacKind: _iacKind,
                                     iacRepositories: _iacRepositories,
                                     iacPath: _iacPath,

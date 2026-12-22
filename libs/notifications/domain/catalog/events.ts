@@ -108,6 +108,8 @@ export type DeepScanPayload = {
     partial?: boolean;
     /** How many counts went up since the last scan; numbers only, never findings. */
     wentUp?: number;
+    /** How many serious cloud checks are new or worse; a number only. */
+    cloudNew?: number;
     /** New findings per owner (names only, no finding text), most first. */
     owners?: { name: string; count: number }[];
 };

@@ -98,6 +98,9 @@ export class ScanNotifications {
                     ),
                     // Counts only: what went up stays behind authenticated access.
                     ...(wentUp(scan) && { wentUp: wentUp(scan) }),
+                    ...(scan.applicationReport?.since?.cloudNew && {
+                        cloudNew: scan.applicationReport.since.cloudNew,
+                    }),
                     // Who owns the new findings, by name: shown in the app.
                     ...(owned?.owners.length && {
                         owners: owned.owners.slice(0, 10),

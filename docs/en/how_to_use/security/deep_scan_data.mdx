@@ -98,6 +98,31 @@ The actions below are the ones the AWS role grants and denies. They are generate
 | `iam:ListRoles` | `*` |
 | `cloudtrail:LookupEvents` | `*` |
 
+**Open to the internet module (optional).** Public addresses, security group rules, and disk snapshots and server images shared with everyone, in every region the account has enabled. Kodus never connects to an address. Load balancers, route tables, network ACLs and database (RDS) snapshots are not read.
+
+| Action | Resource |
+| --- | --- |
+| `ec2:DescribeRegions` | `*` |
+| `ec2:DescribeNetworkInterfaces` | `*` |
+| `ec2:DescribeSecurityGroups` | `*` |
+| `ec2:DescribeSnapshots` | `*` |
+| `ec2:DescribeImages` | `*` |
+
+**Ways in and alarms module (optional).** Which roles trust someone outside the account, which users have a password and no second factor, keys nobody used in 90 days, and whether CloudTrail and GuardDuty are on in the connection region. Names and dates, never a password or a key.
+
+| Action | Resource |
+| --- | --- |
+| `iam:ListRoles` | `*` |
+| `iam:ListUsers` | `*` |
+| `iam:GetLoginProfile` | `*` |
+| `iam:ListMFADevices` | `*` |
+| `iam:ListAccessKeys` | `*` |
+| `iam:GetAccessKeyLastUsed` | `*` |
+| `cloudtrail:DescribeTrails` | `*` |
+| `cloudtrail:GetTrailStatus` | `*` |
+| `guardduty:ListDetectors` | `*` |
+| `guardduty:GetDetector` | `*` |
+
 **Always denied.** A Deny policy named `NoData` is attached to the role, so a broader grant added later cannot read or change data.
 
 | Denied action |

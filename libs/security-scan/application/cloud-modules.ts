@@ -18,6 +18,8 @@ import { keysGranted } from './leaked-keys';
 import { governanceGranted } from './cloud-governance';
 import { instancesGranted } from './cloud-instances';
 import { activityGranted } from './cloud-activity';
+import { networkGranted } from './cloud-network';
+import { accessGranted } from './cloud-access';
 import { gcpGovernanceGranted } from './gcp-governance';
 
 export type ModuleState = Partial<Record<CloudModule, boolean>>;
@@ -151,6 +153,10 @@ export async function checkModules(
                 credentials,
                 signal,
             );
+        if (wanted.includes('network'))
+            modules.network = await networkGranted(region, credentials, signal);
+        if (wanted.includes('access'))
+            modules.access = await accessGranted(region, credentials, signal);
     } catch {
         for (const m of wanted) modules[m] ??= false;
     } finally {

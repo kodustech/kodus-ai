@@ -70,6 +70,16 @@ export function ModuleFields({
                               "Attacks and known vulnerabilities AWS already reports in this account, from Security Hub or GuardDuty.",
                           ],
                           [
+                              "network",
+                              "Open to the internet",
+                              "Servers, databases and disk copies anyone on the internet can reach. Reads settings only, never connects to them.",
+                          ],
+                          [
+                              "access",
+                              "Ways in and alarms",
+                              "Other accounts and GitHub repositories that can get in, people without a second factor, forgotten keys, and whether AWS records what happens.",
+                          ],
+                          [
                               "governance",
                               "Account access settings",
                               "Who could take over the account: root user protection, password policy and who is an administrator. Never changes users or policies.",
@@ -297,6 +307,8 @@ export function sourceConfig(form: FormData) {
             ...(form.get("governance") ? { governance: true } : {}),
             ...(form.get("instances") ? { instances: true } : {}),
             ...(form.get("activity") ? { activity: true } : {}),
+            ...(form.get("network") ? { network: true } : {}),
+            ...(form.get("access") ? { access: true } : {}),
         },
         iac:
             form.get("iacKind") === "terraform"

@@ -43,7 +43,9 @@ const common = {
  * when it was last used) and governance (the account's root user, password
  * policy and who holds AdministratorAccess), instances (servers that still
  * accept IMDSv1, in every region) and activity (traces of known attack agents
- * in IAM names and the 90-day event history). The template grants exactly the
+ * in IAM names and the 90-day event history), network (what the account shows
+ * to the internet) and access (who outside can get in, people without a second
+ * factor, forgotten keys, and whether anything records it). The template grants exactly the
  * enabled modules. A connection made before a module existed keeps it off.
  */
 export const cloudModules = [
@@ -53,6 +55,8 @@ export const cloudModules = [
     'governance',
     'instances',
     'activity',
+    'network',
+    'access',
 ] as const;
 export type CloudModule = (typeof cloudModules)[number];
 type AwsModules = {
@@ -62,6 +66,8 @@ type AwsModules = {
     governance?: boolean;
     instances?: boolean;
     activity?: boolean;
+    network?: boolean;
+    access?: boolean;
 };
 /** Connections stored with the retired cost module parse without it; any other unknown module is refused. */
 function withoutCost(value: AwsModules | undefined) {
@@ -83,6 +89,8 @@ const awsModules = z
                 governance: z.boolean().default(false),
                 instances: z.boolean().default(false),
                 activity: z.boolean().default(false),
+                network: z.boolean().default(false),
+                access: z.boolean().default(false),
             })
             .strict(),
     )
@@ -93,6 +101,8 @@ const awsModules = z
         governance: false,
         instances: false,
         activity: false,
+        network: false,
+        access: false,
     });
 /** Google Cloud adds governance: the project's IAM policy, service account keys and firewall. */
 const gcpModules = z
@@ -188,7 +198,7 @@ export const storageKinds = {
  * their text may reach an agent. Every other source is provider text.
  */
 export const kodusWorded = (source: string) =>
-    ['S3', 'IAM', 'EC2', 'CloudTrail', 'Google Cloud'].includes(source);
+    ['S3', 'IAM', 'EC2', 'CloudTrail', 'AWS', 'Google Cloud'].includes(source);
 
 /** The modules a stored connection reads; connections made before modules existed read storage versioning only. */
 export function modulesOf(config: {

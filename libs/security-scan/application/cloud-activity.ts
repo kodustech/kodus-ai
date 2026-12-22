@@ -69,7 +69,7 @@ const WATCHED: Watch[] = [
             ),
         severity: 'high',
         title: 'A disk snapshot was made public',
-        detail: 'Anyone with an AWS account could copy the disk while it was public. Kodus did not check whether it still is.',
+        detail: 'Anyone with an AWS account could copy the disk while it was public. This comes from the event history, not from its setting today.',
         fix: 'Open the snapshot’s sharing settings and check it is private now. If it held secrets, rotate them.',
     },
     {

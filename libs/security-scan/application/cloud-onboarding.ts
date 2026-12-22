@@ -340,6 +340,27 @@ export const awsActivityActions = [
     'iam:ListRoles',
     'cloudtrail:LookupEvents',
 ];
+/** The network module: public addresses, open rules, disks and images shared with everyone. */
+export const awsNetworkActions = [
+    'ec2:DescribeRegions',
+    'ec2:DescribeNetworkInterfaces',
+    'ec2:DescribeSecurityGroups',
+    'ec2:DescribeSnapshots',
+    'ec2:DescribeImages',
+];
+/** The access module: role trust, people's second factor and keys, and the account's alarms. */
+export const awsAccessActions = [
+    'iam:ListRoles',
+    'iam:ListUsers',
+    'iam:GetLoginProfile',
+    'iam:ListMFADevices',
+    'iam:ListAccessKeys',
+    'iam:GetAccessKeyLastUsed',
+    'cloudtrail:DescribeTrails',
+    'cloudtrail:GetTrailStatus',
+    'guardduty:ListDetectors',
+    'guardduty:GetDetector',
+];
 /** Never granted, and denied outright so a later broad grant cannot add them. */
 export const awsDeniedActions = [
     's3:GetObject*',
@@ -412,6 +433,20 @@ export function awsPolicies(p: AwsConfig) {
             PolicyName: 'Instances',
             PolicyDocument: doc([
                 { Effect: 'Allow', Action: awsInstanceActions, Resource: '*' },
+            ]),
+        });
+    if (modules.includes('network'))
+        policies.push({
+            PolicyName: 'Network',
+            PolicyDocument: doc([
+                { Effect: 'Allow', Action: awsNetworkActions, Resource: '*' },
+            ]),
+        });
+    if (modules.includes('access'))
+        policies.push({
+            PolicyName: 'Access',
+            PolicyDocument: doc([
+                { Effect: 'Allow', Action: awsAccessActions, Resource: '*' },
             ]),
         });
     if (modules.includes('activity'))

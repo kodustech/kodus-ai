@@ -51,8 +51,15 @@ import { ClipboardHelpers } from "src/core/utils/clipboard";
 /** The modules whose read can fill each section. */
 const moduleOf: Record<Kind, CloudModule[]> = {
     threat: ["threats", "activity"],
-    exposure: ["posture", "governance"],
-    account: ["threats", "governance", "instances", "activity"],
+    exposure: ["posture", "governance", "network", "access"],
+    account: [
+        "threats",
+        "governance",
+        "instances",
+        "activity",
+        "network",
+        "access",
+    ],
     vulnerability: ["threats"],
     hygiene: ["posture"],
 };
@@ -72,7 +79,14 @@ export const moduleNames: Record<CloudModule, string> = {
     governance: "Account access settings",
     instances: "Server credentials",
     activity: "Attack agent traces",
+    network: "Open to the internet",
+    access: "Ways in and alarms",
 };
+const ACCESS_PARTS = {
+    roles: "roles that trust other accounts",
+    people: "users, second factors and keys",
+    alarms: "whether AWS records what happens",
+} as const;
 const CHECK_NAMES = {
     policy: "public access status",
     encryption: "default encryption",
@@ -91,7 +105,13 @@ export function emptyText(
     kind: Kind,
     report: Pick<
         AccountReport,
-        "region" | "posture" | "threats" | "modules" | "activity"
+        | "region"
+        | "posture"
+        | "threats"
+        | "modules"
+        | "activity"
+        | "network"
+        | "access"
     >,
     connection: { region?: string } = {},
 ): string {
@@ -132,9 +152,12 @@ export function emptyText(
                       buckets +
                       at +
                       ". ACLs were not read."
-                    : "No exposed resources found in what was read: account governance checks" +
+                    : "No exposed resources found in what was read" +
                       at +
                       ".") +
+                (report.modules.network === "read"
+                    ? " Nor any server, database or disk copy open to everyone."
+                    : "") +
                 (posture?.deniedChecks?.includes("policy")
                     ? " The public access status was not readable on some buckets."
                     : "")
@@ -148,6 +171,8 @@ export function emptyText(
                 report.modules.instances === "read" &&
                     "server credentials (EC2)",
                 report.modules.activity === "read" && "event history",
+                report.modules.network === "read" && "network rules (EC2)",
+                report.modules.access === "read" && "ways in and alarms",
             ].filter(Boolean);
             return (
                 "No failed security controls of medium severity and above found in what was read: " +
@@ -174,7 +199,13 @@ export function emptyText(
 export function coverageNotes(
     report: Pick<
         AccountReport,
-        "region" | "posture" | "threats" | "instances" | "activity"
+        | "region"
+        | "posture"
+        | "threats"
+        | "instances"
+        | "activity"
+        | "network"
+        | "access"
     >,
     connection: { region?: string } = {},
 ): string[] {
@@ -223,6 +254,24 @@ export function coverageNotes(
     if (i?.capped)
         notes.push(
             "Some regions have more servers than one scan reads, so server counts are a floor.",
+        );
+    const n = report.network;
+    if (n?.notRead.length)
+        notes.push(
+            `Network read in ${n.regions - n.notRead.length} of ${plural(n.regions, "region")}. Not read: ${n.notRead.join(", ")}.`,
+        );
+    if (n?.capped)
+        notes.push(
+            "Some regions have more addresses or rules than one scan reads, so network counts are a floor.",
+        );
+    const a = report.access;
+    if (a?.notRead.length)
+        notes.push(
+            `Not read: ${a.notRead.map((p) => ACCESS_PARTS[p]).join("; ")}.`,
+        );
+    if (a?.capped)
+        notes.push(
+            "The account has more users or roles than one scan reads, so those counts are a floor.",
         );
     if (report.activity?.capped)
         notes.push(
@@ -608,11 +657,15 @@ export function ReadSummary({
                 ? `${posture.checked} of ${plural(posture.buckets, "bucket")}`
                 : read && m === "threats" && threats && !off
                   ? `From ${threats.source}, medium severity and above`
-                  : read && m === "instances" && report.instances
-                    ? `EC2 in ${plural(report.instances.regions, "region")}`
-                    : read && m === "activity" && report.activity
-                      ? `IAM names, and ${report.activity.days} days of events in ${report.activity.regions.join(" and ")}. Finding none does not show the account is clean.`
-                      : "");
+                  : read && m === "network" && report.network
+                    ? `Public addresses and rules in ${plural(report.network.regions, "region")}. Load balancers and database snapshots are not read.`
+                    : read && m === "access" && report.access
+                      ? `Roles, users and keys of the account; alarms in ${report.access.region}`
+                      : read && m === "instances" && report.instances
+                        ? `EC2 in ${plural(report.instances.regions, "region")}`
+                        : read && m === "activity" && report.activity
+                          ? `IAM names, and ${report.activity.days} days of events in ${report.activity.regions.join(" and ")}. Finding none does not show the account is clean.`
+                          : "");
         return [[moduleNames[m], { status, text }] as const];
     });
     return <CheckedRows lines={rows} />;

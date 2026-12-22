@@ -34,7 +34,14 @@ const KIND_RANK: Record<CloudKind, number> = {
 };
 
 /** Sources whose text Kodus wrote itself from its own read of the account. */
-const OWN_SOURCES = new Set(['S3', 'IAM', 'EC2', 'CloudTrail', 'Google Cloud']);
+const OWN_SOURCES = new Set([
+    'S3',
+    'IAM',
+    'EC2',
+    'CloudTrail',
+    'AWS',
+    'Google Cloud',
+]);
 
 /**
  * The advisory and package(s) of a vulnerability title, as Security Hub
@@ -94,6 +101,8 @@ export type CloudCoverage = {
     };
     instances?: { notRead?: string[]; capped?: boolean };
     activity?: { capped?: boolean };
+    network?: { notRead?: string[]; capped?: boolean };
+    access?: { notRead?: string[]; capped?: boolean };
 };
 
 /**
@@ -111,6 +120,11 @@ export function countIsFloor(
             coverage.instances?.capped || coverage.instances?.notRead?.length
         );
     if (module === 'activity') return !!coverage.activity?.capped;
+    if (module === 'network')
+        return !!(
+            coverage.network?.capped || coverage.network?.notRead?.length
+        );
+    if (module === 'access') return !!coverage.access?.capped;
     if (module === 'posture') {
         const p = coverage.posture;
         if (!p) return false;
@@ -580,9 +594,12 @@ export function cloudGroupCopy(g: CopyInput): CloudCopy {
                 'Check whether the activity is expected. If it is not, isolate the resource and rotate the credentials it used.',
             ),
         };
-    const entry = CATALOG.find((e) => e.match.test(g.title));
-    if (entry) return { meaning: entry.meaning(g), step: guard(entry.step) };
     const own = !!g.origin && OWN_SOURCES.has(g.origin);
+    // The public-words entry speaks for Security Hub, never for Kodus's read.
+    const entry = CATALOG.find(
+        (e) => e.match.test(g.title) && !(own && e.match === PUBLIC_WORDS),
+    );
+    if (entry) return { meaning: entry.meaning(g), step: guard(entry.step) };
     if (own)
         return {
             meaning: sentence(g.detail || g.title),

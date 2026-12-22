@@ -247,6 +247,14 @@ export type AccountSummary = {
         instances?: { regions: number; notRead: string[]; capped?: true };
         /** Where and how far back the activity read looked. */
         activity?: { regions: string[]; days: number; capped?: true };
+        /** Regions the network read asked, and those that did not answer in full. */
+        network?: { regions: number; notRead: string[]; capped?: true };
+        /** The parts of the access read that did not answer. */
+        access?: {
+            region: string;
+            notRead: ('roles' | 'people' | 'alarms')[];
+            capped?: true;
+        };
         threats?: {
             source: 'Security Hub' | 'GuardDuty' | 'none';
             filter?: string;

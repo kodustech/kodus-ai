@@ -69,6 +69,10 @@ export function scanNotice(
     const { scanId, repoName, scheduled, partial } =
         metadata as DeepScanPayload;
     const wentUp = Number((metadata as DeepScanPayload).wentUp) || 0;
+    const cloudNew =
+        state === 'completed'
+            ? Number((metadata as DeepScanPayload).cloudNew) || 0
+            : 0;
     if (state === 'advisories') {
         const count = Number(metadata.count);
         // Some may be old advisories that attackers only now started to use.
@@ -102,13 +106,18 @@ export function scanNotice(
             ? 'Deep Scan failed'
             : state === 'budget_reached'
               ? 'Deep Scan reached its usage limit'
-              : 'Deep Scan completed';
+              : cloudNew > 0
+                ? 'New serious problem in your cloud'
+                : 'Deep Scan completed';
     const guidance =
         state === 'failed'
             ? 'Open the scan to see what stopped it before trying again.'
             : state === 'budget_reached'
               ? 'The scan stopped early. Review the available results and adjust the limit before running again.'
-              : (wentUp > 0
+              : (cloudNew > 0
+                    ? `${cloudNew === 1 ? 'One serious cloud problem is' : cloudNew + ' serious cloud problems are'} new or worse since the last read of the account. `
+                    : '') +
+                (wentUp > 0
                     ? `${wentUp === 1 ? 'One count' : wentUp + ' counts'} of things to fix went up since the last scan. `
                     : '') +
                 (partial
@@ -121,6 +130,10 @@ export function scanNotice(
         scheduled,
         // Names of owners in the app only; the email keeps the guidance.
         body: `${scheduled ? 'Scheduled scan' : 'Scan'} for ${repoName}. ${guidance}${state === 'failed' ? '' : ownersLine((metadata as DeepScanPayload).owners)}`,
-        ctaUrl: '/deep-scan?scan=' + encodeURIComponent(scanId),
+        ctaUrl:
+            '/deep-scan?' +
+            (cloudNew > 0 ? 'view=cloud&' : '') +
+            'scan=' +
+            encodeURIComponent(scanId),
     };
 }

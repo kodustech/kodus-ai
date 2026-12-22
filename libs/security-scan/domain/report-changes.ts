@@ -80,6 +80,8 @@ export type ReportSince = {
      * area was compared at all.
      */
     unchanged?: number;
+    /** Serious cloud checks that are new or worse since the last good read: see cloudNews. */
+    cloudNew?: number;
 };
 
 /** The parts of a report the counts read; older reports may lack any. */
@@ -113,7 +115,16 @@ export type CountedReport = {
         name: string;
         status: string;
         total: number;
+        modules?: Partial<Record<string, string>>;
+        coverage?: {
+            buckets?: { notRead?: number };
+            threats?: { incomplete?: string };
+            instances?: { notRead?: string[] };
+            network?: { notRead?: string[] };
+            access?: { notRead?: string[] };
+        };
         findings?: {
+            module?: string;
             severity?: string;
             kind?: string;
             title?: string;

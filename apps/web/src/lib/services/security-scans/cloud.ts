@@ -15,10 +15,18 @@ export type Provider = keyof typeof providers;
  * Hub, GuardDuty), keys (what the account says about an access key a scan
  * found in the code) and governance (root user, password policy, standing
  * admin grants), instances (servers that accept IMDSv1) and activity (traces
- * of known attack agents).
+ * of known attack agents), network (what is open to the internet) and access
+ * (who else can get in, and whether anything records it).
  */
 export type CloudModule =
-    "posture" | "threats" | "keys" | "governance" | "instances" | "activity";
+    | "posture"
+    | "threats"
+    | "keys"
+    | "governance"
+    | "instances"
+    | "activity"
+    | "network"
+    | "access";
 export type Connection = {
     id: string;
     name: string;
@@ -118,6 +126,12 @@ export type AccountReport = {
     };
     instances?: { regions: number; notRead: string[]; capped?: true };
     activity?: { regions: string[]; days: number; capped?: true };
+    network?: { regions: number; notRead: string[]; capped?: true };
+    access?: {
+        region: string;
+        notRead: ("roles" | "people" | "alarms")[];
+        capped?: true;
+    };
     /** What a refused sign-in was made with and the closed detail of the answer. */
     signedWith?: import("./cloud-sign-in").SignedWith;
     signIn?: {

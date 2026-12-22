@@ -41,6 +41,13 @@ import { issuerFor } from './cloud-identity';
 import { keysState } from './leaked-keys';
 import { governance } from './cloud-governance';
 import { HUB_IMDS, instances } from './cloud-instances';
+import { network } from './cloud-network';
+import {
+    access,
+    HUB_GUARDDUTY,
+    HUB_USER_MFA,
+    type AccessPart,
+} from './cloud-access';
 import { activity } from './cloud-activity';
 import { guardDutyType } from '../domain/guardduty-copy';
 import { gcpGovernance } from './gcp-governance';
@@ -66,6 +73,7 @@ export type AccountFinding = {
         | 'IAM'
         | 'EC2'
         | 'CloudTrail'
+        | 'AWS'
         | 'Google Cloud'
         | 'Security Hub'
         | 'GuardDuty';
@@ -138,6 +146,10 @@ export type AccountReport = {
     instances?: { regions: number; notRead: string[]; capped?: true };
     /** Where and how far back the activity read looked. */
     activity?: { regions: string[]; days: number; capped?: true };
+    /** Regions the network read asked, and those that did not answer in full. */
+    network?: { regions: number; notRead: string[]; capped?: true };
+    /** The parts of the access read that did not answer; alarms are of `region`. */
+    access?: { region: string; notRead: AccessPart[]; capped?: true };
     /**
      * Set when the cloud refused the sign-in itself, so no module was read:
      * the error name it answered (e.g. InvalidIdentityToken, AccessDenied).
@@ -328,6 +340,18 @@ export async function readAccount(
             tasks.push(instances(profile.region, credentials, signal, report));
         if (enabled.includes('activity'))
             tasks.push(activity(profile.region, credentials, signal, report));
+        if (enabled.includes('network'))
+            tasks.push(network(profile.region, credentials, signal, report));
+        if (enabled.includes('access'))
+            tasks.push(
+                access(
+                    profile.region,
+                    profile.roleArn.split(':')[4],
+                    credentials,
+                    signal,
+                    report,
+                ),
+            );
         // Keys are checked by a scan that finds one; here, only the grant.
         if (enabled.includes('keys'))
             tasks.push(
@@ -344,6 +368,18 @@ export async function readAccount(
             report.findings = report.findings.filter(
                 (f) => f.source !== 'Security Hub' || !HUB_IMDS.test(f.title),
             );
+        // The same for what the access read answered in full.
+        if (report.modules.access === 'read' && !report.access?.capped) {
+            const read = (p: AccessPart) => !report.access?.notRead.includes(p);
+            report.findings = report.findings.filter(
+                (f) =>
+                    f.source !== 'Security Hub' ||
+                    !(
+                        (read('people') && HUB_USER_MFA.test(f.title)) ||
+                        (read('alarms') && HUB_GUARDDUTY.test(f.title))
+                    ),
+            );
+        }
     } catch (error) {
         // Refused is not granted; any other error is a read that failed.
         for (const m of enabled) report.modules[m] ??= moduleFailure(error);

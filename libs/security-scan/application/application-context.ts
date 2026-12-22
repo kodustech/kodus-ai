@@ -873,7 +873,9 @@ export function accountSummary(
         (posture?.notRead ?? 0) > 0 ||
         (posture?.leftOut ?? 0) > 0 ||
         report.threats?.incomplete === 'error' ||
-        !!report.instances?.notRead.length;
+        !!report.instances?.notRead.length ||
+        !!report.network?.notRead.length ||
+        !!report.access?.notRead.length;
     const states = Object.values(report.modules);
     const refused = states.some((m) => m === 'denied' || m === 'failed');
     // Every module refused: nothing was read, so it is not a partial read.
@@ -902,6 +904,8 @@ export function accountSummary(
         ...(report.threats && { threats: report.threats }),
         ...(report.instances && { instances: report.instances }),
         ...(report.activity && { activity: report.activity }),
+        ...(report.network && { network: report.network }),
+        ...(report.access && { access: report.access }),
     };
     return {
         ...base,

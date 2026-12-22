@@ -1,7 +1,11 @@
 import type { ApplicationReport } from '../domain/application-report';
+import { cloudNews } from '../domain/cloud-news';
 import { reportChanges, reportCounts } from '../domain/report-changes';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import type { ISecurityScanRepository } from '../infrastructure/security-scan.repository';
+
+/** Earlier scans searched for the last good read of a cloud account. */
+const CLOUD_LOOK_BACK = 10;
 
 /**
  * Marks on the report what moved since the last completed scan of the
@@ -13,7 +17,10 @@ import type { ISecurityScanRepository } from '../infrastructure/security-scan.re
  * is listed as not compared, with the cause.
  */
 export async function compareReports(
-    scans: Pick<ISecurityScanRepository, 'findPreviousReport'>,
+    scans: Pick<
+        ISecurityScanRepository,
+        'findPreviousReport' | 'findEarlierReports'
+    >,
     scan: Pick<
         SecurityScanRecord,
         'uuid' | 'organizationId' | 'repository' | 'createdAt' | 'analyses'
@@ -39,5 +46,18 @@ export async function compareReports(
         latest,
         baseline,
     );
-    report.since = { ...baseline, ...result };
+    const news = report.accounts?.length
+        ? cloudNews(
+              report,
+              (
+                  await scans.findEarlierReports(
+                      scan.organizationId,
+                      repository,
+                      scan.createdAt,
+                      CLOUD_LOOK_BACK,
+                  )
+              ).map((e) => e.report),
+          )
+        : 0;
+    report.since = { ...baseline, ...result, ...(news && { cloudNew: news }) };
 }

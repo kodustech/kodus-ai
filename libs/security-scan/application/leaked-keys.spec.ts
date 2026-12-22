@@ -117,6 +117,8 @@ describe('the Keys grant', () => {
             governance: false,
             instances: false,
             activity: false,
+            network: false,
+            access: false,
         });
     });
 
