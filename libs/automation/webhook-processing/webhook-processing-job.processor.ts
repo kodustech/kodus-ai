@@ -1,6 +1,7 @@
 import { createLogger } from '@libs/core/log/logger';
 import { Injectable, Inject } from '@nestjs/common';
 
+import { WebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { IJobProcessorService } from '@libs/core/workflow/domain/contracts/job-processor.service.contract';
@@ -99,8 +100,7 @@ export class WebhookProcessingJobProcessorService implements IJobProcessorServic
 
             try {
                 const platformType = job.metadata?.platformType as
-                    | PlatformType
-                    | undefined;
+                    PlatformType | undefined;
                 if (!platformType) {
                     throw new Error(
                         `Job ${jobId} missing platformType in metadata`,
@@ -126,6 +126,8 @@ export class WebhookProcessingJobProcessorService implements IJobProcessorServic
                     platformType,
                     event,
                     correlationId: job.correlationId,
+                    signature: (job.metadata?.signature ??
+                        null) as WebhookSignature | null,
                 };
 
                 // Check if handler can handle this event

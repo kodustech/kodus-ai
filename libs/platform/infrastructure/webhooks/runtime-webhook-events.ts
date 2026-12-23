@@ -55,7 +55,7 @@ export interface RuntimeDefaultBranchPushFacts {
     headSha: string;
     correlationId?: string;
     /** The handler's webhook disambiguator (host, project), when the platform needs one. */
-    source?: Parameters<WebhookContextService['getContext']>[2];
+    source: Parameters<WebhookContextService['getContext']>[2];
 }
 
 const EVENTS: ReadonlySet<RuntimePullRequestEvent> = new Set(['opened', 'reopened', 'ready_for_review', 'synchronize', 'approved', 'closed', 'comment']);
@@ -86,51 +86,111 @@ export class RuntimeWebhookEvents {
      */
     async commandContext(
         repositoryId: string,
-        source?: Parameters<WebhookContextService['getContext']>[2],
+        source: Parameters<WebhookContextService['getContext']>[2],
     ): Promise<{ organizationId: string; teamId?: string } | undefined> {
         if (!this.deps.gate || !repositoryId) return undefined;
-        const ctx = await this.deps.context.getContext(this.deps.platform, repositoryId, source);
+        const ctx = await this.deps.context.getContext(
+            this.deps.platform,
+            repositoryId,
+            source,
+        );
         const organizationId = ctx?.organizationAndTeamData?.organizationId;
         if (!organizationId) return undefined;
-        const inRuntime = await this.deps.gate.shouldRecord({ organizationId, repositoryId }).catch(() => true);
-        return inRuntime ? { organizationId, teamId: ctx.organizationAndTeamData.teamId } : undefined;
+        const inRuntime = await this.deps.gate
+            .shouldRecord({ organizationId, repositoryId })
+            .catch(() => true);
+        return inRuntime
+            ? { organizationId, teamId: ctx.organizationAndTeamData.teamId }
+            : undefined;
     }
 
-    async recordPullRequestEvent(input: RuntimePullRequestFacts): Promise<void> {
+    async recordPullRequestEvent(
+        input: RuntimePullRequestFacts,
+    ): Promise<void> {
         const { organizationId, teamId } = input.organizationAndTeamData ?? {};
-        if (!this.deps.gate || !EVENTS.has(input.event) || !organizationId || !teamId || !input.repository.name || !input.prNumber) return;
+        if (
+            !this.deps.gate ||
+            !EVENTS.has(input.event) ||
+            !organizationId ||
+            !teamId ||
+            !input.repository.name ||
+            !input.prNumber
+        )
+            return;
         try {
-            if (!(await this.deps.gate.shouldRecord({ organizationId, repositoryId: input.repository.id }))) return;
+            if (
+                !(await this.deps.gate.shouldRecord({
+                    organizationId,
+                    repositoryId: input.repository.id,
+                }))
+            )
+                return;
             const payload: RuntimePullRequestObserved = {
                 organizationId,
                 teamId,
                 repository: {
                     id: input.repository.id,
                     name: input.repository.name,
-                    ...(input.repository.fullName ? { fullName: input.repository.fullName } : {}),
+                    ...(input.repository.fullName
+                        ? { fullName: input.repository.fullName }
+                        : {}),
                 },
                 prNumber: Number(input.prNumber),
                 event: input.event,
-                ...(typeof input.headSha === 'string' && SHA.test(input.headSha) ? { headSha: input.headSha } : {}),
-                ...(typeof input.draft === 'boolean' ? { draft: input.draft } : {}),
-                labels: (input.labels ?? []).filter((n): n is string => typeof n === 'string' && n.length <= 256).slice(0, 100),
-                ...(input.author ? { author: { ...(input.author.login ? { login: input.author.login } : {}), isBot: input.author.isBot } } : {}),
+                ...(typeof input.headSha === 'string' && SHA.test(input.headSha)
+                    ? { headSha: input.headSha }
+                    : {}),
+                ...(typeof input.draft === 'boolean'
+                    ? { draft: input.draft }
+                    : {}),
+                labels: (input.labels ?? [])
+                    .filter(
+                        (n): n is string =>
+                            typeof n === 'string' && n.length <= 256,
+                    )
+                    .slice(0, 100),
+                ...(input.author
+                    ? {
+                          author: {
+                              ...(input.author.login
+                                  ? { login: input.author.login }
+                                  : {}),
+                              isBot: input.author.isBot,
+                          },
+                      }
+                    : {}),
                 ...(input.commenter ? { commenter: input.commenter } : {}),
                 // The comment id lets the trigger read the comment (and its author) back from the Git API.
-                ...(acceptsCommentId && isCommentId(input.commentId) ? { commentId: String(input.commentId) } : {}),
-                ...(input.flows && input.event === 'comment' ? { flows: true } : {}),
-                ...(input.environments?.length && input.event === 'comment' ? { environments: input.environments } : {}),
+                ...(acceptsCommentId && isCommentId(input.commentId)
+                    ? { commentId: String(input.commentId) }
+                    : {}),
+                ...(input.flows && input.event === 'comment'
+                    ? { flows: true }
+                    : {}),
+                ...(input.environments?.length && input.event === 'comment'
+                    ? { environments: input.environments }
+                    : {}),
                 observedAt: new Date().toISOString(),
                 // The webhook has no live span (the product exports none); its correlation id names the trace.
-                ...(input.correlationId ? { traceparent: traceparentFor(input.correlationId) } : {}),
+                ...(input.correlationId
+                    ? { traceparent: traceparentFor(input.correlationId) }
+                    : {}),
             } as RuntimePullRequestObserved;
-            await this.deps.outbox.create(runtimeTriggerOutboxMessage(payload, randomUUID()));
+            await this.deps.outbox.create(
+                runtimeTriggerOutboxMessage(payload, randomUUID()),
+            );
         } catch (error) {
             this.logger.error({
-                message: 'Failed to record the pull request event for Kody Runtime',
+                message:
+                    'Failed to record the pull request event for Kody Runtime',
                 context: RuntimeWebhookEvents.name,
                 error,
-                metadata: { platform: this.deps.platform, prNumber: input.prNumber, repositoryId: input.repository.id, event: input.event },
+                metadata: {
+                    platform: this.deps.platform,
+                    prNumber: input.prNumber,
+                    repositoryId: input.repository.id,
+                    event: input.event,
+                },
             });
         }
     }
@@ -140,8 +200,16 @@ export class RuntimeWebhookEvents {
      * first filter: the Runtime reads the default branch and its head back
      * from the Git API before it sets the environment up again.
      */
-    async recordDefaultBranchPush(input: RuntimeDefaultBranchPushFacts): Promise<void> {
-        if (!this.deps.gate || !input.repository.id || !input.repository.name || !SHA.test(input.headSha)) return;
+    async recordDefaultBranchPush(
+        input: RuntimeDefaultBranchPushFacts,
+    ): Promise<void> {
+        if (
+            !this.deps.gate ||
+            !input.repository.id ||
+            !input.repository.name ||
+            !SHA.test(input.headSha)
+        )
+            return;
         try {
             const context = this.deps.context.getRuntimePushContext
                 ? await this.deps.context.getRuntimePushContext(input.platform, input.repository.id, input.source)
@@ -160,20 +228,30 @@ export class RuntimeWebhookEvents {
                 repository: {
                     id: input.repository.id,
                     name: input.repository.name,
-                    ...(input.repository.fullName ? { fullName: input.repository.fullName } : {}),
+                    ...(input.repository.fullName
+                        ? { fullName: input.repository.fullName }
+                        : {}),
                 },
                 branch: input.branch,
                 headSha: input.headSha,
                 observedAt: new Date().toISOString(),
-                ...(input.correlationId ? { traceparent: traceparentFor(input.correlationId) } : {}),
+                ...(input.correlationId
+                    ? { traceparent: traceparentFor(input.correlationId) }
+                    : {}),
             };
-            await this.deps.outbox.create(runtimePushOutboxMessage(payload, randomUUID()));
+            await this.deps.outbox.create(
+                runtimePushOutboxMessage(payload, randomUUID()),
+            );
         } catch (error) {
             this.logger.error({
-                message: 'Failed to record the default branch push for Kody Runtime',
+                message:
+                    'Failed to record the default branch push for Kody Runtime',
                 context: RuntimeWebhookEvents.name,
                 error,
-                metadata: { platform: this.deps.platform, repositoryId: input.repository.id },
+                metadata: {
+                    platform: this.deps.platform,
+                    repositoryId: input.repository.id,
+                },
             });
         }
     }

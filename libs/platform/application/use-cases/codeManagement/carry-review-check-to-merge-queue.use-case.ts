@@ -55,7 +55,7 @@ export class CarryReviewCheckToMergeQueueUseCase {
     ) {}
 
     async execute(
-        params: Pick<IWebhookEventParams, 'event' | 'payload'>,
+        params: Pick<IWebhookEventParams, 'event' | 'payload' | 'signature'>,
     ): Promise<CarryReviewCheckResult> {
         const { event, payload } = params;
 
@@ -111,7 +111,10 @@ export class CarryReviewCheckToMergeQueueUseCase {
             const context = await this.webhookContextService.getContext(
                 PlatformType.GITHUB,
                 repositoryId,
-                githubWebhookSource(payload),
+                {
+                    ...githubWebhookSource(payload),
+                    signature: params.signature,
+                },
             );
             if (!context?.organizationAndTeamData) {
                 return done({ carried: false, reason: 'no_context' });

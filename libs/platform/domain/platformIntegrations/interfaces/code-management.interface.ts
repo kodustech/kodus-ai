@@ -74,6 +74,28 @@ export interface HostAccount {
     type?: string;
 }
 
+/** Which pull request comment to read back from the provider. */
+export interface ReadCommentParams {
+    organizationAndTeamData: OrganizationAndTeamData;
+    repository: { id: string; name?: string; owner?: string };
+    commentId: string | number;
+    /** A comment on a line of the diff, not on the conversation. */
+    onDiff?: boolean;
+    /** The PR the comment is on, where the provider reads comments per PR. */
+    pullRequestNumber?: number;
+    /** Azure Repos: a comment id is unique only within its thread. */
+    threadId?: string | number;
+}
+
+/** A comment as the provider stores it. */
+export interface StoredComment {
+    login: string;
+    /** The author's id, where the provider names users by one. */
+    authorId?: string;
+    body: string;
+    pullRequestNumber?: number;
+}
+
 export interface ICodeManagementService extends ICommonPlatformIntegrationService {
     getApprovalTeamMembership?(
         params: ApprovalTeamMembershipParams,
@@ -482,6 +504,13 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     }): Promise<boolean | undefined>;
 
     /**
+     * A pull request comment as the provider stores it: who wrote it, the
+     * text and the PR number. Null when the repository has no such comment,
+     * undefined when the provider could not say.
+     */
+    readComment?(params: ReadCommentParams): Promise<StoredComment | null | undefined>;
+
+    /**
      * The default branch and the commit at its head, read from the Git API.
      * Null when the repository or the branch is not there (empty repo).
      * Optional: a provider without it cannot set up a Kody Runtime environment.
@@ -509,7 +538,12 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
      */
     getSubmoduleAtRef?(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string; fullName?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
     }): Promise<{ sha: string } | null>;

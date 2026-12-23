@@ -40,7 +40,7 @@ describe('AuthService.refreshToken, concurrent refresh of the same token', () =>
                     authProvider: AuthProvider.GITHUB,
                     authDetails: {},
                 }),
-                updateRefreshToken: async () => undefined,
+                spendRefreshToken: async () => true,
                 saveRefreshToken,
             } as any,
             {

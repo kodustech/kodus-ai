@@ -89,6 +89,7 @@ import {
     CliValidateKeyResponseDto,
     TrialCliReviewResponseDto,
 } from '../../dtos/cli-review.response.dto';
+import { environment } from '@libs/ee/configs/environment';
 
 /**
  * A 429 whose numbers reach the client: the global ExceptionsFilter keeps
@@ -744,7 +745,9 @@ export class CliReviewController {
     private parseAsyncHeader(value?: string): boolean {
         if (!value) return false;
         const normalized = value.trim().toLowerCase();
-        return normalized === '1' || normalized === 'true' || normalized === 'yes';
+        return (
+            normalized === '1' || normalized === 'true' || normalized === 'yes'
+        );
     }
 
     /**
@@ -869,6 +872,19 @@ export class CliReviewController {
     }
 
     /**
+     * A review for someone with no account runs on the install's own model
+     * key and compute. The hosted product offers it as a trial; an install
+     * someone runs for their own team reviews for its members only.
+     */
+    private assertReviewsWithoutAccount(): void {
+        if (!environment.API_CLOUD_MODE) {
+            throw new ForbiddenException(
+                'Reviews without an account are not available on this install. Sign in or use a team key.',
+            );
+        }
+    }
+
+    /**
      * Trial status endpoint — returns current rate limit info without incrementing
      */
     @Get('trial/status')
@@ -949,6 +965,8 @@ export class CliReviewController {
         type: CliReviewRateLimitErrorDto,
     })
     async trialReview(@Body() body: TrialCliReviewRequestDto) {
+        this.assertReviewsWithoutAccount();
+
         if (!body.fingerprint) {
             throw new HttpException(
                 'Device fingerprint is required for trial reviews',
@@ -1078,6 +1096,8 @@ export class CliReviewController {
         @Body() body: PublicPrReviewRequestDto,
         @Res({ passthrough: true }) res?: any,
     ) {
+        this.assertReviewsWithoutAccount();
+
         if (!body.fingerprint) {
             throw new BadRequestException(
                 'Device fingerprint is required for public reviews',
@@ -1169,9 +1189,7 @@ export class CliReviewController {
             slug,
         });
         if (!review) {
-            throw new NotFoundException(
-                `Featured review "${slug}" not found`,
-            );
+            throw new NotFoundException(`Featured review "${slug}" not found`);
         }
         return review;
     }

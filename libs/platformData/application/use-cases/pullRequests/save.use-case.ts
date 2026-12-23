@@ -16,6 +16,10 @@ import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    integrationRefusesDelivery,
+    WebhookSignature,
+} from '@libs/common/utils/webhooks/webhookSignature';
 import { stripCurlyBracesFromUUIDs } from '@libs/platform/domain/platformIntegrations/types/webhooks/webhooks-bitbucket.type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { codeHostCredentialRefusal } from '@libs/platform/infrastructure/adapters/services/code-host-credential-refusal';
@@ -51,6 +55,8 @@ export class SavePullRequestUseCase {
          * the PR is saved there, so it lands with the team that reviews it.
          */
         organizationAndTeamData?: OrganizationAndTeamData;
+        /** The delivery's signature, judged when the integration is looked up here. */
+        signature?: WebhookSignature | null;
     }): Promise<IPullRequests | null> {
         const { payload, platformType, event } = params;
 
@@ -120,6 +126,34 @@ export class SavePullRequestUseCase {
                               },
                     );
 
+                    // Without a resolved context the handler's check did not
+                    // run here: an integration that refuses the delivery
+                    // must not have its pull request written from it.
+                    const accepting = (configs ?? []).filter(
+                        (config) =>
+                            !integrationRefusesDelivery({
+                                platformType,
+                                repositoryId: String(repository.id),
+                                authDetails:
+                                    config?.integration?.authIntegration
+                                        ?.authDetails,
+                                signature: params.signature,
+                            }),
+                    );
+                    if (configs?.length && !accepting.length) {
+                        this.logger.warn({
+                            message:
+                                'Pull request not saved: the delivery signature does not verify',
+                            context: SavePullRequestUseCase.name,
+                            metadata: {
+                                platformType,
+                                repositoryId: repository?.id,
+                                pullRequestNumber: pullRequest?.number,
+                            },
+                        });
+                        return null;
+                    }
+
                     if (!configs || !configs.length) {
                         this.logger.warn({
                             message: `No repository configuration found for repository ${repository?.name}`,
@@ -134,7 +168,7 @@ export class SavePullRequestUseCase {
                     }
 
                     const organizationAndTeamDataList: OrganizationAndTeamData[] =
-                        configs.map((config) => ({
+                        accepting.map((config) => ({
                             organizationId: config.team.organization.uuid,
                             teamId: config.team.uuid,
                         }));

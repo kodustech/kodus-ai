@@ -20,6 +20,11 @@ import { IIntegrationConfigService } from '@libs/integrations/domain/integration
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
 import { IIntegrationConfig } from '@libs/integrations/domain/integrationConfigs/interfaces/integration-config.interface';
 import { connectionServerKey } from '@libs/integrations/domain/integrations/utils/connection-host';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('IntegrationConfigService');
 
 @Injectable()
 export class IntegrationConfigService implements IIntegrationConfigService {
@@ -333,7 +338,11 @@ export class IntegrationConfigService implements IIntegrationConfigService {
             // If it's not an array, return it as an object
             return { ...data.configValue } as T;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findIntegrationConfigFormatted failed',
+                context: 'IntegrationConfigService',
+                error,
+            });
             throw error;
         }
     }

@@ -28,6 +28,7 @@ import { INTEGRATION_CONFIG_SERVICE_TOKEN } from '@libs/integrations/domain/inte
 import { FindTeamKeyPullRequestUseCase } from '@libs/code-review/application/use-cases/pullRequests/find-team-key-pull-request.use-case';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import { TenantScopeGuard } from '../../../apps/api/src/guards/tenant-scope.guard';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -232,6 +233,10 @@ describe('PullRequestController', () => {
         module = await Test.createTestingModule({
             providers: buildProviders({ emit: jest.fn() }),
         })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
             .overrideGuard(PolicyGuard)
             .useValue({ canActivate: () => true })
             .compile();
@@ -244,6 +249,7 @@ describe('PullRequestController', () => {
         mockJwtService.verify.mockReturnValue(JWT_PAYLOAD);
         mockAuthService.validateUser.mockResolvedValue({
             email: USER_EMAIL,
+            organization: { uuid: ORG_ID },
             role: JWT_PAYLOAD.role,
             status: STATUS.ACTIVE,
         });
@@ -438,6 +444,7 @@ describe('PullRequestController', () => {
         it('throws 401 when user account is inactive', async () => {
             mockAuthService.validateUser.mockResolvedValue({
                 email: USER_EMAIL,
+                organization: { uuid: ORG_ID },
                 role: JWT_PAYLOAD.role,
                 status: STATUS.REMOVED,
             });
@@ -467,6 +474,7 @@ describe('PullRequestController', () => {
                 });
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
                     role: JWT_PAYLOAD.role,
                     status,
                 });
@@ -489,6 +497,7 @@ describe('PullRequestController', () => {
         it('throws 401 when user role has changed', async () => {
             mockAuthService.validateUser.mockResolvedValue({
                 email: USER_EMAIL,
+                organization: { uuid: ORG_ID },
                 role: 'member',
                 status: STATUS.ACTIVE,
             });
@@ -1146,6 +1155,10 @@ describe('SSE /pull-requests/executions/events (#1500)', () => {
         const module: TestingModule = await Test.createTestingModule({
             providers: buildProviders(emitter),
         })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
             .overrideGuard(PolicyGuard)
             .useValue({ canActivate: () => true })
             .compile();

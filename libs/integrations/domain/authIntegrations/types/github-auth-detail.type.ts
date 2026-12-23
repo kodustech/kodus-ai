@@ -13,4 +13,6 @@ export type GithubAuthDetail = {
     integrationId?: string;
     /** Last write of the stored credential row. Set on read. */
     authUpdatedAt?: Date | string;
+    /** 2 once every webhook of the integration carries its secret. */
+    webhookVersion?: number;
 };

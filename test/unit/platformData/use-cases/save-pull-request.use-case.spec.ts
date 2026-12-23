@@ -1,3 +1,5 @@
+import { createHmac } from 'crypto';
+import { deriveWebhookSecret } from '@libs/common/utils/webhooks/webhookSignature';
 import { getModelToken } from '@nestjs/mongoose';
 import { ScanFixJob } from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -863,6 +865,111 @@ describe('SavePullRequestUseCase', () => {
                     message: 'Failed to save pull request data for PR#42',
                 }),
             );
+        });
+    });
+
+    describe('a delivery the integration would not accept', () => {
+        // No context reached the use case (the handler's check refused it),
+        // so the integration is looked up here and must be judged here too.
+        const body = JSON.stringify({ action: 'opened' });
+        const payload = {
+            action: 'opened',
+            pull_request: mockPullRequest,
+            repository: mockRepository,
+            sender: { id: 'user-1' },
+        };
+        const signedConfig = (webhookVersion?: number) => [
+            {
+                team: {
+                    uuid: mockOrganizationAndTeamData.teamId,
+                    organization: {
+                        uuid: mockOrganizationAndTeamData.organizationId,
+                    },
+                },
+                integration: {
+                    uuid: 'integration-1',
+                    authIntegration: { authDetails: { webhookVersion } },
+                },
+            },
+        ];
+        const validSignature = () => ({
+            kind: 'hmac' as const,
+            digest: createHmac(
+                'sha256',
+                deriveWebhookSecret({
+                    platformType: PlatformType.GITHUB,
+                    repositoryId: mockRepository.id,
+                }),
+            )
+                .update(body)
+                .digest('hex'),
+            rawBody: Buffer.from(body).toString('base64'),
+        });
+
+        beforeEach(() => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN = 'test-root-secret';
+            process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED = 'true';
+        });
+        afterEach(() => {
+            delete process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED;
+        });
+
+        const save = (signature: unknown) =>
+            useCase.execute({
+                payload,
+                platformType: PlatformType.GITHUB,
+                event: 'pull_request',
+                signature: signature as any,
+            });
+
+        it('does not write the pull request of an unsigned delivery for a signed integration', async () => {
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(2),
+            );
+
+            const saved = await save(null);
+
+            expect(saved).toBeNull();
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('writes it when the delivery verifies', async () => {
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(2),
+            );
+
+            await save(validSignature());
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalled();
+        });
+
+        it('writes it for an integration from before signing', async () => {
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(undefined),
+            );
+
+            await save(null);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalled();
+        });
+
+        it('writes it while refusals are not enforced', async () => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED = 'false';
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(2),
+            );
+
+            await save(null);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalled();
         });
     });
 });

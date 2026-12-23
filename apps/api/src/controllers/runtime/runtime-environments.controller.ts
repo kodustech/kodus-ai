@@ -8,7 +8,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import type { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { Role, Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import { AppliesConnectionScope, CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import {
     CreateRuntimeEnvironmentUseCase,
@@ -93,6 +93,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get(':id/configuration')
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     configuration(@Req() req: UserRequest, @Param('id') id: string) {
         return this.configurationUseCase.view(this.configurationCaller(req, id));
@@ -127,6 +128,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get()
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({ summary: 'List environments', description: 'Environments of the org with 7-day boot metrics.' })
     listEnvironments(@Req() req: UserRequest) {
@@ -135,6 +137,7 @@ export class RuntimeEnvironmentsController {
 
     // Before ':id', which would take "status" for an environment id.
     @Get('status')
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({
         summary: 'Environment setup statuses',
@@ -179,6 +182,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get(':id')
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({ summary: 'Get an environment', description: 'Metrics, blocked egress and egress approvals of one environment.' })
     getEnvironment(@Req() req: UserRequest, @Param('id') id: string) {
@@ -186,6 +190,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get(':id/blockers')
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({ summary: 'List environment blockers', description: 'Grouped by signature.' })
     listBlockers(@Req() req: UserRequest, @Param('id') id: string) {
@@ -214,6 +219,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get(':id/lessons')
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({ summary: 'List what Kody learned', description: "Lessons of this environment's repo and of the org: the fix that got a blocker past, and where it was proven." })
     listLessons(@Req() req: UserRequest, @Param('id') id: string) {
@@ -266,6 +272,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get(':id/suite')
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({ summary: "Get an environment's e2e suite", description: "Settings, e2e suite: what the recipe declares (read-only here: the gate and the shard ceiling are edited in .kodus/workspace.yaml), the last baseline, whether spec selection is on or paused by the shadow check, and whether the suite runs on every push." })
     getEnvironmentSuite(@Req() req: UserRequest, @Param('id') id: string) {
@@ -304,6 +311,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get(':id/repositories')
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({ summary: "List an environment's repositories", description: 'The primary first, then the members by alias (also in GET :id as `repositories`).' })
     listRepositories(@Req() req: UserRequest, @Param('id') id: string) {
@@ -339,6 +347,7 @@ export class RuntimeEnvironmentsController {
     }
 
     @Get(':id/suite/flows')
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -353,6 +362,7 @@ export class RuntimeEnvironmentsController {
         return this.catalog.list(req.user, id, 'flows', query);
     }
     @Get(':id/suite/specs')
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -367,6 +377,7 @@ export class RuntimeEnvironmentsController {
         return this.catalog.list(req.user, id, 'specs', query);
     }
     @Get(':id/suite/specs/events')
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -381,6 +392,7 @@ export class RuntimeEnvironmentsController {
         return this.catalog.list(req.user, id, 'events', query);
     }
     @Get(':id/suite/runs')
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -491,6 +503,7 @@ export class RuntimeEnvironmentsController {
         return this.catalog.change(req.user, id, 'toggle', { ...body });
     }
     @Get(':id/suite/quarantine-policy')
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,

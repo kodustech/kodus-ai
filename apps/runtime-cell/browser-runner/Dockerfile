@@ -1,6 +1,6 @@
 # Canonical Chromium runner (#2484). All external stages are multiarch indexes.
 # The full Playwright image is a file source, never an ancestor of the runtime.
-FROM node:22.23.4-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d AS node-source
+FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node-source
 FROM mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f AS browser-source
 # Normalize the upstream cache permissions before the final COPY, so the
 # runtime keeps one payload layer and no browser file is writable by its user.
@@ -23,6 +23,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # evidence; dropping non-Latin fonts is a separate fidelity change.
 # https://github.com/microsoft/playwright/blob/v1.64.1/packages/playwright-core/src/server/registry/nativeDeps.ts
 RUN apt-get update -qq \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
         ca-certificates fontconfig libatomic1 libgcc-s1 libstdc++6 libudev1 \
         libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \

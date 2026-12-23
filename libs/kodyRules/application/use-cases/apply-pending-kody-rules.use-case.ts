@@ -79,17 +79,19 @@ export class ApplyPendingKodyRulesUseCase {
 
             const repoIds = Array.from(
                 new Set([
-                    ...pendingRules
-                        .map((rule) => rule.repositoryId)
-                        .filter((repoId): repoId is string => !!repoId),
+                    // A rule stored without a repository is a workspace
+                    // rule, the pending one and the one it would replace.
+                    ...pendingRules.map(
+                        (rule) => rule.repositoryId || 'global',
+                    ),
                     ...pendingRules
                         .map((rule) =>
                             rule.targetRuleUuid
                                 ? rulesById.get(rule.targetRuleUuid)
-                                      ?.repositoryId
                                 : undefined,
                         )
-                        .filter((repoId): repoId is string => !!repoId),
+                        .filter((target) => !!target)
+                        .map((target) => target.repositoryId || 'global'),
                 ]),
             );
 

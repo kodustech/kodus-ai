@@ -44,10 +44,13 @@ import {
     ApiStringResponseDto,
 } from '../dtos/api-response.dto';
 import { OrganizationLanguageResponseDto } from '../dtos/organization-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Organization')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('organization')
 export class OrganizationController {
     constructor(

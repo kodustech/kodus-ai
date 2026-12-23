@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, Optional } from '@nestjs/common';
 
 import {
     IOutboxMessageRepository,
@@ -101,7 +101,12 @@ export class OrgEgressUseCases {
 
     async get(user: Partial<IUser>) {
         const organizationId = user?.organization?.uuid;
-        await this.authorization.ensure({ user, action: Action.Read, resource: ResourceType.RuntimeEnvironment });
+        // The list holds no repository's code: a member who reads the environments of only some repositories (granted
+        // some Git connections) reads it too. Only a caller who reads no environment at all is refused.
+        const scope = await this.authorization.getRepositoryScope({ user, action: Action.Read, resource: ResourceType.RuntimeEnvironment });
+        if (!user?.uuid || (scope !== null && scope.length === 0)) {
+            throw new ForbiddenException(`User does not have permission to ${Action.Read} on ${ResourceType.RuntimeEnvironment}`);
+        }
         // A read that fails fails the page: an empty org list or audit would read as nothing approved. The reader already
         // answers [] for a table the Runtime's migrations have not made yet.
         const [settings, orgList, audit] = await Promise.all([

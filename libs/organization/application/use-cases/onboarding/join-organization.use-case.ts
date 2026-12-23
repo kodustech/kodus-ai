@@ -1,4 +1,7 @@
+import { hasEmailProof } from '@libs/identity/domain/user/email-proof';
 import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { environment } from '@libs/ee/configs/environment';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import {
@@ -112,8 +115,15 @@ export class JoinOrganizationUseCase implements IUseCase {
             // owns the address enters as ACTIVE; any other waits in
             // PENDING_EMAIL (no access) until it opens the token we send.
             // The domain lookup above lists nothing to an unproven account on
-            // an install that cannot send that token.
-            const emailVerified = !!user.emailVerifiedAt;
+            // an install that cannot send that token. Where the token can be
+            // sent, a proof counts only when how it was made is recorded:
+            // older records cannot tell an opened email from an accepted
+            // invitation link the inviter copied, so those prove it again.
+            const canSendProof =
+                environment.API_CLOUD_MODE || isEmailDeliveryConfigured();
+            const emailVerified = hasEmailProof(user, canSendProof, {
+                ssoDomainsProven: environment.API_CLOUD_MODE,
+            });
 
             const profile = await this.profileService.findOne({
                 user: { uuid: userId },

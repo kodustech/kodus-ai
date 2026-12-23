@@ -189,14 +189,19 @@ export interface TemplateStore {
     /**
      * The saved snapshots no template serves and none was seen deleted: a replaced template's whose delete failed, or one a
      * failed build may have saved. Only rows untouched for an hour, and never a name a ready or building row of any pool names
-     * (a template's name has no pool in it), so a build that takes a row over is never cut under it. At most `limit`.
+     * (a template's name has no pool in it), so a build that takes a row over is never cut under it. Also the names a purged
+     * organization left (`runtime_snapshot_removals`, written by the purge before it deleted the template rows), once due and
+     * under the same rule. At most `limit`.
      */
     strandedSnapshots(limit: number): Promise<string[]>;
     /** Whether a ready or building row of any pool names the snapshot: a template name carries no pool, so a retired one may still serve elsewhere. */
     nameInUse(name: string): Promise<boolean>;
-    /** Records that the snapshot is gone at the provider, on every replaced or failed row that names it. */
+    /**
+     * Records that the snapshot is gone at the provider, on every replaced or failed row that names it, and ends a purged
+     * organization's removal of that name (kept for one more removal when a build of it was in flight at the purge).
+     */
     markSnapshotGone(name: string): Promise<void>;
-    /** How many distinct snapshots the templates hold at the provider: served, being built, or not yet seen deleted. */
+    /** How many distinct snapshots the templates hold at the provider: served, being built, not yet seen deleted, or left by a purge. */
     savedSnapshots(): Promise<number>;
     /**
      * Whether this fingerprint needs no build now: a template ready or building on `cellBase` holds it, or its build failed after
@@ -338,10 +343,16 @@ export class PgTemplateStore implements TemplateStore {
     }
 
     async strandedSnapshots(limit: number) {
+        // A purged organization's names first: nothing but their queue row finds them.
         const r = await this.db.query(
-            `SELECT DISTINCT t.snapshot_name FROM runtime.runtime_env_templates t
-              WHERE t.state IN ('replaced', 'failed') AND t.snapshot_gone_at IS NULL AND t.updated_at < now() - interval '1 hour'
-                AND NOT EXISTS (SELECT 1 FROM runtime.runtime_env_templates o WHERE o.snapshot_name = t.snapshot_name AND o.state IN ('ready', 'building'))
+            `SELECT s.snapshot_name FROM (
+                SELECT q.snapshot_name, 0 AS rank FROM runtime.runtime_snapshot_removals q WHERE q.remove_after <= now()
+                UNION
+                SELECT t.snapshot_name, 1 AS rank FROM runtime.runtime_env_templates t
+                 WHERE t.state IN ('replaced', 'failed') AND t.snapshot_gone_at IS NULL AND t.updated_at < now() - interval '1 hour'
+             ) s
+              WHERE NOT EXISTS (SELECT 1 FROM runtime.runtime_env_templates o WHERE o.snapshot_name = s.snapshot_name AND o.state IN ('ready', 'building'))
+              GROUP BY s.snapshot_name ORDER BY min(s.rank), s.snapshot_name
               LIMIT $1`,
             [limit],
         );
@@ -355,11 +366,21 @@ export class PgTemplateStore implements TemplateStore {
 
     async markSnapshotGone(name: string) {
         await this.db.query(`UPDATE runtime.runtime_env_templates SET snapshot_gone_at = now() WHERE snapshot_name = $1 AND state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL`, [name]);
+        // One statement, one snapshot: a row with again_at is moved to its second removal, any other is done.
+        await this.db.query(
+            `WITH again AS (UPDATE runtime.runtime_snapshot_removals SET remove_after = again_at, again_at = NULL WHERE snapshot_name = $1 AND again_at IS NOT NULL RETURNING 1)
+             DELETE FROM runtime.runtime_snapshot_removals WHERE snapshot_name = $1 AND again_at IS NULL AND NOT EXISTS (SELECT 1 FROM again)`,
+            [name],
+        );
     }
 
     async savedSnapshots() {
         const r = await this.db.query(
-            `SELECT count(DISTINCT snapshot_name)::int AS n FROM runtime.runtime_env_templates WHERE state IN ('ready', 'building') OR (state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL)`,
+            `SELECT count(DISTINCT s.snapshot_name)::int AS n FROM (
+                SELECT snapshot_name FROM runtime.runtime_env_templates WHERE state IN ('ready', 'building') OR (state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL)
+                UNION ALL
+                SELECT snapshot_name FROM runtime.runtime_snapshot_removals
+             ) s`,
         );
         return Number(r.rows[0]?.n ?? 0);
     }

@@ -71,6 +71,9 @@ class FakeGit implements RuntimeGitPort {
     async isOrganizationMember() {
         return this.member;
     }
+    async isCommandByIdentity() {
+        return true;
+    }
     async resolveGitIdentity() {
         return this.identity;
     }

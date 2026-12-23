@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto';
+import { EMAIL_PROOF } from '@libs/identity/domain/user/email-proof';
 
 import {
     BadRequestException,
@@ -92,6 +93,7 @@ export class OAuthLoginUseCase implements IUseCase {
                     {
                         status: awaiting ? STATUS.ACTIVE : user.status,
                         emailVerifiedAt: new Date(),
+                        emailVerifiedBy: EMAIL_PROOF.OAUTH,
                         password: await this.authService.hashPassword(
                             randomBytes(32).toString('base64'),
                             10,
@@ -113,9 +115,6 @@ export class OAuthLoginUseCase implements IUseCase {
             const { accessToken, refreshToken } = await this.authService.login(
                 user as IUser,
                 authProvider,
-                {
-                    refreshToken: providerRefreshToken,
-                },
             );
 
             void this.telemetry.userLoggedIn({

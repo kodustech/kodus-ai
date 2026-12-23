@@ -329,14 +329,13 @@ describe('KodyRulesTools.updateKodyRule', () => {
         ).not.toHaveBeenCalled();
     });
 
-    it('returns success=false when the rule does not exist', async () => {
+    it('answers an error when the rule does not exist', async () => {
         (mockKodyRulesService.findById as jest.Mock).mockResolvedValue(null);
 
-        const result = await runUpdate();
-        const structured = (result as any).structuredContent;
+        const result = (await runUpdate()) as any;
 
-        expect(structured.success).toBe(false);
-        expect(structured.message).toMatch(/not found/i);
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toMatch(/not found/i);
     });
 
     it('looks the rule up inside the requested organization only', async () => {

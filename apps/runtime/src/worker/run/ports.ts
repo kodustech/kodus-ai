@@ -88,6 +88,16 @@ export interface CellDataPurger {
     purge(organizationId: string): Promise<{ cellsPending: number; cellsPurged: number }>;
 }
 
+/**
+ * The stream leg of the purge: the Run streams the hub keeps as files (RUNTIME_STREAM_DIR) for the organization. The
+ * worker has no access to that directory, so it asks the hub. Resolves to how many files went, or null when the hub
+ * has no such route (an older hub during a deploy): the purge then goes on as it did before the route existed.
+ * Any other failure rejects, so the purge is retried with every row still in place.
+ */
+export interface RunStreamPurger {
+    purge(organizationId: string): Promise<number | null>;
+}
+
 /** Ends a claim through the hub (no Run context needed: the reaper uses it too). */
 export interface ClaimReleaser {
     release(ref: { claimId: string; organizationId: string; runId?: string | null }, correlationId?: string): Promise<void>;

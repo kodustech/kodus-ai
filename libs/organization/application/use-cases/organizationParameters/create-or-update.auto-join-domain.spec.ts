@@ -38,6 +38,7 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
     const makeSut = (opts: {
         email?: string;
         emailVerifiedAt?: Date | null;
+        emailVerifiedBy?: string | null;
         saved?: string[] | null;
         savedEnabled?: boolean;
         noUser?: boolean;
@@ -66,6 +67,10 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
                           opts.emailVerifiedAt === undefined
                               ? new Date()
                               : opts.emailVerifiedAt,
+                      emailVerifiedBy:
+                          opts.emailVerifiedBy === undefined
+                              ? 'email'
+                              : opts.emailVerifiedBy,
                   },
               } as any);
         const useCase = new CreateOrUpdateOrganizationParametersUseCase(
@@ -116,23 +121,20 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
         ['string instead of list', 'acme.io'],
         ['object instead of list', { domain: 'acme.io' }],
         ['non-string entries in list', ['acme.io', 42]],
-    ])(
-        'rejects auto-join config with %s',
-        async (_label, invalidDomains) => {
-            const { useCase, createOrUpdateConfig } = makeSut({
-                email: 'admin@acme.io',
-            });
+    ])('rejects auto-join config with %s', async (_label, invalidDomains) => {
+        const { useCase, createOrUpdateConfig } = makeSut({
+            email: 'admin@acme.io',
+        });
 
-            await expect(
-                useCase.execute(
-                    OrganizationParametersKey.AUTO_JOIN_CONFIG,
-                    { enabled: true, domains: invalidDomains },
-                    org,
-                ),
-            ).rejects.toBeInstanceOf(BadRequestException);
-            expect(createOrUpdateConfig).not.toHaveBeenCalled();
-        },
-    );
+        await expect(
+            useCase.execute(
+                OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                { enabled: true, domains: invalidDomains },
+                org,
+            ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(createOrUpdateConfig).not.toHaveBeenCalled();
+    });
 
     it('accepts the admin’s own domain, whatever its case', async () => {
         const { useCase, createOrUpdateConfig } = makeSut({
@@ -201,6 +203,58 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
         );
     });
 
+    describe('the setting is a switch and a list of domains', () => {
+        it.each([
+            ['domains as text', { enabled: true, domains: 'acme.io' }],
+            [
+                'domains as an object',
+                { enabled: true, domains: { 0: 'acme.io' } },
+            ],
+            [
+                'a domain that is not text',
+                { enabled: true, domains: [['acme.io']] },
+            ],
+            [
+                'a number among the domains',
+                { enabled: true, domains: ['acme.io', 7] },
+            ],
+            ['enabled as text', { enabled: 'true', domains: ['acme.io'] }],
+            ['a list in place of the setting', [{ enabled: true }]],
+            ['text in place of the setting', 'acme.io'],
+            ['nothing', null],
+        ])('refuses %s', async (_name, configValue) => {
+            const { useCase, createOrUpdateConfig } = makeSut({
+                email: 'admin@acme.io',
+            });
+
+            await expect(
+                useCase.execute(
+                    OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                    configValue,
+                    org,
+                ),
+            ).rejects.toBeInstanceOf(BadRequestException);
+            expect(createOrUpdateConfig).not.toHaveBeenCalled();
+        });
+
+        it('still saves the switch alone', async () => {
+            const { useCase, createOrUpdateConfig } = makeSut({
+                email: 'admin@acme.io',
+            });
+
+            await useCase.execute(
+                OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                { enabled: false },
+                org,
+            );
+            expect(createOrUpdateConfig).toHaveBeenCalledWith(
+                OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                { enabled: false },
+                org,
+            );
+        });
+    });
+
     describe('auto-join email confirmation checks', () => {
         it('rejects adding a new domain when email is unconfirmed and email delivery is configured', async () => {
             process.env.API_SMTP_HOST = 'smtp.acme.io';
@@ -256,6 +310,44 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
             ).rejects.toBeInstanceOf(ForbiddenException);
             expect(createOrUpdateConfig).not.toHaveBeenCalled();
         });
+
+        // A record that does not say how the address was proven cannot
+        // tell an opened email from an invitation link the inviter copied.
+        it.each([
+            [
+                'cloud mode',
+                () => {
+                    (
+                        environment as { API_CLOUD_MODE: boolean }
+                    ).API_CLOUD_MODE = true;
+                },
+            ],
+            [
+                'configured email delivery',
+                () => {
+                    process.env.API_SMTP_HOST = 'smtp.acme.io';
+                },
+            ],
+        ])(
+            'asks a proof recorded without how it was made to be made again (%s)',
+            async (_label, setup) => {
+                setup();
+                const { useCase, createOrUpdateConfig } = makeSut({
+                    email: 'admin@acme.io',
+                    emailVerifiedAt: new Date(),
+                    emailVerifiedBy: null,
+                });
+
+                await expect(
+                    useCase.execute(
+                        OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                        { enabled: true, domains: ['acme.io'] },
+                        org,
+                    ),
+                ).rejects.toBeInstanceOf(ForbiddenException);
+                expect(createOrUpdateConfig).not.toHaveBeenCalled();
+            },
+        );
 
         it('allows enabling auto-join on already-saved domains when email is confirmed', async () => {
             process.env.API_SMTP_HOST = 'smtp.acme.io';
@@ -314,6 +406,61 @@ describe('auto-join can only be opened to the requester’s own domain', () => {
                 { enabled: false, domains: ['acme.io'] },
                 org,
             );
+        });
+    });
+
+    describe('a public email provider is no company domain', () => {
+        it('refuses an admin opening auto-join to their own public mailbox domain', async () => {
+            const { useCase, createOrUpdateConfig } = makeSut({
+                email: 'admin@gmail.com',
+            });
+
+            await expect(
+                useCase.execute(
+                    OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                    { enabled: true, domains: ['gmail.com'] },
+                    org,
+                ),
+            ).rejects.toBeInstanceOf(BadRequestException);
+            expect(createOrUpdateConfig).not.toHaveBeenCalled();
+        });
+
+        it('refuses turning auto-join on over a public domain saved before', async () => {
+            const { useCase, createOrUpdateConfig } = makeSut({
+                email: 'admin@gmail.com',
+                saved: ['gmail.com'],
+                savedEnabled: false,
+            });
+
+            await expect(
+                useCase.execute(
+                    OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                    { enabled: true, domains: ['gmail.com'] },
+                    org,
+                ),
+            ).rejects.toBeInstanceOf(BadRequestException);
+            expect(createOrUpdateConfig).not.toHaveBeenCalled();
+        });
+
+        it('still saves a company domain, and an edit that adds nothing to a list saved before', async () => {
+            const company = makeSut({ email: 'admin@acme.io' });
+            await company.useCase.execute(
+                OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                { enabled: true, domains: ['acme.io'] },
+                org,
+            );
+            expect(company.createOrUpdateConfig).toHaveBeenCalled();
+
+            const turningOff = makeSut({
+                email: 'admin@gmail.com',
+                saved: ['gmail.com'],
+            });
+            await turningOff.useCase.execute(
+                OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                { enabled: false, domains: ['gmail.com'] },
+                org,
+            );
+            expect(turningOff.createOrUpdateConfig).toHaveBeenCalled();
         });
     });
 });

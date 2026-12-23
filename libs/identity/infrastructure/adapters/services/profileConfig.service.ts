@@ -19,6 +19,11 @@ import {
     IUsersService,
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('ProfileConfigService');
 
 @Injectable()
 export class ProfileConfigService implements IProfileConfigService {
@@ -116,7 +121,11 @@ export class ProfileConfigService implements IProfileConfigService {
             // return { ...data.configValue } as T;
             return null;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findProfileConfigFormatted failed',
+                context: 'ProfileConfigService',
+                error,
+            });
         }
     }
 

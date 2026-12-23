@@ -24,6 +24,16 @@ const build = (
     const codeManagementService = {
         createOrUpdateIntegrationConfig: jest.fn().mockResolvedValue(undefined),
         getTypeIntegration: jest.fn().mockResolvedValue('github'),
+        // What the connection lists at the provider: every id these tests
+        // add. What is stored about a repository is what this says.
+        getRepositories: jest
+            .fn()
+            .mockResolvedValue([
+                { id: 'repo-1', name: 'alpha', organizationName: 'kodus' },
+                ...['repo-existing', 'repo-new', 'a', 'b'].map((id) => ({
+                    id,
+                })),
+            ]),
     };
 
     const integrationConfigService = {

@@ -32,6 +32,10 @@ import {
     isTransientFetchError,
 } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { createLogger } from '@libs/core/log/logger';
+import {
+    deriveWebhookSecret,
+    signsExistingWebhooks,
+} from '@libs/common/utils/webhooks/webhookSignature';
 import { splitUnifiedDiff } from '@libs/common/utils/split-unified-diff';
 import { fitPRDescription } from '@libs/code-review/utils/fit-pr-description';
 import { hasKodyMarker } from '@libs/common/utils/codeManagement/codeCommentMarkers';
@@ -94,6 +98,10 @@ import {
     ICodeManagementService,
     PullRequestFileChange,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { GitCloneParams } from '@libs/platform/domain/platformIntegrations/types/codeManagement/gitCloneParams.type';
 import {
     CodeManagementIssue,
@@ -141,6 +149,7 @@ import {
     type Organization as ForgejoOrganization,
     type PullRequest as ForgejoPullRequest,
     type PullReview as ForgejoPullReview,
+    type Comment as ForgejoIssueComment,
     type PullReviewComment as ForgejoPullReviewComment,
     type Repository as ForgejoRepository,
     type User as ForgejoUser,
@@ -150,6 +159,7 @@ import {
     issueDeleteIssueReaction,
     issueEditComment,
     issueGetCommentReactions,
+    issueGetComment,
     issueGetComments,
     issueGetIssue,
     issueListIssues,
@@ -192,6 +202,7 @@ import { listingFailed } from './repository-listing';
 import {
     failWebhookSetupForAll,
     runWebhookSetup,
+    webhookSetupReachedEveryRepository,
     WebhookSetupResult,
 } from './webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from './webhook-setup/webhook-setup-failures.service';
@@ -301,6 +312,18 @@ const FORGEJO_ARCHIVE_MAX_REDIRECTS = 3;
 
 const TREE_PAGE_SIZE = 1000;
 const MAX_TREE_PAGES = 100;
+
+/**
+ * Event names a Forgejo host reports in place of the one Kodus asks for:
+ * Codeberg lists a hook created with `pull_request_review` as its approved
+ * and rejected variants.
+ */
+const REVIEW_EVENT_ALIASES: Record<string, string[]> = {
+    pull_request_review: [
+        'pull_request_review_approved',
+        'pull_request_review_rejected',
+    ],
+};
 
 @Injectable()
 @IntegrationServiceDecorator(PlatformType.FORGEJO, 'codeManagement')
@@ -1803,6 +1826,126 @@ export class ForgejoService implements Omit<
         } catch (error) {
             this.logger.warn({
                 message: "Could not read a user's permission on the repository",
+                context: ForgejoService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    teamId: params.organizationAndTeamData.teamId,
+                    repositoryId: params.repository.id,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
+        }
+    }
+
+    /**
+     * A pull request comment as Forgejo stores it. Forgejo sends inline
+     * comments as `issue_comment` too, but its issue comment endpoint answers
+     * only conversation comments: an inline one is looked up among the PR's
+     * review comments. Every read here throws on failure, so a comment that
+     * could not be read is never taken as missing.
+     */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const commentId = Number(params.commentId);
+        if (!Number.isSafeInteger(commentId)) {
+            return undefined;
+        }
+        try {
+            const authDetail = await this.getAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const repoInfo = authDetail
+                ? await this.resolveRepoPath(
+                      params.organizationAndTeamData,
+                      params.repository,
+                      'readComment',
+                  )
+                : null;
+            if (!authDetail || !repoInfo) {
+                return undefined;
+            }
+            const client = this.createForgejoClient(authDetail);
+            const result = await issueGetComment({
+                client,
+                path: {
+                    owner: repoInfo.owner,
+                    repo: repoInfo.repo,
+                    id: commentId,
+                },
+            });
+            const status = (result as ForgejoResult)?.response?.status;
+            if (status !== 404) {
+                throwIfForgejoFailed(result);
+            }
+            const comment =
+                status === 200
+                    ? (result.data as ForgejoIssueComment | undefined)
+                    : undefined;
+            if (comment?.id === commentId) {
+                const url = comment.pull_request_url || comment.issue_url;
+                const number = Number(String(url ?? '').match(/\/(\d+)$/)?.[1]);
+                return {
+                    login: comment.user?.login ?? '',
+                    authorId:
+                        comment.user?.id === undefined
+                            ? undefined
+                            : String(comment.user.id),
+                    body: comment.body ?? '',
+                    pullRequestNumber: Number.isSafeInteger(number)
+                        ? number
+                        : undefined,
+                };
+            }
+            const pullRequestNumber = Number(params.pullRequestNumber);
+            if (!Number.isSafeInteger(pullRequestNumber)) {
+                return undefined;
+            }
+            const path = {
+                owner: repoInfo.owner,
+                repo: repoInfo.repo,
+                index: pullRequestNumber,
+            };
+            const reviews = await this.paginate<ForgejoPullReview>(
+                async (page, limit) => {
+                    const listed = await repoListPullReviews({
+                        client,
+                        path,
+                        query: { page, limit },
+                    });
+                    throwIfForgejoFailed(listed);
+                    return listed.data ?? [];
+                },
+            );
+            for (const review of reviews) {
+                if (!review.id) continue;
+                const listed = await repoGetPullReviewComments({
+                    client,
+                    path: { ...path, id: review.id },
+                });
+                throwIfForgejoFailed(listed);
+                const inline = (listed.data ?? []).find(
+                    (c) => c.id === commentId,
+                );
+                if (inline) {
+                    return {
+                        login: inline.user?.login ?? '',
+                        authorId:
+                            inline.user?.id === undefined
+                                ? undefined
+                                : String(inline.user.id),
+                        body: inline.body ?? '',
+                        pullRequestNumber,
+                    };
+                }
+            }
+            return null;
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not read a pull request comment',
                 context: ForgejoService.name,
                 error,
                 metadata: {
@@ -4933,6 +5076,14 @@ export class ForgejoService implements Omit<
                     result,
                 });
             }
+
+            // Every selected repository's hook now carries its secret, so
+            // unsigned deliveries for this integration can be refused.
+            if (integrationId && webhookSetupReachedEveryRepository(result)) {
+                await this.authIntegrationService.markWebhooksSigned(
+                    integrationId,
+                );
+            }
         } catch (error) {
             this.logger.error({
                 message: 'Error creating pull request webhooks',
@@ -4962,6 +5113,8 @@ export class ForgejoService implements Omit<
             'API_FORGEJO_CODE_MANAGEMENT_WEBHOOK',
         );
         let client: ReturnType<ForgejoService['createForgejoClient']>;
+        let host: string | undefined;
+        let signExisting = false;
 
         try {
             if (!webhookUrl) {
@@ -4980,6 +5133,8 @@ export class ForgejoService implements Omit<
                 );
             }
 
+            host = authDetail.host;
+            signExisting = signsExistingWebhooks(authDetail);
             client = this.createForgejoClient(authDetail);
         } catch (error) {
             this.logger.error({
@@ -5002,7 +5157,8 @@ export class ForgejoService implements Omit<
             'pull_request_review_comment',
         ];
 
-        const result = await runWebhookSetup(
+        let unsigned = 0;
+        const setup = await runWebhookSetup(
             repositories,
             async (repo) => {
                 const repoInfo = this.extractRepoInfo(
@@ -5023,6 +5179,16 @@ export class ForgejoService implements Omit<
                     (hook) => hook.config?.url === webhookUrl,
                 );
 
+                const config = {
+                    url: webhookUrl,
+                    content_type: 'json',
+                    secret: deriveWebhookSecret({
+                        platformType: PlatformType.FORGEJO,
+                        host,
+                        repositoryId: repo.id,
+                    }),
+                };
+
                 if (!existingHook) {
                     throwIfForgejoFailed(
                         await repoCreateHook({
@@ -5030,10 +5196,7 @@ export class ForgejoService implements Omit<
                             path,
                             body: {
                                 type: 'forgejo',
-                                config: {
-                                    url: webhookUrl,
-                                    content_type: 'json',
-                                },
+                                config,
                                 events: desiredEvents,
                                 active: true,
                             },
@@ -5053,30 +5216,81 @@ export class ForgejoService implements Omit<
 
                 const existingEvents = new Set(existingHook.events ?? []);
                 const missingEvents = desiredEvents.filter(
-                    (eventName) => !existingEvents.has(eventName),
+                    (eventName) =>
+                        !existingEvents.has(eventName) &&
+                        !(REVIEW_EVENT_ALIASES[eventName] ?? []).some((alias) =>
+                            existingEvents.has(alias),
+                        ),
                 );
 
-                if (missingEvents.length === 0) {
+                if (!signExisting) {
+                    // Only the secret upgrade, or an integration already
+                    // signed, rewrites a hook that exists;
+                    // otherwise it only gets the events it lacks.
+                    unsigned += 1;
+                    if (missingEvents.length === 0) {
+                        return;
+                    }
+                    throwIfForgejoFailed(
+                        await repoEditHook({
+                            client,
+                            path: { ...path, id: existingHook.id! },
+                            body: {
+                                config: {
+                                    url: webhookUrl,
+                                    content_type: 'json',
+                                },
+                                events: desiredEvents,
+                                active: existingHook.active ?? true,
+                            },
+                        }),
+                    );
+                    this.logger.log({
+                        message: 'Forgejo webhook updated',
+                        context: ForgejoService.name,
+                        metadata: {
+                            organizationAndTeamData,
+                            repositoryId: repo.id,
+                            missingEvents,
+                        },
+                    });
                     return;
                 }
 
+                // Forgejo never returns a hook's secret, and an edit may keep
+                // the old one (Codeberg ignores config.secret on PATCH), so
+                // the hook is replaced: the new one, with the secret, is
+                // created before the old one goes. Events added to the hook
+                // and its branch filter stay.
                 throwIfForgejoFailed(
-                    await repoEditHook({
+                    await repoCreateHook({
+                        client,
+                        path,
+                        body: {
+                            type: 'forgejo',
+                            config,
+                            events: [
+                                ...new Set([
+                                    ...desiredEvents,
+                                    ...(existingHook.events ?? []),
+                                ]),
+                            ],
+                            active: existingHook.active ?? true,
+                            ...(existingHook.branch_filter
+                                ? { branch_filter: existingHook.branch_filter }
+                                : {}),
+                        },
+                    }),
+                );
+                throwIfForgejoFailed(
+                    await repoDeleteHook({
                         client,
                         path: { ...path, id: existingHook.id! },
-                        body: {
-                            config: {
-                                url: webhookUrl,
-                                content_type: 'json',
-                            },
-                            events: desiredEvents,
-                            active: existingHook.active ?? true,
-                        },
                     }),
                 );
 
                 this.logger.log({
-                    message: 'Forgejo webhook updated',
+                    message: 'Forgejo webhook replaced with a signed one',
                     context: ForgejoService.name,
                     metadata: {
                         organizationAndTeamData,
@@ -5087,6 +5301,8 @@ export class ForgejoService implements Omit<
             },
             labels,
         );
+
+        const result = unsigned ? { ...setup, unsigned } : setup;
 
         this.logger.log({
             message: 'Forgejo webhook setup finished',

@@ -83,6 +83,18 @@ func Ps(project string) []string {
 	return Project{Name: project}.with("ps", "-a", "--format", "json")
 }
 
+// Logs is the last lines service logged, with no prefix; "--" ends the
+// flags, so a service name never reads as one.
+func Logs(project, service string, lines int) []string {
+	return Project{Name: project}.with("logs", "--no-color", "--no-log-prefix", "--tail", strconv.Itoa(lines), "--", service)
+}
+
+// Port asks where a service's container port is published on the host;
+// "--" ends the flags, so a service name never reads as one.
+func Port(project, service string, port int) []string {
+	return Project{Name: project}.with("port", "--", service, strconv.Itoa(port))
+}
+
 // LogsWindow is what service logged in [since, until], each line prefixed
 // with the daemon's RFC 3339 timestamp, the last lines at most.
 func LogsWindow(project, service string, since, until time.Time, lines int) []string {

@@ -487,6 +487,11 @@ func (in *Injector) proxyWithCredential(w http.ResponseWriter, r *http.Request) 
 		if strings.EqualFold(k, "Accept-Encoding") {
 			continue
 		}
+		// Nor a piece of the body: the mask matches a whole value, and relay
+		// refuses a 206. Without Range the host answers the whole body.
+		if strings.EqualFold(k, "Range") || strings.EqualFold(k, "If-Range") {
+			continue
+		}
 		out.Header[k] = vs
 	}
 	out.Header.Set(cred.Header, cred.Value)
@@ -509,6 +514,13 @@ func (in *Injector) relay(w http.ResponseWriter, info connInfo, out *http.Reques
 	// unasked, or br) cannot be masked: refuse it rather than pass it on.
 	if ce := strings.TrimSpace(resp.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
 		http.Error(w, "upstream encoding not supported", http.StatusBadGateway)
+		return
+	}
+	// A piece of a body cannot be masked (the value may be cut at its edge):
+	// the request went out without Range, so a 206 is the host's own choice.
+	if len(secrets) > 0 && resp.StatusCode == http.StatusPartialContent {
+		in.Log.Warn("injector.upstream", "claim", info.pol.ClaimID, "host", info.host, "code", "partial_content")
+		http.Error(w, "upstream partial content not supported", http.StatusBadGateway)
 		return
 	}
 	// Inbound mask: an upstream that echoes the request (S-50) cannot hand

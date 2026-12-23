@@ -1,4 +1,5 @@
 import { createLogger } from '@libs/core/log/logger';
+import { EMAIL_PROOF } from '@libs/identity/domain/user/email-proof';
 import {
     BadRequestException,
     ForbiddenException,
@@ -6,6 +7,8 @@ import {
     Injectable,
 } from '@nestjs/common';
 import { isDisposableEmail } from 'disposable-email-domains-js';
+
+import { isSimpleEmailFormat } from '@libs/identity/domain/email-address';
 
 import { environment } from '@libs/ee/configs/environment';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -91,6 +94,13 @@ export class SignUpUseCase implements IUseCase {
         const { email, password, name, firstTouch } = payload;
         const organizationId = options?.organizationId;
 
+        // Every way in (the form, an OAuth provider, the organization's
+        // IdP) creates the account here, so the address shape is checked
+        // here too: exactly one `@`.
+        if (!isSimpleEmailFormat(email)) {
+            throw new BadRequestException('A valid email is required');
+        }
+
         // Cloud only: a self-hosted admin creates whatever accounts they want.
         // SSO (preVerified) is exempt — its email comes from the company IdP.
         // Checked before the duplicate lookup so the answer says nothing about
@@ -152,6 +162,11 @@ export class SignUpUseCase implements IUseCase {
                 role: Role.CONTRIBUTOR,
                 status,
                 emailVerifiedAt: emailProven ? new Date() : null,
+                emailVerifiedBy: !emailProven
+                    ? null
+                    : options?.preVerified
+                      ? EMAIL_PROOF.SSO
+                      : EMAIL_PROOF.OAUTH,
                 organization: {
                     name: generateRandomOrgName(name),
                 },

@@ -193,6 +193,7 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.AZURE_REPOS,
             String(repository.id),
+            { signature: params.signature },
         );
 
         // If no active automation found, complete the webhook processing immediately
@@ -529,6 +530,7 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.AZURE_REPOS,
             String(repository.id),
+            { signature: params.signature },
         );
 
         try {
@@ -585,7 +587,12 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
             // unedited comment by a person asks. Anywhere else it stays a chat
             // mention, as before the Runtime.
             const runtimeCtx = isRuntimeCommand(comment.body)
-                ? await this.runtime.commandContext(String(repository.id ?? ''))
+                ? await this.runtime.commandContext(
+                      String(repository.id ?? ''),
+                      {
+                          signature: params.signature,
+                      },
+                  )
                 : undefined;
             if (runtimeCtx) {
                 if (
@@ -776,6 +783,7 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
             branch: push.branch,
             headSha: push.headSha,
             correlationId: params.correlationId,
+            source: { signature: params.signature },
         });
     }
 
@@ -810,7 +818,8 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
                 ? {
                       author: {
                           login:
-                              pr.createdBy.uniqueName || pr.createdBy.displayName,
+                              pr.createdBy.uniqueName ||
+                              pr.createdBy.displayName,
                           // Azure's IdentityRef carries no bot flag.
                           isBot: false,
                       },

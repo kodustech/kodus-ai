@@ -14,6 +14,7 @@ import { OrganizationParametersAutoJoinConfig } from '@libs/organization/domain/
 import { Inject, Injectable } from '@nestjs/common';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { extractEmailDomain } from '@libs/identity/domain/email-address';
+import { isPublicEmailDomain } from '@libs/ee/sso/utils/sso-domain-rules.util';
 import { isInviteOnlyInstance } from '@libs/identity/domain/user/account-admission';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
@@ -63,6 +64,12 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
 
             const requesterDomain = extractEmailDomain(requesterEmail);
             if (!requesterDomain || domain.toLowerCase() !== requesterDomain) {
+                return [];
+            }
+
+            // No organization owns a shared mailbox provider's domain, even
+            // one that saved it before such domains were refused.
+            if (isPublicEmailDomain(requesterDomain)) {
                 return [];
             }
 

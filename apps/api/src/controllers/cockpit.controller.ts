@@ -13,6 +13,10 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import {
+    publicHealth,
+    publicRunsHealth,
+} from '@libs/cockpit/infrastructure/services/cockpit-health.service';
+import {
     CockpitCodeHealthService,
     COCKPIT_DEVELOPER_PRODUCTIVITY_SERVICE_TOKEN,
     ICockpitDeveloperProductivityService,
@@ -95,7 +99,7 @@ export class CockpitController {
     @Get('/health')
     @ApiOperation({ summary: 'Cockpit warehouse health' })
     async health() {
-        return this.healthService.ping();
+        return publicHealth(await this.healthService.ping());
     }
 
     @Public()
@@ -105,7 +109,9 @@ export class CockpitController {
             'Last ingestion run + lag since last success + 24h failure / quarantine counters',
     })
     async runsHealth(@Query('source') source?: string) {
-        return this.healthService.runsSummary(source || undefined);
+        return publicRunsHealth(
+            await this.healthService.runsSummary(source || undefined),
+        );
     }
 
     // Public so the web shell can resolve the backend before it has a tier

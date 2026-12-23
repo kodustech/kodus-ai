@@ -66,6 +66,15 @@ describe('preview ids and hosts', () => {
         expect(previewLabelOf(`${label}.preview.example.evil.test`, 'preview.example')).toBeNull();
     });
 
+    it('a host with any character outside printable ASCII gets no label', () => {
+        const label = `p-${'k'.repeat(26)}-base`;
+        expect(previewLabelOf(`${label}.preview.example`, 'preview.example')).toBe(label);
+        const lookalike = label.replace('k', '\u212A');
+        expect(previewLabelOf(`${lookalike}.preview.example`, 'preview.example')).toBeNull();
+        expect(previewLabelOf(`${label}.preview.example\u00a0`, 'preview.example')).toBeNull();
+        expect(previewLabelOf(`${label.toUpperCase()}.PREVIEW.EXAMPLE`, 'preview.example')).toBe(label);
+    });
+
     it('a preview domain under the app domain is the same site', () => {
         expect(isSameSite('preview.kodus.io', 'app.kodus.io')).toBe(true);
         expect(isSameSite('kodus-preview.app', 'app.kodus.io')).toBe(false);

@@ -36,10 +36,13 @@ import { assertConnectionReadable } from '@libs/identity/infrastructure/adapters
 import { PruneRemovedLicenseSeatsUseCase } from '@libs/platform/application/use-cases/codeManagement/prune-removed-license-seats.use-case';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
 import { TrialExtensionNotifierService } from '../services/trial-extension-notifier.service';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('License')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('license')
 export class LicenseController {
     constructor(

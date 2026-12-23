@@ -11,6 +11,14 @@ import {
 import { PreviewPrSummaryDto } from '@libs/organization/dtos/preview-pr-summary.dto';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
+    IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    selectedRepositoriesOf,
+    selectedRepositoryById,
+} from '@libs/integrations/domain/integrations/utils/selected-repositories';
+import {
     classifyLLMError,
     getClassification,
 } from '@libs/llm/error-classifier';
@@ -31,26 +39,51 @@ export class PreviewPrSummaryUseCase {
         private readonly parametersService: IParametersService,
 
         private readonly codeManagementService: CodeManagementService,
+
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfigService: IIntegrationConfigService,
     ) {}
 
     async execute(body: PreviewPrSummaryDto & { organizationId: string }) {
         const {
             prNumber,
-            repository,
             organizationId,
             teamId,
             behaviourForExistingDescription,
             customInstructions,
         } = body;
 
+        // The pull request is read from the repository the workspace
+        // selected with this id, on the connection it is selected on; the
+        // rest of what the request says about the repository is not used.
+        const selected = selectedRepositoryById(
+            await selectedRepositoriesOf(this.integrationConfigService, {
+                organizationId,
+                teamId,
+            }),
+            body.repository?.id,
+        );
+
+        if (!selected) {
+            throw new NotFoundException('Pull request not found');
+        }
+
+        const repository = {
+            id: String(selected.repository.id),
+            name: selected.repository.name,
+        };
         const organizationAndTeamData = {
             organizationId,
             teamId,
         };
+        const connectionTeamData = {
+            ...organizationAndTeamData,
+            integrationId: selected.integrationId,
+        };
 
         const pullRequest =
             await this.codeManagementService.getPullRequestByNumber({
-                organizationAndTeamData,
+                organizationAndTeamData: connectionTeamData,
                 repository,
                 prNumber: Number(prNumber),
             });
@@ -61,7 +94,7 @@ export class PreviewPrSummaryUseCase {
 
         const prFiles =
             await this.codeManagementService.getFilesByPullRequestId({
-                organizationAndTeamData,
+                organizationAndTeamData: connectionTeamData,
                 repository,
                 prNumber: Number(prNumber),
             });
@@ -93,7 +126,7 @@ export class PreviewPrSummaryUseCase {
         // truncates at the adapter boundary if needed.
         const platformType =
             await this.codeManagementService.getTypeIntegration(
-                organizationAndTeamData,
+                connectionTeamData,
             );
 
         try {

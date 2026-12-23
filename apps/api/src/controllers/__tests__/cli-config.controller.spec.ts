@@ -184,6 +184,7 @@ describe('CliConfigController', () => {
 
         expect(createRepositoriesUseCase.execute).toHaveBeenCalledWith({
             organizationId: 'org-1',
+            listedByProvider: true,
             repositories: [
                 availableRepositories[0],
                 { ...availableRepositories[1], selected: true },

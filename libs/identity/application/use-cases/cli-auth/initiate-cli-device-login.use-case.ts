@@ -27,10 +27,10 @@ export interface InitiateCliDeviceLoginResult {
 }
 
 @Injectable()
-export class InitiateCliDeviceLoginUseCase
-    implements
-        IUseCase<InitiateCliDeviceLoginInput, InitiateCliDeviceLoginResult>
-{
+export class InitiateCliDeviceLoginUseCase implements IUseCase<
+    InitiateCliDeviceLoginInput,
+    InitiateCliDeviceLoginResult
+> {
     constructor(
         @Inject(CLI_AUTH_SESSION_REPOSITORY_TOKEN)
         private readonly sessionRepository: ICliAuthSessionRepository,
@@ -59,9 +59,9 @@ export class InitiateCliDeviceLoginUseCase
                 .get<string>('API_FRONTEND_URL')
                 ?.replace(/\/$/, '') || 'https://app.kodus.io';
         const verificationUri = `${frontendUrl}/cli/authorize`;
-        const verificationUriComplete = `${verificationUri}?code=${encodeURIComponent(
-            userCode,
-        )}`;
+        // No code in the link: the person types the code their terminal
+        // shows, so a link alone never approves a session in one click. Kept as a field for CLIs that read it.
+        const verificationUriComplete = verificationUri;
 
         return {
             deviceCode,
@@ -82,8 +82,7 @@ export class InitiateCliDeviceLoginUseCase
         // silently regress if someone tweaks the alphabet, so we discard
         // any byte in the upper remainder range and resample.
         const alphabetLength = USER_CODE_ALPHABET.length;
-        const maxUnbiased =
-            Math.floor(256 / alphabetLength) * alphabetLength;
+        const maxUnbiased = Math.floor(256 / alphabetLength) * alphabetLength;
         const out = new Array<string>(8);
         let filled = 0;
         while (filled < 8) {

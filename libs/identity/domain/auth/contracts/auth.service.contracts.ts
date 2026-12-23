@@ -30,9 +30,8 @@ export interface IAuthService {
     login(
         userEntity: Partial<IUser>,
         authProvider: AuthProvider,
-        authDetails?: any,
     ): Promise<any>;
-    logout(refreshToken: string): Promise<any>;
+    logout(refreshToken: string): Promise<{ success: true }>;
     refreshToken(oldRefreshToken: string): Promise<any>;
     hashPassword(password: string, saltOrRounds: number): Promise<string>;
     match(enteredPassword: string, hashedPassword: string): Promise<boolean>;

@@ -53,6 +53,10 @@ concurrency:
     group: selfhosted-promote-${{ inputs.release_version }}
     cancel-in-progress: false
 
+# Least privilege by default; each job declares what it needs.
+permissions:
+    contents: read
+
 jobs:
     promote:
         name: Retag images + git tag

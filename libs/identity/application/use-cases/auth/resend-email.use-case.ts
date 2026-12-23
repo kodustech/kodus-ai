@@ -1,3 +1,5 @@
+import { environment } from '@libs/ee/configs/environment';
+import { hasEmailProof } from '@libs/identity/domain/user/email-proof';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 
@@ -60,8 +62,13 @@ export class ResendEmailUseCase implements IUseCase {
                 email,
             });
 
+            // Includes an account verified before the way it was proven was
+            // recorded: a domain decision asks it to prove the address again.
             const unproven =
-                user?.status === STATUS.ACTIVE && !user.emailVerifiedAt;
+                user?.status === STATUS.ACTIVE &&
+                !hasEmailProof(user, true, {
+                    ssoDomainsProven: environment.API_CLOUD_MODE,
+                });
             if (
                 !user ||
                 (!AWAITING_CONFIRMATION.includes(user.status) && !unproven)

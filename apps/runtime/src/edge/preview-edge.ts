@@ -22,6 +22,7 @@ import {
     PREVIEW_TUNNEL_AUTH_SCHEME,
     PREVIEW_TUNNEL_TICKET_PATTERN,
     type PreviewRefusal,
+    previewHostOf,
     previewLabelOf,
     previewRequestHeaders,
     previewResponseHeaders,
@@ -233,8 +234,8 @@ export class PreviewEdge {
     }
 
     private async serve(req: IncomingMessage, res: ServerResponse) {
-        const host = String(req.headers.host ?? '').toLowerCase().replace(/:\d{1,5}$/, '');
-        if (!previewLabelOf(host, this.deps.domain)) return notFoundPage(res);
+        const host = previewHostOf(req.headers.host);
+        if (!host || !previewLabelOf(host, this.deps.domain)) return notFoundPage(res);
         const url = new URL(req.url ?? '/', `https://${host}`);
         // The session exchange checks its own origin (a same-origin POST only).
         if (url.pathname === PREVIEW_SESSION_PATH) return this.exchange(req, res, host, url);

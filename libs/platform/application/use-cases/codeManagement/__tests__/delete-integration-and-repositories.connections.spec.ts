@@ -135,7 +135,7 @@ describe('DeleteIntegrationAndRepositoriesUseCase — one connection of several'
         expect(deletedRepoIds()).toEqual(['1']);
     });
 
-    it("keeps the review settings of a repository another connection of the workspace still lists", async () => {
+    it('keeps the review settings of a repository another connection of the workspace still lists', async () => {
         const { useCase, createOrUpdateParametersUseCase } = build([
             { uuid: 'gh-a', repos: ['1', '5'] },
             { uuid: 'fj-b', repos: ['5'] },

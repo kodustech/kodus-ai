@@ -5,6 +5,7 @@ import {
     MCPIntegrationAuthType,
     MCPIntegrationOAuthStatus,
 } from '../../integrations/enums/integration.enum';
+import { withoutHeaderValues } from '../../integrations/header-values';
 import { IntegrationOAuthService } from '../../integrations/integration-oauth.service';
 import { IntegrationsService } from '../../integrations/integrations.service';
 import { MCPConnectionStatus } from '../../mcp/entities/mcp-connection.entity';
@@ -65,7 +66,7 @@ export class CustomProvider extends BaseProvider {
                 baseUrl: integration.baseUrl,
                 protocol: integration.protocol,
                 authType: integration.authType,
-                headers: integration.headers,
+                headers: withoutHeaderValues(integration.headers),
                 apiKeyHeader:
                     'apiKeyHeader' in integration
                         ? integration.apiKeyHeader
@@ -120,7 +121,7 @@ export class CustomProvider extends BaseProvider {
                 baseUrl: integration.baseUrl,
                 protocol: integration.protocol,
                 authType: integration.authType,
-                headers: integration.headers,
+                headers: withoutHeaderValues(integration.headers),
                 apiKeyHeader:
                     'apiKeyHeader' in integration
                         ? integration.apiKeyHeader

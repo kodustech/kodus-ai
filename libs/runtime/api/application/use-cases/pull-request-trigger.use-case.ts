@@ -124,7 +124,7 @@ export class RuntimePullRequestTriggerUseCase {
         @Inject(RUNTIME_RUN_PROJECTION_STORE)
         private readonly runs: Pick<RunProjectionReader, 'findLive' | 'list'>,
         @Inject(RUNTIME_GIT_PORT)
-        private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'userCanWrite' | 'isOrganizationMember' | 'repositoryReadAccess' | 'acknowledgeComment'>,
+        private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'userCanWrite' | 'isOrganizationMember' | 'isCommandByIdentity' | 'repositoryReadAccess' | 'acknowledgeComment'>,
         private readonly requests: RuntimeRunRequestBuilder,
         private readonly enqueuer: RuntimeRunEnqueuer,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER)
@@ -677,6 +677,12 @@ export class RuntimePullRequestTriggerUseCase {
             });
             return undefined;
         };
+        // Who asked is the webhook's word, and a webhook may not be signed: the comment is read back first.
+        if (!ev.commentId) return false;
+        const asked = await this.git
+            .isCommandByIdentity({ ...orgTeam, ...repo, prNumber: ev.prNumber, commentId: ev.commentId, identity })
+            .catch(failed('comment'));
+        if (asked !== true) return asked;
         if (who === 'anyone_in_org') {
             return this.git.isOrganizationMember({ ...orgTeam, identity }).catch(failed('organization_member'));
         }

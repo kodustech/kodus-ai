@@ -3,7 +3,8 @@
 #   runtime-secrets) and its clients read, written into two gitignored
 #   directories; no value is printed.
 # The server's directory (RUNTIME_OPENBAO_DIR, default .runtime-openbao next to
-# the certs directory; only runtime-openbao and runtime-openbao-db mount it):
+# the certs directory; only runtime-openbao and runtime-openbao-db mount it, and
+# the services that mount the checkout as their code see an empty directory there):
 #   tls.pem / tls.key          OpenBao's server certificate (runtime-openbao,
 #                              localhost, 127.0.0.1), 30 days, signed by the dev
 #                              CA of scripts/runtime/dev-ca.sh when it exists
@@ -32,11 +33,16 @@
 #   deep-scan-client.pem/.key  its client certificate, 30 days
 #   pg-password / pgpass       the openbao Postgres role's password, and the
 #                              PGPASSFILE OpenBao reads it from
-# The clients' directory (<certs>/openbao, inside the /certs the API, hub and
-# worker mount): copies of ca.pem, api-*, hub-* (AppRole ids and client
-# certificates), and
+# The clients' directory (<certs>/openbao, inside the /certs the API, the hub,
+# the runtime-worker, the fleet and the preview edge all mount): copies of
+# ca.pem and api-* (the API's AppRole ids and client certificate; it writes and
+# can never read a value back), and
 #   api.env / hub.env          the API's API_RUNTIME_OPENBAO_* and the hub's RUNTIME_OPENBAO_*
 #                              (paths as their containers see them)
+# The hub's directory (<server>/hub, mounted only into runtime-hub, at
+# /openbao-hub): copies of hub-* (its AppRole ids and client certificate). The
+# hub's AppRole mints a read token for any organization, so it is never in the
+# directory every service mounts.
 # Deep Scan's directory (<certs>/openbao-deep-scan, the only part the worker
 # mounts): ca.pem, deep-scan-* (AppRole ids and client certificate) and
 #   deep-scan.env              API_DEEP_SCAN_OPENBAO_* for the API and the worker
@@ -56,10 +62,17 @@ CERTS="${1:-${RUNTIME_CERTS_DIR:-.runtime-certs}}"
 CLIENT="$CERTS/openbao"
 DEEP_SCAN="$CERTS/openbao-deep-scan"
 SERVER="${RUNTIME_OPENBAO_DIR:-$(dirname "$CERTS")/.runtime-openbao}"
+HUB="$SERVER/hub"
 command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 1; }
-mkdir -p "$CLIENT" "$SERVER" "$DEEP_SCAN"
-chmod 700 "$CLIENT" "$SERVER" "$DEEP_SCAN"
-CERTS="$(cd "$CERTS" && pwd)" CLIENT="$(cd "$CLIENT" && pwd)" SERVER="$(cd "$SERVER" && pwd)" DEEP_SCAN="$(cd "$DEEP_SCAN" && pwd)"
+# The compose files cover this directory inside each service's code mount, so a service started before this script ran
+# leaves it here as an empty mount point, owned by root on Linux.
+if [[ -e "$SERVER" && ! -w "$SERVER" ]]; then
+  echo "$SERVER is not writable by $(id -un) (a container may have created it as an empty mount point): give it to that user and run this again" >&2
+  exit 1
+fi
+mkdir -p "$CLIENT" "$SERVER" "$HUB" "$DEEP_SCAN"
+chmod 700 "$CLIENT" "$SERVER" "$HUB" "$DEEP_SCAN"
+CERTS="$(cd "$CERTS" && pwd)" CLIENT="$(cd "$CLIENT" && pwd)" SERVER="$(cd "$SERVER" && pwd)" HUB="$(cd "$HUB" && pwd)" DEEP_SCAN="$(cd "$DEEP_SCAN" && pwd)"
 umask 077
 
 # Material an earlier version of this script wrote into the clients' directory
@@ -70,6 +83,8 @@ for f in unseal.key api-role-id api-secret-id hub-role-id hub-secret-id deep-sca
 done
 # Never left where the services mount, whatever wrote it there.
 rm -f "$CLIENT"/ops-admin-role-id "$CLIENT"/ops-admin-secret-id "$CLIENT"/admin-role-id "$CLIENT"/admin-secret-id "$CLIENT"/unseal.key "$CLIENT"/pg-password "$CLIENT"/pgpass "$CLIENT"/tls.key "$CLIENT"/own-ca.key "$CLIENT"/clients-ca.key
+# The hub's AppRole and client key: only in the directory runtime-hub mounts (an earlier layout copied them here).
+rm -f "$CLIENT"/hub-role-id "$CLIENT"/hub-secret-id "$CLIENT"/hub-client.pem "$CLIENT"/hub-client.key
 cd "$SERVER"
 
 if [[ -f "$CERTS/ca.pem" && -f "$CERTS/ca.key" ]]; then
@@ -124,10 +139,13 @@ for f in api-role-id api-secret-id hub-role-id hub-secret-id deep-scan-role-id d
 done
 # OpenBao's Postgres client (pgx) reads the password from PGPASSFILE.
 printf 'db_postgres:5432:kodus_openbao:openbao:%s\n' "$(cat pg-password)" >pgpass
-chmod 600 ./*
+# Files only: the hub's directory keeps its 0700.
+find . -maxdepth 1 -type f -exec chmod 600 {} +
 
-# What the API (API_RUNTIME_OPENBAO_*) and the hub (RUNTIME_OPENBAO_*) read, and nothing else.
-for f in ca.pem api-role-id api-secret-id hub-role-id hub-secret-id api-client.pem api-client.key hub-client.pem hub-client.key; do cp "$f" "$CLIENT/$f"; done
+# What the API (API_RUNTIME_OPENBAO_*) reads, where every service mounts; what the hub (RUNTIME_OPENBAO_*) reads, where only it does.
+for f in ca.pem api-role-id api-secret-id api-client.pem api-client.key; do cp "$f" "$CLIENT/$f"; done
+for f in hub-role-id hub-secret-id hub-client.pem hub-client.key; do cp "$f" "$HUB/$f"; done
+chmod 600 "$HUB"/*
 # Deep Scan's AppRole goes to its own directory, which the worker mounts alone.
 for f in ca.pem deep-scan-role-id deep-scan-secret-id deep-scan-client.pem deep-scan-client.key; do cp "$f" "$DEEP_SCAN/$f"; done
 cat >"$DEEP_SCAN/deep-scan.env" <<ENV
@@ -155,10 +173,10 @@ cat >hub.env <<ENV
 RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200
 RUNTIME_OPENBAO_MOUNT=runtime-kv
 RUNTIME_OPENBAO_CA_FILE=/certs/openbao/ca.pem
-RUNTIME_OPENBAO_ROLE_ID_FILE=/certs/openbao/hub-role-id
-RUNTIME_OPENBAO_SECRET_ID_FILE=/certs/openbao/hub-secret-id
-RUNTIME_OPENBAO_CLIENT_CERT_FILE=/certs/openbao/hub-client.pem
-RUNTIME_OPENBAO_CLIENT_KEY_FILE=/certs/openbao/hub-client.key
+RUNTIME_OPENBAO_ROLE_ID_FILE=/openbao-hub/hub-role-id
+RUNTIME_OPENBAO_SECRET_ID_FILE=/openbao-hub/hub-secret-id
+RUNTIME_OPENBAO_CLIENT_CERT_FILE=/openbao-hub/hub-client.pem
+RUNTIME_OPENBAO_CLIENT_KEY_FILE=/openbao-hub/hub-client.key
 ENV
 chmod 600 ./*
-echo "OpenBao dev material written to $SERVER (server) and $CLIENT (API and hub); values were not printed"
+echo "OpenBao dev material written to $SERVER (server), $HUB (hub) and $CLIENT (API); values were not printed"

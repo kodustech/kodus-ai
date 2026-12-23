@@ -26,6 +26,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/netip"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -549,6 +551,143 @@ func (c *checker) noHostEnv(v any, path string) {
 	}
 }
 
+// noInheritedHostEnv refuses, in a service's environment, a name with no
+// value (a bare list entry, a null in a mapping) that compose's own
+// environment holds: compose gives the container that environment's value.
+// A name it does not hold stays unset, as compose says.
+func (c *checker) noInheritedHostEnv(environment any, path string) {
+	env, err := environmentMap(environment)
+	if err != nil {
+		return // another shape: refused where the cell needs the mapping, and compose refuses it
+	}
+	for _, name := range sortedKeys(env) {
+		if env[name] == nil && c.hostEnv(name) {
+			c.add(path+"."+name, fmt.Sprintf("%s has no value, so compose would read it from the cell's environment (give it a value)", name))
+		}
+	}
+}
+
+// maxEnvFile bounds the env file the cell reads to check it.
+const maxEnvFile = 1 << 20
+
+// envFile checks an env_file of a service: a regular file inside the
+// checkout, none of whose lines takes a value from compose's own
+// environment. compose reads a line that is a name alone from that
+// environment, and interpolates $NAME and ${NAME} in a value from it.
+func (c *checker) envFile(p, path string) {
+	abs, err := c.o.resolve(p)
+	if err != nil {
+		c.add(path, err.Error())
+		return
+	}
+	if fi, err := os.Lstat(abs); err != nil || !fi.Mode().IsRegular() {
+		c.add(path, "env file is not a regular file")
+		return
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		c.add(path, "env file cannot be read")
+		return
+	}
+	defer func() { _ = f.Close() }()
+	content, err := io.ReadAll(io.LimitReader(f, maxEnvFile+1))
+	if err != nil {
+		c.add(path, "env file cannot be read")
+		return
+	}
+	if len(content) > maxEnvFile {
+		c.add(path, fmt.Sprintf("env file is over %d bytes", maxEnvFile))
+		return
+	}
+	for _, name := range c.envFileHostNames(string(content)) {
+		c.add(path, fmt.Sprintf("the env file takes $%s, which compose would read from the cell's environment (give the value itself)", name))
+	}
+}
+
+// envFileWithoutComments drops the comment lines of an env file (a line whose
+// first non-blank character is #), which compose does not read. Only while
+// every line before has balanced quotes: once a quote may open a value that
+// goes on to the next lines, a # line can be part of that value, so from
+// there on every line stays.
+func envFileWithoutComments(content string) string {
+	lines := strings.SplitAfter(content, "\n")
+	kept := lines[:0]
+	open := false
+	for _, line := range lines {
+		if !open && strings.HasPrefix(strings.TrimLeft(strings.TrimPrefix(line, "\uFEFF"), " \t\f\r\v"), "#") {
+			continue
+		}
+		kept = append(kept, line)
+		if strings.Count(line, `"`)%2 != 0 || strings.Count(line, "'")%2 != 0 {
+			open = true
+		}
+	}
+	return strings.Join(kept, "")
+}
+
+// envFileHostNames are the names of compose's own environment an env file
+// takes a value from, each once: a $NAME or ${NAME} anywhere in it (an
+// escaped "$$" is the container's, as in the compose file), or a statement
+// that is such a name alone, after an optional export.
+//
+// compose's dotenv starts a statement at each line and again right after a
+// quoted value on the same line (`A="1" NAME`), and takes "export" as a
+// prefix before any of its blanks (space, tab, form feed, carriage return).
+// The cell reads a superset of both, so it never sees fewer names than
+// compose: quotes are not read (every quote may end a value, and a file that
+// only quotes such a name is refused too), and export is cut before any
+// Unicode space.
+func (c *checker) envFileHostNames(content string) []string {
+	content = envFileWithoutComments(content)
+	var out []string
+	add := func(name string) {
+		if c.hostEnv(name) && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	for _, m := range variable.FindAllStringSubmatch(strings.ReplaceAll(content, "$$", ""), -1) {
+		add(m[1] + m[2])
+	}
+	content = strings.TrimPrefix(content, "\uFEFF")
+	for _, line := range strings.FieldsFunc(content, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		add(envFileBareName(line))
+		for rest := line; ; {
+			i := strings.IndexAny(rest, "\"'")
+			if i < 0 {
+				break
+			}
+			rest = rest[i+1:]
+			// What compose reads as a name here is name characters only:
+			// anything else is the rest of a value, or an error of its own.
+			if name := envFileBareName(rest); strings.IndexFunc(name, notEnvNameRune) < 0 {
+				add(name)
+			}
+		}
+	}
+	return out
+}
+
+// envFileBareName is the name a statement takes from compose's environment
+// when it runs from the start of s to the end of the line: s without the
+// blanks around it and without a leading export, or "" when it holds a '='
+// or a ':' (a value of its own).
+func envFileBareName(s string) string {
+	s = strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(s, "export"); ok && rest != strings.TrimLeftFunc(rest, unicode.IsSpace) {
+		s = strings.TrimSpace(rest)
+	}
+	if strings.ContainsAny(s, "=:") {
+		return ""
+	}
+	return s
+}
+
+// notEnvNameRune is true for a character compose's dotenv does not take in
+// a variable name (letters, digits and _ . - [ ]).
+func notEnvNameRune(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !strings.ContainsRune("_.-[]", r)
+}
+
 // checkVolumes allows project volumes on the local driver with labels and
 // nothing else: a name (any existing volume on the host, another claim's
 // included), external in any spelling, driver options (which bind host
@@ -683,19 +822,20 @@ func (c *checker) checkService(name string, v any, declared map[string]bool) {
 	} else if svc["volumes"] != nil {
 		c.add(path+".volumes", "not a list")
 	}
+	c.noInheritedHostEnv(svc["environment"], path+".environment")
 	switch ef := svc["env_file"].(type) {
 	case nil:
 	case string:
-		c.hostPath(ef, path+".env_file", false)
+		c.envFile(ef, path+".env_file")
 	case []any:
 		for i, f := range ef {
 			p := fmt.Sprintf("%s.env_file[%d]", path, i)
 			switch x := f.(type) {
 			case string:
-				c.hostPath(x, p, false)
+				c.envFile(x, p)
 			case map[string]any:
 				s, _ := x["path"].(string)
-				c.hostPath(s, p, false)
+				c.envFile(s, p)
 			default:
 				c.add(p, "unknown env_file syntax")
 			}
@@ -769,7 +909,7 @@ func (c *checker) checkMount(vol any, path string, declared map[string]bool) {
 			c.checkMountMode(parts[2], path)
 		}
 		if isPath(src) {
-			c.hostPath(src, path, true)
+			c.hostPath(src, path)
 		} else if !declared[src] {
 			c.add(path, fmt.Sprintf("volume %q is not one of the project's", src))
 		}
@@ -805,7 +945,7 @@ func (c *checker) checkMount(vol any, path string, declared map[string]bool) {
 			}
 		case "tmpfs":
 		case "bind":
-			c.hostPath(src, path, true)
+			c.hostPath(src, path)
 		default:
 			c.add(path+".type", fmt.Sprintf("volume type %q", typ))
 		}
@@ -830,19 +970,11 @@ func isPath(s string) bool {
 }
 
 // hostPath refuses a host path that is not inside the checkout through real
-// directories: it must exist now (a path created later could be a symlink a
-// container planted), and no step of it may be a symlink. dir is true for a
-// bind mount (a file or a directory); env files must be regular files.
-func (c *checker) hostPath(p, path string, bind bool) {
+// directories: it must exist now (a path created later could be a symlink), and no step of it may be a symlink. It is a bind
+// mount's source, a file or a directory; an env file is envFile's.
+func (c *checker) hostPath(p, path string) {
 	if _, err := c.o.resolve(p); err != nil {
 		c.add(path, err.Error())
-		return
-	}
-	if !bind {
-		abs, _ := c.o.resolve(p)
-		if fi, err := os.Lstat(abs); err != nil || !fi.Mode().IsRegular() {
-			c.add(path, "env file is not a regular file")
-		}
 	}
 }
 

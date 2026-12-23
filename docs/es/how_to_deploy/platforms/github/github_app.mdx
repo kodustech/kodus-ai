@@ -54,7 +54,7 @@ El webhook notifica a Kodus sobre los eventos en tus pull requests.
   ```
 
 - Asegúrate de que la opción **Active** esté marcada
-- Deja **Secret** vacío
+- En **Secret**, pon el valor de `CODE_MANAGEMENT_WEBHOOK_TOKEN` de tu `.env`. Kodus verifica cada entrega con él; una App sin él sigue funcionando, pero sus entregas no se distinguen de las falsificadas
 
 ## Paso 4: Definir los permisos y suscribirse a los eventos
 

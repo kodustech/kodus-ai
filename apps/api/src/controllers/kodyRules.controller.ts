@@ -47,6 +47,7 @@ import {
 import {
     checkPermissions,
     checkRepoPermissions,
+    checkWorkspacePermissions,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import {
     IKodyRule,
@@ -856,8 +857,9 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Post('/global-source-repositories')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    // Global rules reach every repository of the workspace.
     @CheckPolicies(
-        checkPermissions({
+        checkWorkspacePermissions({
             action: Action.Create,
             resource: ResourceType.KodyRules,
         }),
@@ -883,8 +885,9 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Post('/resync-global-rules')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    // Global rules reach every repository of the workspace.
     @CheckPolicies(
-        checkPermissions({
+        checkWorkspacePermissions({
             action: Action.Create,
             resource: ResourceType.KodyRules,
         }),
@@ -1023,7 +1026,8 @@ export class KodyRulesController {
         }),
     )
     @ApiOperation({
-        summary: 'Pause / resume / delete rules imported from coding-agent files',
+        summary:
+            'Pause / resume / delete rules imported from coding-agent files',
         description:
             'Acts in bulk on the frozen Kody Rules a repository imported from ' +
             'coding-agent files (CLAUDE.md, .cursor/rules, ...). Used by the ' +

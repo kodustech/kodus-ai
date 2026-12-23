@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -239,6 +240,10 @@ type CLI struct {
 	// Stream runs the binary with its stdout written to w as it is produced (a `docker save` of a
 	// base image is read as it goes, never held); nil: the docker binary. Tests write a tar.
 	Stream func(ctx context.Context, w io.Writer, name string, args ...string) error
+	// LookupRegistry answers the addresses of a registry's host before a
+	// service image is pulled from it (PullServiceImage); nil: the host's
+	// resolver. Tests answer.
+	LookupRegistry func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 func (c CLI) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -889,7 +894,7 @@ func (c CLI) ExecInput(ctx context.Context, container string, stdin []byte, argv
 // ComposePort is the host address a service's container port is published
 // on ("127.0.0.1:55001").
 func (c CLI) ComposePort(ctx context.Context, project, service string, port int) (string, error) {
-	out, err := c.run(ctx, nil, "compose", "-p", project, "port", service, strconv.Itoa(port))
+	out, err := c.run(ctx, nil, composecmd.Port(project, service, port)...)
 	if err != nil {
 		return "", err
 	}
@@ -907,7 +912,7 @@ func (c CLI) ContainerLogs(ctx context.Context, name string, lines int) ([]byte,
 }
 
 func (c CLI) ComposeLogs(ctx context.Context, project, service string, lines int) ([]byte, error) {
-	return c.run(ctx, nil, "compose", "-p", project, "logs", "--no-color", "--no-log-prefix", "--tail", strconv.Itoa(lines), service)
+	return c.run(ctx, nil, composecmd.Logs(project, service, lines)...)
 }
 
 // ComposeLogsWindow is what a service logged in [since, until], each line

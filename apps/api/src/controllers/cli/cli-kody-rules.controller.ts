@@ -2,7 +2,12 @@ import {
     CreateKodyRuleDto,
     KodyRuleSeverity,
 } from '@libs/ee/kodyRules/dtos/create-kody-rule.dto';
+import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
+import {
+    IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { CreateOrUpdateKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/create-or-update.use-case';
 import { FindRulesInOrganizationByRuleFilterKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-rules-in-organization-by-filter.use-case';
 import {
@@ -21,6 +26,7 @@ import {
     Body,
     Controller,
     ForbiddenException,
+    NotFoundException,
     Get,
     Headers,
     Inject,
@@ -45,6 +51,17 @@ import {
     KodyRulesArrayResponseDto,
 } from '../../dtos/kody-rules-response.dto';
 
+const PATCH_FIELDS: ReadonlyArray<keyof IKodyRule> = [
+    'title',
+    'rule',
+    'repositoryId',
+    'severity',
+    'scope',
+    'path',
+    'status',
+    'examples',
+];
+
 @ApiTags('CLI Kody Rules')
 @ApiStandardResponses()
 @Public()
@@ -53,6 +70,12 @@ export class CliKodyRulesController {
     constructor(
         @Inject(TEAM_CLI_KEY_SERVICE_TOKEN)
         private readonly teamCliKeyService: ITeamCliKeyService,
+
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfigService: Pick<
+            IIntegrationConfigService,
+            'findIntegrationConfigFormatted'
+        >,
 
         private readonly createOrUpdateKodyRuleUseCase: CreateOrUpdateKodyRulesUseCase,
         private readonly findKodyRulesUseCase: FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
@@ -96,13 +119,19 @@ export class CliKodyRulesController {
         const authContext = await this.resolveCliContext(teamKey, authHeader);
         await this.ensureKodyRulesCapability(authContext);
 
+        const reach = await this.teamReach(authContext);
+        if (repositoryId) this.ensureWithinReach(reach, repositoryId);
+
         const filter: Partial<IKodyRule> = {};
         if (ruleId) filter.uuid = ruleId;
         else if (repositoryId) filter.repositoryId = repositoryId;
 
-        return await this.findKodyRulesUseCase.execute(
+        const rules = await this.findKodyRulesUseCase.execute(
             authContext.organizationId,
             filter,
+        );
+        return (rules ?? []).filter((rule: Partial<IKodyRule>) =>
+            reach(rule?.repositoryId),
         );
     }
 
@@ -136,6 +165,10 @@ export class CliKodyRulesController {
             );
         }
         const requiredFieldsBody = this.convertToDTO(body);
+        this.ensureWithinReach(
+            await this.teamReach(authContext),
+            requiredFieldsBody.repositoryId,
+        );
 
         return await this.createOrUpdateKodyRuleUseCase.execute(
             requiredFieldsBody,
@@ -189,6 +222,21 @@ export class CliKodyRulesController {
 
         const patchPayload = this.convertPatchToDTO(body, ruleId);
 
+        // The rule as it is stored decides whether the key reaches it; the
+        // repository the request names is where it would go.
+        const reach = await this.teamReach(authContext);
+        const [stored] =
+            (await this.findKodyRulesUseCase.execute(
+                authContext.organizationId,
+                { uuid: ruleId },
+            )) ?? [];
+        if (!stored || !reach(stored.repositoryId)) {
+            throw new NotFoundException('Kody Rule not found');
+        }
+        if (patchPayload.repositoryId !== undefined) {
+            this.ensureWithinReach(reach, patchPayload.repositoryId);
+        }
+
         return await this.createOrUpdateKodyRuleUseCase.execute(
             patchPayload,
             authContext.organizationId,
@@ -218,6 +266,42 @@ export class CliKodyRulesController {
             teamId: teamData.team.uuid,
             config: teamData.config,
         };
+    }
+
+    /**
+     * Whether a rule's repository is one the key reaches: a repository of its
+     * team's workspace, or every repository (a global rule).
+     */
+    private async teamReach(context: {
+        organizationId: string;
+        teamId: string;
+    }): Promise<(repositoryId: unknown) => boolean> {
+        const repositories =
+            (await this.integrationConfigService.findIntegrationConfigFormatted<
+                Array<{ id?: unknown }>
+            >(IntegrationConfigKey.REPOSITORIES, {
+                organizationId: context.organizationId,
+                teamId: context.teamId,
+            })) ?? [];
+        const ids = new Set(
+            (Array.isArray(repositories) ? repositories : [])
+                .filter((repository) => repository?.id != null)
+                .map((repository) => String(repository.id)),
+        );
+        return (repositoryId) =>
+            repositoryId === undefined ||
+            repositoryId === null ||
+            repositoryId === 'global' ||
+            ids.has(String(repositoryId));
+    }
+
+    private ensureWithinReach(
+        reach: (repositoryId: unknown) => boolean,
+        repositoryId: unknown,
+    ): void {
+        if (!reach(repositoryId)) {
+            throw new NotFoundException('Repository not found');
+        }
     }
 
     private ensureKodyRulesCapability(context: {
@@ -257,7 +341,7 @@ export class CliKodyRulesController {
             status: body.status || KodyRulesStatus.ACTIVE,
             type: body.type || KodyRulesType.STANDARD,
             path: body.path || '*/**',
-            origin: body.origin || KodyRulesOrigin.CLI,
+            origin: KodyRulesOrigin.CLI,
             scope: body.scope || KodyRulesScope.FILE,
             severity:
                 (body.severity as KodyRuleSeverity) || KodyRuleSeverity.MEDIUM,
@@ -287,9 +371,12 @@ export class CliKodyRulesController {
             }
         }
 
-        return {
-            ...body,
-            uuid: ruleId,
-        } as CreateKodyRuleDto;
+        // Only what a rule's author writes; where it came from, what it
+        // inherits and its other records are not the request's to set.
+        const patch: Record<string, unknown> = { uuid: ruleId };
+        for (const field of PATCH_FIELDS) {
+            if (field in body) patch[field] = body[field];
+        }
+        return patch as unknown as CreateKodyRuleDto;
     }
 }

@@ -1,13 +1,16 @@
 import {
     IsEmail,
-    IsEnum,
+    IsIn,
     IsObject,
     IsOptional,
     IsString,
     MaxLength,
 } from 'class-validator';
 
-import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
+import {
+    AuthProvider,
+    OAUTH_SIGN_IN_PROVIDERS,
+} from '@libs/core/domain/enums/auth-provider.enum';
 import { IsSimpleEmailFormat } from '@libs/identity/dtos/simple-email-format';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -29,11 +32,10 @@ export class CreateUserOrganizationOAuthDto {
     @ApiProperty({ example: '{{oauthRefreshToken}}' })
     public refreshToken: string;
 
-    @IsEnum(AuthProvider)
+    @IsIn(OAUTH_SIGN_IN_PROVIDERS)
     @ApiProperty({
-        enum: AuthProvider,
-        enumName: 'AuthProvider',
-        example: AuthProvider.GOOGLE,
+        enum: OAUTH_SIGN_IN_PROVIDERS,
+        example: AuthProvider.GITHUB,
     })
     public authProvider: AuthProvider;
 

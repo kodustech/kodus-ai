@@ -5,7 +5,7 @@ The Postgres side of the Runtime's own stores and the pieces every Postgres stor
 ## Owns
 - The Run projection: `pg-run-projection.store.ts` `PgRunProjectionStore` (`runtime.runtime_runs`; `RUN_COLUMNS`, the live-Run unique index `ONE_LIVE_RUN_PER_ENVIRONMENT_SHA`, `checkReadOptions`).
 - The latest setup of each environment: `pg-environment-setup.store.ts` `PgEnvironmentSetupReads` (what the API gets) and `PgEnvironmentSetupStore` (the worker).
-- The Run stream: `pg-run-stream.store.ts` `PgRunStreamStore` (`runtime.runtime_run_events`, keyed appends written once, events bounded by `RUN_STREAM_EVENT_MAX_BYTES`; rows go after 30 days by `runtime-schema.ts` `applyRetention`); `file-run-stream.store.ts` `FileRunStreamStore` (a local directory, for dev and self-hosted).
+- The Run stream: `pg-run-stream.store.ts` `PgRunStreamStore` (`runtime.runtime_run_events`, keyed appends written once, events bounded by `RUN_STREAM_EVENT_MAX_BYTES`; rows go after 30 days by `runtime-schema.ts` `applyRetention`); `file-run-stream.store.ts` `FileRunStreamStore` (a local directory, for dev and self-hosted; no expiry, `deleteOrganization` removes one organization's files for the purge, which reaches it through the hub).
 - Shared parts: `pg-document.ts` `DocumentTable` (typed columns plus one jsonb rest; column names only from the spec), `pg-sql.ts` `PgSql` and `SqlQuery` (read-only transactions, a server-side timeout per query), `advisory-lock.ts` `lockKey`, `lockCall`, `withTransaction`.
 
 ## Does not own

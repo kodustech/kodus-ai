@@ -28,8 +28,8 @@ func (a *Agent) prepare(ctx context.Context, c *claims.Claim, hard time.Time) er
 		return a.prepareSandbox(ctx, c, hard)
 	}
 	p := &preparation{a: a, ctx: ctx, c: c, acq: c.Acquire, hard: hard, phases: newPhases(a, c)}
-	// A claim of several repositories revokes every download token it was
-	// given, whichever step it stops at (revokeUnfetched).
+	// A claim revokes every download token it was given, whichever step it
+	// stops at (revokeUnfetched).
 	p.after = append(p.after, p.revokeUnfetched)
 	defer p.finish()
 	// A link (repoSource "link") lives minutes: its download starts now, beside the network and the machines.

@@ -188,7 +188,9 @@
 | `GLOBAL_AZURE_REPOS_CODE_MANAGEMENT_WEBHOOK` | – | url | ⚙️ Both |  |
 | `API_FORGEJO_CODE_MANAGEMENT_WEBHOOK` | – | url | ⚙️ Both |  |
 | `CODE_MANAGEMENT_SECRET` | ✅ | secret | ⚙️ Both | Shared secret used to sign internal webhook calls. |
-| `CODE_MANAGEMENT_WEBHOOK_TOKEN` | – | secret | ⚙️ Both |  |
+| `CODE_MANAGEMENT_WEBHOOK_TOKEN` | – | secret | ⚙️ Both | Root of every webhook secret: each repository's webhook is signed with a secret derived from it, and a GitHub App must use this exact value as its "Webhook secret". Changing it invalidates every signed webhook. |
+| `CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED` | – | boolean | ⚙️ Both | Refuse webhook deliveries whose signature does not match their repository's secret, for integrations whose webhooks were installed with one. On by default; false only logs a mismatch. |
+| `CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE` | – | boolean | ⚙️ Both | Reinstall the webhooks of integrations created before webhooks were signed, with their secret, on their first unsigned delivery. On by default; false leaves existing hooks as they are. It rewrites every selected repository's hook through the provider API. Hooks set up from the app get their secret either way. |
 | `API_DISCORD_TRIAL_REQUEST_WEBHOOK_URL` | – | secret | ☁️ Cloud | Discord channel webhook used to deliver "Request more trial reviews" form submissions to our team. Optional — when unset the request fails honestly and the UI tells the user the channel is not configured. |
 
 ## Observability
@@ -265,8 +267,8 @@
 | `WEB_NEXTAUTH_SECRET` | ✅ | secret | ⚙️ Both | Generate with: openssl rand -base64 32. Must equal NEXTAUTH_SECRET — the installer's generate-secrets.sh mirrors them automatically. |
 | `NEXTAUTH_URL` | – | url | ⚙️ Both |  |
 | `WEB_GITHUB_INSTALL_URL` | – | url | ☁️ Cloud |  |
-| `WEB_OAUTH_GITHUB_CLIENT_ID` | – | string | ☁️ Cloud |  |
-| `WEB_OAUTH_GITHUB_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
+| `WEB_OAUTH_GITHUB_CLIENT_ID` | – | string | ☁️ Cloud | GitHub OAuth app behind "Sign in with GitHub". Read by the web and by the API: set the same value on both. |
+| `WEB_OAUTH_GITHUB_CLIENT_SECRET` | – | secret | ☁️ Cloud | Secret of the same GitHub OAuth app. Read by the web and by the API. |
 
 ## Support links (cosmetic)
 
@@ -322,10 +324,8 @@
 
 | Variable | Required | Type | Scope | Description |
 | --- | --- | --- | --- | --- |
-| `API_GOOGLE_CLIENT_ID` | – | string | ☁️ Cloud | Google OAuth (social login). Self-hosted user fills in if they want it. |
-| `API_GOOGLE_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
 | `API_GITLAB_TOKEN_URL` | – | url | ☁️ Cloud | GitLab OAuth token URL override. |
-| `WEB_OAUTH_GITLAB_CLIENT_ID` | – | string | ☁️ Cloud |  |
+| `WEB_OAUTH_GITLAB_CLIENT_ID` | – | string | ☁️ Cloud | GitLab application behind "Sign in with GitLab". Read by the web and by the API: set the same value on both. |
 | `WEB_OAUTH_GITLAB_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
 | `WEB_GITLAB_OAUTH_URL` | – | url | ☁️ Cloud |  |
 | `WEB_GITLAB_SCOPES` | – | string | ☁️ Cloud |  |

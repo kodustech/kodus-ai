@@ -147,6 +147,14 @@ export class GetIntegrationConfigsByIntegrationCategoryUseCase implements IUseCa
         const byKey = new Map<string, unknown>();
         for (const [index, connection] of listed.entries()) {
             for (const config of configsByConnection[index]) {
+                // A credential row is never part of the answer: anyone who
+                // can read the Git settings reads it.
+                if (
+                    config.configKey ===
+                    IntegrationConfigKey.CODE_MANAGEMENT_PAT
+                ) {
+                    continue;
+                }
                 if (
                     config.configKey === IntegrationConfigKey.REPOSITORIES &&
                     Array.isArray(config.configValue)

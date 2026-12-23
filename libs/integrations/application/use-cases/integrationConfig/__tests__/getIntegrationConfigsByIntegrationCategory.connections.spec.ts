@@ -84,6 +84,33 @@ describe('GetIntegrationConfigsByIntegrationCategoryUseCase — Git connections'
         ]);
     });
 
+    it('leaves a stored personal access token out of the answer', async () => {
+        const integrationConfigService = {
+            find: jest.fn(async () => [
+                { configKey: 'code_management_pat', configValue: 'glpat-x' },
+                { configKey: 'repositories', configValue: [{ id: '1' }] },
+            ]),
+        };
+        const useCase = new GetIntegrationConfigsByIntegrationCategoryUseCase(
+            { find: jest.fn().mockResolvedValue([{ uuid: 'gl-a' }]) } as any,
+            integrationConfigService as any,
+            { user: { organization: { uuid: 'org-1' } } } as any,
+        );
+
+        const result = await useCase.execute({
+            teamId: 'team-1',
+            integrationCategory: IntegrationCategory.CODE_MANAGEMENT,
+        });
+
+        expect(JSON.stringify(result)).not.toContain('glpat-x');
+        expect(result).toEqual([
+            {
+                configKey: 'repositories',
+                configValue: [{ id: '1', connectionId: 'gl-a' }],
+            },
+        ]);
+    });
+
     it('reads the connections together and answers a shared key from the oldest one', async () => {
         const integrationService = {
             find: jest

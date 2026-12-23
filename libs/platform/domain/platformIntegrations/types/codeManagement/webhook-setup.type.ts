@@ -25,4 +25,9 @@ export interface WebhookSetupResult {
     deferred?: { reason: string };
     /** The provider delivers events through an app-level hook (GitHub App). */
     managedByApp?: boolean;
+    /**
+     * Hooks that already existed and were kept without the repository's
+     * secret, because they are only rewritten by the secret upgrade.
+     */
+    unsigned?: number;
 }

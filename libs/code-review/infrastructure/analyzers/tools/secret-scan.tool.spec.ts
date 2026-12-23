@@ -131,6 +131,34 @@ describe('SecretScanTool', () => {
 });
 
 describe('host path normalization', () => {
+    it('never passes a PR filename that the scanner would read as an option', async () => {
+        const sandbox = sandboxWith('');
+        await new SecretScanTool().run({
+            sandbox,
+            files: [
+                file('--follow-symlinks'),
+                file('--config=c.toml'),
+                file('src/a.ts'),
+            ],
+        } as any);
+
+        const [[command]] = (sandbox as unknown as { run: jest.Mock }).run.mock
+            .calls;
+        expect(command).not.toContain('--follow-symlinks');
+        expect(command).not.toContain('--config');
+        expect(command).toContain("'src/a.ts'");
+    });
+
+    it('runs nothing when every filename would be read as an option', async () => {
+        const sandbox = sandboxWith('');
+        await expect(
+            new SecretScanTool().run({ sandbox, files: [file('-x')] } as any),
+        ).resolves.toEqual([]);
+        expect(
+            (sandbox as unknown as { run: jest.Mock }).run,
+        ).not.toHaveBeenCalled();
+    });
+
     it('strips the leading slash Azure Repos puts on changed-file paths', async () => {
         const commands: string[] = [];
         const sandbox = {

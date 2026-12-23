@@ -542,7 +542,15 @@ describe('an issue of the PR repository, named by number or by URL', () => {
         const resolution = await resolveTasks(
             extractTaskReferences({ body: 'Closes #31, closes acme/specs#31' }),
             [gitIssues()],
-            { ...context, repository },
+            {
+                ...context,
+                repository,
+                // The workspace selected both repositories.
+                referableRepositories: [
+                    repository,
+                    { owner: 'acme', name: 'specs' },
+                ],
+            },
         );
         expect(
             resolution.kind === 'found' &&

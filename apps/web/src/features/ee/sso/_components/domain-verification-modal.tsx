@@ -16,6 +16,8 @@ import { requestSSODomainVerification } from "@services/ssoConfig/fetch";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 import { useOrganizationContext } from "src/features/organization/_providers/organization-context";
 
+import { DomainDnsVerification } from "./domain-dns-verification";
+
 interface DomainVerificationModalProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -81,7 +83,7 @@ export const DomainVerificationModal = ({
             if (result?.sent === false) {
                 onAutoVerified?.({
                     domain: result.domain,
-                    contactEmail: result.contactEmail,
+                    contactEmail: result.contactEmail ?? trimmedContactEmail,
                     verifiedAt: new Date().toISOString(),
                 });
                 toast({
@@ -110,6 +112,36 @@ export const DomainVerificationModal = ({
             setIsSubmitting(false);
         }
     };
+
+    if (!isSelfHosted) {
+        return (
+            <Dialog open={open} onOpenChange={onOpenChange}>
+                <DialogContent className="max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Verify Enterprise Domain</DialogTitle>
+                        <DialogDescription>
+                            Prove that your organization controls{" "}
+                            <strong>{domain}</strong> by publishing a TXT
+                            record in its DNS.
+                        </DialogDescription>
+                    </DialogHeader>
+                    {open && domain && (
+                        <DomainDnsVerification
+                            domain={domain}
+                            onVerified={(verifiedAt) =>
+                                onAutoVerified?.({
+                                    domain,
+                                    contactEmail: "",
+                                    verifiedAt,
+                                })
+                            }
+                            onClose={() => onOpenChange(false)}
+                        />
+                    )}
+                </DialogContent>
+            </Dialog>
+        );
+    }
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>

@@ -2211,11 +2211,13 @@ Analyze the suggestions and recommend the most relevant rules.`;
         organizationAndTeamData: OrganizationAndTeamData,
         memory: IKodyRuleMemory,
         userInfo?: UserInfo,
+        comparable?: (stored: Partial<IKodyRule>) => boolean,
     ): Promise<CreateOrUpdateMemoryResult | null> {
         try {
             const resolution = await this.resolveGeneratedMemoryAction(
                 organizationAndTeamData,
                 memory,
+                comparable,
             );
 
             if (resolution?.action === 'skip' && resolution.existingMemory) {
@@ -2471,6 +2473,7 @@ Analyze the suggestions and recommend the most relevant rules.`;
     private async resolveGeneratedMemoryAction(
         organizationAndTeamData: OrganizationAndTeamData,
         memory: IKodyRuleMemory,
+        comparable?: (stored: Partial<IKodyRule>) => boolean,
     ): Promise<
         | {
               action: 'create';
@@ -2499,7 +2502,8 @@ Analyze the suggestions and recommend the most relevant rules.`;
             const existingMemories = (entity?.rules || []).filter(
                 (rule) =>
                     rule.type === KodyRulesType.MEMORY &&
-                    rule.status === KodyRulesStatus.ACTIVE,
+                    rule.status === KodyRulesStatus.ACTIVE &&
+                    (!comparable || comparable(rule)),
             );
 
             if (!existingMemories.length) {

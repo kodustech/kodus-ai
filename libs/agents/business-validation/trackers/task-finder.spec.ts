@@ -708,6 +708,11 @@ describe('an issue read through the finder of a chosen Git Issues source', () =>
                 {
                     organizationAndTeamData: { organizationId: 'org-1' } as any,
                     repository: { owner: 'acme', name: 'web' },
+                    // The workspace selected both repositories.
+                    referableRepositories: [
+                        { owner: 'acme', name: 'web' },
+                        { owner: 'acme', name: 'specs' },
+                    ],
                 },
             );
             await jest.runAllTimersAsync();

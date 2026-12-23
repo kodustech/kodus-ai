@@ -414,19 +414,25 @@ export class InMemoryTemplateStore implements TemplateStore {
     private touched(r: { failedAt?: number; touchedAt?: number }) {
         return r.failedAt ?? r.touchedAt ?? 0;
     }
+    /** The names a purged organization left (`runtime_snapshot_removals`): due at `removeAfter`, once more at `againAt`. */
+    readonly removals = new Map<string, { removeAfter: number; againAt?: number }>();
     async strandedSnapshots(limit: number) {
         const live = new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building').map((r) => r.name));
+        const purged = [...this.removals].filter(([name, q]) => q.removeAfter <= Date.now() && !live.has(name)).map(([name]) => name);
         const names = this.rows.filter((r) => (r.state === 'replaced' || r.state === 'failed') && !r.gone && this.touched(r) < Date.now() - 3_600_000 && !live.has(r.name)).map((r) => r.name);
-        return [...new Set(names)].slice(0, limit);
+        return [...new Set([...purged, ...names])].slice(0, limit);
     }
     async nameInUse(name: string) {
         return this.rows.some((r) => r.name === name && (r.state === 'ready' || r.state === 'building'));
     }
     async markSnapshotGone(name: string) {
         for (const r of this.rows) if (r.name === name && (r.state === 'replaced' || r.state === 'failed')) r.gone = true;
+        const q = this.removals.get(name);
+        if (q?.againAt !== undefined) this.removals.set(name, { removeAfter: q.againAt });
+        else this.removals.delete(name);
     }
     async savedSnapshots() {
-        return new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name)).size;
+        return new Set([...this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name), ...this.removals.keys()]).size;
     }
     /** A stopped setup refusal of the environment on any pool, newer than `setupAt` (PgTemplateStore's SETUP_REFUSED_HOLD). */
     private setupRefused(o: string, e: string, setupAt?: Date) {

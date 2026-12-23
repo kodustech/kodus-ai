@@ -351,6 +351,13 @@ export interface RuntimeGitPort {
     /** Whether the Git identity belongs to the org of the integration; undefined when the platform cannot say (which denies). */
     isOrganizationMember(input: OrgTeam & { identity: GitIdentity }): Promise<boolean | undefined>;
     /**
+     * Whether the PR holds this comment, written by this identity, as a Runtime command: a webhook may not be signed,
+     * so who asked is read back from the Git API. undefined when the platform cannot say (which denies).
+     */
+    isCommandByIdentity(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string; identity: GitIdentity },
+    ): Promise<boolean | undefined>;
+    /**
      * The newest open, non-fork pull request of the repository whose source
      * branch is `branch`, with its shas, or null when there is none: the PR a
      * paired repository of a multi-repository Run boots (pair_branches).

@@ -193,15 +193,12 @@ func (p *preparation) markFetched(token string) {
 	p.fetched[token] = true
 }
 
-// revokeUnfetched revokes the download tokens of a claim of several
-// repositories that no fetch took (each fetch revokes its own): the claim
-// stopped before it reached them, its layout was refused, or this cell does
-// not lay workspaces out and fetches its own repository alone. A claim of one
-// repository is left as it always was.
+// revokeUnfetched revokes the download tokens of the claim that no fetch
+// took (each fetch revokes its own): the claim stopped before it reached
+// them, its layout was refused, or this cell does not lay workspaces out and
+// fetches its own repository alone. A claim of one repository is no
+// exception: its token is revoked when the preparation ends before the fetch.
 func (p *preparation) revokeUnfetched() {
-	if len(p.acq.Repos) == 0 && len(p.acq.Submodules) == 0 {
-		return
-	}
 	for _, token := range claimTokens(p.acq) {
 		if token == "" || p.fetched[token] {
 			continue
@@ -209,6 +206,22 @@ func (p *preparation) revokeUnfetched() {
 		p.markFetched(token)
 		if err := tarball.Revoke(p.ctx, p.a.cfg.Revoker, token); err != nil {
 			p.c.Log.Error("claim.token.revoke_failed", "alarm", true, "err", err)
+		}
+	}
+}
+
+// revokeUnprepared revokes every download token of a claim whose preparation
+// never began (the claim was released first): no fetch will take them, and
+// no preparation ends to revoke them (revokeUnfetched).
+func (a *Agent) revokeUnprepared(ctx context.Context, c *claims.Claim) {
+	revoked := map[string]bool{}
+	for _, token := range claimTokens(c.Acquire) {
+		if token == "" || revoked[token] {
+			continue
+		}
+		revoked[token] = true
+		if err := tarball.Revoke(ctx, a.cfg.Revoker, token); err != nil {
+			c.Log.Error("claim.token.revoke_failed", "alarm", true, "err", err)
 		}
 	}
 }

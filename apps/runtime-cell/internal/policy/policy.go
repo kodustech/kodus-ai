@@ -142,7 +142,13 @@ type Signed struct {
 // NormalizeHost lowercases, drops the trailing dot and refuses anything
 // that is not a plain ASCII host name.
 func NormalizeHost(h string) (string, error) {
-	h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	h = strings.Trim(h, " \t\n\v\f\r")
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 0x80 {
+			return "", errors.New("policy: host is not plain ASCII")
+		}
+	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
 	if h == "" || len(h) > 253 {
 		return "", errors.New("policy: bad host length")
 	}

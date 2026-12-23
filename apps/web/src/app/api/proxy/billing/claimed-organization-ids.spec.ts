@@ -1,6 +1,7 @@
 import {
     claimedOrganizationIds,
     INVALID_ORGANIZATION_ID,
+    namesTheOrganization,
 } from "./claimed-organization-ids";
 
 describe("claimedOrganizationIds", () => {
@@ -42,5 +43,50 @@ describe("claimedOrganizationIds", () => {
                 }),
             ),
         ).toEqual(["org-a"]);
+    });
+});
+
+describe("namesTheOrganization", () => {
+    const ORG = "org-mine";
+    const names = (
+        method: string,
+        upstreamPath: string,
+        search = "",
+        body: unknown = "",
+    ) =>
+        namesTheOrganization(
+            {
+                method,
+                upstreamPath,
+                search,
+                rawBody: typeof body === "string" ? body : JSON.stringify(body),
+            },
+            ORG,
+        );
+
+    it.each([
+        ["a read naming it in the query", "GET", "/validate-org-license", `?organizationId=${ORG}&teamId=t`, ""],
+        ["the portal path", "GET", `/portal/${ORG}/t`, "", ""],
+        ["a write naming it in the body", "POST", "/assign-license", "", { organizationId: ORG, teamId: "t" }],
+    ])("takes %s", (_label, method, path, search, body) => {
+        expect(names(method, path, search, body)).toBe(true);
+    });
+
+    it.each([
+        ["a read naming none", "GET", "/users-with-license", "?teamId=t", ""],
+        ["a write naming none", "POST", "/trial", "", { teamId: "t" }],
+        ["a write naming it only in the query", "POST", "/trial", `?organizationId=${ORG}`, { teamId: "t" }],
+        ["a leading-bracket key", "GET", "/validate-org-license", "?[organizationId]=org-b", ""],
+        ["an encoded leading-bracket key", "GET", "/validate-org-license", "?%5BorganizationId%5D=org-b", ""],
+        ["its own id beside a bracketed one", "GET", "/validate-org-license", `?organizationId=${ORG}&[organizationId]=org-b`, ""],
+        ["the id twice", "GET", "/validate-org-license", `?organizationId=${ORG}&organizationId=${ORG}`, ""],
+        ["another organization", "GET", "/validate-org-license", "?organizationId=org-b", ""],
+        ["another organization's portal", "GET", "/portal/org-b/t", `?organizationId=${ORG}`, ""],
+        ["a body that is a list", "POST", "/trial", "", [{ organizationId: ORG }]],
+        ["a body with a prototype key", "POST", "/trial", "", `{"organizationId":"${ORG}","__proto__":{"organizationId":"org-b"}}`],
+        ["a body that is not JSON", "POST", "/trial", "", `organizationId=${ORG}`],
+        ["an id that is not text", "POST", "/trial", "", { organizationId: [ORG] }],
+    ])("refuses %s", (_label, method, path, search, body) => {
+        expect(names(method, path, search, body)).toBe(false);
     });
 });

@@ -241,7 +241,7 @@ describe('review failure propagation (agent → summary → approve → check)',
                     provide: REPOSITORY_SERVICE_TOKEN,
                     useValue: {
                         findOrCreate: jest.fn(),
-                        findByExternalId: jest.fn(),
+                        findForConnection: jest.fn(),
                         updateStatus: jest.fn(),
                     },
                 },

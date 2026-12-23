@@ -4,7 +4,7 @@ import type { BakeOutcome, BakeRequest, Blocked, Claim, Consumer, EnvError, Exec
 import type { Probe } from '@libs/runtime/probe';
 import { cellProtocolOf, decodeFrame, Envelope, MAX_BAKE_FAILURE_DETAIL, type EvidenceRequest, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactedOneLine } from '@libs/runtime/redaction';
-import type { RunStreamEvent, RunStreamStore } from '@libs/runtime/run';
+import type { RunStreamEvent, RunStreamFiles, RunStreamStore } from '@libs/runtime/run';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { RuntimeLogger } from '../shared/observability/logger';
@@ -90,6 +90,11 @@ export interface CellHubOptions {
     log?: (line: HubLogLine) => void;
     /** Where the hub's own lines go when `log` is not given. */
     logger?: RuntimeLogger;
+    /**
+     * The Run streams kept as files under RUNTIME_STREAM_DIR (RUNTIME_STREAM_STORE=file, or the ones written before a
+     * switch to Postgres): the organization purge removes them through the hub, the one process that holds the directory.
+     */
+    streamFiles?: RunStreamFiles;
     now?: () => Date;
 }
 
@@ -649,6 +654,13 @@ export class CellHub {
     /** A Run event from the worker; `key` makes a retried append a no-op where the store supports it. */
     async appendRunEvent(orgId: string, runId: string, event: RunStreamEvent, key?: string) {
         await (this.streams as KeyedRunStreamStore).append(orgId, runId, event, key);
+    }
+
+    /** The organization purge's stream leg: the stream files of the org on this hub's directory go; how many there were (0 with none kept). */
+    async purgeRunStreams(orgId: string): Promise<number> {
+        const deleted = (await this.opts.streamFiles?.deleteOrganization(orgId)) ?? 0;
+        if (deleted) this.log('info', 'org.run_streams_purged', { orgId, deleted });
+        return deleted;
     }
 
     // ---- claims and steps ----

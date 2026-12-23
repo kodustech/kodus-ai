@@ -49,7 +49,14 @@ export class AuthorizationService implements IAuthorizationService {
         params: AccessRequest & { repoIds?: string[] },
     ): Promise<boolean> {
         const allowed = await this.repositoryCheck(params);
-        return allowed ? (params.repoIds ?? [undefined]).every(allowed) : false;
+        // No repository named, as an absent list or an empty one, asks for
+        // the grant that is not tied to a repository. An empty list is what
+        // a caller gets when the records it looked up carry no repository,
+        // and that must not read as "nothing to check".
+        const repoIds: Array<string | undefined> = params.repoIds?.length
+            ? params.repoIds
+            : [undefined];
+        return allowed ? repoIds.every(allowed) : false;
     }
 
     async filterRepositories<T extends { id: string }>(

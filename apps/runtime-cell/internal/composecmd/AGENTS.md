@@ -3,7 +3,7 @@
 The docker compose command line every driver runs, as argv without the docker binary, and how its output reads. A pure package of the cell process: `dockercli` runs the argv on the host's docker, `drivers/microvm` joins it into one shell line for the guest agent (`DockerLine`), and `drivers/dockergvisor` and `drivers/localdocker` read service logs through it.
 
 ## Owns
-- The argv per verb: `composecmd.go` `Project` (`Args`, `UpPrebuilt`, `UpBuild`, `BuildWith`, `UpBuilt`, `Exec`), `Ps`, `LogsWindow`, `Down`.
+- The argv per verb: `composecmd.go` `Project` (`Args`, `UpPrebuilt`, `UpBuild`, `BuildWith`, `UpBuilt`, `Exec`), `Ps`, `Logs`, `Port`, `LogsWindow`, `Down`. A service name always comes after `--`.
 - Shell quoting for a guest line: `ShellQuote`, `ShellJoin`, `DockerLine`.
 - Reading output: `parse.go` `ParseComposePs` (`ServiceState`, with `Exited` and `ExitCode`), `ParseTimestampedLogs` (`TimedLine`).
 - The services that exited, with exit code and log tail: `service_logs.go` `ExitedServices` on an `ExitedRunner`.

@@ -9,6 +9,7 @@ import {
 import { createLogger } from '@libs/core/log/logger';
 import { TransportType } from '../mcp-adapter';
 import { credentialFingerprint } from '../credential-fingerprint';
+import { McpRepositoryScope } from '../auth/mcp-repository-scope';
 import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 
@@ -186,6 +187,8 @@ export class MCPManagerService {
     public async getConnections(
         organizationAndTeamData: OrganizationAndTeamData,
         format?: true,
+        /** `repositories`: the first-party credential is signed for those only. */
+        scope?: { repositories?: McpRepositoryScope[] },
     ): Promise<MCPServerConfig[]>;
 
     public async getConnections(
@@ -199,6 +202,7 @@ export class MCPManagerService {
         filters?: {
             provider?: string;
             status?: string;
+            repositories?: McpRepositoryScope[];
         },
     ): Promise<MCPItem[] | MCPServerConfig[]> {
         try {
@@ -230,6 +234,7 @@ export class MCPManagerService {
                         this.formatConnection(
                             connection,
                             organizationAndTeamData.organizationId,
+                            filters?.repositories,
                         ),
                     ),
                 );
@@ -391,6 +396,7 @@ export class MCPManagerService {
     private async formatConnection(
         connection: MCPItem,
         callerOrganizationId: string,
+        repositories?: McpRepositoryScope[],
     ): Promise<MCPServerConfig> {
         let headers: Record<string, string> = {};
         let type: string = 'http';
@@ -473,7 +479,10 @@ export class MCPManagerService {
             const secret = process.env.API_JWT_SECRET;
             if (!secret) throw new Error('Kodus MCP signing secret is missing');
             headers.Authorization = `Bearer ${this.jwt.sign(
-                { organizationId: callerOrganizationId },
+                {
+                    organizationId: callerOrganizationId,
+                    ...(repositories ? { repositories } : {}),
+                },
                 {
                     secret,
                     algorithm: 'HS256',

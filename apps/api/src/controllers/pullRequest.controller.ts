@@ -111,12 +111,15 @@ import {
     PullRequestBackfillResponseDto,
     PullRequestExecutionsResponseDto,
 } from '../dtos/pull-request-executions-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 /** How long a stream trusts the repository scope it read. */
 const EXECUTION_STREAM_SCOPE_TTL_MS = 15_000;
 
 @ApiTags('Pull Requests')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('pull-requests')
 export class PullRequestController implements OnApplicationShutdown {
     private readonly jwtConfig: JWT;

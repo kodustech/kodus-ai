@@ -27,6 +27,11 @@ import {
     mapSimpleModelToEntity,
     mapSimpleModelsToEntities,
 } from '@libs/core/infrastructure/repositories/mappers';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('TeamDatabaseRepository');
 
 @Injectable()
 export class TeamDatabaseRepository implements ITeamRepository {
@@ -107,7 +112,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
 
             return mapSimpleModelToEntity(teamSelected, TeamEntity);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findFirstCreatedTeam failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -143,7 +152,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findOne failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -163,7 +176,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
 
             return mapSimpleModelToEntity(teamSelected, TeamEntity);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findById failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -182,7 +199,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
 
             return mapSimpleModelsToEntities(teams, TeamEntity);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findManyByIds failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -358,7 +379,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'create failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -397,7 +422,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
                 return mapSimpleModelToEntity(updatedTeam, TeamEntity);
             }
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'update failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -411,7 +440,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
                 throw new Error('No matching team found or deletion failed');
             }
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'deleteOne failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -423,7 +456,11 @@ export class TeamDatabaseRepository implements ITeamRepository {
                 throw new Error('No matching team found or deletion failed');
             }
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'deleteFisically failed',
+                context: 'TeamDatabaseRepository',
+                error,
+            });
         }
     }
 

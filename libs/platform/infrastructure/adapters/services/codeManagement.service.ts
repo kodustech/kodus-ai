@@ -33,6 +33,10 @@ import {
     ICodeManagementService,
     PullRequestFileChange,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import {
     CheckEvidence,
     CheckEvidenceSupport,
@@ -1767,6 +1771,19 @@ export class CodeManagementService implements ICodeManagementService {
             .userCanWrite?.(params);
     }
 
+    async readComment(
+        params: ReadCommentParams,
+        type?: PlatformType,
+    ): Promise<StoredComment | null | undefined> {
+        ({ type, params } = await this.route(params, type));
+        if (!type) {
+            return undefined;
+        }
+        return this.platformIntegrationFactory
+            .getCodeManagementService(type)
+            .readComment?.(params);
+    }
+
     /**
      * The default branch head, or `undefined` when the platform has no way to
      * read it here (the caller reports that as unsupported, not as missing).
@@ -1814,7 +1831,12 @@ export class CodeManagementService implements ICodeManagementService {
     /** The commit a submodule's gitlink pins at an exact commit; `undefined` when the platform cannot read it here. */
     async getSubmoduleAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string; fullName?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
     }): Promise<{ sha: string } | null | undefined> {

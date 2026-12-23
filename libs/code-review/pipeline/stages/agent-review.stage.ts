@@ -4219,10 +4219,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             if (!context.sandboxHandle?.run) {
                 return { callGraph: '', failed: false };
             }
-            const repo = await this.repositoryService.findByExternalId(
-                context.platformType,
-                String(context.repository?.id || ''),
-            );
+            const repo = await this.repositoryService.findForConnection({
+                platform: context.platformType,
+                externalId: String(context.repository?.id || ''),
+                teamId: context.organizationAndTeamData?.teamId,
+                integrationId: context.organizationAndTeamData?.integrationId,
+            });
             const baseBranch =
                 context.sandboxHandle?.baseBranch ||
                 context.pullRequest?.base?.ref ||

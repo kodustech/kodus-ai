@@ -48,7 +48,7 @@ Owners configure SAML SSO in **Organization → SSO**.
     </Step>
 
     <Step title="Verify your domains">
-        Add your email domains under **Allowed Domains** (public domains such as gmail.com are not allowed) and click **Verify** on each one. In **Verify Enterprise Domain**, enter an email at that domain to receive a verification link (self-hosted instances verify immediately). Each domain must show **Verified** before SSO can be enabled.
+        Add your email domains under **Allowed Domains** (public domains such as gmail.com are not allowed) and click **Verify** on each one. In **Verify Enterprise Domain**, Kodus shows a TXT record (name `_kodus-verification.<your domain>` and a value for your organization). Add it in your domain's DNS, or click **Copy instructions for your IT team** and send them to whoever runs it, then click **Verify now**. DNS changes can take from a few minutes to a few hours to show up; the record stays the same, so you can close the window and verify later. Keep the record published. To check it yourself: `dig TXT _kodus-verification.<your domain>`. Domains verified before this check keep working. Self-hosted instances verify immediately. Each domain must show **Verified** before SSO can be enabled.
     </Step>
 
     <Step title="Test and enable SSO">

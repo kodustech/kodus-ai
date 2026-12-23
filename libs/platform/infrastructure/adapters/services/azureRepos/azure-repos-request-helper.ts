@@ -31,6 +31,7 @@ import {
     AzurePRStatus,
     AzureRepoPullRequest,
 } from '@libs/platform/domain/azure/entities/azureRepoPullRequest.type';
+import { assertAzureOrganizationName } from './azure-organization-name';
 import { AzureReposProject } from '@libs/platform/domain/azure/entities/azureReposProject.type';
 import { AzureReposRepository } from '@libs/platform/domain/azure/entities/azureReposRepository.type';
 
@@ -518,6 +519,8 @@ export class AzureReposRequestHelper {
         token: string;
         useGraphApi?: boolean;
     }): Promise<AxiosInstance> {
+        assertAzureOrganizationName(orgName);
+
         const baseURL = useGraphApi
             ? `https://vssps.dev.azure.com/${orgName}`
             : `https://dev.azure.com/${orgName}`;

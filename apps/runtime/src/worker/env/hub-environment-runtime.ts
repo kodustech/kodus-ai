@@ -26,7 +26,7 @@ import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
 import { CellUnavailableError, HubNotFound, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
 export { HubRefused } from '../../shared/errors';
 import { type PhysicalAdmissionTicket, ticketOfSide } from '../../shared/admission/admission-contract';
-import type { CellDataPurger, ClaimReleaser, RunEventSink } from '../run/ports';
+import type { CellDataPurger, ClaimReleaser, RunEventSink, RunStreamPurger } from '../run/ports';
 import { evidenceReadUrl, type EvidenceUploads } from '../run/run-evidence';
 import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store';
 import { degrade, settled } from '../../shared/observability/degrade';
@@ -1039,6 +1039,25 @@ export class HubCellDataPurger implements CellDataPurger {
             }
         }
         return { cellsPending, cellsPurged };
+    }
+}
+
+/**
+ * The organization purge's stream leg (RunStreamPurger): the hub removes the stream files it keeps for the
+ * organization. One call to the hub's address: the file store is a single host's directory. A hub without the route
+ * answers 404, which is null here; an unreachable hub rejects.
+ */
+export class HubRunStreamPurger implements RunStreamPurger {
+    constructor(private readonly hub: HubClient) {}
+
+    async purge(organizationId: string): Promise<number | null> {
+        try {
+            const r = await this.hub.post<{ deleted: number }>(this.hub.hubBaseUrl, `/internal/organizations/${encodeURIComponent(organizationId)}/run-streams-purge`, {});
+            return r.deleted;
+        } catch (e) {
+            if (e instanceof HubNotFound) return null;
+            throw e;
+        }
     }
 }
 
