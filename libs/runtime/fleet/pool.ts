@@ -51,8 +51,8 @@ export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x32', '8x64'] as const;
 
 /**
  * The machine size preset each agent37 VM shape is (contracts/machine-size.ts): the environment's size IS the VM, so a perRun
- * pool of class 4x32 serves the large environments and only them (placement, `PoolView.serves`). 8x32 is a large one with twice
- * the cores: it holds all a large environment asks, and not the memory an xlarge one does.
+ * pool of class 8x32 serves the large environments and only them (placement, `PoolView.serves`). 4x32 is what a large one was
+ * before it had 8 CPUs: an installation whose pool still has that class keeps running its large environments, on 4 cores.
  */
 export const PRESET_OF_AGENT37_SIZE: Readonly<Record<(typeof AGENT37_SIZES)[number], MachineSizePreset>> = { '4x8': 'small', '4x16': 'medium', '4x32': 'large', '8x32': 'large', '8x64': 'xlarge' };
 

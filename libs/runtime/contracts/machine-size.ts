@@ -34,7 +34,7 @@ export const DEFAULT_MACHINE_SIZE_PRESET: MachineSizePreset = 'small';
 export const MACHINE_SIZES: Readonly<Record<MachineSizePreset, MachineSize>> = {
     small: { memoryMb: 8_192, cpus: 4 },
     medium: { memoryMb: 16_384, cpus: 4 },
-    large: { memoryMb: 32_768, cpus: 4 },
+    large: { memoryMb: 32_768, cpus: 8 },
     xlarge: { memoryMb: 65_536, cpus: 8 },
 };
 
@@ -58,15 +58,19 @@ export interface MachineSizePricingTier {
     diskGb: number;
     /** Customer rate per VM-minute in USD (billed by the second). */
     usdPerVmMinute: number;
-    /** Allowance consumption multiplier relative to S (1x / 2x / 3x / 6x). */
+    /** Allowance consumption multiplier relative to S (1x / 1.5x / 3x / 5x): always the size's price over S's. */
     multiplier: number;
 }
 
+/**
+ * What a customer pays per VM-minute. Every size is sold on agent37 `performance` machines (cores held for the VM), and the
+ * customer is not offered another kind: the price carries it, at about twice what the machine and its 100 GB disk cost us.
+ */
 export const MACHINE_SIZE_PRICING: Readonly<Record<MachineSizePreset, MachineSizePricingTier>> = {
-    small: { label: 'S', diskGb: 6, usdPerVmMinute: 0.001, multiplier: 1 },
-    medium: { label: 'M', diskGb: 12, usdPerVmMinute: 0.002, multiplier: 2 },
-    large: { label: 'L', diskGb: 24, usdPerVmMinute: 0.003, multiplier: 3 },
-    xlarge: { label: 'XL', diskGb: 48, usdPerVmMinute: 0.006, multiplier: 6 },
+    small: { label: 'S', diskGb: 6, usdPerVmMinute: 0.002, multiplier: 1 },
+    medium: { label: 'M', diskGb: 12, usdPerVmMinute: 0.003, multiplier: 1.5 },
+    large: { label: 'L', diskGb: 24, usdPerVmMinute: 0.006, multiplier: 3 },
+    xlarge: { label: 'XL', diskGb: 48, usdPerVmMinute: 0.01, multiplier: 5 },
 };
 
 /** Monthly included VM-minutes (at S 1x rate) before prepaid USD balance is drawn. */

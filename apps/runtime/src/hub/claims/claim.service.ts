@@ -1,5 +1,6 @@
 import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, MACHINE_HOLDING_CLAIM_STATES, OPEN_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { type AcquireRequest, type Blocked, buildCacheLogFields, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
+import { type MachineSize, presetOfSize } from '@libs/runtime/contracts/machine-size';
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
 import { LATEST_IMAGE } from '@libs/runtime/gate/gate';
 import { type BootPhases, type ClaimRepo, type ClaimSubmodule, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, recipeContentForCell, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
@@ -74,7 +75,7 @@ export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource' | 'repoSour
  * the hosts a sandbox claim may reach (sandbox.acquire egressAllow), on top
  * of the hosts approved for sandboxes (never an environment's, G5).
  */
-export type AcquireInput = AcquireRequest & { expose: Claim['manifest']['expose']; repo?: RepoRef; repoToken?: string; sandboxEgress?: string[];
+export type AcquireInput = AcquireRequest & { /** The size the environment chose (`size` may be its host's grant): the claim is billed at it. */ contractedSize?: MachineSize; expose: Claim['manifest']['expose']; repo?: RepoRef; repoToken?: string; sandboxEgress?: string[];
     /** In place of repoToken: the repository's tarball the hub holds for the claim (feature hubSource), or the forge's signed link (feature linkSource). */
     repoSource?: RepoSource;
     /** A sandbox claim that asked for the org's secrets (SandboxOpen.secrets). */
@@ -838,6 +839,7 @@ export class ClaimService {
         // from a cell that does not.
         const workloadMemoryMb = sizeMb ?? session.defaultClaimSize?.memoryMb;
         const cpus = req.size?.cpus ?? (req.consumer === 'sandbox' ? session.sandboxClaimSize?.cpus : undefined) ?? session.defaultClaimSize?.cpus;
+        const machineSize = req.contractedSize ? presetOfSize(req.contractedSize) : null;
         return {
             metering: {
                 driver: session.driver,
@@ -846,6 +848,7 @@ export class ClaimService {
                 allocatableMb: sizes?.allocatableMb ?? null,
                 ...(cpus ? { cpus } : {}),
                 ...(workloadMemoryMb ? { workloadMemoryMb } : {}),
+                ...(machineSize ? { machineSize } : {}),
             },
         };
     }

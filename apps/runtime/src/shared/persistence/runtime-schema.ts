@@ -1710,6 +1710,14 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
             updated_at timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (organization_id, environment_id, role));`,
     },
+    {
+        version: 89,
+        name: 'the machine size a claim is billed at',
+        // The preset the environment chose (contracts/machine-size.ts). workload_memory_mb is what the host granted, which is
+        // never a preset's nominal memory on a host of the claim's own, and is a larger host's when the chosen shape has no
+        // pool. NULL: a claim recorded before this column, or one that asked no size (a sandbox).
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS machine_size text;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

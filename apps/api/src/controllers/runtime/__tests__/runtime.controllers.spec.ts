@@ -460,7 +460,7 @@ describe('Runtime controllers over HTTP', () => {
                     // One finished Run of this month in the caller's org; nothing in any other org.
                     provide: RUNTIME_USAGE_REPORT_READER,
                     useValue: {
-                        billingMachineTime: async (org: string) => org === ORG ? [{ memoryMb: 16384, minutes: 5 }] : [],
+                        billingMachineTime: async (org: string) => org === ORG ? [{ size: 'medium', memoryMb: 13803, minutes: 5 }] : [],
                         runsOfMonth: async (org: string) =>
                             org === ORG
                                 ? {
@@ -582,7 +582,7 @@ describe('Runtime controllers over HTTP', () => {
 
     it('billing uses the settings read policy and only counts the caller’s organization', async () => {
         const path = '/runtime/settings/billing';
-        expect((await as('contributor').get(path).expect(200)).body).toMatchObject({ usedStandardMinutes: 10, remainingIncludedMinutes: 490 });
+        expect((await as('contributor').get(path).expect(200)).body).toMatchObject({ usedStandardMinutes: 7.5, remainingIncludedMinutes: 492.5 });
         expect((await as('outsider').get(path).expect(200)).body.usedStandardMinutes).toBe(0);
     });
 

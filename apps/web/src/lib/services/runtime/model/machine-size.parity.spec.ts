@@ -1,5 +1,6 @@
 import {
     MACHINE_SIZE_PRESETS,
+    MACHINE_SIZE_PRICING,
     MACHINE_SIZE_USABLE_MEMORY_MB,
     MACHINE_SIZES,
 } from "@libs/runtime/contracts/machine-size";
@@ -27,6 +28,9 @@ describe("machine size parity (web ↔ libs/runtime)", () => {
             expect(
                 presets.find((o) => o.value === preset)?.usableMemoryMb,
             ).toBe(MACHINE_SIZE_USABLE_MEMORY_MB[preset]);
+            expect(presets.find((o) => o.value === preset)).toMatchObject(
+                MACHINE_SIZE_PRICING[preset],
+            );
         }
         expect(
             MACHINE_SIZE_OPTIONS.filter((o) => !o.size).map((o) => o.value),
@@ -42,7 +46,7 @@ describe("machine size labels", () => {
         expect(formatMachineSize({ memoryMb: 1_536, cpus: 1 })).toBe(
             "1.5 GB · 1 CPU",
         );
-        expect(machineSizeChoiceLabel("large")).toBe("L · 32 GB · 4 CPUs");
+        expect(machineSizeChoiceLabel("large")).toBe("L · 32 GB · 8 CPUs");
         expect(formatMemoryGb(5_751)).toBe("5.6 GB");
         expect(formatMemoryGb(29_729)).toBe("29 GB");
         expect(machineSizeChoiceLabel("default")).toBe("the host default");

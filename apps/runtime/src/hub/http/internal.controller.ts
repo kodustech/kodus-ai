@@ -82,6 +82,8 @@ const AcquireBody = z.strictObject({
     setupBootMs: z.number().int().positive().max(86_400_000).optional(),
     recipe: ClaimRecipeSchema.optional(),
     size: MachineSizeSchema.optional(),
+    // The size the environment chose, before a host of its own turned `size` into its grant: recorded for billing only.
+    contractedSize: MachineSizeSchema.optional(),
     // The least isolation the claim runs under (isolation-architecture.md C1): a cell that does not satisfy it blocks the claim.
     isolation: IsolationMinimumSchema.optional(),
     canaries: z.array(ClaimCanarySchema).max(CANARY_SLOTS.length).optional(),
