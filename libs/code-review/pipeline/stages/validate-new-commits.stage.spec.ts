@@ -404,10 +404,13 @@ describe('ValidateNewCommitsStage', () => {
                     mockAutomationExecutionService.hasStageWithStatus,
                 ).toHaveBeenCalledWith(
                     'exec-1',
-                    expect.arrayContaining([
-                        AGENT_REVIEW_STAGE_NAME,
-                        agentReviewRowName('generalist'),
-                    ]),
+                    [
+                        'AgentReviewStage',
+                        'AgentReview::generalist',
+                        'AgentReview::bug',
+                        'AgentReview::security',
+                        'AgentReview::performance',
+                    ],
                     [AutomationStatus.PARTIAL_ERROR, AutomationStatus.ERROR],
                 );
             },
