@@ -1680,8 +1680,10 @@ export class SuiteEngine {
      * reported (`crashRetries` times, in the same claim); a shard past its timeout, a finished command that left a
      * spec out and a runner or host that never reported are `not_run` and `infra`, never a failure.
      */
-    private async runSpecs(ctx: RunCtx, host: { claimId: string; shard: number }, phase: SuitePhase, specs: readonly string[], keyBase: string, o: { timeoutMs: number; crashRetries: number; clear: boolean; env?: Record<string, string>; beat?: () => Promise<void> }): Promise<Ran> {
+    private async runSpecs(ctx: RunCtx, host: { claimId: string; shard: number }, phase: SuitePhase, specs: readonly string[], keyBase: string, o: { timeoutMs: number; crashRetries: number; clear: boolean; env?: Record<string, string>; beat?: () => Promise<void>; signal?: AbortSignal }): Promise<Ran> {
         const col: Collector = { phase, shard: host.shard, claimId: host.claimId, ...(o.env ? { env: o.env } : {}), ...(o.beat ? { beat: o.beat } : {}), planned: new Set(specs), done: new Map(), seen: new Set(), reads: 0, abort: new AbortController() };
+        if (o.signal?.aborted) col.abort!.abort();
+        else o.signal?.addEventListener('abort', () => col.abort!.abort(), { once: true });
         const missing = new Map<string, 'not_run' | 'infra'>();
         // A re-run starts from an empty results directory: the runner writes the same file names again.
         if (o.clear) await this.clearResults(ctx, host.claimId, keyBase);
@@ -2269,11 +2271,18 @@ export class SuiteEngine {
                 mainSide = specs.length > 0 ? await this.mainRerun(ctx, specs) : { state: 'ran', ran: { done: new Map(), missing: new Map() } };
                 if (specs.length === 0) mainWanted = [];
             } else {
-                // The PR re-run and the main re-run go at the same time (9.3).
-                const [pr, m] = await Promise.all([this.prRerun(ctx, firstPass, [...rerunSpecs]), this.mainRerun(ctx, [...rerunSpecs])]);
-                prRerun = this.rerunsOf(wanted, pr.ran);
-                mainSide = m;
-                mainWanted = wanted.filter((f) => prRerun[testKey(f.spec, f.title)]?.result === 'failed');
+                // The PR re-run and the main re-run go at the same time (9.3). Main answers only for what fails again on the PR: with
+                // nothing failing there, its host or its command is given up instead of waited for (dev 2026-12-23: 5 min for an answer nobody read).
+                const giveUp = new AbortController();
+                const [, m] = await Promise.all([
+                    this.prRerun(ctx, firstPass, [...rerunSpecs]).then((pr) => {
+                        prRerun = this.rerunsOf(wanted, pr.ran);
+                        mainWanted = wanted.filter((f) => prRerun[testKey(f.spec, f.title)]?.result === 'failed');
+                        if (mainWanted.length === 0) giveUp.abort();
+                    }),
+                    this.mainRerun(ctx, [...rerunSpecs], giveUp.signal),
+                ]);
+                mainSide = giveUp.signal.aborted ? { state: 'ran', ran: { done: new Map(), missing: new Map() } } : m;
             }
             main = mainSide.state === 'ran' ? { state: 'ran', results: this.rerunsOf(mainWanted, mainSide.ran, mainSide.ran.done.size === 0 && mainSide.ran.missing.size > 0) } : { state: mainSide.state };
         }
@@ -2421,9 +2430,9 @@ export class SuiteEngine {
      * The failed specs on main: template hosts, no build. They are spread over up to SUITE_MAIN_RERUN_HOSTS hosts side by side
      * (extra shards MAIN_HOST_SHARD and after it), balanced by the stored durations, so a long list never runs one spec after the
      * other into the re-run cap. No template, or no host in two attempts for any of them, and main is not waited for (9.5); a
-     * group whose host did not come leaves its specs `infra`.
+     * group whose host did not come leaves its specs `infra`. `giveUp` ends the wait for a host or the command under way: nobody needs the answer.
      */
-    private async mainRerun(ctx: RunCtx, specs: readonly string[]): Promise<{ state: 'ran'; ran: Ran } | { state: 'template_missing' } | { state: 'no_host' }> {
+    private async mainRerun(ctx: RunCtx, specs: readonly string[], giveUp?: AbortSignal): Promise<{ state: 'ran'; ran: Ran } | { state: 'template_missing' } | { state: 'no_host' }> {
         const { req } = ctx;
         // A spec main already answered for this suite (the merge base first, then the template's commit) needs no host.
         const stored = await this.storedMain(ctx, specs);
@@ -2431,7 +2440,7 @@ export class SuiteEngine {
         if (toRun.length === 0) return { state: 'ran', ran: { done: stored, missing: new Map() } };
         if (this.d.templates && !(await this.d.templates.hasReady(req.organizationId, req.environmentId))) return { state: 'template_missing' };
         const groups = mainRerunGroups(toRun, ctx.inputs.specs, ctx.stats);
-        const ran = await Promise.all(groups.map((group, i) => this.mainRerunOn(ctx, MAIN_HOST_SHARD + i, group)));
+        const ran = await Promise.all(groups.map((group, i) => this.mainRerunOn(ctx, MAIN_HOST_SHARD + i, group, giveUp)));
         if (ran.every((r) => r === undefined)) return { state: 'no_host' };
         const done = new Map<string, SpecResult>();
         const missing = new Map<string, 'not_run' | 'infra'>();
@@ -2447,14 +2456,17 @@ export class SuiteEngine {
     }
 
     /** One group of main's re-run on its own template host: two attempts to get the host, then the specs in its claim. */
-    private async mainRerunOn(ctx: RunCtx, shard: number, specs: readonly string[]): Promise<Ran | undefined> {
+    private async mainRerunOn(ctx: RunCtx, shard: number, specs: readonly string[], giveUp?: AbortSignal): Promise<Ran | undefined> {
         const { req } = ctx;
         for (let attempt = 0; attempt < MAIN_HOST_ATTEMPTS; attempt++) {
+            if (giveUp?.aborted) return undefined;
             const at = this.d.clock.now();
-            const claimId = await this.extraHost(ctx, shard, 'base', req.mainSha, attempt);
+            const claimId = await this.extraHost(ctx, shard, 'base', req.mainSha, attempt, giveUp ? { until: Infinity, giveUp } : undefined);
             if (!claimId) continue;
-            const ran = await this.runSpecs(ctx, { claimId, shard }, 'rerun_main', specs, `${req.suiteRunId}-${shard}`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: false });
+            const ran = await this.runSpecs(ctx, { claimId, shard }, 'rerun_main', specs, `${req.suiteRunId}-${shard}`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: false, ...(giveUp ? { signal: giveUp } : {}) });
             ctx.hostMs.rerun += Math.max(0, this.d.clock.now() - at);
+            // Cut short: what it left out says nothing about main.
+            if (giveUp?.aborted && ran.missing.size > 0) return undefined;
             await this.recordMissing(ctx, 'rerun_main', [{ shard, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
             return ran;
         }

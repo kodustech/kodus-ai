@@ -647,7 +647,8 @@ transport `lost`, `StepResult.transport`). The classifier never reads the error 
 ### 9.3 The rules (a test failing in the first pass)
 
 PR re-run: the test's spec again, same host, same PR build, 1 attempt. Main re-run: same spec on a template host, 1
-attempt. Both run at the same time.
+attempt. Both run at the same time, and main is given up (its host or its command) once nothing fails again on the PR: its
+answer would not be read.
 A shard host with no spec to re-run is given back as the re-runs start, and a shard host that re-runs is given back once its
 re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09: 20 hosts, 8 min each).
 

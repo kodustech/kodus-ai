@@ -478,6 +478,8 @@ export type FakeAttempt = 'pass' | { fail: string; junitError?: boolean } | 'cra
 export interface FakeSpec {
     /** How long the spec takes (default 20 s). */
     ms?: number;
+    /** How long it takes on main, when not the same. */
+    mainMs?: number;
     /** The source files the spec exercises on main, as the coverage collector would read them from the V8 dumps of its run (baseline only). */
     covers?: string[];
     /** The collector finds no dump for this spec (the runner left none). */
@@ -677,20 +679,21 @@ export class FakeSuiteCell {
         for (const spec of specs) {
             const plan = this.world.specs[spec] ?? {};
             const sequence = plan[side] ?? ['pass'];
+            const ms = (side === 'main' ? plan.mainMs : undefined) ?? plan.ms ?? 20_000;
             const outcome = sequence[Math.min(this.attempts.get(`${side}|${spec}`) ?? 0, sequence.length - 1)];
             this.attempts.set(`${side}|${spec}`, (this.attempts.get(`${side}|${spec}`) ?? 0) + 1);
             if (outcome === 'crash') {
                 proc.diesAt = t;
                 break;
             }
-            t += (this.world.overheadMs ?? 0) + (plan.ms ?? 20_000);
+            t += (this.world.overheadMs ?? 0) + ms;
             // The runner exits normally but never reports this spec.
             if (outcome === 'omit') continue;
             const failed = typeof outcome === 'object';
             if (failed) proc.exitCode = 1;
             const tag = failed && outcome.junitError ? 'error' : 'failure';
             const path = fileOf(spec);
-            const seconds = ((plan.ms ?? 20_000) / 1000).toFixed(3);
+            const seconds = (ms / 1000).toFixed(3);
             this.xml.set(
                 `${claim.claimId}|${path}`,
                 `<testsuites><testsuite name="${XML_ESC(spec)}" file="${XML_ESC(spec)}" tests="1" time="${seconds}"><testcase name="${XML_ESC(spec)} works" classname="works" time="${seconds}">${failed ? `<${tag} message="${XML_ESC(outcome.fail)}">${XML_ESC(outcome.fail)}</${tag}>` : ''}</testcase></testsuite></testsuites>`,
