@@ -128,7 +128,7 @@ describe("MachineSizeSetting", () => {
             <MachineSizeSetting
                 environmentId="env-1"
                 setting="large"
-                runningAt={{ memoryMb: 32_768, cpus: 4 }}
+                runningAt={{ memoryMb: 32_768, cpus: 8 }}
                 hasSetup
                 canEdit
                 offer={{
@@ -144,7 +144,7 @@ describe("MachineSizeSetting", () => {
         );
         expect(screen.getByRole("radio", { name: /^L\b/ })).toBeChecked();
         expect(screen.getByRole("status")).toHaveTextContent(
-            /L · 32 GB · 4 CPUs is saved but cannot run here now, so setups and Runs do not start\. Choose another size, or contact us to turn it on\./,
+            /L · 32 GB · 8 CPUs is saved but cannot run here now, so setups and Runs do not start\. Choose another size, or contact us to turn it on\./,
         );
     });
 
@@ -230,7 +230,7 @@ describe("MachineSizeSetting", () => {
                 setting="large"
                 runningAt={{ memoryMb: 16_384, cpus: 4 }}
                 setupRunning
-                setupTarget={{ memoryMb: 32_768, cpus: 4 }}
+                setupTarget={{ memoryMb: 32_768, cpus: 8 }}
                 hasSetup
                 canEdit
                 setupAction={<button type="button">Set up again</button>}
@@ -241,7 +241,7 @@ describe("MachineSizeSetting", () => {
         );
         expect(
             screen.getByText(
-                /Moving to L · 32 GB · 4 CPUs: the setup on it is running\./,
+                /Moving to L · 32 GB · 8 CPUs: the setup on it is running\./,
             ),
         ).toBeInTheDocument();
         expect(screen.queryByText(/not in use yet/)).not.toBeInTheDocument();
@@ -257,7 +257,7 @@ describe("MachineSizeSetting", () => {
             />,
         );
         expect(
-            screen.getByText(/Moving to L · 32 GB · 4 CPUs/),
+            screen.getByText(/Moving to L · 32 GB · 8 CPUs/),
         ).toBeInTheDocument();
     });
 
@@ -348,22 +348,22 @@ describe("MachineSizeSetting", () => {
         );
         expect(
             screen.getByRole("radio", {
-                name: /^S\b.*8 GB · 4 CPUs.*\$0\.001 \/ min/,
+                name: /^S\b.*8 GB · 4 CPUs.*\$0\.002 \/ min/,
             }),
         ).toBeInTheDocument();
         expect(
             screen.getByRole("radio", {
-                name: /^M\b.*16 GB · 4 CPUs.*\$0\.002 \/ min/,
+                name: /^M\b.*16 GB · 4 CPUs.*\$0\.003 \/ min/,
             }),
         ).toBeInTheDocument();
         expect(
             screen.getByRole("radio", {
-                name: /^L\b.*32 GB · 4 CPUs.*\$0\.003 \/ min/,
+                name: /^L\b.*32 GB · 8 CPUs.*\$0\.006 \/ min/,
             }),
         ).toBeInTheDocument();
         expect(
             screen.getByRole("radio", {
-                name: /^XL\b.*64 GB · 8 CPUs.*\$0\.006 \/ min/,
+                name: /^XL\b.*64 GB · 8 CPUs.*\$0\.010 \/ min/,
             }),
         ).toBeInTheDocument();
         expect(
@@ -465,7 +465,7 @@ describe("MachineSizeSetting", () => {
             <MachineSizeSetting
                 environmentId="env-1"
                 setting="large"
-                runningAt={{ memoryMb: 32_768, cpus: 4 }}
+                runningAt={{ memoryMb: 32_768, cpus: 8 }}
                 hasSetup
                 canEdit
                 selfHosted
@@ -492,7 +492,7 @@ describe("MachineSizeSetting", () => {
             "Runs on the host default.",
         );
         expect(
-            screen.getByText(/L · 32 GB · 4 CPUs is saved but not in use yet/),
+            screen.getByText(/L · 32 GB · 8 CPUs is saved but not in use yet/),
         ).toBeInTheDocument();
         expect(
             screen.getByRole("button", { name: "Set up again" }),

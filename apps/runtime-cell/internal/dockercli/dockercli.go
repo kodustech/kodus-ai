@@ -990,6 +990,12 @@ type BuildRun struct {
 	// drops its default cap, so the state grew without bound (about 3 GB a
 	// template generation, measured on the dev stack 2026-12-19).
 	GCKeepStorage string
+	// StateThrownAway says StateDir is a view this build alone uses and that is
+	// deleted after it: BuildKit's GC is off. Over a state past its cap it
+	// deleted gigabytes of layers in every pull request's build (14 GB and 40 s
+	// on a fast disk, minutes on a slow one; dev 2026-12-22), out of a copy
+	// about to go. The setup's build, which owns the state, collects it.
+	StateThrownAway bool
 	// DiskSize caps the builder's writable layer (ValidDiskSize), where
 	// BuildKit keeps its state when StateDir is empty; empty: none.
 	DiskSize string
@@ -1080,6 +1086,15 @@ func registryCacheSpec(ref string, insecure bool, rest string) string {
 // default fs.nr_open, and kodus-cell.service's LimitNOFILE.
 const BuilderNofile = "1048576"
 
+// BuilderConnectRetries is how many times buildctl-daemonless.sh polls for
+// buildkitd's socket before it gives up and kills it. Its default, 10, waits
+// about 2 s (100 ms plus 20 ms per try): a buildkitd slower than that was
+// killed while it started, and the build failed before its first step with
+// "could not connect to ... after 10 trials" (12 template builds in 24 h,
+// 2026-12-21). On hosts just restored from a snapshot it took 16 to 107 s
+// (buildstate's Warm reads ahead for it): 120 tries wait about 156 s.
+const BuilderConnectRetries = "120"
+
 func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	if err := ValidateCgroupParent(b.CgroupParent); err != nil {
 		return err
@@ -1117,7 +1132,10 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		conf = append(conf, buildkitdHTTPRegistry(b.Push.Registry)...)
 	}
 	var workerOCI string
-	if b.StateDir != "" && b.GCKeepStorage != "" {
+	switch {
+	case b.StateDir != "" && b.StateThrownAway:
+		workerOCI += "  gc = false\n"
+	case b.StateDir != "" && b.GCKeepStorage != "":
 		if !keepStorage.MatchString(b.GCKeepStorage) {
 			return fmt.Errorf("dockercli: gc keep storage %q is not <n>MB|GB|TB", b.GCKeepStorage)
 		}
@@ -1163,6 +1181,7 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		// measured 2026-12-09), which a large build context's load exceeds
 		// ("lstat ...: too many open files").
 		"--ulimit", "nofile=" + BuilderNofile + ":" + BuilderNofile,
+		"-e", "BUILDCTL_CONNECT_RETRIES_MAX=" + BuilderConnectRetries,
 	}
 	if b.Runtime == "runc" {
 		// A runc builder on a setup or an org-bound fleet host:

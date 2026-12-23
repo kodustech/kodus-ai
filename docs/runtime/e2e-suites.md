@@ -303,7 +303,12 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   to `queued` (any shard's pull checks first), at most twice per spec (`attempts`); past that it is `abandoned` and the
   engine reports it `infra`, for the fresh host of 9.2 as before. A shard whose runner crashed twice or whose host was lost
   gives its unfinished specs back at once (no wait for the lease) and stops pulling: a host that failed is not trusted with the rest.
-- **A spec the runner left out.** A pull whose command ended on its own, on a host that reported its other specs, but with no
+- **A pull far past its time.** Once the queue is empty, the idle shard kept for lost work looks at the pulls still running. One
+  past twice its specs' stored times plus 90 s (`pullDueMs`) is run by the idle shard too, from its last spec back (`helpOverdue`,
+  log `suite.pull_overdue`): each spec takes the result that comes first, and both commands stop once every spec has one. The slow
+  host is never stopped earlier, so a spec that is slow everywhere loses nothing. A host whose CPU the provider gave to others held
+  a 14 s spec for 410 s (dev 2026-12-23). Cypress in CI mode only, and only specs with a stored time.
+- **A spec the runner left out.** A pull whose command ended on its own, in a run where some host reported specs, but with no
   result read for one spec, sends that spec back to the queue (`release`, spending an attempt) and keeps pulling: a living shard
   runs it in about a minute, where the fresh host of 9.2 took a boot and a build (dev 2026-12-11: one such spec held a green
   run 6 min past its shards). Past its attempts it stays `not_run`, for the fresh host as before (`giveBackUnreported`).
@@ -581,6 +586,12 @@ says is kept.
   stored per-test errors, so the classifier sees what a re-run would have said; only the other specs start a main host, and none
   failed-spec left means no host. A spec whose runs at that commit disagree is not reused. Reuse of a result from the merge base does
   not change `baseDrift` (the classifier has one drift per run): D2 still applies as before, conservatively.
+- **A red main already shows is not run again on the PR either.** When every stored run at that commit fails the same single test with
+  the same error, a PR whose spec fails that test with that error is `pre_existing` with no re-run on either side
+  (`failuresMainHas`): main's would be answered by the stored row, and the PR's would only tell `flaky` from `pre_existing`, which
+  block nothing (prod 2026-12-21: one spec red on main held every result about 5 min). With `suite.ci_result: tests` the PR's
+  re-run stays, unless the test is quarantined as pre-existing on the exact merge base.
+- **A benchmark** keeps what main said too: it is a fact of main's commit. It writes nothing about the PR it measures.
 - **History for the classifier.** `mainSpecHistory` over the newest 20 runs of a spec: different outcomes on the same commit mean
   flaky (the industry rule). A PR failure that passed on main's re-run, on a spec that is flaky on main with that very failure
   signature, is class `flaky` (`flakyOnMain`), never a finding; a different failure on a flaky spec is still a regression. The
@@ -641,7 +652,8 @@ transport `lost`, `StepResult.transport`). The classifier never reads the error 
 ### 9.3 The rules (a test failing in the first pass)
 
 PR re-run: the test's spec again, same host, same PR build, 1 attempt. Main re-run: same spec on a template host, 1
-attempt. Both run at the same time.
+attempt. Both run at the same time, and main is given up (its host or its command) once nothing fails again on the PR: its
+answer would not be read.
 A shard host with no spec to re-run is given back as the re-runs start, and a shard host that re-runs is given back once its
 re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09: 20 hosts, 8 min each).
 
@@ -1161,3 +1173,37 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
   https://www.harness.io/blog/flaky-test-tooling-landscape-2026 (found by search; Datadog, Nx and Tuist points are the
   search summary, not read in full; Buildkite Test Engine was not found).
 - agent37 VM instances: https://www.agent37.com/docs/agents-api/vm-instances (cited by `host-providers.md`).
+
+## 20. Repairing a test that always fails on main
+
+> Status: written and covered by specs, off by default (`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS`). Not yet run in a deployment.
+
+Quarantine takes in flaky tests only. A test that fails on main every time is reported as `pre_existing` and stays broken until
+someone looks. Where an environment opted in, Kody looks.
+
+```mermaid
+flowchart LR
+  A[main observations] -->|same error twice in a row, no pass on that commit| B[agent reads the repository]
+  B --> C{guard}
+  C -->|refused| B
+  C -->|ok| D[pull request]
+  B -->|cause not proved| E[nothing changes]
+  D --> F[the suite runs on it] --> G[comment: proven, not fixed or not proven]
+  D --> H[a person merges]
+```
+
+- **What it picks.** Tests that share an error are one repair (`domain/e2e-repair.ts` `groupByError`). A flaky test is never picked.
+- **What the agent can do.** Search, list, read, and edit in memory (`application/e2e-repair/e2e-repair.agent.ts`). It runs no
+  command and holds no credential. It names the cause: `product_bug`, `outdated_test`, `test_environment` or `unknown`.
+- **The guard** (`repair-guard.ts`, no model). A product bug is never fixed in a test, and an outdated test is never fixed in the
+  product. An outdated test also needs a quote of product code. In any test or runner config it refuses a removed or weaker
+  assertion, a skip, a renamed test, a mock, a retry, a wait, a timeout and a condition. CI files, lockfiles, secret files and
+  `.kodus/` are out of reach. What it cannot know is whether a value the test expects was right: that is why such a pull request
+  asks the reviewer to confirm.
+- **The proof** is read test by test from the pull request's own suite run (`proofOf`). The check does not say it: a failure main
+  already has never blocks a pull request, and a spec whose tests were skipped ends green.
+- **Limits.** One attempt per tick, `API_RUNTIME_E2E_REPAIRS_PER_DAY` per environment, at most 1.2 M tokens of the organization's own
+  budget, and the same failure is not tried again for 30 days. An environment that does not run the suite on pull requests is
+  skipped, because nothing would prove the repair.
+- **Not covered.** Flaky tests, the run's screenshots and logs (the agent gets the error text only), and a notice when no cause was
+  found (it is only logged).

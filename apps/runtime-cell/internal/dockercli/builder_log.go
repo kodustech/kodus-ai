@@ -114,12 +114,15 @@ func ReadBuilderLog(out string) (BuilderLogSummary, error) {
 		}
 	}
 	for _, l := range lines[max(0, len(lines)-builderLogTail):] {
-		s.Tail = append(s.Tail, cleanLogLine(string(l)))
+		s.Tail = append(s.Tail, CleanLogLine(string(l)))
 	}
 	return s, nil
 }
 
-func cleanLogLine(l string) string {
+// CleanLogLine is a line a builder printed, fit for the cell's log: anything
+// shaped like a credential and any value assigned to a secret's name masked,
+// and clipped.
+func CleanLogLine(l string) string {
 	l = strings.ToValidUTF8(l, "?")
 	l, _ = redact.Patterns(l)
 	l = secretAssign.ReplaceAllString(l, "$1=[redacted]")

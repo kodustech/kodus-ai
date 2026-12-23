@@ -18,7 +18,7 @@ export { FAIL_FAST_BATCH_SHARE, FAIL_FAST_MIN_BATCH, FAIL_FAST_RATIO, failFast, 
 export type { FailFastDecision, FailFastInput, OrderContext } from './order';
 export { hostsToAsk, SICK_HOST_MIN_SPECS, sickShards, spreadOnto } from './hosts';
 export type { ShardSpecs } from './hosts';
-export { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_IDLE_POLL_MS, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, queuePlan, pullSize, queueEntries, splitAtCap } from './queue';
+export { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_IDLE_POLL_MS, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, QUEUE_TAIL_PULL_MS, tailTargetMs, queuePlan, pullDueMs, pullSize, queueEntries, splitAtCap } from './queue';
 export type { QueueEntry } from './queue';
 export { BASELINE_CADENCE_DEFAULT_MS, baselineDue, consistentFailureAt, MAIN_HISTORY_RUNS, mainOutcomeAt, mainSpecHistory, singleFailure } from './main-history';
 export type { BaselineDueInput, BaselineDueReason, MainObservation, MainSpecHistory } from './main-history';

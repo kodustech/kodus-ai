@@ -163,6 +163,11 @@ type Config struct {
 	Repo      RepoSource
 	Extractor tarball.Extractor
 	Revoker   tarball.Revoker
+	// RepoCache keeps the tarballs downloaded with a forge token in the work
+	// dir, and Delta is a repository's source of what differs between two of
+	// its commits (nil: none). Nil RepoCache: every claim downloads whole.
+	RepoCache *tarball.RepoCache
+	Delta     func(protocol.RepoRef) tarball.DeltaSource
 	Egress    EgressControl
 	// SealWithoutEnforcers: a sandbox claim's seal is accepted with no egress
 	// control. Only a dev cell on the fake driver sets it: that driver gives the

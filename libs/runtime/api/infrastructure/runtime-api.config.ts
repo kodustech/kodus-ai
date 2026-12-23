@@ -11,6 +11,7 @@ import { askedRunsPerDayOf } from '../domain/trigger-rules';
 import { CELL_HOST_LIST_PRICES, type CellHostPrice } from '../domain/run-cost';
 import type { RuntimeApiConfig } from '../domain/ports';
 import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, type PushSetupConfig } from '../domain/push-setup';
+import { DEFAULT_E2E_REPAIRS_PER_DAY, type E2eRepairConfig, MAX_E2E_REPAIRS_PER_DAY } from '../domain/e2e-repair';
 import { type WebhookReconcilerConfig } from '../domain/webhook-reconciler';
 
 const MINUTE = 60_000;
@@ -31,6 +32,26 @@ export function loadWebhookReconcilerConfig(env: NodeJS.ProcessEnv = process.env
 /** Setups a push to an environment's default branch may start per environment per UTC day (API_RUNTIME_PUSH_SETUP_DAILY_LIMIT); 0 turns the push trigger off. */
 export function loadPushSetupConfig(env: NodeJS.ProcessEnv = process.env): PushSetupConfig {
     return { dailyLimit: Math.min(envIntOr(env.API_RUNTIME_PUSH_SETUP_DAILY_LIMIT, DEFAULT_PUSH_SETUP_DAILY_LIMIT, 0), 1_000) };
+}
+
+/**
+ * Kody's repair of e2e tests that fail on main: API_RUNTIME_E2E_REPAIR_ENVIRONMENTS, `<organizationId>/<environmentId>` separated
+ * by commas. Unset, no environment is repaired. An entry that is not that pair is left out and told to `onBadEntry`, never thrown:
+ * the worker that loads this also runs the code reviews.
+ */
+export function loadE2eRepairConfig(onBadEntry: (problem: string) => void, env: NodeJS.ProcessEnv = process.env): E2eRepairConfig {
+    const environments = (env.API_RUNTIME_E2E_REPAIR_ENVIRONMENTS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .flatMap((entry, i) => {
+            const [organizationId, environmentId, ...rest] = entry.split('/').map((s) => s.trim());
+            if (organizationId && environmentId && !rest.length) return [{ organizationId, environmentId }];
+            // Its place, never its text: a value pasted in the wrong variable would reach the log.
+            onBadEntry(`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: entry ${i + 1} is not <organizationId>/<environmentId>, so nothing is repaired for it`);
+            return [];
+        });
+    return { environments, perEnvironmentPerDay: Math.min(envIntOr(env.API_RUNTIME_E2E_REPAIRS_PER_DAY, DEFAULT_E2E_REPAIRS_PER_DAY, 1), MAX_E2E_REPAIRS_PER_DAY) };
 }
 
 /** Kodus's own address (API_FRONTEND_URL), for links in what the API posts on a PR; undefined when unset. */

@@ -162,6 +162,7 @@ var flagOwners = []flagOwner{
 	{Name: "browser-explore", Drivers: []string{dockergvisor.Kind}},
 	{Name: "docker-data-root", Drivers: []string{dockergvisor.Kind}},
 	{Name: "disk-min-free-gb", Drivers: []string{dockergvisor.Kind}},
+	{Name: "disk-warm", Drivers: []string{dockergvisor.Kind}},
 	{Name: "disk-per-run-free-gb", Drivers: []string{dockergvisor.Kind}},
 	{Name: "gvisor-prune-host-build-cache", Drivers: []string{dockergvisor.Kind}},
 	{Name: "disk-outer-path", Drivers: []string{dockergvisor.Kind}},

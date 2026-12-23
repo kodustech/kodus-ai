@@ -333,6 +333,8 @@ type settings struct {
 	// DockerDataRoot is where the cell's Docker writes containers, volumes
 	// and logs; under DiskMinFreeGB free there (0: no watchdog) the
 	// docker-gvisor cell stops its claims (agent.DiskWatch).
+	// DiskWarm records and reads ahead the disk blocks a template's app needs.
+	DiskWarm       bool
 	DockerDataRoot string
 	DiskMinFreeGB  int
 	// DiskPerRunFreeGB is the room one more Run needs above the floor (0:
@@ -429,6 +431,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.GVisorContainerDisk, "gvisor-container-disk", "", "docker-gvisor: cap each holder's, builder's and compose service's writable layer (docker --storage-opt size=, compose storage_opt, e.g. 50G); only storage drivers that support it (overlay2 on XFS with pquota, btrfs, zfs) take it, others refuse the container; empty: no cap")
 	fs.StringVar(&s.GVisorServiceLogMaxSize, "gvisor-service-log-max-size", "10m", "docker-gvisor: the most one log file of a compose service may hold (the local log driver's max-size, forced on every service; a smaller one the compose file sets is kept)")
 	fs.IntVar(&s.GVisorServiceLogMaxFile, "gvisor-service-log-max-file", 3, "docker-gvisor: how many log files a compose service keeps (the local log driver's max-file)")
+	fs.BoolVar(&s.DiskWarm, "disk-warm", true, "docker-gvisor: on a fleet host, the setup a template is saved from records which disk blocks its app's boot reads, and a host made from it reads them first, in parallel (internal/diskwarm)")
 	fs.StringVar(&s.DockerDataRoot, "docker-data-root", "/var/lib/docker", "docker-gvisor: Docker's data root (daemon.json data-root), whose free space the disk watchdog reads")
 	fs.IntVar(&s.DiskMinFreeGB, "disk-min-free-gb", 5, "docker-gvisor: under this much free space in -docker-data-root the cell stops its claims (a booting one fails as resources/cell_disk_full) before the disk fills for every tenant; under twice it on that disk or the work directory's, no workload is created and a running build stops (resources/disk_capacity), and the one claim whose disk grew the most is stopped (resources/disk_top_writer); 0: no watchdog")
 	fs.IntVar(&s.DiskPerRunFreeGB, "disk-per-run-free-gb", 0, "docker-gvisor: the room one more Run needs above -disk-min-free-gb: under floor plus this, no workload is created, the watchdog's relief ladder runs (fstrim, build cache, reclaim) and a victim may be picked; 0: one floor, so twice the floor in all")

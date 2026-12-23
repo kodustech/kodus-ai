@@ -399,9 +399,10 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
 }
 
 /** The acquire as the hub takes it: placement-only fields (boundKey) stay on the worker. */
-function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId'> {
+function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId'> & { contractedSize?: MachineSize } {
     const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, templateHostId: _templateHost, ...wire } = req;
-    return wire;
+    // `size` becomes the host's own grant on a host bound to the claim (sizeOnOwnHost); what the customer chose is billed.
+    return { ...wire, ...(req.size ? { contractedSize: req.size } : {}) };
 }
 
 /**

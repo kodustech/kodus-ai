@@ -15,6 +15,9 @@ type stateStore interface {
 	// proportional to a state's size: it runs on the build's path. A seed
 	// may wait, bounded and until ctx ends, for the state's readers to go.
 	Acquire(ctx context.Context, req buildstate.Request) (buildstate.State, bool)
+	// Warm reads in the background what BuildKit loads as it starts on the
+	// environment's state: called as a claim starts, before its build.
+	Warm(org, env string)
 	// Release gives back what Acquire handed out.
 	Release(st buildstate.State)
 	// Evict removes the least recently used states nobody holds while the
@@ -47,6 +50,7 @@ func (noStates) Acquire(context.Context, buildstate.Request) (buildstate.State, 
 	return buildstate.State{}, false
 }
 func (noStates) Release(buildstate.State)                    {}
+func (noStates) Warm(string, string)                         {}
 func (noStates) Settle()                                     {}
 func (noStates) SealSpares() (int, error)                    { return 0, nil }
 func (noStates) Evict() error                                { return nil }

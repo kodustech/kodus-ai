@@ -31,14 +31,16 @@ The adapters of the product's Runtime API: readers of the Runtime Postgres, Type
 
 ## Module map
 
-Files (64, tests apart): `byok-model-turn.provider.ts`, `byok-runtime-llm.provider.ts`, `code-management-git.adapter.ts`, `code-review-runtime-settings.reader.ts`, `dev-stub-git.adapter.ts`, `http-env-session.client.ts`, `http-evidence-object.reader.ts`, `linked-tasks.adapter.ts`, `local-git-repo.reader.ts`, `membership-pull-request.gate.ts`, `merge-unavailable-check.ts`, `openbao-secret-vault.adapter.ts`, `organization-deleted-purge.listener.ts`, `pg-external-stop.reader.ts`, `pg-kept-check-results.reader.ts`, `pg-login-scripts.reader.ts`, `pg-pull-request-runs.reader.ts`, `pg-pull-request-sessions.reader.ts`, `pg-runtime-cell.reader.ts`, `pg-runtime-claim-usage.reader.ts`, `pg-runtime-egress.reader.ts`, `pg-runtime-health.reader.ts`, `pg-runtime-machine-usage.reader.ts`, `pg-runtime-preview-audit.reader.ts`, `pg-runtime-readers.ts`, `pg-runtime-run-stream.reader.ts`, `pg-runtime-speed.reader.ts`, `pg-runtime-usage-report.reader.ts`, `pg-suite-baseline.reader.ts`, `pg-suite-flows.store.ts`, `pg-suite-shadow.reader.ts`, `pg-suite.reader.ts`, `pg-template-setup.reader.ts`, `release-track-runtime-release.gate.ts`, `repo-token-issuer.adapter.ts`, `runtime-api.config.ts`, `runtime-cli-auth.guard.ts`, `runtime-cron-schedules.ts`, `runtime-external-finding.models.ts`, `runtime-pool-scheduler.cron.ts`, … and 24 more
+Files (67, tests apart): `byok-model-turn.provider.ts`, `byok-runtime-llm.provider.ts`, `code-management-git.adapter.ts`, `code-review-runtime-settings.reader.ts`, `dev-stub-git.adapter.ts`, `e2e-repair.adapters.ts`, `http-env-session.client.ts`, `http-evidence-object.reader.ts`, `linked-tasks.adapter.ts`, `local-git-repo.reader.ts`, `membership-pull-request.gate.ts`, `merge-unavailable-check.ts`, `openbao-secret-vault.adapter.ts`, `organization-deleted-purge.listener.ts`, `pg-e2e-repair.reader.ts`, `pg-external-stop.reader.ts`, `pg-kept-check-results.reader.ts`, `pg-login-scripts.reader.ts`, `pg-pull-request-runs.reader.ts`, `pg-pull-request-sessions.reader.ts`, `pg-runtime-cell.reader.ts`, `pg-runtime-claim-usage.reader.ts`, `pg-runtime-egress.reader.ts`, `pg-runtime-health.reader.ts`, `pg-runtime-machine-usage.reader.ts`, `pg-runtime-preview-audit.reader.ts`, `pg-runtime-readers.ts`, `pg-runtime-run-stream.reader.ts`, `pg-runtime-speed.reader.ts`, `pg-runtime-usage-report.reader.ts`, `pg-suite-baseline.reader.ts`, `pg-suite-flows.store.ts`, `pg-suite-shadow.reader.ts`, `pg-suite.reader.ts`, `pg-template-setup.reader.ts`, `release-track-runtime-release.gate.ts`, `repo-token-issuer.adapter.ts`, `runtime-api.config.ts`, `runtime-cli-auth.guard.ts`, `runtime-cron-schedules.ts`, … and 27 more
 
 Imports these Runtime modules:
 
 - [`libs/runtime-publish`](../../../runtime-publish/AGENTS.md)
+- [`libs/runtime-publish/application`](../../../runtime-publish/application/AGENTS.md)
 - [`libs/runtime-publish/domain`](../../../runtime-publish/domain/AGENTS.md)
 - [`libs/runtime-publish/infrastructure`](../../../runtime-publish/infrastructure/AGENTS.md)
 - [`libs/runtime/api/application`](../application/AGENTS.md)
+- [`libs/runtime/api/application/e2e-repair`](../application/e2e-repair/AGENTS.md)
 - [`libs/runtime/api/application/recipe-author`](../application/recipe-author/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](../application/use-cases/AGENTS.md)
 - [`libs/runtime/api/domain`](../domain/AGENTS.md)

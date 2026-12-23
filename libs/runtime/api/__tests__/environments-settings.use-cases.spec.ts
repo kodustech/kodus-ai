@@ -617,7 +617,7 @@ describe('Machine size', () => {
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large' });
         expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({ machineSize: 'large' });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
-        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 8 } });
         // The size alone sends no pool request.
         expect(s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.pool_requested')).toHaveLength(0);
 
@@ -677,7 +677,7 @@ describe('Machine size', () => {
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large' });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
         const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
-        expect(setupPayload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        expect(setupPayload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 8 } });
         // M has no pool of its own: it runs on L (placement's upsize), so it is offered and the view says where it runs.
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
         expect((await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer).toMatchObject({ runsOn: { medium: 'large' } });
@@ -722,7 +722,7 @@ describe('Machine size', () => {
         s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large', machineSizeSetup: 'started', state: 'setup_requested' });
         expect(setups()).toHaveLength(2);
-        expect(setups().at(-1)!.payload.payload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        expect(setups().at(-1)!.payload.payload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 8 } });
         // The same size again, or another setting, starts nothing.
         s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).not.toHaveProperty('machineSizeSetup');

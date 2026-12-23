@@ -49,6 +49,15 @@ func TestRunBuildMountsThePersistedState(t *testing.T) {
 	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  maxUsedSpace = \"20GB\"") || strings.Contains(string(conf), "gckeepstorage") {
 		t.Fatalf("config %q %v", conf, err)
 	}
+	// A view that goes with its build is never collected.
+	b.StateThrownAway = true
+	if err := c.RunBuild(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if conf, err = os.ReadFile(filepath.Join(out, BuildkitdConfig)); err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = false\n") || strings.Contains(string(conf), "maxUsedSpace") {
+		t.Fatalf("a view's config %q %v", conf, err)
+	}
+	b.StateThrownAway = false
 	b.GCKeepStorage = "20GB\"\n[x]"
 	if err := c.RunBuild(context.Background(), b); err == nil {
 		t.Fatal("a bad keep storage reached the config")
@@ -336,5 +345,22 @@ func TestRunBuildRaisesTheBuildersOpenFileLimit(t *testing.T) {
 		if !strings.Contains(strings.Join(got, " "), "--ulimit nofile="+BuilderNofile+":"+BuilderNofile) {
 			t.Fatalf("%s: the builder keeps dockerd's open-file limit: %s", rt, strings.Join(got, " "))
 		}
+	}
+}
+
+// buildctl-daemonless.sh gives buildkitd about 2 s to open its socket by
+// default; one that took longer was killed before the build's first step.
+func TestRunBuildWaitsForASlowBuildkitd(t *testing.T) {
+	var got []string
+	c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+		got = args
+		return nil, nil
+	}}
+	b := BuildRun{Image: "buildkit", Runtime: "runsc", Network: "n", Address: "10.0.0.9", Resolv: "/r", Context: "/c", Dockerfile: "Dockerfile", Tag: "t", Out: t.TempDir()}
+	if err := c.RunBuild(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if j := strings.Join(got, " "); !strings.Contains(j, "-e BUILDCTL_CONNECT_RETRIES_MAX=120 ") {
+		t.Fatalf("args: %s", j)
 	}
 }

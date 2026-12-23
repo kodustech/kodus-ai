@@ -132,6 +132,9 @@ type Store struct {
 	making     map[string]bool
 	spareWork  sync.WaitGroup
 
+	// warming are the background reads of Warm (warm.go).
+	warming sync.WaitGroup
+
 	// evicted is the ledger of the states eviction removed (evicted.go), by
 	// their directory's name, until a seed makes each again.
 	evicted map[string]Evicted
@@ -405,12 +408,13 @@ func (s *Store) removeLaterLocked(trash, event, machine string) {
 // caller that must see the disk settled (a test, a cell that stops).
 func (s *Store) WaitRemovals() { s.removals.Wait() }
 
-// Settle returns once no spare is being made and every released view's
-// removal has ended: the store's background work, which the driver's
+// Settle returns once no spare is being made, no state is being warmed and
+// every released view's removal has ended: the store's background work, which the driver's
 // Shutdown waits for.
 func (s *Store) Settle() {
 	s.WaitSpares()
 	s.WaitRemovals()
+	s.warming.Wait()
 }
 
 // lockReader takes the environment's state for one more reader, unless a

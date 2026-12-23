@@ -36,7 +36,7 @@ function world(scenario: FakeSuiteWorld, over: { cfg?: Partial<SuiteConfig>; dep
     const engine = new SuiteEngine({ env: cell, runs, stats: new InMemorySuiteSpecStats(), demand, clock, ...over.deps });
     const specs = Object.keys(scenario.specs);
     const run = (r: Partial<RuntimeSuiteRequested> = {}) => engine.run(request(r), { config: { ...config, ...over.cfg }, specs: specs.map((path) => ({ path, sizeBytes: 100 })), ...over.inputs });
-    return { cell, runs, demand, run };
+    return { cell, runs, demand, run, clock };
 }
 /** Specs that pass: with the one under test they keep the red share of the suite under 25% (a larger share is the environment, 9.4). */
 const oks = Object.fromEntries(['o1', 'o2', 'o3', 'o4', 'o5'].map((n) => [`${n}.cy.ts`, {}]));
@@ -123,6 +123,24 @@ describe('re-running what failed in the first pass', () => {
         expect(classOf(out)).toEqual({ 'flaky.cy.ts': 'flaky' });
         expect(out.state).toBe('passed');
         expect(out.classification?.tests[0]).toMatchObject({ blocks: false, finding: false });
+    });
+
+    // dev 2026-12-23: the PR re-run passed and the suite waited 5 min more for a main host whose answer nobody read.
+    it.each([
+        ['its host is still coming', { acquireDelayMs: (r: { ref: { side: string } }) => (r.ref.side === 'base' ? 9 * MIN : undefined) }, 1_000],
+        ['its command is running', {}, 9 * MIN],
+    ])('does not wait for main once nothing fails again on the PR: %s', async (_, slow, mainMs) => {
+        const w = world({ ...slow, specs: { ...oks, 'flaky.cy.ts': { ms: 1_000, mainMs, pr: [{ fail: ERR }, 'pass'] } } });
+        const at = w.clock.now();
+        const out = await w.run();
+        expect(classOf(out)).toEqual({ 'flaky.cy.ts': 'flaky' });
+        expect(out.state).toBe('passed');
+        expect(w.clock.now() - at).toBeLessThan(5 * MIN);
+        const rows = await w.runs.results(ORG, 'sr-1');
+        expect(rows.filter((r) => r.phase === 'rerun_main')).toEqual([]);
+        // A claim that was still booting is released when it comes.
+        for (let i = 0; i < 5_000 && w.cell.released.length < w.cell.acquires.length; i++) await new Promise((r) => setImmediate(r));
+        expect(w.cell.released).toHaveLength(w.cell.acquires.length);
     });
 
     it('re-runs on the shard host that holds the PR build, and on one template host for main, both asked as demand rows of the run', async () => {

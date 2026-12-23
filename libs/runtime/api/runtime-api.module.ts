@@ -726,6 +726,8 @@ const useCases = [
         RuntimeA2ABearerGuard,
         ...useCases,
     ],
-    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
+    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard,
+        // Kody's repair of e2e tests (RuntimeTriggerModule): only the product worker runs it.
+        RuntimeReadDb, IntegrationConfigRepositoryResolver, RUNTIME_API_CONFIG, RUNTIME_PRODUCT_ENVIRONMENT_STORE, RUNTIME_GIT_PORT, RUNTIME_AGENT_RUNNER_FACTORY, RUNTIME_LLM_USAGE_STORE, RUNTIME_SETTINGS_STORE, RUNTIME_RECIPE_AUTHOR_RECEIPTS, RUNTIME_SETUP_CALL_COUNTER],
 })
 export class RuntimeApiModule {}

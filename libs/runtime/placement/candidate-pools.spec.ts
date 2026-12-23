@@ -160,7 +160,9 @@ describe('the machine size is one VM of its shape', () => {
     it('a size between presets takes the smallest shape that holds it', () => {
         expect(candidatePools([s, m, l], sized(4_096, 2))?.perRun).toEqual(['a37-s']);
         expect(candidatePools([s, m, l], sized(12_000, 4))?.perRun).toEqual(['a37-m']);
-        expect(candidatePools([s, m, l], sized(8_192, 8))?.perRun).toEqual([]);
+        expect(candidatePools([s, m, l], sized(8_192, 8))?.perRun).toEqual(['a37-l']);
+        // Placed before L had 8 CPUs, a setup still asks 4: the same shape.
+        expect(candidatePools([s, m, l], sized(32_768, 4))?.perRun).toEqual(['a37-l']);
     });
 
     // Behavior: a setup and a suite shard of the environment also go to the pool of its shape.

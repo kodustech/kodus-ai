@@ -1,5 +1,5 @@
 import { type AcquireRequest, type Blocked, type Claim, type EnvError, type ExecRequest, prImageUnavailable, type StepResult } from '@libs/runtime/environment';
-import { afterLostClaim, batchSize, suiteDigestOf, MAIN_HISTORY_RUNS, type MainObservation, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, type QueueEntry } from '@libs/runtime/suite';
+import { afterLostClaim, batchSize, suiteDigestOf, MAIN_HISTORY_RUNS, type MainObservation, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, tailTargetMs, type QueueEntry } from '@libs/runtime/suite';
 
 import type { CoverageMapRecord } from './coverage-collector';
 import { POLL_STATES, SURVIVOR } from './detached-exec';
@@ -382,9 +382,11 @@ export class InMemorySuiteQueue implements Pick<PgSuiteQueue, 'seed' | 'claimNex
         }
         return n;
     }
-    async claimNext(c: { organizationId: string; suiteRunId: string; shard: number; now: Date; leaseMs?: number; targetMs?: number; maxSpecs?: number; unknownMs?: number }) {
+    async claimNext(c: { organizationId: string; suiteRunId: string; shard: number; now: Date; leaseMs?: number; targetMs?: number; maxSpecs?: number; unknownMs?: number; sharedBy?: number }) {
         const queued = this.of(c.organizationId, c.suiteRunId).filter((r) => r.state === 'queued').sort((a, b) => a.priority - b.priority || b.weight - a.weight || (a.spec < b.spec ? -1 : 1));
-        const take = queued.slice(0, batchSize(queued, { targetMs: c.targetMs ?? QUEUE_BATCH_TARGET_MS, maxSpecs: c.maxSpecs ?? QUEUE_BATCH_MAX_SPECS, ...(c.unknownMs !== undefined ? { unknownMs: c.unknownMs } : {}) }));
+        const goal = c.targetMs ?? QUEUE_BATCH_TARGET_MS;
+        const restMs = queued.reduce((n, r) => n + (r.estMs ?? c.unknownMs ?? goal), 0);
+        const take = queued.slice(0, batchSize(queued, { targetMs: c.sharedBy === undefined ? goal : tailTargetMs(goal, restMs, c.sharedBy), maxSpecs: c.maxSpecs ?? QUEUE_BATCH_MAX_SPECS, ...(c.unknownMs !== undefined ? { unknownMs: c.unknownMs } : {}) }));
         for (const r of take) Object.assign(r, { state: 'claimed', claimedBy: c.shard, attempts: r.attempts + 1, leaseExpiresAt: c.now.getTime() + (c.leaseMs ?? QUEUE_LEASE_MS) });
         if (take.length > 0) this.pulls.push({ shard: c.shard, specs: take.map((r) => r.spec) });
         return take.map((r) => r.spec);
@@ -476,6 +478,8 @@ export type FakeAttempt = 'pass' | { fail: string; junitError?: boolean } | 'cra
 export interface FakeSpec {
     /** How long the spec takes (default 20 s). */
     ms?: number;
+    /** How long it takes on main, when not the same. */
+    mainMs?: number;
     /** The source files the spec exercises on main, as the coverage collector would read them from the V8 dumps of its run (baseline only). */
     covers?: string[];
     /** The collector finds no dump for this spec (the runner left none). */
@@ -500,6 +504,8 @@ export interface FakeSuiteWorld {
     overheadMs?: number;
     /** Pads every report file by this many bytes, past the exec's 16 KiB stdout cap. */
     reportPadBytes?: number;
+    /** How many times longer a spec takes on that claim's host (a host whose CPU the provider gave to others). Default: 1. */
+    slowdown?: (claimId: string, spec: string) => number;
     /** What the runner spends once per command before its first spec (verify, browser, app warm-up): the report counts none of it. */
     startMs?: number;
     /** An acquire this answers a number for takes that long to be ready (a slow boot of the PR build on its host). */
@@ -675,20 +681,21 @@ export class FakeSuiteCell {
         for (const spec of specs) {
             const plan = this.world.specs[spec] ?? {};
             const sequence = plan[side] ?? ['pass'];
+            const ms = ((side === 'main' ? plan.mainMs : undefined) ?? plan.ms ?? 20_000) * (this.world.slowdown?.(claim.claimId, spec) ?? 1);
             const outcome = sequence[Math.min(this.attempts.get(`${side}|${spec}`) ?? 0, sequence.length - 1)];
             this.attempts.set(`${side}|${spec}`, (this.attempts.get(`${side}|${spec}`) ?? 0) + 1);
             if (outcome === 'crash') {
                 proc.diesAt = t;
                 break;
             }
-            t += (this.world.overheadMs ?? 0) + (plan.ms ?? 20_000);
+            t += (this.world.overheadMs ?? 0) + ms;
             // The runner exits normally but never reports this spec.
             if (outcome === 'omit') continue;
             const failed = typeof outcome === 'object';
             if (failed) proc.exitCode = 1;
             const tag = failed && outcome.junitError ? 'error' : 'failure';
             const path = fileOf(spec);
-            const seconds = ((plan.ms ?? 20_000) / 1000).toFixed(3);
+            const seconds = (ms / 1000).toFixed(3);
             this.xml.set(
                 `${claim.claimId}|${path}`,
                 `<testsuites><testsuite name="${XML_ESC(spec)}" file="${XML_ESC(spec)}" tests="1" time="${seconds}"><testcase name="${XML_ESC(spec)} works" classname="works" time="${seconds}">${failed ? `<${tag} message="${XML_ESC(outcome.fail)}">${XML_ESC(outcome.fail)}</${tag}>` : ''}</testcase></testsuite></testsuites>`,
