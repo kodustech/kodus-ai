@@ -89,4 +89,16 @@ describe('operation tools', () => {
         expect(answer.length).toBeLessThan(24_200);
         expect(answer).toMatch(/\[cut: \d+ more characters/);
     });
+
+    it('never cuts a character in half', async () => {
+        // The opening quote of the JSON puts every emoji across the limit.
+        const data = 'a'.repeat(23_998) + '\u{1F600}'.repeat(10);
+        const { run } = setup({ ok: true, status: 200, data });
+        const answer: string = await run(CALL_OPERATION_TOOL, {
+            operation: 'PullRequestController_getExecutions',
+            query: { teamId: 't1' },
+        });
+        expect(answer).toContain('a\n[cut: 21 more characters');
+        expect(answer.isWellFormed()).toBe(true);
+    });
 });

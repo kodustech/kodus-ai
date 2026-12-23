@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { Injectable } from '@nestjs/common';
 
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
+import { redactKeys } from '@libs/llm/review-error-diagnostics';
 
 import {
     PendingAction,
@@ -11,6 +14,7 @@ import {
     callAsMember,
     MemberSession,
 } from '../../infrastructure/services/agents/operations/member-api.client';
+import type { OperationRequest } from '../../infrastructure/services/agents/operations/operation-request';
 import { OperationCatalogService } from '../../infrastructure/services/agents/operations/operation-catalog.service';
 import {
     buildOperationTools,
@@ -62,30 +66,38 @@ export class ChatWithMemberUseCase implements IUseCase {
             organizationId: organizationAndTeamData.organizationId,
             userId,
         };
+        const asked: OperationRequest[] = [];
         const proposed: PendingAction[] = [];
 
         const tools = buildOperationTools({
             operations: this.catalog.list(),
             read: (request) => callAsMember(request, session),
             propose: async (operation, request) => {
-                // The same call twice in a turn is one question.
-                const asked = JSON.stringify(request);
-                if (proposed.some((p) => JSON.stringify(p.request) === asked)) {
-                    return;
+                // The same call twice in a turn is one question, also when
+                // both arrive in the same step.
+                if (asked.some((r) => isDeepStrictEqual(r, request))) return;
+                asked.push(request);
+                try {
+                    proposed.push(
+                        await this.pendingActions.create(owner, {
+                            title: operation.summary,
+                            request,
+                            threadId,
+                            teamId: organizationAndTeamData.teamId,
+                        }),
+                    );
+                } catch (error) {
+                    // Not kept, so asking again is not a repeat.
+                    asked.splice(asked.indexOf(request), 1);
+                    throw error;
                 }
-                proposed.push(
-                    await this.pendingActions.create(owner, {
-                        title: operation.summary,
-                        request,
-                        threadId,
-                        teamId: organizationAndTeamData.teamId,
-                    }),
-                );
             },
         });
 
         const reply: string = await this.agent.execute({
-            prompt: input.message,
+            // Kept in the thread and sent to the model: a key pasted by
+            // mistake goes to neither.
+            prompt: redactKeys(input.message),
             organizationAndTeamData,
             thread: { id: threadId, metadata: { channel: input.channel } },
             memberOperations: { tools, guidance: OPERATIONS_GUIDANCE },

@@ -12,6 +12,7 @@ const request = {
 function setup(found: unknown = null) {
     const model = {
         create: jest.fn(async (doc: object) => ({ _id: ID, ...doc })),
+        updateOne: jest.fn(() => ({ exec: async () => undefined })),
         findOneAndUpdate: jest.fn(() => ({ exec: async () => found })),
     };
     return { model, repository: new PendingActionRepository(model as any) };
@@ -47,6 +48,15 @@ describe('PendingActionRepository', () => {
                 expiresAt: { $gt: expect.any(Date) },
             },
             { $set: { status: 'running' } },
+        );
+    });
+
+    it('records the outcome only of an action that is running', async () => {
+        const { repository, model } = setup();
+        await repository.finish(ID, 'done');
+        expect(model.updateOne).toHaveBeenCalledWith(
+            { _id: ID, status: 'running' },
+            { $set: { status: 'done' } },
         );
     });
 

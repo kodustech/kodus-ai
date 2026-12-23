@@ -66,7 +66,7 @@ export class AnswerPendingActionUseCase implements IUseCase {
         } else {
             const response = await this.run(action.request, session);
             const status = response.ok ? 'done' : 'failed';
-            await this.pendingActions.finish(id, status);
+            await this.recordOutcome(id, status, owner);
             outcome = { title: action.title, status, result: response.data };
         }
 
@@ -77,6 +77,24 @@ export class AnswerPendingActionUseCase implements IUseCase {
         });
         await this.tellThread(action, answer, outcome.status, owner);
         return outcome;
+    }
+
+    /** The change already ran: not recording it must not hide how it ended. */
+    private async recordOutcome(
+        id: string,
+        status: 'done' | 'failed',
+        owner: PendingActionOwner,
+    ): Promise<void> {
+        try {
+            await this.pendingActions.finish(id, status);
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not record the outcome of an action',
+                context: AnswerPendingActionUseCase.name,
+                error,
+                metadata: { ...owner, actionId: id },
+            });
+        }
     }
 
     /**

@@ -74,7 +74,9 @@ export class PendingActionRepository {
     }
 
     async finish(id: string, status: 'done' | 'failed'): Promise<void> {
-        await this.model.updateOne({ _id: id }, { $set: { status } }).exec();
+        await this.model
+            .updateOne({ _id: id, status: 'running' }, { $set: { status } })
+            .exec();
     }
 }
 

@@ -81,7 +81,7 @@ export function buildOperationCatalog(
 }
 
 function takesSession(op: OperationObject): boolean {
-    return (op.security ?? []).some((scheme) => 'jwt' in scheme);
+    return (op.security ?? []).some((scheme) => Object.hasOwn(scheme, 'jwt'));
 }
 
 function parametersOf(

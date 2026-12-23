@@ -173,7 +173,13 @@ const detailed = (op: Operation) => ({
 const unknown = (id: string) =>
     `There is no operation "${id}". Find it with ${FIND_OPERATIONS_TOOL} first.`;
 
-const cap = (text: string) =>
-    text.length <= MAX_RESULT_CHARS
-        ? text
-        : `${text.slice(0, MAX_RESULT_CHARS)}\n[cut: ${text.length - MAX_RESULT_CHARS} more characters. Ask for less: filter, or a smaller page.]`;
+function cap(text: string): string {
+    if (text.length <= MAX_RESULT_CHARS) return text;
+    // Half of a surrogate pair is not a character.
+    const last = text.charCodeAt(MAX_RESULT_CHARS - 1);
+    const end =
+        last >= 0xd800 && last <= 0xdbff
+            ? MAX_RESULT_CHARS - 1
+            : MAX_RESULT_CHARS;
+    return `${text.slice(0, end)}\n[cut: ${text.length - end} more characters. Ask for less: filter, or a smaller page.]`;
+}

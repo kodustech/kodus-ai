@@ -59,7 +59,7 @@ describe('AnswerPendingActionUseCase', () => {
         expect(call).not.toHaveBeenCalled();
     });
 
-    it('runs nothing when the action is not theirs, answered or expired', async () => {
+    it('runs nothing when the action cannot be claimed', async () => {
         const { run } = setup(null);
         await expect(run('confirm')).rejects.toBeInstanceOf(GoneException);
         expect(call).not.toHaveBeenCalled();
@@ -72,6 +72,18 @@ describe('AnswerPendingActionUseCase', () => {
         call.mockRejectedValueOnce(new Error('timeout'));
         expect((await run('confirm')).status).toBe('failed');
         expect(actions.finish).toHaveBeenLastCalledWith('a1', 'failed');
+    });
+
+    it('answers what the API did when recording it fails', async () => {
+        call.mockResolvedValue({ ok: true, status: 200, data: { id: 1 } });
+        const { run, actions, thread } = setup();
+        actions.finish.mockRejectedValue(new Error('mongo'));
+        expect(await run('confirm')).toEqual({
+            title: action.title,
+            status: 'done',
+            result: { id: 1 },
+        });
+        expect(thread.append).toHaveBeenCalledTimes(1);
     });
 
     it('stays done when only the note to the thread fails', async () => {
