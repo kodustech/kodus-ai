@@ -72,6 +72,7 @@ export interface E2eRepairConfig {
 }
 
 export const DEFAULT_E2E_REPAIRS_PER_DAY = 2;
+export const MAX_E2E_REPAIRS_PER_DAY = 20;
 
 export interface E2eRepairReader {
     /** Tests whose two newest runs on main failed with the same error and that never passed on that commit, oldest failure first. */

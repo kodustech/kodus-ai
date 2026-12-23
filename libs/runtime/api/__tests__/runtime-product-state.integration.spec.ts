@@ -218,7 +218,7 @@ const schema = `runtime_state_it_${process.pid}`;
                 { key: `${prefix}b`, outcome: { status: 200, body: { name: 'b' } } },
                 { key: `${prefix}a`, outcome: { status: 200, body: { name: 'a' } } },
             ]);
-            expect(await store.answered(prefix, NOW, 1)).toHaveLength(1);
+            expect(await store.answered(prefix, NOW, 1)).toEqual([{ key: `${prefix}b`, outcome: { status: 200, body: { name: 'b' } } }]);
         });
 
         it("an attempt's answer is read back by a restarted API, and a later call can never replace it", async () => {

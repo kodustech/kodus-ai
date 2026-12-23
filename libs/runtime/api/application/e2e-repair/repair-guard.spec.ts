@@ -56,6 +56,19 @@ describe('checkRepair', () => {
         expect(check('test_environment', [{ path: SPEC, before: TEST + before, after: TEST + after }])).toEqual([]);
     });
 
+    it.each([
+        ['an assertion inside a template', 'cy.log(`total ${expect(total).to.equal(10)}`);\n', 'cy.log(`total ${total}`);\n', 'removes or weakens an assertion'],
+        ['an assertion after a regular expression that holds a quote', "cy.contains(/it's `/); expect(a).to.equal(1);\n", "cy.contains(/it's `/);\n", 'removes or weakens an assertion'],
+        ['an assertion after a string continued on the next line', "cy.log('one \\\n } expect(b) `'); expect(a).to.equal(1);\n", "cy.log('one \\\n } expect(b) `');\n", 'removes or weakens an assertion'],
+    ])('sees %s go', (_name, before, after, said) => {
+        expect(check('outdated_test', [{ path: SPEC, before: before + TEST, after: after + TEST }]).join()).toContain(said);
+    });
+
+    it('keeps its place after a string, a template or a regular expression that holds a brace', () => {
+        for (const line of ["cy.log('one \\\n } two');\n", 'cy.log(`one\n } ${{ a: `}` }.a} two`);\n', 'cy.contains(/[/}]\\/`/);\n', 'const half = total / 2; // }\n'])
+            expect(check('test_environment', [{ path: SPEC, before: TEST, after: line + TEST }])).toEqual([]);
+    });
+
     it('refuses a retry in the runner config', () => {
         expect(check('test_environment', [{ path: 'cypress.config.ts', before: 'export default {};\n', after: 'export default { retries: 3 };\n' }])).toEqual(['cypress.config.ts: the change adds retries']);
     });

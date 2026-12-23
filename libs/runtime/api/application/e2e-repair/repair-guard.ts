@@ -47,43 +47,95 @@ interface CodeLine {
     depth: number;
 }
 
-/** The lines of a JavaScript file that hold code. A scan, not a parser: read wrong (a quote in a regular expression), it ends at the line. */
+/** What may come right before a regular expression: anywhere else a `/` divides. */
+const BEFORE_REGEX = /(^|[(,=:[!&|?{};>+\-*%~^]|\b(return|typeof|case|in|of|do|else|await|yield|void|delete))\s*$/;
+const REGEX = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/y;
+
+/**
+ * The lines of a JavaScript file that hold code, read character by character: a string continued on the next line is still a
+ * string, what a template puts between `${` and `}` is code, and a quote inside a regular expression opens nothing.
+ */
 function codeLines(source: string): CodeLine[] {
     const out: CodeLine[] = [];
+    let [raw, text, code] = ['', '', ''];
+    let [depth, from] = [0, 0];
     let block = false;
-    let template = false;
-    let depth = 0;
-    for (const raw of source.split('\n')) {
-        let [text, code] = ['', ''];
-        const from = depth;
-        for (let i = 0; i < raw.length; i++) {
-            const two = raw.slice(i, i + 2);
-            if (block) {
-                if (two !== '*/') continue;
-                block = false;
-                i++;
-            } else if (template || /["'`]/.test(raw[i])) {
-                const quote = template ? '`' : raw[i];
-                let end = template ? i : i + 1;
-                while (end < raw.length && raw[end] !== quote) end += raw[end] === '\\' ? 2 : 1;
-                const string = raw.slice(i, end + 1);
-                code += /\.(should|and)\s*\(\s*$/.test(code) ? string : quote + quote;
-                text += string;
-                template = quote === '`' && end >= raw.length;
-                i = end;
-            } else if (two === '//') break;
-            else if (two === '/*') {
-                block = true;
-                i++;
-            } else {
-                if (raw[i] === '{') depth++;
-                if (raw[i] === '}') depth--;
-                text += raw[i];
-                code += raw[i];
-            }
-        }
+    /** The open quote, and whether what it holds names an assertion. */
+    let quote: { mark: string; kept: boolean } | null = null;
+    /** One entry per open template: null while in its text, else the braces open in its interpolation. */
+    const templates: Array<{ braces: number | null; kept: boolean }> = [];
+    const namesAssertion = () => /\.(should|and)\s*\(\s*$/.test(code);
+    const flush = () => {
         if (text.trim()) out.push({ raw, text, code, depth: from });
+        [raw, text, code, from] = ['', '', '', depth];
+    };
+    /** Takes `n` characters as they are; `inCode` says whether they are code too. */
+    const take = (at: number, n: number, inCode: boolean) => {
+        const part = source.slice(at, at + n);
+        raw += part;
+        text += part;
+        if (inCode) code += part;
+        return at + n;
+    };
+    for (let i = 0; i < source.length; ) {
+        const c = source[i];
+        const two = source.slice(i, i + 2);
+        const template = templates.at(-1);
+        if (c === '\n') {
+            // Only an escaped line break continues a string; any other ends it, closed or not.
+            if (quote && !/(^|[^\\])(\\\\)*\\\r?$/.test(raw)) quote = null;
+            flush();
+            i++;
+        } else if (block) {
+            const ends = two === '*/';
+            raw += ends ? two : c;
+            i += ends ? 2 : 1;
+            if (ends) block = false;
+        } else if (quote) {
+            if (c === quote.mark) {
+                i = take(i, 1, true);
+                quote = null;
+            } else i = take(i, c === '\\' && source[i + 1] !== '\n' ? 2 : 1, quote.kept);
+        } else if (template && template.braces === null) {
+            if (c === '`') {
+                i = take(i, 1, true);
+                templates.pop();
+            } else if (two === '${') {
+                i = take(i, 2, true);
+                template.braces = 0;
+            } else i = take(i, c === '\\' && source[i + 1] !== '\n' ? 2 : 1, template.kept);
+        } else if (two === '//') {
+            const end = source.indexOf('\n', i);
+            raw += source.slice(i, end < 0 ? undefined : end);
+            i = end < 0 ? source.length : end;
+        } else if (two === '/*') {
+            block = true;
+            raw += two;
+            i += 2;
+        } else if (c === '"' || c === "'") {
+            quote = { mark: c, kept: namesAssertion() };
+            i = take(i, 1, true);
+        } else if (c === '`') {
+            templates.push({ braces: null, kept: namesAssertion() });
+            i = take(i, 1, true);
+        } else {
+            REGEX.lastIndex = i;
+            const regex = c === '/' && BEFORE_REGEX.test(code) ? REGEX.exec(source) : null;
+            if (regex) {
+                i = take(i, regex[0].length, false);
+                code += '/ /';
+                continue;
+            }
+            if (template && c === '}' && template.braces === 0) template.braces = null;
+            else if (c === '{' || c === '}') {
+                const step = c === '{' ? 1 : -1;
+                if (template) template.braces! += step;
+                depth += step;
+            }
+            i = take(i, 1, true);
+        }
     }
+    flush();
     return out;
 }
 

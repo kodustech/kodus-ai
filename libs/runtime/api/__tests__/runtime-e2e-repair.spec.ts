@@ -81,7 +81,7 @@ describe('the e2e repair adapters', () => {
         const comments = new CodeManagementRepairComments(codeManagement as any, resolver as any);
         const post = { ...input, prNumber: 7, body: 'b', marker: '<!-- m -->', mayBePosted: false };
         expect(await comments.post(post)).toBe(true);
-        expect(codeManagement.createIssueComment).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 7, body: 'b\n\n<!-- m -->' }));
+        expect(codeManagement.createIssueComment).toHaveBeenCalledWith({ organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'conn' }, repository: { id: 'r', name: 'shop' }, prNumber: 7, body: 'b\n\n<!-- m -->' });
         codeManagement.createIssueComment.mockResolvedValueOnce(null);
         expect(await comments.post(post)).toBe(false);
         expect(codeManagement.getAllCommentsInPullRequest).not.toHaveBeenCalled();
@@ -90,6 +90,9 @@ describe('the e2e repair adapters', () => {
         expect(await comments.post({ ...post, mayBePosted: true })).toBe(true);
         expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
         expect(await comments.post({ ...post, mayBePosted: true })).toBe(true);
+        expect(codeManagement.createIssueComment).toHaveBeenCalledTimes(1);
+        codeManagement.getAllCommentsInPullRequest.mockResolvedValueOnce(null);
+        await expect(comments.post({ ...post, mayBePosted: true })).rejects.toThrow('could not be read');
         expect(codeManagement.createIssueComment).toHaveBeenCalledTimes(1);
     });
 });

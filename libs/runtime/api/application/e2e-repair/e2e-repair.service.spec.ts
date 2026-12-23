@@ -122,7 +122,7 @@ describe('RuntimeE2eRepair', () => {
         await t.service.tick();
         const [first, second] = t.comments.post.mock.calls.map(([i]: any) => i);
         expect(first.mayBePosted).toBe(false);
-        expect(second).toMatchObject({ mayBePosted: true, marker: first.marker });
+        expect(second).toEqual({ ...first, mayBePosted: true });
     });
 
     it('says the proof of a repair whose test no longer fails on main', async () => {
@@ -132,6 +132,8 @@ describe('RuntimeE2eRepair', () => {
         t.state.suite = { suiteRunId: 's', headSha: 'c1', results: [] };
         await t.service.tick();
         expect(t.state.posted).toHaveLength(1);
+        // Every repair of 30 days at the highest daily limit, so none is past the page.
+        expect(t.receipts.answered.mock.lastCall![2 as never]).toBe(31 * 20);
     });
 
     it('ends an attempt whose clone outlives it, and closes the sandbox when it comes', async () => {

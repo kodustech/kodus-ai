@@ -12,6 +12,7 @@ import {
     type E2eRepairReader,
     type E2eRepairTest,
     groupByError,
+    MAX_E2E_REPAIRS_PER_DAY,
     proofOf,
     type RepairPullRequestComments,
     type RepairWorkspace,
@@ -50,9 +51,11 @@ const DAY = 24 * 60 * MINUTE;
 export const E2E_REPAIR_TIMEOUT_MS = 25 * MINUTE;
 const LEASE_MS = E2E_REPAIR_TIMEOUT_MS + 10 * MINUTE;
 /** The same failure is not tried again before this: a person who closed the pull request is not asked twice. */
-const REMEMBERED_MS = 30 * DAY;
+const REMEMBERED_DAYS = 30;
+const REMEMBERED_MS = REMEMBERED_DAYS * DAY;
 const MAX_TESTS_READ = 200;
-const MAX_REPAIRS_READ = 100;
+/** Every repair an environment can hold: a smaller page, always the newest, would never reach the older ones. */
+const MAX_REPAIRS_READ = (REMEMBERED_DAYS + 1) * MAX_E2E_REPAIRS_PER_DAY;
 const keysOf = (environment: Pick<ProductEnvironment, 'environmentId'>) => `e2e-repair:${environment.environmentId}:`;
 
 export type E2eRepairAttempt =

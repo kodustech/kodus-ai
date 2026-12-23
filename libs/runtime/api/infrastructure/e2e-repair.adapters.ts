@@ -61,7 +61,9 @@ export class CodeManagementRepairComments implements RepairPullRequestComments {
         if (!repository) return false;
         const target = { organizationAndTeamData: await withConnectionOf(this.codeManagement, team, repository), repository: { id: repository.id, name: repository.name }, prNumber: input.prNumber };
         if (input.mayBePosted) {
-            const comments: Array<{ body?: unknown }> = (await this.codeManagement.getAllCommentsInPullRequest({ ...target, failOnError: true })) ?? [];
+            const comments: Array<{ body?: unknown }> | null | undefined = await this.codeManagement.getAllCommentsInPullRequest({ ...target, failOnError: true });
+            // No answer is not an empty list: the claim is kept and a later call looks again.
+            if (!comments) throw new Error('the comments of the pull request could not be read');
             if (comments.some((c) => hasCommentMarker(c?.body, input.marker))) return true;
         }
         const comment = await this.codeManagement.createIssueComment({ ...target, body: withCommentMarker(input.body, input.marker) });

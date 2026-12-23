@@ -11,7 +11,7 @@ import { askedRunsPerDayOf } from '../domain/trigger-rules';
 import { CELL_HOST_LIST_PRICES, type CellHostPrice } from '../domain/run-cost';
 import type { RuntimeApiConfig } from '../domain/ports';
 import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, type PushSetupConfig } from '../domain/push-setup';
-import { DEFAULT_E2E_REPAIRS_PER_DAY, type E2eRepairConfig } from '../domain/e2e-repair';
+import { DEFAULT_E2E_REPAIRS_PER_DAY, type E2eRepairConfig, MAX_E2E_REPAIRS_PER_DAY } from '../domain/e2e-repair';
 import { type WebhookReconcilerConfig } from '../domain/webhook-reconciler';
 
 const MINUTE = 60_000;
@@ -51,7 +51,7 @@ export function loadE2eRepairConfig(onBadEntry: (problem: string) => void, env: 
             onBadEntry(`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: entry ${i + 1} is not <organizationId>/<environmentId>, so nothing is repaired for it`);
             return [];
         });
-    return { environments, perEnvironmentPerDay: Math.min(envIntOr(env.API_RUNTIME_E2E_REPAIRS_PER_DAY, DEFAULT_E2E_REPAIRS_PER_DAY, 1), 20) };
+    return { environments, perEnvironmentPerDay: Math.min(envIntOr(env.API_RUNTIME_E2E_REPAIRS_PER_DAY, DEFAULT_E2E_REPAIRS_PER_DAY, 1), MAX_E2E_REPAIRS_PER_DAY) };
 }
 
 /** Kodus's own address (API_FRONTEND_URL), for links in what the API posts on a PR; undefined when unset. */
