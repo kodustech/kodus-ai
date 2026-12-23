@@ -14,6 +14,10 @@ on:
             image_tag:
                 description: "ECR image tag (default: release tag)"
                 required: false
+            skip_runtime:
+                description: "Build only the product images (the Runtime images of this tag already exist)"
+                type: boolean
+                default: false
 
 concurrency:
     group: prod-gitops-deploy
@@ -28,10 +32,9 @@ env:
         github.sha }}
     BUILDX_PLATFORMS: linux/arm64
     BUILDX_CACHE_SCOPE: kodus-ai-arm64
-    # The runner is linux/amd64 but our images are pushed arm64-only.
-    # Without this, Trivy tries to resolve a child manifest for its own
-    # platform inside the manifest list and fails with "no child with
-    # platform linux/amd64". Trivy CLI picks up `TRIVY_PLATFORM` env to
+    # The images are pushed arm64-only and built on arm64 runners. Trivy
+    # still gets the platform explicitly, so a scan never looks for another
+    # platform's child manifest. Trivy CLI picks up `TRIVY_PLATFORM` env to
     # mean `--platform`, so all three scan steps inherit it.
     TRIVY_PLATFORM: linux/arm64
 
@@ -382,21 +385,28 @@ jobs:
     # ---- Kody Runtime -------------------------------------------------
     # The Runtime ships with every backend release: runtime-hub/-worker/-fleet
     # of the same tag, pushed with the Runtime's own role (push and pull on the
-    # Runtime repositories only), then its own kodus-infra PR. It runs beside
-    # the product job, so one approval covers both and a Runtime failure never
-    # holds the product deploy PR.
+    # Runtime repositories only), then its own kodus-infra PR. It runs after the
+    # product job succeeds: the Runtime deploy PR must never exist without
+    # the product's, since the product worker has to accept this Runtime's Run
+    # report first. A Runtime failure still never holds the product deploy PR.
+    # A dispatch that only rebuilds the product (the Runtime images of a tag
+    # are immutable) sets skip_runtime.
     runtime_deploy:
         name: Kody Runtime (build/push and open deploy PR)
-        runs-on: ubuntu-latest
+        needs: build_push_and_deploy
+        # Same arm64-native build as the product job.
+        runs-on: ubuntu-24.04-arm
         environment: production
         if: |
+            needs.build_push_and_deploy.result == 'success' &&
+            !(github.event_name == 'workflow_dispatch' && github.event.inputs.skip_runtime == 'true') && (
             github.event_name == 'workflow_dispatch' ||
             (github.event_name == 'release' &&
              !startsWith(github.event.release.tag_name, 'web-') &&
              !startsWith(github.event.release.tag_name, 'mcp-manager-')) ||
             (startsWith(github.ref, 'refs/tags/') &&
              !startsWith(github.ref_name, 'web-') &&
-             !startsWith(github.ref_name, 'mcp-manager-'))
+             !startsWith(github.ref_name, 'mcp-manager-')))
         permissions:
             contents: read
             id-token: write
@@ -474,11 +484,6 @@ jobs:
               env:
                   ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
               run: echo "::add-mask::$ECR_REGISTRY"
-
-            - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
-              with:
-                  platforms: arm64
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4.0.0

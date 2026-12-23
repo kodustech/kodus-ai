@@ -35,10 +35,9 @@ env:
     IMAGE_TAG: ${{ github.event.inputs.image_tag || github.sha }}
     BUILDX_PLATFORMS: linux/arm64
     BUILDX_CACHE_SCOPE: kodus-ai-arm64
-    # The runner is linux/amd64 but our images are pushed arm64-only.
-    # Without this, Trivy tries to resolve a child manifest for its own
-    # platform inside the manifest list and fails with "no child with
-    # platform linux/amd64". Trivy CLI picks up `TRIVY_PLATFORM` env to
+    # The images are pushed arm64-only and built on arm64 runners. Trivy
+    # still gets the platform explicitly, so a scan never looks for another
+    # platform's child manifest. Trivy CLI picks up `TRIVY_PLATFORM` env to
     # mean `--platform`, so all three scan steps inherit it.
     TRIVY_PLATFORM: linux/arm64
 
@@ -63,7 +62,9 @@ env:
 jobs:
     build_push_and_open_pr:
         name: Build/push backend images and open infra PR
-        runs-on: ubuntu-latest
+        # The images are arm64-only: build them natively. Under QEMU on an
+        # amd64 runner, `pnpm install` can die with SIGILL and hang the build.
+        runs-on: ubuntu-24.04-arm
         if: github.ref == 'refs/heads/main'
         environment: qa
         permissions:
@@ -130,11 +131,6 @@ jobs:
               env:
                   ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
               run: echo "::add-mask::$ECR_REGISTRY"
-
-            - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
-              with:
-                  platforms: arm64
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4.0.0
@@ -505,7 +501,7 @@ jobs:
         name: Kody Runtime (build, deploy after the product)
         needs: build_push_and_open_pr
         if: needs.build_push_and_open_pr.result == 'success'
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04-arm
         environment: qa
         # Product deploy (plan, apply, health, merge) up to ~90 min, then the
         # worker check and the PR.
@@ -551,11 +547,6 @@ jobs:
               env:
                   ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
               run: echo "::add-mask::$ECR_REGISTRY"
-
-            - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
-              with:
-                  platforms: arm64
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4.0.0
