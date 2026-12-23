@@ -868,3 +868,107 @@ describe('a reversed line range on a file with hunks', () => {
         });
     });
 });
+
+/**
+ * #2941 — on GitLab a finding about lines the change removed was discarded
+ * silently, since a removal-only hunk holds no added line. It is delivered as
+ * an MR comment citing file:line; unchanged code with no removal next to it
+ * stays out, and the diff the reviewer saw is the one the issue reported:
+ * the removal is the file's first hunk, before an addition.
+ */
+describe('a GitLab finding on removed lines', () => {
+    const FILE = 'billing/payments.py';
+    // Removes the two restock lines (new side: they sat between 3 and 4),
+    // then adds one line at 39.
+    const PATCH_WITH_REMOVAL = [
+        '@@ -1,7 +1,5 @@',
+        ' def charge(order):',
+        '     try:',
+        '         pay(order)',
+        '-        restock(order)',
+        '-        notify(order)',
+        '     except PaymentFailed:',
+        '         raise',
+        '@@ -38,3 +36,4 @@',
+        '     done()',
+        '+    audit(order)',
+        '     return',
+        '     # end',
+    ].join('\n');
+    const PATCH_NO_REMOVAL = [
+        '@@ -1,4 +1,4 @@',
+        ' def charge(order):',
+        '     try:',
+        '         pay(order)',
+        '     except PaymentFailed:',
+        '@@ -38,3 +38,4 @@',
+        '     done()',
+        '+    audit(order)',
+        '     return',
+        '     # end',
+    ].join('\n');
+
+    const finding = (start: number, end: number) => ({
+        relevantFile: FILE,
+        relevantLinesStart: start,
+        relevantLinesEnd: end,
+        label: 'general',
+        severity: 'high',
+        oneSentenceSummary:
+            'the stock is no longer restored on a failed payment',
+        suggestionContent:
+            'the stock is no longer restored on a failed payment',
+        improvedCode: '',
+    });
+    const gitlab = (patch: string) => ({
+        platformType: 'GITLAB',
+        changedFiles: [{ filename: FILE, patch }],
+    });
+
+    it('goes to the MR as a general comment citing file:line', async () => {
+        const result = await run([finding(3, 4)], gitlab(PATCH_WITH_REMOVAL));
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0].suggestionContent).toContain(
+            `\`${FILE}:3\``,
+        );
+        expect(result.validSuggestions ?? []).toEqual([]);
+    });
+
+    // A range over 15 lines reduces to its first line for the note, so the
+    // span holds no added line while the range does: both checks must read
+    // their own range. Line 1 is context, the removal follows line 4, and
+    // line 14 is added.
+    it('goes to the MR when a 20-line range holds the removal and an added line', async () => {
+        // One hunk: the snap to the diff clamps a range to a single hunk.
+        const patch = [
+            '@@ -1,20 +1,20 @@',
+            ...[1, 2, 3, 4].map((n) => ` ctx${n}();`),
+            '-gone();',
+            ...[5, 6, 7, 8, 9, 10, 11, 12, 13].map((n) => ` ctx${n}();`),
+            '+added14();',
+            ...[15, 16, 17, 18, 19, 20].map((n) => ` ctx${n}();`),
+        ].join('\n');
+        const result = await run([finding(1, 20)], gitlab(patch));
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestions ?? []).toEqual([]);
+    });
+
+    it('stays file-level when nothing was removed there', async () => {
+        const result = await run([finding(3, 4)], gitlab(PATCH_NO_REMOVAL));
+
+        expect(result.validSuggestionsByPR ?? []).toEqual([]);
+        expect(result.validSuggestions).toHaveLength(1);
+    });
+
+    it('is not routed on GitHub, which anchors it on the context line', async () => {
+        const result = await run([finding(3, 4)], {
+            ...gitlab(PATCH_WITH_REMOVAL),
+            platformType: 'GITHUB',
+        });
+
+        expect(result.validSuggestionsByPR ?? []).toEqual([]);
+        expect(result.validSuggestions).toHaveLength(1);
+    });
+});

@@ -25,6 +25,15 @@ import {
     type DedupTiebreak,
     type FindingDedupDeps,
 } from '@libs/code-review/infrastructure/agents/engine/finding-dedup';
+import {
+    calculateCommentEndLine,
+    calculateCommentStartLine,
+    normalizeLines,
+} from '@libs/common/utils/comment-builder.utils';
+import {
+    resolveAddedLineAnchor,
+    touchesRemovedLine,
+} from '@libs/common/utils/resolve-added-line-anchor';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
 import {
     fullSuggestionTitle,
@@ -2366,6 +2375,67 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
     }
 
     /**
+     * GitLab discards a finding whose comment span holds no added line, and a
+     * removal-only hunk has none, so a finding about the lines a change
+     * removed was lost without a trace. Those findings are delivered as an MR
+     * comment citing file:line instead (#2941). A finding on unchanged code
+     * with no removal next to it is still discarded.
+     */
+    private findingsRoutedByRemoval(
+        context: CodeReviewPipelineContext,
+        findings: Partial<CodeSuggestion>[],
+        changedFilesByName: Map<string, FileChange>,
+        prNumber: number,
+    ): Set<Partial<CodeSuggestion>> {
+        const routed = new Set<Partial<CodeSuggestion>>();
+        if (context.platformType !== PlatformType.GITLAB) {
+            return routed;
+        }
+
+        for (const s of findings) {
+            const patch = s.relevantFile
+                ? changedFilesByName.get(s.relevantFile)?.patch
+                : undefined;
+            if (!patch || !(s.relevantLinesStart > 0)) continue;
+
+            // Same reduced span CreateFileCommentsStage resolves, so both
+            // stages agree on what would be discarded.
+            const spanStart = calculateCommentStartLine(s);
+            const spanEnd = calculateCommentEndLine(s);
+            if (typeof spanEnd !== 'number') continue;
+            if (
+                resolveAddedLineAnchor(patch, s.relevantFile, {
+                    startLine: spanStart,
+                    line: spanEnd,
+                })
+            ) {
+                continue;
+            }
+
+            const { start, end } = normalizeLines(s);
+            if (typeof start !== 'number' || typeof end !== 'number') continue;
+            if (!touchesRemovedLine(patch, { start, end })) continue;
+
+            routed.add(s);
+            this.logger.log({
+                message: `[AGENT] Finding for ${s.relevantFile}: comment span ${spanStart ?? spanEnd}-${spanEnd} holds no added line and lines ${start}-${end} touch removed lines — delivering it as a PR-level comment (GitLab)`,
+                context: this.stageName,
+                metadata: {
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                    teamId: context.organizationAndTeamData?.teamId,
+                    prNumber,
+                    relevantFile: s.relevantFile,
+                    commentSpan: [spanStart ?? spanEnd, spanEnd],
+                    findingLines: [start, end],
+                },
+            });
+        }
+
+        return routed;
+    }
+
+    /**
      * Posts the review's findings: a PR-level comment for what has no line in
      * the diff, a line comment for the rest, and every discarded finding kept
      * for the record. The last step of a review pass, and of an Ultra review
@@ -2457,6 +2527,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 .map((f) => f.filename),
         );
         const isPrLevelSuggestion = (s: Partial<CodeSuggestion>): boolean =>
+            removalRouted.has(s) ||
             (!!s.relevantFile &&
                 (withoutHunks.has(s.relevantFile) ||
                     (isAnalyzerSuggestion(s) &&
@@ -2470,6 +2541,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         // gathering their findings instead of inline comments (#2172).
         const singleComments = collectSingleComments(deduped, customAgentsById);
         deduped = singleComments.inline;
+        const removalRouted = this.findingsRoutedByRemoval(
+            context,
+            deduped,
+            changedFilesByName,
+            prNumber,
+        );
         const customAgentSummaries = summarizeCustomAgentRuns(
             customAgentRuns,
             [...deduped, ...singleComments.grouped],
