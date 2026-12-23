@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 
 import {
     CanActivate,
@@ -13,7 +13,7 @@ import { Request } from 'express';
 import {
     BILLING_SIGNATURE_HEADER,
     BILLING_TIMESTAMP_HEADER,
-    billingSignaturePayload,
+    billingSignatureDigest,
 } from '@libs/common/utils/billing-signature';
 import { createLogger } from '@libs/core/log/logger';
 
@@ -51,9 +51,12 @@ export class BillingSignatureGuard implements CanActivate {
             .getRequest<BillingCallbackRequest>();
         const organizationId = req.body?.organizationId;
 
-        const secret = this.configService.get<string>(
-            'API_BILLING_WEBHOOK_SECRET',
-        );
+        // Trimmed, as the billing service and the web signer read the same
+        // secret: a stray newline in the environment value must not make
+        // the three of them disagree.
+        const secret = (
+            this.configService.get<string>('API_BILLING_WEBHOOK_SECRET') ?? ''
+        ).trim();
         if (!secret) {
             this.logger.error({
                 message:
@@ -114,17 +117,14 @@ export class BillingSignatureGuard implements CanActivate {
         // Full path as the caller addressed it; split on the FIRST "?" only.
         const target = req.originalUrl || req.url;
         const mark = target.indexOf('?');
-        const expected = createHmac('sha256', secret)
-            .update(
-                billingSignaturePayload({
-                    method: req.method,
-                    path: mark === -1 ? target : target.slice(0, mark),
-                    query: mark === -1 ? '' : target.slice(mark + 1),
-                    timestamp,
-                    rawBody: rawBody.toString('utf8'),
-                }),
-            )
-            .digest('hex');
+        const expected = billingSignatureDigest({
+            secret,
+            method: req.method,
+            path: mark === -1 ? target : target.slice(0, mark),
+            query: mark === -1 ? '' : target.slice(mark + 1),
+            timestamp,
+            rawBody,
+        });
 
         const a = Buffer.from(provided);
         const b = Buffer.from(expected);

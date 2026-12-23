@@ -806,11 +806,19 @@ describe('GitIssuesTracker: the parent and sub-issues GitHub links', () => {
     );
 
     it('keeps the repository in the id of an issue from another one', async () => {
+        // Both repositories are selected in the workspace.
+        const selected = [
+            { owner: 'acme', name: 'web' },
+            { owner: 'acme', name: 'specs' },
+        ];
         for (const text of [
             'acme/specs#12',
             'https://github.com/acme/specs/issues/12',
         ]) {
-            const read = await git().read(ref(text), context);
+            const read = await git().read(ref(text), {
+                ...context,
+                referableRepositories: selected,
+            });
             expect(read).toMatchObject({
                 status: 'found',
                 task: { id: 'acme/specs#12' },
@@ -819,7 +827,10 @@ describe('GitIssuesTracker: the parent and sub-issues GitHub links', () => {
         // No PR repository to compare with (a CLI run named the issue).
         const { repository: _none, ...withoutPr } = context;
         await expect(
-            git().read(ref('acme/web#12'), withoutPr),
+            git().read(ref('acme/web#12'), {
+                ...withoutPr,
+                referableRepositories: selected,
+            }),
         ).resolves.toMatchObject({
             status: 'found',
             task: { id: 'acme/web#12' },

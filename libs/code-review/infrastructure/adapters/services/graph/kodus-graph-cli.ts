@@ -230,8 +230,13 @@ export class KodusGraphCli {
     }
 }
 
+// A path that starts with "-" would be read as an option, and the paths come
+// from the PR, so such files are not passed.
 function quoteFiles(files: string[]): string {
-    return files.map(shSingleQuote).join(' ');
+    return files
+        .filter((file) => !file.startsWith('-'))
+        .map(shSingleQuote)
+        .join(' ');
 }
 
 function dirname(path: string): string {

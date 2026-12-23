@@ -94,6 +94,7 @@ async function world(files: Array<{ path: string; patch?: string }>, envs?: Prod
         readFileAtCommit: jest.fn(async () => null),
         userCanWrite: async () => true,
         isOrganizationMember: async () => true,
+        isCommandByIdentity: async () => true,
         resolveGitIdentity: async () => null,
     };
     const outbox = new FakeOutbox();

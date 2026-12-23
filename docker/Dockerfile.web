@@ -12,7 +12,7 @@
 # 1) Builder stage: install all deps and build
 # Both stages Alpine: the standalone bundle carries native modules traced in
 # the builder (sharp), so the builder's libc must match the runtime's.
-FROM docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS builder
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS builder
 WORKDIR /usr/src/app
 
 ARG RELEASE_VERSION=local
@@ -121,11 +121,14 @@ RUN --mount=type=cache,target=/usr/src/app/apps/web/.next/cache,sharing=private 
     pnpm build
 
 # 2) Production stage: only the final artifacts
-FROM docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS production
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS production
 
 # `apk upgrade` takes the distro's security fixes released after the base
 # image was built.
-RUN apk upgrade --no-cache && apk add --no-cache curl
+# npm is removed: nothing in this image runs it (the entrypoints call node
+# directly), and the tar it bundles has unfixed flaws no npm release has taken.
+RUN apk upgrade --no-cache && apk add --no-cache curl \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 WORKDIR /usr/src/app
 

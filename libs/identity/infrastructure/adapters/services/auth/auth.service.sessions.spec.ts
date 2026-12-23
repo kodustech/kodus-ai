@@ -74,9 +74,9 @@ describe('AuthService sessions', () => {
                     authProvider: 'credentials',
                     authDetails: {},
                 });
-            (service as any).authRepository.updateRefreshToken = jest
+            (service as any).authRepository.spendRefreshToken = jest
                 .fn()
-                .mockResolvedValue(undefined);
+                .mockResolvedValue(true);
         };
 
         it('renews a session opened with the current password', async () => {
@@ -104,6 +104,111 @@ describe('AuthService sessions', () => {
             await expect(service.refreshToken(refreshToken)).rejects.toThrow(
                 UnauthorizedException,
             );
+        });
+    });
+
+    describe('a refresh token that comes back after it was spent', () => {
+        const spent = (service: AuthService, agoMs: number | undefined) => {
+            const revokeAllForUser = jest.fn().mockResolvedValue(undefined);
+            (service as any).authRepository.findRefreshToken = jest
+                .fn()
+                .mockResolvedValue({
+                    uuid: 'row-1',
+                    used: true,
+                    rotatedAt:
+                        agoMs === undefined
+                            ? null
+                            : new Date(Date.now() - agoMs),
+                    authProvider: 'credentials',
+                    authDetails: {},
+                });
+            (service as any).authRepository.revokeAllForUser = revokeAllForUser;
+            return revokeAllForUser;
+        };
+        const signedIn = async () => {
+            const made = makeService();
+            const { refreshToken } = await made.service.login(
+                made.user as any,
+                'credentials' as any,
+            );
+            return { ...made, refreshToken };
+        };
+
+        it.each([
+            ['minutes later', 5 * 60_000],
+            ['days later', 3 * 24 * 60 * 60_000],
+        ])(
+            'is refused and ends no other session when it comes back %s',
+            async (_label, agoMs) => {
+                const { service, refreshToken } = await signedIn();
+                const revokeAllForUser = spent(service, agoMs);
+
+                await expect(
+                    service.refreshToken(refreshToken),
+                ).rejects.toThrow(UnauthorizedException);
+                expect(revokeAllForUser).not.toHaveBeenCalled();
+            },
+        );
+
+        it('is only refused when the session was ended and no renewal exchanged it', async () => {
+            const { service, refreshToken } = await signedIn();
+            const revokeAllForUser = spent(service, undefined);
+
+            await expect(service.refreshToken(refreshToken)).rejects.toThrow(
+                UnauthorizedException,
+            );
+            expect(revokeAllForUser).not.toHaveBeenCalled();
+        });
+
+        it("renews when it is the same browser's twin request, moments later", async () => {
+            const { service, refreshToken } = await signedIn();
+            const revokeAllForUser = spent(service, 2_000);
+
+            await expect(service.refreshToken(refreshToken)).resolves.toEqual(
+                expect.objectContaining({ accessToken: expect.any(String) }),
+            );
+            expect(revokeAllForUser).not.toHaveBeenCalled();
+        });
+
+        it('is only refused when it comes back after the twin requests but within a minute', async () => {
+            const { service, refreshToken } = await signedIn();
+            const revokeAllForUser = spent(service, 30_000);
+
+            await expect(service.refreshToken(refreshToken)).rejects.toThrow(
+                UnauthorizedException,
+            );
+            expect(revokeAllForUser).not.toHaveBeenCalled();
+        });
+
+        it('ends no session for a token that is not signed here', async () => {
+            const { service } = await signedIn();
+            const revokeAllForUser = spent(service, 5 * 60_000);
+
+            await expect(service.refreshToken('not-a-token')).rejects.toThrow(
+                UnauthorizedException,
+            );
+            expect(revokeAllForUser).not.toHaveBeenCalled();
+        });
+
+        it('ends no session when a token that was never spent renews', async () => {
+            const { service, refreshToken } = await signedIn();
+            const revokeAllForUser = jest.fn();
+            (service as any).authRepository.findRefreshToken = jest
+                .fn()
+                .mockResolvedValue({
+                    used: false,
+                    authProvider: 'credentials',
+                    authDetails: {},
+                });
+            (service as any).authRepository.spendRefreshToken = jest
+                .fn()
+                .mockResolvedValue(true);
+            (service as any).authRepository.revokeAllForUser = revokeAllForUser;
+
+            await expect(service.refreshToken(refreshToken)).resolves.toEqual(
+                expect.objectContaining({ accessToken: expect.any(String) }),
+            );
+            expect(revokeAllForUser).not.toHaveBeenCalled();
         });
     });
 

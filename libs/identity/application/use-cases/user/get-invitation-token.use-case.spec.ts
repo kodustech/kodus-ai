@@ -72,9 +72,11 @@ describe('GetInvitationTokenUseCase', () => {
     it('seals the invitation of a pending member of the organization', async () => {
         const { token } = await useCase.execute('invited', 'org-1');
 
+        // Not mailed: the admin holds it, so it proves no address.
         expect(openInvitation(token)).toEqual({
             userId: 'invited',
             email: 'invited@acme.dev',
+            mailed: false,
         });
     });
 

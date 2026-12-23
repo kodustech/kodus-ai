@@ -49,3 +49,22 @@ describe('KODUS_GRAPH_VERSION', () => {
         );
     });
 });
+
+describe('kodus-graph parse never reads a PR filename as an option', () => {
+    it('leaves out paths that start with "-"', async () => {
+        const run = jest
+            .fn()
+            .mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+        const sandbox = { repoDir: '/repo', run } as any;
+
+        await new KodusGraphCli().parseFiles(
+            sandbox,
+            ['--out=/tmp/x', 'src/a.ts'],
+            { outPath: '/tmp/graph/out.json' },
+        );
+
+        const [[command]] = run.mock.calls;
+        expect(command).toContain("--files 'src/a.ts' --repo-dir");
+        expect(command).not.toContain('/tmp/x');
+    });
+});

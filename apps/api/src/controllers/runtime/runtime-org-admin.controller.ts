@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import type { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { Action, ResourceType, Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import { AppliesConnectionScope, CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions, checkRole } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { ApproveEgressUseCase } from '@libs/runtime/api/application/use-cases/approve-egress.use-case';
 import { OrgEgressUseCases, RevokeEgressUseCase } from '@libs/runtime/api/application/use-cases/egress-access.use-cases';
@@ -70,9 +70,11 @@ export class RuntimeOrgAdminController {
         return this.revokeEgress.execute({ user: req.user, environmentId: id, host, reason: body?.reason });
     }
 
-    // Every environment reader (the settings screen shows it to them); changes are the owner's.
+    // Every environment reader (the settings screen shows it to them); changes are the owner's. The org's list and
+    // its audit hold no repository's code, so a member granted only some Git connections reads them too.
     @Get('egress')
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
+    @AppliesConnectionScope()
     @ApiOperation({ summary: "The org's outbound access", description: 'The Kodus recommended list, the org list, who may add hosts and the audit.' })
     getOrgEgress(@Req() req: UserRequest) {
         return this.orgEgress.get(req.user);

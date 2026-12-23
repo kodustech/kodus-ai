@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 
 import { GitHubReaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
+import { isRuntimeCommand } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
@@ -513,6 +514,26 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             commentId,
             reaction: GitHubReaction.EYES,
         });
+    }
+
+    async isCommandByIdentity(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string; identity: GitIdentity },
+    ): Promise<boolean | undefined> {
+        const stored = await this.codeManagement.readComment({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
+            commentId: input.commentId,
+            pullRequestNumber: input.prNumber,
+        });
+        if (stored === undefined) return undefined;
+        if (!stored) return false;
+        const bare = (id: string) => id.replace(/[{}]/g, '').toLowerCase();
+        // An id names one user; a login may be a display name another user can take.
+        const sameAuthor =
+            stored.authorId && input.identity.id
+                ? bare(stored.authorId) === bare(input.identity.id)
+                : !!stored.login && !!input.identity.login && stored.login.toLowerCase() === input.identity.login.toLowerCase();
+        return sameAuthor && stored.pullRequestNumber === input.prNumber && isRuntimeCommand(stored.body);
     }
 
     async userCanWrite(input: OrgTeam & { repositoryId: string; repositoryName: string; identity: GitIdentity }) {

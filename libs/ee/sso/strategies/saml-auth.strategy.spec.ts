@@ -7,6 +7,7 @@ import {
     SSOProtocol,
 } from '@libs/ee/sso/domain/interfaces/ssoConfig.interface';
 
+import { mapSSOError } from '../utils/sso-error.util';
 import { SamlStrategy } from './saml-auth.strategy';
 
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -67,6 +68,7 @@ describe('SamlStrategy SAML options', () => {
         strategy = new SamlStrategy(
             ssoConfigService as any,
             ssoTestSessionService as any,
+            { useOnce: jest.fn() } as any,
         );
     });
 
@@ -117,5 +119,111 @@ describe('SamlStrategy SAML options', () => {
             'test-session-id',
         );
         expect(ssoConfigService.findOne).not.toHaveBeenCalled();
+    });
+});
+
+const ORG = '6f1c1d3e-2b7a-4c55-9a0e-3d2f4b5a6c7d';
+
+const profile = (id?: string) => ({
+    email: 'member@example.com',
+    getAssertion: () => ({
+        Assertion: {
+            $: id ? { ID: id } : {},
+            Conditions: [{ $: { NotOnOrAfter: '2030-01-01T10:01:00.000Z' } }],
+        },
+    }),
+});
+
+/** An in-memory ledger with the same contract as the Postgres one. */
+const memoryLedger = () => {
+    const seen = new Set<string>();
+    return {
+        useOnce: jest.fn(
+            async (organizationId: string, use: { assertionId: string }) => {
+                const key = `${organizationId}|${use.assertionId}`;
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            },
+        ),
+    };
+};
+
+describe('SamlStrategy.validate: an assertion signs in once', () => {
+    const build = (ledger = memoryLedger()) => ({
+        ledger,
+        strategy: new SamlStrategy({} as any, {} as any, ledger as any),
+    });
+    const req = (organizationId = ORG) =>
+        ({ params: { organizationId } }) as any;
+
+    it('signs in the first time an assertion is presented', async () => {
+        const { strategy, ledger } = build();
+
+        await expect(strategy.validate(req(), profile('_a1'))).resolves.toEqual(
+            {
+                email: 'member@example.com',
+                firstName: '',
+                lastName: '',
+                organizationId: ORG,
+            },
+        );
+        expect(ledger.useOnce).toHaveBeenCalledWith(
+            ORG,
+            expect.objectContaining({ assertionId: '_a1' }),
+        );
+    });
+
+    it('refuses the same assertion presented again, as an assertion that cannot be validated', async () => {
+        const { strategy } = build();
+        await strategy.validate(req(), profile('_a1'));
+
+        const replay = strategy.validate(req(), profile('_a1'));
+
+        await expect(replay).rejects.toThrow('SAML assertion was already used');
+        expect(mapSSOError(await replay.catch((e) => e)).reasonCode).toBe(
+            'sso-invalid-assertion',
+        );
+    });
+
+    it('still signs in a new assertion of the same account', async () => {
+        const { strategy } = build();
+        await strategy.validate(req(), profile('_a1'));
+
+        await expect(
+            strategy.validate(req(), profile('_a2')),
+        ).resolves.toMatchObject({ email: 'member@example.com' });
+    });
+
+    it('refuses an assertion without an ID, and records nothing', async () => {
+        const { strategy, ledger } = build();
+
+        await expect(strategy.validate(req(), profile())).rejects.toThrow(
+            'SAML assertion has no ID',
+        );
+        expect(ledger.useOnce).not.toHaveBeenCalled();
+    });
+
+    it('refuses when the record cannot be written, instead of signing in', async () => {
+        const ledger = {
+            useOnce: jest.fn().mockRejectedValue(new Error('connection lost')),
+        };
+        const { strategy } = build(ledger as any);
+
+        await expect(strategy.validate(req(), profile('_a1'))).rejects.toThrow(
+            'connection lost',
+        );
+    });
+
+    it('records nothing for an assertion without a usable email', async () => {
+        const { strategy, ledger } = build();
+
+        await expect(
+            strategy.validate(req(), {
+                ...profile('_a1'),
+                email: 'not-an-email',
+            }),
+        ).rejects.toThrow('Invalid email in SAML assertion');
+        expect(ledger.useOnce).not.toHaveBeenCalled();
     });
 });

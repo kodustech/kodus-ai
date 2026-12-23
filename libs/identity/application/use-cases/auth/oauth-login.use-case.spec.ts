@@ -318,6 +318,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                     {
                         status: signedInAs,
                         emailVerifiedAt: expect.any(Date),
+                        emailVerifiedBy: 'oauth',
                         password: 'rotated-hash',
                     },
                 );
@@ -344,6 +345,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                         status,
                         organization: { uuid: 'o1' },
                         emailVerifiedAt: null,
+                        emailVerifiedBy: 'oauth',
                     }),
                 );
                 loginOk(authService);
@@ -377,6 +379,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                 status: STATUS.PENDING_EMAIL,
                 organization: { uuid: 'o1' },
                 emailVerifiedAt: null,
+                emailVerifiedBy: 'oauth',
             });
             loginOk(authService);
 
@@ -428,6 +431,7 @@ describe('OAuthLoginUseCase — provider token gating', () => {
                 uuid: 'u1',
                 organization: { uuid: 'o1' },
                 emailVerifiedAt: null,
+                emailVerifiedBy: 'oauth',
             });
             loginOk(authService);
 

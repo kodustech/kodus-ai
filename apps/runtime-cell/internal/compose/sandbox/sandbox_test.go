@@ -222,6 +222,93 @@ func TestShellKeysRefuseTheCellsEnvironment(t *testing.T) {
 	}
 }
 
+// A name with no value in environment (a bare list entry, a null in a
+// mapping) is filled by compose from its own environment: `- DOCKER_HOST`
+// used to hand the container the cell's daemon address, since only a '$' in
+// a string was looked for. A name that environment holds is refused; any
+// other stays unset in the container, as compose says.
+func TestEnvironmentRefusesANameComposeWouldFillFromTheCell(t *testing.T) {
+	dir := checkout(t)
+	o := opts(dir)
+	o.HostEnv = []string{"DOCKER_HOST", "OPERATOR_TOKEN"}
+	for name, line := range map[string]string{
+		"bare list entry":    `environment: [DOCKER_HOST]`,
+		"null in a mapping":  `environment: {HOME: }`,
+		"tilde in a mapping": `environment: {PATH: ~}`,
+		"the operator's":     `environment: ["A=1", OPERATOR_TOKEN]`,
+		"compose's own":      `environment: [COMPOSE_PROJECT_NAME]`,
+		"the runtime dir":    `environment: {XDG_RUNTIME_DIR: null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var re *RefusedError
+			if _, err := Apply([]byte("services:\n  app:\n    image: alpine\n    "+line+"\n"), o); !errors.As(err, &re) {
+				t.Fatalf("taken: %v", err)
+			}
+		})
+	}
+	ok := "services:\n  app:\n    image: alpine\n    environment: [NODE_ENV, \"HOME=/srv\", \"PATH=\"]\n"
+	if _, err := Apply([]byte(ok), o); err != nil {
+		t.Fatalf("a name the cell's environment does not hold, and names with a value: %v", err)
+	}
+	ok = "services:\n  app:\n    image: alpine\n    environment: {CI: , HOME: /srv, DOCKER_HOST: \"\"}\n"
+	if _, err := Apply([]byte(ok), o); err != nil {
+		t.Fatalf("a mapping with values: %v", err)
+	}
+}
+
+// An env_file's content is read by compose like the compose file's: a line
+// that is a name alone, or a $NAME in a value, takes the value of compose's
+// own environment. The file used to be checked by its path only, so
+// `P=${DOCKER_HOST}` in it reached the container with the cell's value.
+func TestEnvFileRefusesWhatComposeWouldFillFromTheCell(t *testing.T) {
+	for name, content := range map[string]string{
+		"interpolated":       "A=1\nURL=tcp://${DOCKER_HOST}/x\n",
+		"plain dollar":       "P=/app/bin:$PATH\n",
+		"nested default":     "A=${UNSET:-${OPERATOR_TOKEN}}\n",
+		"a name alone":       "A=1\nHOME\n",
+		"last line, no end":  "A=1\nDOCKER_CONFIG",
+		"exported":           "export XDG_RUNTIME_DIR\n",
+		"blanks around":      "  OPERATOR_TOKEN  \r\n",
+		"yaml style value":   "URL: ${HOME}/x\n",
+		"after a byte order": "\uFEFFHOME\n",
+		"in a value's line":  "A=\"first\n${DOCKER_HOST}\"\n",
+		"after an escape":    "A=$$$PATH\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := checkout(t)
+			if err := os.WriteFile(filepath.Join(dir, "app.env"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			o := opts(dir)
+			o.HostEnv = []string{"DOCKER_HOST", "OPERATOR_TOKEN"}
+			for _, line := range []string{"env_file: ./app.env", "env_file: [./app.env]", "env_file: [{path: ./app.env}]"} {
+				var re *RefusedError
+				if _, err := Apply([]byte("services:\n  app:\n    image: alpine\n    "+line+"\n"), o); !errors.As(err, &re) {
+					t.Fatalf("%s taken: %v", line, err)
+				}
+			}
+		})
+	}
+	dir := checkout(t)
+	ok := "# HOME is the container's\nNODE_ENV\nexport PORT=3000\nURL=http://${APP_HOST:-app}:$PORT\nHOME=/srv\nexported=1\nP=$$PATH\n\n"
+	if err := os.WriteFile(filepath.Join(dir, "app.env"), []byte(ok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := opts(dir)
+	o.HostEnv = []string{"DOCKER_HOST", "OPERATOR_TOKEN"}
+	if _, err := Apply([]byte("services:\n  app:\n    image: alpine\n    env_file: ./app.env\n"), o); err != nil {
+		t.Fatalf("an env file of its own values: %v", err)
+	}
+	// A file too large to check is refused, not passed unread.
+	if err := os.WriteFile(filepath.Join(dir, "big.env"), []byte("A="+strings.Repeat("x", 1<<20)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var re *RefusedError
+	if _, err := Apply([]byte("services:\n  app:\n    image: alpine\n    env_file: ./big.env\n"), o); !errors.As(err, &re) {
+		t.Fatalf("an env file over the bound was taken: %v", err)
+	}
+}
+
 // Every service drops ALL and gets back only ServiceCaps, less what its own
 // cap_drop dropped; it used to keep Docker's whole default set.
 func TestServicesGetOnlyTheServiceCaps(t *testing.T) {

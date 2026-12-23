@@ -9,8 +9,10 @@ export const metadata: Metadata = {
 export default async function CliAuthorizePage({
     searchParams,
 }: {
-    searchParams: Promise<{ state?: string; code?: string }>;
+    searchParams: Promise<{ state?: string }>;
 }) {
-    const { state, code } = await searchParams;
-    return <CliAuthorizeClient state={state} userCode={code} />;
+    // A device code is never read from the URL: the person types the one
+    // their terminal shows (see CliAuthorizeClient).
+    const { state } = await searchParams;
+    return <CliAuthorizeClient state={state} />;
 }

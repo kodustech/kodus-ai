@@ -1,3 +1,4 @@
+import type { EmailProof } from '@libs/identity/domain/user/email-proof';
 import {
     Column,
     Entity,
@@ -45,6 +46,15 @@ export class UserModel extends CoreModel {
      */
     @Column({ name: 'email_verified_at', type: 'timestamptz', nullable: true })
     emailVerifiedAt: Date | null;
+
+    /** How it was proved (email-proof.ts); null when not recorded. */
+    @Column({
+        name: 'email_verified_by',
+        type: 'varchar',
+        length: 16,
+        nullable: true,
+    })
+    emailVerifiedBy: EmailProof | null;
 
     @OneToOne('ProfileModel', 'user')
     profile: ProfileModel[];

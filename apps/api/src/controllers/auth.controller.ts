@@ -273,8 +273,9 @@ export class AuthController {
                 nodeEnv: process.env.API_NODE_ENV,
             });
 
+            // Read by the app's server, never by a script in the page.
             res.cookie('sso_handoff', payload, {
-                httpOnly: false,
+                httpOnly: true,
                 secure: process.env.API_NODE_ENV !== 'development',
                 sameSite: 'lax',
                 path: '/',

@@ -33,8 +33,6 @@ export const useAuth = () => {
         },
     });
 
-    const refreshToken = data?.user.refreshToken!;
-
     return {
         role: data?.user.role!,
         email: data?.user.email!,
@@ -43,7 +41,6 @@ export const useAuth = () => {
         userId: data?.user.userId!,
         status: data?.user.status!,
         accessToken: data?.user.accessToken!,
-        refreshToken,
         organizationId: data?.user.organizationId,
         // The server refreshes with the refresh token in the session cookie;
         // nothing the browser sends on update() is trusted (see auth.ts).

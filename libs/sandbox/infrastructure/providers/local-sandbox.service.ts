@@ -74,8 +74,7 @@ const MAX_BUFFER = 5 * 1024 * 1024; // 5 MB — cap output to prevent memory iss
  * symlinks out of the clone (`find -L/-H/-follow`, `fd -L/--follow`, `grep
  * -R/--dereference-recursive/--dereference`, ast-grep `--follow`), or rewrite
  * files (ast-grep `-U/--update-all`). A flag matched here fails the command.
- * Programs with no entry (cat/head/tail/wc/file) carry no such flag and pass
- * through.
+ * Programs with no entry (cat/head/tail) carry no such flag and pass through.
  *
  * Why `--follow` matters even with the per-argument symlink check below: that
  * check canonicalizes the paths passed as arguments, but `ast-grep . --follow`
@@ -84,13 +83,68 @@ const MAX_BUFFER = 5 * 1024 * 1024; // 5 MB — cap output to prevent memory iss
  * so the realpath check never sees it. The follower flags must be refused
  * outright for every traversing reader.
  */
-const DANGEROUS_FLAGS: Record<string, RegExp> = {
-    'find': /^-(exec|execdir|ok|okdir|delete|fprint|fprintf|fprint0|fls|L|H|follow)$/,
-    'fd': /^(-x|-X|--exec|--exec-batch|-L|--follow)$/,
-    'grep': /^(-R|--dereference-recursive|--dereference)$/,
-    'sg': /^(-U|--update-all|--follow)$/,
-    'ast-grep': /^(-U|--update-all|--follow)$/,
+const DANGEROUS_FLAGS: Record<string, readonly string[]> = {
+    'find': [
+        '-exec',
+        '-execdir',
+        '-ok',
+        '-okdir',
+        '-delete',
+        '-fprint',
+        '-fprintf',
+        '-fprint0',
+        '-fls',
+        '-L',
+        '-H',
+        '-follow',
+        '-files0-from',
+    ],
+    'fd': [
+        '-x',
+        '-X',
+        '--exec',
+        '--exec-batch',
+        '-L',
+        '--follow',
+        // fd's other name for --follow.
+        '--dereference',
+    ],
+    // -S is BSD grep's follow-links switch for a recursive search.
+    'grep': ['-R', '-S', '--dereference-recursive', '--dereference'],
+    'sg': ['-U', '--update-all', '--follow'],
+    'ast-grep': ['-U', '--update-all', '--follow'],
+    // Options that read the paths to open from a file, so the path is
+    // never an argument this check sees.
+    'wc': ['--files0-from'],
+    // -m/-C load or compile a magic file; -f/--files-from read the paths.
+    'file': ['-f', '--files-from', '-m', '--magic-file', '-C', '--compile'],
 };
+
+/**
+ * Whether an argument is one of a program's refused flags, with or without a
+ * joined value (`--exec=sh`).
+ *
+ * The GNU tools take any beginning of a long option that names only one
+ * (`--deref` is `--dereference-recursive`, `--files0` is `--files0-from`), so
+ * an argument that is the beginning of a refused long option is refused too,
+ * whichever program it is for. The cost is an option nobody writes: a
+ * beginning shared with an allowed option is ambiguous to the tool itself.
+ */
+export function isRefusedFlag(program: string, arg: string): boolean {
+    const refused = DANGEROUS_FLAGS[program];
+    if (!refused) {
+        return false;
+    }
+    const name = arg.split('=', 1)[0];
+    if (refused.includes(name)) {
+        return true;
+    }
+    return (
+        name.startsWith('--') &&
+        name.length > 2 &&
+        refused.some((flag) => flag.startsWith(name))
+    );
+}
 
 /**
  * Short-flag characters that carry the same danger as the long forms when they
@@ -105,7 +159,8 @@ const DANGEROUS_FLAGS: Record<string, RegExp> = {
  */
 const DANGEROUS_SHORT_FLAGS: Record<string, Set<string>> = {
     'fd': new Set(['x', 'X', 'L']),
-    'grep': new Set(['R']),
+    'file': new Set(['f', 'm', 'C']),
+    'grep': new Set(['R', 'S']),
     'sg': new Set(['U']),
     'ast-grep': new Set(['U']),
 };
@@ -134,6 +189,170 @@ const GIT_REPOSITORY_ENV = [
  */
 function escapesRoot(rel: string): boolean {
     return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+/**
+ * Every path an argument can name: the argument itself, the value of a
+ * joined long option (`--files0-from=/etc/example`), and the value glued
+ * to a short option. Short options stack before the one that takes the value
+ * (`-ir/etc/passwd` is `-i -r /etc/passwd`), and which letter takes a value
+ * differs per program, so every ending of a short group is a candidate
+ * (`-f/etc/passwd`, `-nf/etc/passwd`, `-irlink`). Each one is checked as a
+ * path.
+ */
+export function argumentPaths(arg: string): string[] {
+    const paths = [arg];
+    const eq = arg.indexOf('=');
+    if (arg.startsWith('-') && eq > 0) {
+        paths.push(arg.slice(eq + 1));
+    }
+    if (/^-[^-]/.test(arg)) {
+        for (let start = 2; start < arg.length; start++) {
+            paths.push(arg.slice(start));
+        }
+    }
+    return paths;
+}
+
+export type ParsedPipeline =
+    { stages: string[][] } | { unsupported: 'syntax' | 'quote' };
+
+/**
+ * Splits a command into the programs of a pipeline and their words, for the
+ * subset the local sandbox runs: words, single and double quotes, and `|`
+ * between programs. `2>&1` as a word is accepted and dropped (both streams
+ * are captured anyway). Any other operator outside quotes, and a quote left
+ * open, is refused.
+ *
+ * A backslash before a quote gives that quote, so a value quoted for a shell
+ * (`'it'\''s'`) is one word, as a shell would give it. Any other backslash is
+ * kept as written (`a\.b` in a pattern, `..\x` in a path).
+ *
+ * The words read here are the exact arguments each program receives, so what
+ * is validated is what runs.
+ */
+export function parsePipeline(command: string): ParsedPipeline {
+    const stages: string[][] = [];
+    let words: string[] = [];
+    let word = '';
+    let inWord = false;
+
+    const endWord = () => {
+        if (inWord) words.push(word);
+        word = '';
+        inWord = false;
+    };
+    const endStage = () => {
+        endWord();
+        if (words.length > 0) stages.push(words);
+        words = [];
+    };
+
+    for (let i = 0; i < command.length; i++) {
+        const ch = command[i];
+
+        if (/\s/.test(ch)) {
+            endWord();
+            continue;
+        }
+
+        if (!inWord && command.startsWith('2>&1', i)) {
+            const after = command[i + 4];
+            if (after === undefined || /\s/.test(after) || after === '|') {
+                i += 3;
+                continue;
+            }
+        }
+
+        if (ch === "'") {
+            const close = command.indexOf("'", i + 1);
+            if (close < 0) return { unsupported: 'quote' };
+            word += command.slice(i + 1, close);
+            inWord = true;
+            i = close;
+            continue;
+        }
+
+        if (ch === '"') {
+            let j = i + 1;
+            for (; j < command.length && command[j] !== '"'; j++) {
+                if (command[j] === '\\' && command[j + 1] === '"') j++;
+                word += command[j];
+            }
+            if (j >= command.length) return { unsupported: 'quote' };
+            inWord = true;
+            i = j;
+            continue;
+        }
+
+        if (ch === '\\' && (command[i + 1] === "'" || command[i + 1] === '"')) {
+            word += command[++i];
+            inWord = true;
+            continue;
+        }
+
+        if (ch === '|') {
+            if (command[i + 1] === '|') return { unsupported: 'syntax' };
+            endStage();
+            continue;
+        }
+
+        if ('<>;&'.includes(ch)) return { unsupported: 'syntax' };
+
+        word += ch;
+        inWord = true;
+    }
+    endStage();
+
+    return { stages };
+}
+
+/** Whether a path leaves the checkout by itself: absolute, or a `..` segment. */
+export function namesOutsidePath(path: string): boolean {
+    return (
+        isAbsolute(path) ||
+        path.startsWith('/') ||
+        /(^|[/\\])\.\.($|[/\\])/.test(path)
+    );
+}
+
+/** Directories of the checkout Kodus itself writes to (graph, linked repos). */
+export const RESERVED_CHECKOUT_DIRS = ['.kodus-graph', '_linked'];
+
+/**
+ * ast-grep reads `sgconfig.yml` from the checkout when no config is named,
+ * and its `customLanguages` entries load shared libraries from the
+ * checkout. The sandbox names this neutral config on every ast-grep
+ * run; a config the command names must be exactly this text.
+ */
+export const NEUTRAL_AST_GREP_CONFIG = 'ruleDirs: []\n';
+const AST_GREP_PROGRAMS = new Set(['sg', 'ast-grep']);
+const AST_GREP_SUBCOMMANDS = new Set([
+    'run',
+    'scan',
+    'test',
+    'new',
+    'lsp',
+    'completions',
+    'help',
+]);
+
+/** The config files an ast-grep argument list names (`--config`, `-c`). */
+export function astGrepConfigArgs(args: string[]): string[] | null {
+    const named: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === '--') break;
+        if (arg === '--config' || arg === '-c') {
+            if (i + 1 >= args.length) return null;
+            named.push(args[++i]);
+        } else if (arg.startsWith('--config=')) {
+            named.push(arg.slice('--config='.length));
+        } else if (/^-c./.test(arg)) {
+            named.push(arg.slice(arg[2] === '=' ? 3 : 2));
+        }
+    }
+    return named;
 }
 
 /**
@@ -330,6 +549,9 @@ export class LocalSandboxService implements ISandboxProvider {
                                 params.includeParentCommit
                                     ? '--depth=2'
                                     : '--depth=1',
+                                // What follows is a repository and a
+                                // refspec, whatever they begin with.
+                                '--',
                                 url,
                                 `${refspec}:${localRef}`,
                             ],
@@ -407,6 +629,7 @@ export class LocalSandboxService implements ISandboxProvider {
                             tempDir,
                             'fetch',
                             '--depth=1',
+                            '--',
                             fetchUrl,
                             `refs/heads/${baseBranch}:${localBaseRef}`,
                         ],
@@ -449,6 +672,17 @@ export class LocalSandboxService implements ISandboxProvider {
             // proceed with the merge-base content.
             if (checkoutSha && unifiedDiff) {
                 await this.applyLocalDiff(tempDir, unifiedDiff);
+            }
+
+            // Kodus writes into these directories of the checkout with shell
+            // commands on this host. Whatever the repository holds under
+            // these names is removed first, so every write and delete stays
+            // inside the checkout; rm removes a symlink itself.
+            for (const reserved of RESERVED_CHECKOUT_DIRS) {
+                await rm(join(tempDir, reserved), {
+                    recursive: true,
+                    force: true,
+                });
             }
 
             const capturedTempDir = tempDir;
@@ -854,38 +1088,24 @@ export class LocalSandboxService implements ISandboxProvider {
                     };
                 }
 
-                const outsideQuotes = command
-                    .replace(/"[^"]*"|'[^']*'/g, '')
-                    .replace(/\b2>&1\b/g, '');
-                if (/(?:>>|<<|>|<|;|&&|\|\|)/.test(outsideQuotes)) {
+                // One reading of the command gives the stages and the exact
+                // words each program receives; everything below validates
+                // those words.
+                const parsed = parsePipeline(command);
+                if ('unsupported' in parsed) {
                     return {
                         stdout: `Unsupported shell syntax in local sandbox: ${command}`,
                         stderr: '',
                         exitCode: 1,
                     };
                 }
-
-                // Split into pipeline stages on top-level `|` (respecting quotes).
-                const stages = command
-                    .split(/\|(?=(?:[^"']*(?:"[^"]*"|'[^']*'))*[^"']*$)/)
-                    .map((s) => s.trim())
-                    .filter(Boolean);
+                if (parsed.stages.length === 0) {
+                    return { stdout: '', stderr: '', exitCode: 1 };
+                }
 
                 const validated: Array<{ program: string; args: string[] }> =
                     [];
-                for (const stage of stages) {
-                    // Drop `2>&1` tokens — stdout/stderr are captured separately
-                    // below, so the redirect is a no-op for our purposes.
-                    const parts =
-                        stage.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
-                    if (parts.length === 0) {
-                        return { stdout: '', stderr: '', exitCode: 1 };
-                    }
-                    const tokens = parts
-                        .map((p) => p.replace(/^['"]|['"]$/g, ''))
-                        .filter((t) => t !== '2>&1');
-                    const [program, ...args] = tokens;
-
+                for (const [program, ...args] of parsed.stages) {
                     if (!ALLOWED_PROGRAMS.has(program)) {
                         return {
                             stdout: `Program "${program}" is not allowed in local sandbox. Allowed: ${[...ALLOWED_PROGRAMS].join(', ')}`,
@@ -913,11 +1133,8 @@ export class LocalSandboxService implements ISandboxProvider {
                     // `isAbsolute` is platform-aware; the extra `startsWith('/')`
                     // keeps POSIX absolute paths blocked even when running on
                     // Windows (defense in depth).
-                    const hasTraversal = args.some(
-                        (a) =>
-                            isAbsolute(a) ||
-                            a.startsWith('/') ||
-                            /(^|[/\\])\.\.($|[/\\])/.test(a),
+                    const hasTraversal = args.some((a) =>
+                        argumentPaths(a).some(namesOutsidePath),
                     );
                     if (hasTraversal) {
                         return {
@@ -934,14 +1151,13 @@ export class LocalSandboxService implements ISandboxProvider {
                     // symlinks out of the clone (`find -L`, `grep -R`). The
                     // whitelist alone does not make them read-only, so reject
                     // those flags per program. Readers without such flags
-                    // (cat/head/tail/wc/file) have no entry and pass through.
-                    const dangerousFlag = DANGEROUS_FLAGS[program];
-                    if (dangerousFlag) {
+                    // (cat/head/tail) have no entry and pass through.
+                    if (DANGEROUS_FLAGS[program]) {
                         const shortFlags = DANGEROUS_SHORT_FLAGS[program];
                         const bad = args.find((a) => {
                             // Long/exact forms, incl. the joined `--exec=sh`
-                            // / `-x=sh`: strip any `=value` before testing.
-                            if (dangerousFlag.test(a.split('=', 1)[0])) {
+                            // / `-x=sh`, and any beginning of a long one.
+                            if (isRefusedFlag(program, a)) {
                                 return true;
                             }
                             // Short-flag cluster (`-Rn`, `-xsh`, `-Lx`): a
@@ -965,6 +1181,22 @@ export class LocalSandboxService implements ISandboxProvider {
                         }
                     }
 
+                    if (AST_GREP_PROGRAMS.has(program)) {
+                        const configArgs = await this.astGrepArgs(
+                            repoDir,
+                            args,
+                        );
+                        if (!configArgs) {
+                            return {
+                                stdout: `"${program}" may only use the sandbox's own config in local sandbox (a checkout's sgconfig can load native code).`,
+                                stderr: '',
+                                exitCode: 1,
+                            };
+                        }
+                        validated.push({ program, args: configArgs });
+                        continue;
+                    }
+
                     validated.push({ program, args });
                 }
 
@@ -977,7 +1209,7 @@ export class LocalSandboxService implements ISandboxProvider {
                 // patterns, flag values) don't exist on disk and are skipped.
                 const repoRealForArgs = await realpath(repoDir);
                 for (const { args } of validated) {
-                    for (const arg of args) {
+                    for (const arg of args.flatMap(argumentPaths)) {
                         // Check EVERY argument, including `-`-prefixed ones: a
                         // committed symlink can be named `-foo` and read with
                         // `cat -- -foo`, and skipping dashes here let it escape
@@ -1187,9 +1419,17 @@ export class LocalSandboxService implements ISandboxProvider {
         repoDir: string,
         unifiedDiff: string,
     ): Promise<void> {
-        const patchPath = join(repoDir, '.kodus-cli.patch');
+        // Outside the checkout: the write must land at the path named, and
+        // a path inside the checkout may itself be a symlink.
+        let patchDir: string;
+        let patchPath: string;
         try {
-            await writeFile(patchPath, unifiedDiff, 'utf-8');
+            patchDir = await mkdtemp(join(tmpdir(), 'kodus-cli-patch-'));
+            patchPath = join(patchDir, 'local.patch');
+            await writeFile(patchPath, unifiedDiff, {
+                encoding: 'utf-8',
+                flag: 'wx',
+            });
         } catch (error) {
             this.logger.warn({
                 message:
@@ -1200,6 +1440,19 @@ export class LocalSandboxService implements ISandboxProvider {
             return;
         }
 
+        try {
+            await this.applyPatchFile(repoDir, patchPath);
+        } finally {
+            await rm(patchDir, { recursive: true, force: true }).catch(
+                () => undefined,
+            );
+        }
+    }
+
+    private async applyPatchFile(
+        repoDir: string,
+        patchPath: string,
+    ): Promise<void> {
         // Configure dummy identity so `--3way` can write merge commits if
         // it needs to.
         try {
@@ -1277,6 +1530,59 @@ export class LocalSandboxService implements ISandboxProvider {
                 },
             });
         }
+    }
+
+    private neutralAstGrepConfigPath?: Promise<string>;
+
+    /** A neutral sgconfig outside every checkout, written once. */
+    private neutralAstGrepConfig(): Promise<string> {
+        this.neutralAstGrepConfigPath ??= (async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'kodus-sg-'));
+            const path = join(dir, 'sgconfig.yml');
+            await writeFile(path, NEUTRAL_AST_GREP_CONFIG, 'utf-8');
+            return path;
+        })();
+        return this.neutralAstGrepConfigPath;
+    }
+
+    /**
+     * The arguments an ast-grep run may go on with: a config it names must be
+     * a file of the checkout holding exactly the neutral config; with none
+     * named, the sandbox's neutral config is added so ast-grep does not read
+     * the checkout's own. Null refuses the command.
+     */
+    private async astGrepArgs(
+        repoDir: string,
+        args: string[],
+    ): Promise<string[] | null> {
+        const named = astGrepConfigArgs(args);
+        if (!named) return null;
+        if (named.length) {
+            const repoReal = await realpath(repoDir);
+            for (const config of named) {
+                if (namesOutsidePath(config)) return null;
+                try {
+                    const real = await realpath(join(repoDir, config));
+                    if (!this.isPathInside(repoReal, real)) return null;
+                    if (
+                        (await readFile(real, 'utf-8')) !==
+                        NEUTRAL_AST_GREP_CONFIG
+                    ) {
+                        return null;
+                    }
+                } catch {
+                    return null;
+                }
+            }
+            return args;
+        }
+        const config = `--config=${await this.neutralAstGrepConfig()}`;
+        // ast-grep's form without a subcommand is `run` and refuses
+        // `--config`, so that form is spelled out as `run`.
+        if (!AST_GREP_SUBCOMMANDS.has(args[0])) {
+            return ['run', config, ...args];
+        }
+        return [args[0], config, ...args.slice(1)];
     }
 
     /**

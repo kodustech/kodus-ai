@@ -79,6 +79,9 @@ export class DevStubRuntimeGit implements RuntimeGitPort {
     isOrganizationMember(input: Parameters<RuntimeGitPort['isOrganizationMember']>[0]) {
         return this.real.isOrganizationMember(input);
     }
+    isCommandByIdentity(input: Parameters<RuntimeGitPort['isCommandByIdentity']>[0]) {
+        return this.real.isCommandByIdentity(input);
+    }
     async readSubmoduleAtCommit(input: Parameters<NonNullable<RuntimeGitPort['readSubmoduleAtCommit']>>[0]) {
         if (this.repo(input.repositoryId)) return null;
         return this.real.readSubmoduleAtCommit ? this.real.readSubmoduleAtCommit(input) : 'unsupported_platform';

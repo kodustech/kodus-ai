@@ -9,7 +9,7 @@
 #   SERVICE_TYPE=api | worker | webhooks
 # =============================================================================
 
-FROM docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS base
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS base
 WORKDIR /usr/src/app
 
 ARG API_CLOUD_MODE=false
@@ -61,7 +61,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 RUN pnpm install --frozen-lockfile --prod
 
 # Runtime stage — single stage, service selected via SERVICE_TYPE
-FROM docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
 
@@ -75,7 +75,10 @@ ENV RELEASE_VERSION=${RELEASE_VERSION}
 ENV SENTRY_RELEASE=${RELEASE_VERSION}
 ENV SERVICE_TYPE=${SERVICE_TYPE}
 
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates procps
+# npm is removed: nothing in this image runs it (the entrypoints call node
+# directly), and the tar it bundles has unfixed flaws no npm release has taken.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates procps \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 COPY --chown=1000:1000 --from=prod-deps /usr/src/app/node_modules ./node_modules
 COPY --chown=1000:1000 --from=build /usr/src/app/dist ./dist

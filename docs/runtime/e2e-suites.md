@@ -755,6 +755,10 @@ the suite run starts, updated at each phase (first pass, re-run), closed with th
 
 - **Summary table**: totals (passed / failed / skipped), then one row per class: `regression`, `pre_existing`,
   `flaky`, `unclassified`; time-to-result, machine minutes, the baseline sha used and `baseDrift`.
+  The summary is at most 20,000 characters (`SUITE_CHECK_SUMMARY_MAX_CHARS`; GitHub's limit for a check summary is
+  taken as 65,535, Checks API docs, not fetched here): over it, the newly failing tests of quarantined specs it lists
+  leave from the last one back with a line that counts them, the PR selection line names its first 20 areas, and a
+  line says the summary was shortened. The counts and the selection always stay.
 - **Annotations**: one per failing test of class `regression` (and `unclassified`), file = the spec, line = the
   failing line from the error stack when it is in the spec, message = the error, cut at 400 chars and redacted. GitHub
   accepts at most 50 annotations per request (Checks API docs, not fetched here); more go in follow-up updates of the
@@ -788,7 +792,7 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
 - Select automatic events in Flows or the environment settings. A null `suiteCiEvents` keeps opening, reopening, ready for review and pushes.
   To skip pushes and check again on approval, set `["opened","reopened","ready_for_review","approved"]`. Choose only `["approved"]`
   to wait for a GitHub approval. The integration needs pull request review events. GitHub must confirm that a human owner,
-  member or collaborator approved the current head. Each event works independently.
+  member or collaborator with write access to the repository approved the current head. Each event works independently.
   With approval enabled, automatic requests share an ID per environment, PR, head and base, including after failure. A new base
   allows another request on a selected event. Manual requests retain their own IDs.
 - By default the PR side uses the head. Set `suiteCiPolicy.merge` to true for the test merge of a mergeable GitHub PR.

@@ -116,7 +116,7 @@ function build(slot: Record<string, unknown> | null = null) {
         permissionValidationService as any,
         mcpManagerService as any,
     );
-    return { provider, runAiSdkLLMInSpan };
+    return { provider, runAiSdkLLMInSpan, mcpManagerService };
 }
 
 const ctx = {
@@ -312,14 +312,66 @@ describe('ConversationAgentProvider (harness wiring)', () => {
             append: jest.fn().mockResolvedValue(undefined),
         };
 
-        const history = await (provider as any).loadThreadHistory({
-            id: 'th1',
-        });
+        const history = await (provider as any).loadThreadHistory(
+            { id: 'th1' },
+            { organizationId: 'org-1', teamId: 'team-1' },
+        );
 
-        expect(load).toHaveBeenCalledWith('th1');
+        // The record of the asking organization, not any record of the thread.
+        expect(load).toHaveBeenCalledWith('th1', { organizationId: 'org-1' });
         expect(history).toHaveLength(10);
         expect(history.at(0).content).toBe('turn-20');
         expect(history.at(-1).content).toBe('turn-29');
+    });
+
+    it('reads a conversation stored under the earlier thread id, within the organization, before the current turns', async () => {
+        const { provider } = build();
+        const records: Record<
+            string,
+            Array<{ role: string; content: string }>
+        > = {
+            'TR-old': [
+                { role: 'user', content: 'offer?' },
+                { role: 'assistant', content: 'shall I?' },
+            ],
+            'th1': [{ role: 'user', content: 'yes' }],
+        };
+        const load = jest.fn(async (id: string) => records[id] ?? []);
+        (provider as any).conversationStore = {
+            load,
+            append: jest.fn().mockResolvedValue(undefined),
+        };
+
+        const history = await (provider as any).loadThreadHistory(
+            { id: 'th1', metadata: { legacyThreadId: 'TR-old' } },
+            { organizationId: 'org-1', teamId: 'team-1' },
+        );
+
+        expect(load).toHaveBeenCalledWith('TR-old', {
+            organizationId: 'org-1',
+        });
+        expect(history.map((m: { content: string }) => m.content)).toEqual([
+            'offer?',
+            'shall I?',
+            'yes',
+        ]);
+    });
+
+    it('does not read the earlier thread id without an organization', async () => {
+        const { provider } = build();
+        const load = jest.fn().mockResolvedValue([]);
+        (provider as any).conversationStore = {
+            load,
+            append: jest.fn().mockResolvedValue(undefined),
+        };
+
+        await (provider as any).loadThreadHistory(
+            { id: 'th1', metadata: { legacyThreadId: 'TR-old' } },
+            {},
+        );
+
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(load).not.toHaveBeenCalledWith('TR-old', expect.anything());
     });
 
     it('answers without history when the store fails', async () => {
@@ -343,6 +395,47 @@ describe('ConversationAgentProvider (harness wiring)', () => {
                 organizationAndTeamData: { organizationId: 'o' },
             } as any),
         ).rejects.toThrow();
+    });
+});
+
+describe("ConversationAgentProvider — the organization's MCP servers", () => {
+    it('connects to none of them when the caller grants no access', async () => {
+        modelRef.model = makeModel('answer');
+        const { provider, mcpManagerService } = build();
+
+        await expect(provider.execute('hi', ctx)).resolves.toContain('answer');
+
+        expect(mcpManagerService.getConnections).not.toHaveBeenCalled();
+    });
+
+    it('connects for the repositories the caller grants', async () => {
+        modelRef.model = makeModel('answer');
+        const { provider, mcpManagerService } = build();
+        const repositories = [{ id: '42', names: ['api', 'acme/api'] }];
+
+        await provider.execute('hi', {
+            ...ctx,
+            organizationAccess: { repositories },
+        });
+
+        expect(mcpManagerService.getConnections).toHaveBeenCalledWith(
+            ctx.organizationAndTeamData,
+            true,
+            { repositories },
+        );
+    });
+
+    it('connects for every repository when the caller grants the organization', async () => {
+        modelRef.model = makeModel('answer');
+        const { provider, mcpManagerService } = build();
+
+        await provider.execute('hi', { ...ctx, organizationAccess: {} });
+
+        expect(mcpManagerService.getConnections).toHaveBeenCalledWith(
+            ctx.organizationAndTeamData,
+            true,
+            { repositories: undefined },
+        );
     });
 });
 

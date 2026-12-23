@@ -14,7 +14,17 @@ import {
 const KEY_LABEL = 'kodus/user-invitation/v1';
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export type InvitationClaims = { userId: string; email: string };
+/**
+ * `mailed` marks a token that went out in the invitation email, so whoever
+ * holds it reads that mailbox. The admin's "copy invite link" token is not
+ * mailed: the admin holds it, and accepting it proves nothing about the
+ * address.
+ */
+export type InvitationClaims = {
+    userId: string;
+    email: string;
+    mailed?: boolean;
+};
 
 const tokens = sealedTokens<InvitationClaims>(KEY_LABEL, INVITATION_TTL_MS);
 
@@ -23,7 +33,11 @@ export function sealInvitation(
     now = Date.now(),
 ): string {
     return tokens.seal(
-        { userId: claims.userId, email: claims.email.toLowerCase() },
+        {
+            userId: claims.userId,
+            email: claims.email.toLowerCase(),
+            ...(claims.mailed ? { mailed: true } : {}),
+        },
         now,
     );
 }
@@ -34,9 +48,9 @@ export function openInvitation(
     now = Date.now(),
 ): InvitationClaims | null {
     try {
-        const { userId, email } = tokens.open(token, now);
+        const { userId, email, mailed } = tokens.open(token, now);
         return typeof userId === 'string' && typeof email === 'string'
-            ? { userId, email }
+            ? { userId, email, mailed: mailed === true }
             : null;
     } catch (err) {
         if (err instanceof SealedTokenError) return null;

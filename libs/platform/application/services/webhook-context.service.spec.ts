@@ -5,6 +5,7 @@ import { TEAM_AUTOMATION_SERVICE_TOKEN } from '@libs/automation/domain/teamAutom
 import { AUTOMATION_SERVICE_TOKEN } from '@libs/automation/domain/automation/contracts/automation.service';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { WebhookSecretUpgradeService } from './webhook-secret-upgrade.service';
 
 describe('WebhookContextService', () => {
     let service: WebhookContextService;
@@ -16,13 +17,13 @@ describe('WebhookContextService', () => {
         const config = buildConfig('org', 'team');
         const row = { ...config, integration: { ...config.integration, uuid: 'conn', reviewEnabled: false } };
         integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue([row]);
-        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7')).toEqual({
+        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7', { signature: null })).toEqual({
             organizationAndTeamData: { organizationId: 'org', teamId: 'team', integrationId: 'conn' },
         });
         expect(automationServiceMock.find).not.toHaveBeenCalled();
-        expect(await service.getContext(PlatformType.GITHUB, '7')).toBeNull();
+        expect(await service.getContext(PlatformType.GITHUB, '7', { signature: null })).toBeNull();
         integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue([row, row]);
-        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7')).toBeNull();
+        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7', { signature: null })).toBeNull();
     });
 
     const buildConfig = (
@@ -67,6 +68,10 @@ describe('WebhookContextService', () => {
                     provide: AUTOMATION_SERVICE_TOKEN,
                     useValue: automationServiceMock,
                 },
+                {
+                    provide: WebhookSecretUpgradeService,
+                    useValue: { request: jest.fn(), markSigned: jest.fn() },
+                },
             ],
         }).compile();
 
@@ -82,7 +87,9 @@ describe('WebhookContextService', () => {
             [config],
         );
 
-        const result = await service.getContext(platformType, repositoryId);
+        const result = await service.getContext(platformType, repositoryId, {
+            signature: null,
+        });
 
         expect(result).toEqual({
             organizationAndTeamData: {
@@ -105,7 +112,9 @@ describe('WebhookContextService', () => {
             [],
         );
 
-        const result = await service.getContext(PlatformType.GITHUB, '123');
+        const result = await service.getContext(PlatformType.GITHUB, '123', {
+            signature: null,
+        });
 
         expect(result).toBeNull();
     });
@@ -121,7 +130,9 @@ describe('WebhookContextService', () => {
             [config],
         );
 
-        const result = await service.getContext(PlatformType.GITHUB, '123');
+        const result = await service.getContext(PlatformType.GITHUB, '123', {
+            signature: null,
+        });
 
         expect(result).toBeNull();
     });
@@ -140,6 +151,7 @@ describe('WebhookContextService', () => {
 
             const result = await service.getContext(PlatformType.GITLAB, '93', {
                 host: 'gitlab-c.example',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -158,6 +170,7 @@ describe('WebhookContextService', () => {
 
             const result = await service.getContext(PlatformType.GITLAB, '93', {
                 host: 'https://gitlab-c.example/initech/portal',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -175,6 +188,7 @@ describe('WebhookContextService', () => {
 
             const result = await service.getContext(PlatformType.GITLAB, '93', {
                 host: 'unrelated.host',
+                signature: null,
             });
 
             expect(result).toBeNull();
@@ -190,6 +204,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(PlatformType.GITLAB, '9', {
                 host: 'gitlab-b.example',
                 repositoryFullName: 'other/project',
+                signature: null,
             });
 
             expect(result).toBeNull();
@@ -211,6 +226,7 @@ describe('WebhookContextService', () => {
 
             const result = await service.getContext(PlatformType.GITLAB, '9', {
                 host: 'gitlab-b.example',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -226,7 +242,9 @@ describe('WebhookContextService', () => {
                 [configA, configB],
             );
 
-            const result = await service.getContext(PlatformType.GITLAB, '93');
+            const result = await service.getContext(PlatformType.GITLAB, '93', {
+                signature: null,
+            });
 
             expect(result).toBeNull();
         });
@@ -241,6 +259,7 @@ describe('WebhookContextService', () => {
 
             const result = await service.getContext(PlatformType.GITLAB, '93', {
                 host: 'gitlab-c.example',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -255,6 +274,7 @@ describe('WebhookContextService', () => {
 
             const result = await service.getContext(PlatformType.GITLAB, '93', {
                 host: 'gitlab.example.com',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -281,6 +301,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(PlatformType.GITLAB, '9', {
                 host: 'gitlab-b.example',
                 repositoryFullName: 'acme/api',
+                signature: null,
             });
 
             expect(result).toBeNull();
@@ -317,6 +338,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(PlatformType.GITLAB, '9', {
                 host: 'gitlab.acme.com',
                 repositoryFullName: 'acme/api',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -338,6 +360,7 @@ describe('WebhookContextService', () => {
 
             const result = await service.getContext(PlatformType.GITLAB, '93', {
                 host: 'gitlab.example.com',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -359,6 +382,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(PlatformType.GITLAB, '9', {
                 host: 'gitlab.acme.example',
                 repositoryFullName: 'acme/api',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -385,6 +409,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(PlatformType.GITHUB, '9', {
                 host: 'ghe-b.example',
                 repositoryFullName: 'acme/api',
+                signature: null,
             });
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -400,6 +425,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(PlatformType.GITHUB, '9', {
                 host: 'ghe-b.example',
                 repositoryFullName: 'acme/api',
+                signature: null,
             });
 
             expect(result).toBeNull();
@@ -428,7 +454,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(
                 PlatformType.BITBUCKET,
                 '84',
-                fromWeb,
+                { ...fromWeb, signature: null },
             );
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -444,7 +470,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(
                 PlatformType.BITBUCKET,
                 '84',
-                fromWeb,
+                { ...fromWeb, signature: null },
             );
 
             expect(result).toBeNull();
@@ -458,6 +484,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(
                 PlatformType.BITBUCKET,
                 '84',
+                { signature: null },
             );
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -500,7 +527,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(
                 PlatformType.FORGEJO,
                 '26',
-                fromBeta,
+                { ...fromBeta, signature: null },
             );
 
             expect(result?.organizationAndTeamData).toEqual({
@@ -524,7 +551,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(
                 PlatformType.FORGEJO,
                 '26',
-                fromBeta,
+                { ...fromBeta, signature: null },
             );
 
             expect(result?.organizationAndTeamData.organizationId).toBe(
@@ -543,7 +570,7 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(
                 PlatformType.FORGEJO,
                 '26',
-                fromBeta,
+                { ...fromBeta, signature: null },
             );
 
             expect(result).toBeNull();
@@ -570,7 +597,11 @@ describe('WebhookContextService', () => {
                 [alpha],
             );
 
-            const result = await service.getContext(PlatformType.FORGEJO, '26');
+            const result = await service.getContext(
+                PlatformType.FORGEJO,
+                '26',
+                { signature: null },
+            );
 
             expect(result).toBeNull();
         });
@@ -594,7 +625,11 @@ describe('WebhookContextService', () => {
                 [connectionConfig('conn-gh-b')],
             );
 
-            const result = await service.getContext(PlatformType.GITHUB, '123');
+            const result = await service.getContext(
+                PlatformType.GITHUB,
+                '123',
+                { signature: null },
+            );
 
             expect(result?.organizationAndTeamData).toEqual({
                 organizationId: 'org-uuid',
@@ -611,7 +646,11 @@ describe('WebhookContextService', () => {
                 [connectionConfig('conn-off', false)],
             );
 
-            const result = await service.getContext(PlatformType.GITHUB, '123');
+            const result = await service.getContext(
+                PlatformType.GITHUB,
+                '123',
+                { signature: null },
+            );
 
             expect(result).toBeNull();
             expect(warn).toHaveBeenCalledWith(
@@ -637,7 +676,13 @@ describe('WebhookContextService', () => {
                 .spyOn((service as any).logger, 'warn')
                 .mockImplementation(() => undefined);
 
-            const result = await service.getContext(PlatformType.GITHUB, '123');
+            const result = await service.getContext(
+                PlatformType.GITHUB,
+                '123',
+                {
+                    signature: null,
+                },
+            );
 
             expect(result).toBeNull();
             expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -664,7 +709,13 @@ describe('WebhookContextService', () => {
                 .spyOn((service as any).logger, 'warn')
                 .mockImplementation(() => undefined);
 
-            const result = await service.getContext(PlatformType.GITHUB, '123');
+            const result = await service.getContext(
+                PlatformType.GITHUB,
+                '123',
+                {
+                    signature: null,
+                },
+            );
 
             expect(result).toBeNull();
             expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -686,7 +737,13 @@ describe('WebhookContextService', () => {
                 .spyOn((service as any).logger, 'warn')
                 .mockImplementation(() => undefined);
 
-            const result = await service.getContext(PlatformType.GITHUB, '123');
+            const result = await service.getContext(
+                PlatformType.GITHUB,
+                '123',
+                {
+                    signature: null,
+                },
+            );
 
             expect(result).not.toBeNull();
             expect(warnSpy).not.toHaveBeenCalled();

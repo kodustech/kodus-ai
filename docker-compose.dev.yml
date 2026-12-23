@@ -39,6 +39,12 @@ x-app-service-template: &app-service-defaults
         - node_modules_cache:/usr/src/app/node_modules
         - pnpm_store:/usr/src/app/.pnpm-store
         - logs_data:/usr/src/app/logs
+    # The code mount is the whole checkout, and the Runtime's dev material sits in it (.runtime-openbao: the unseal key and every
+    # AppRole; .runtime-certs: the CA key and each service's key). An empty read-only tmpfs covers both in every service, so a
+    # service reads only the files of its own mounts (kodus-api: /certs). A service that sets its own `volumes` still inherits this.
+    tmpfs: &runtime-material-covered
+        - /usr/src/app/.runtime-openbao:ro
+        - /usr/src/app/.runtime-certs:ro
     networks:
         - kodus-backend-services
         - shared-network
@@ -77,13 +83,16 @@ x-runtime-env: &runtime-env
     DBOS_LOG_LEVEL: warn
 
 x-runtime-service-template: &runtime-service-defaults
-    image: node:22.23.4-slim
+    image: node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
     working_dir: /usr/src/app
     volumes:
         - .:/usr/src/app:delegated
         - ${RUNTIME_NODE_MODULES:-./node_modules}:/usr/src/app/node_modules:ro
         - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
         - runtime_streams:/data/runtime-streams
+    # As in the app template: the checkout's .runtime-openbao and .runtime-certs are covered; /certs and, for the hub alone,
+    # /openbao-hub are the mounts these services read.
+    tmpfs: *runtime-material-covered
     restart: unless-stopped
     # The hub and the worker create the kodus_runtime database on boot when it
     # is missing (apps/runtime/src/shared/persistence/runtime-schema.ts ensureDatabase).
@@ -226,7 +235,8 @@ services:
             - pnpm_store:/usr/src/app/.pnpm-store
             - logs_data:/usr/src/app/logs
             - runtime_streams:/data/runtime-streams:ro
-            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...). Never the ops-admin AppRole: it stays in .runtime-openbao.
+            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...): the API's own, which writes and never reads a value back.
+            # Never the hub's AppRole (.runtime-openbao/hub, runtime-hub only) or the ops-admin's (.runtime-openbao).
             - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
 
     worker:
@@ -712,6 +722,15 @@ services:
         <<: *runtime-service-defaults
         container_name: kodus_runtime_hub
         profiles: ['runtime']
+        volumes:
+            # The template's volumes, and the hub's own.
+            - .:/usr/src/app:delegated
+            - ${RUNTIME_NODE_MODULES:-./node_modules}:/usr/src/app/node_modules:ro
+            - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
+            - runtime_streams:/data/runtime-streams
+            # The hub's OpenBao AppRole and client certificate (hub.env names /openbao-hub/...), written by scripts/runtime/dev-openbao.sh.
+            # Only this service mounts it: that AppRole mints a read token for any organization, and /certs is every service's.
+            - ${RUNTIME_OPENBAO_DIR:-./.runtime-openbao}/hub:/openbao-hub:ro
         env_file:
             # The hub's OpenBao AppRole (mints the per-claim token a cell reads one org's secrets with), written by
             # scripts/runtime/dev-openbao.sh; absent: claims carry no secret token and a cell drops their secrets.
@@ -910,6 +929,10 @@ services:
             - evidence-s3
         restart: 'no'
         command: node -r ts-node/register/transpile-only -r tsconfig-paths/register apps/runtime/src/e2e/evidence-bucket.ts
+        volumes:
+            # The code only: it speaks to the bucket with the keys of its environment and reads no certificate.
+            - .:/usr/src/app:delegated
+            - ${RUNTIME_NODE_MODULES:-./node_modules}:/usr/src/app/node_modules:ro
         environment:
             <<: *runtime-env
         depends_on:
@@ -921,8 +944,10 @@ services:
     #   RUNTIME_OPENBAO_UID=$(id -u) docker compose -f docker-compose.dev.yml --profile runtime-secrets up -d runtime-openbao
     # the API loads .runtime-certs/openbao/api.env by itself when it exists (kodus-api env_file). The server's material (unseal key,
     # TLS key, Postgres password, every AppRole id including the break-glass ops-admin's) is in .runtime-openbao (RUNTIME_OPENBAO_DIR),
-    # which only the two OpenBao services mount; .runtime-certs/openbao holds only the CA and the API's and hub's AppRole ids and client certificates, because
-    # the API, hub and worker mount all of .runtime-certs. Storage is the dev Postgres, database
+    # which only the two OpenBao services mount; .runtime-certs/openbao holds only the CA and the API's AppRole ids and client certificate, because
+    # the API, hub, worker, fleet and preview edge mount all of .runtime-certs; the hub's AppRole ids and client certificate are in
+    # .runtime-openbao/hub, which only runtime-hub mounts (/openbao-hub). Both directories sit in the checkout by default, so the two
+    # service templates cover them inside the code mount (their `tmpfs`). Storage is the dev Postgres, database
     # kodus_openbao with its own role; static-key auto-unseal; self-initialized on the first start (KV v2
     # at runtime-kv, the API and injector policies and AppRoles). No root token survives the init.
     # Unmodified upstream image (MPL-2.0), pinned by digest.

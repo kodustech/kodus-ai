@@ -1,6 +1,8 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
+import { PermissionsAbilityFactory } from '@libs/identity/infrastructure/adapters/services/permissions/permissionsAbility.factory';
 import { RECOMMENDED_EGRESS_VERSION } from '@libs/runtime/protocol/egress-catalog';
 
 import { RuntimeEgressAccess } from '../application/egress-access.service';
@@ -110,6 +112,23 @@ describe('org outbound access (D2, D3)', () => {
             jest.spyOn(r.reader, broken).mockRejectedValue(new Error('runtime db down'));
             await expect(r.org.get(contributor)).rejects.toThrow('runtime db down');
         }
+    });
+
+    it('shows it to a member granted only some Git connections, who still cannot change it', async () => {
+        const granted = {
+            readScopeFor: async () => ({ kind: 'connections', connectionIds: ['conn-a'], repositoryIds: [REPO], repositoryNames: ['acme/shop'] }),
+        } as any;
+        const authorization = new AuthorizationService(new PermissionsAbilityFactory({ findOne: async () => ({ permissions: { assignedRepositoryIds: [] } }) } as any, granted));
+        const r = rig();
+        const org = new OrgEgressUseCases(authorization, new RuntimeEgressAccess(authorization, r.reader), r.outbox as any, clock, r.reader);
+        await expect(org.get(contributor)).resolves.toMatchObject({ orgList: [{ host: 'cdn.vendor.example' }], settings: { whoMayAdd: 'owners' } });
+        await expect(org.update(contributor, { recommendedEnabled: false })).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('refuses a caller who reads no environment', async () => {
+        const r = rig();
+        await expect(r.org.get(user(Role.BILLING_MANAGER))).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(r.org.get({ ...contributor, organization: undefined })).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('lets an owner turn the recommended list off and change who may add hosts; nobody else', async () => {

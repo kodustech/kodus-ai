@@ -41,22 +41,44 @@ ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/kody-guest ./cmd/kody-guest
 
+# betterleaks and osv-scanner are built from their tagged source rather than
+# taken from the release binaries: those were linked with a Go and with
+# libraries that have since had security fixes. Same stage as
+# docker/Dockerfile (analyzer-build): keep the versions, commits and module
+# bumps equal in both and in e2b-sandbox/template.ts.
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS analyzer-build
+ARG TARGETARCH
+ARG BETTERLEAKS_VERSION=1.10.1
+ARG BETTERLEAKS_COMMIT=39d5bdcf34db54e944facac5cf6e8b03db5e2b99
+ARG OSV_SCANNER_VERSION=2.7.1
+ARG OSV_SCANNER_COMMIT=02f96a40691c2d155fdda799af436e111231e365
+ENV CGO_ENABLED=0 GOOS=linux GOFLAGS=-trimpath
+RUN git clone -q -c advice.detachedHead=false --depth 1 --branch "v${BETTERLEAKS_VERSION}" \
+       https://github.com/betterleaks/betterleaks /src/betterleaks \
+  && test "$(git -C /src/betterleaks rev-parse HEAD)" = "$BETTERLEAKS_COMMIT" \
+  && cd /src/betterleaks \
+  && go get github.com/klauspost/compress@v1.20.2 golang.org/x/net@v0.64.0 \
+  && GOARCH=$TARGETARCH go build -ldflags "-s -w -X github.com/betterleaks/betterleaks/version.Version=${BETTERLEAKS_VERSION}" \
+       -o /out/betterleaks . \
+  && cp LICENSE /out/betterleaks.LICENSE \
+  && git clone -q -c advice.detachedHead=false --depth 1 --branch "v${OSV_SCANNER_VERSION}" \
+       https://github.com/google/osv-scanner /src/osv-scanner \
+  && test "$(git -C /src/osv-scanner rev-parse HEAD)" = "$OSV_SCANNER_COMMIT" \
+  && cd /src/osv-scanner \
+  && go get golang.org/x/net@v0.64.0 \
+  && GOARCH=$TARGETARCH go build -ldflags "-s -w -X github.com/google/osv-scanner/v2/internal/version.OSVVersion=${OSV_SCANNER_VERSION} -X github.com/google/osv-scanner/v2/cmd/osv-scanner/internal/cmd.commit=${OSV_SCANNER_COMMIT}" \
+       -o /out/osv-scanner ./cmd/osv-scanner \
+  && cp LICENSE /out/osv-scanner.LICENSE \
+  && test -s /out/betterleaks && test -s /out/osv-scanner
+
 FROM docker.io/oven/bun:${BUN_VERSION}-debian@${BUN_IMAGE_DIGEST} AS bun-source
 
 # debian:bookworm-slim (multi-arch index).
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS analyzers
 ARG TARGETARCH
 # Each sha256 is of that version's file: bump them together.
-#   betterleaks: the release's checksums.txt;
-#   osv-scanner: the release's osv-scanner_SHA256SUMS;
 #   ast-grep: publishes no checksum file; GitHub's asset digest
 #     (api.github.com/repos/ast-grep/ast-grep/releases/tags/<version>).
-ARG BETTERLEAKS_VERSION=1.8.1
-ARG BETTERLEAKS_SHA256_AMD64=efa407244e1ea8e35f582b8a42becdeac08bdead04f68eb752adda722d583c2a
-ARG BETTERLEAKS_SHA256_ARM64=bbb578b12a2f65d7082ab436abf37724232bc71d8a078e3c41336574420f1b48
-ARG OSV_SCANNER_VERSION=2.6.0
-ARG OSV_SCANNER_SHA256_AMD64=ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108
-ARG OSV_SCANNER_SHA256_ARM64=2c71403eb443d05891c4f268c3ad771cf4f16e5443463fd7851ef8f454d3c7e4
 ARG AST_GREP_VERSION=0.45.3
 ARG AST_GREP_SHA256_AMD64=f8ac830881339d1edee6b2652f54798c0f4da5a827f2db38a08ee31117783ce8
 ARG AST_GREP_SHA256_ARM64=b39cfbc58da4b869a88b8a4bc57bd5deb0d24541e704cf7c257da7b53ec81c8f
@@ -67,56 +89,48 @@ ARG KODUS_GRAPH_VERSION=0.3.4
 ARG KODUS_GRAPH_SHA512=d52689e639cea1473e5a145f1f9512fcc91e75690814b0c6e5912fb27812bf514a4825e7dd98456da7c2cd8d628672a04900af23468c655698ae21de04dd3e27
 # The licences the image redistributes and that no download carries:
 # each project's own file at the tag of the version above, by sha256 (bump
-# them with the version). betterleaks ships its LICENSE in its tarball;
-# node's is /usr/local/LICENSE in its image; kodus-graph's dependencies
+# them with the version). betterleaks and osv-scanner take theirs from the
+# source they are built from (analyzer-build); node's is /usr/local/LICENSE in its image; kodus-graph's dependencies
 # keep theirs in node_modules. Bun statically links JavaScriptCore and
 # WebKit (LGPL-2): its LICENSE.md says so and where their source is.
 ARG AST_GREP_LICENSE_SHA256=81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9
-ARG OSV_SCANNER_LICENSE_SHA256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 ARG BUN_VERSION
 ARG BUN_LICENSE_SHA256=4cf82fd717b2b34dfabf6087c35fcffd28386054f1791d2e6ecfdfcafe0131a8
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl unzip \
   && case "$TARGETARCH" in \
-       amd64) bl=linux_x64; ag=x86_64; bl_sum=$BETTERLEAKS_SHA256_AMD64; osv_sum=$OSV_SCANNER_SHA256_AMD64; ag_sum=$AST_GREP_SHA256_AMD64 ;; \
-       arm64) bl=linux_arm64; ag=aarch64; bl_sum=$BETTERLEAKS_SHA256_ARM64; osv_sum=$OSV_SCANNER_SHA256_ARM64; ag_sum=$AST_GREP_SHA256_ARM64 ;; \
+       amd64) ag=x86_64; ag_sum=$AST_GREP_SHA256_AMD64 ;; \
+       arm64) ag=aarch64; ag_sum=$AST_GREP_SHA256_ARM64 ;; \
        *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
      esac \
-  && curl -fsSL -o /tmp/betterleaks.tgz \
-       "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_${bl}.tar.gz" \
-  && echo "${bl_sum}  /tmp/betterleaks.tgz" | sha256sum -c - \
-  && tar -xzf /tmp/betterleaks.tgz -C / betterleaks \
-  && mkdir -p /licenses/betterleaks /licenses/ast-grep /licenses/osv-scanner /licenses/bun \
-  && tar -xzf /tmp/betterleaks.tgz -C /licenses/betterleaks LICENSE \
+  && mkdir -p /licenses/ast-grep /licenses/bun \
   && curl -fsSL -o /licenses/ast-grep/LICENSE "https://raw.githubusercontent.com/ast-grep/ast-grep/${AST_GREP_VERSION}/LICENSE" \
   && echo "${AST_GREP_LICENSE_SHA256}  /licenses/ast-grep/LICENSE" | sha256sum -c - \
-  && curl -fsSL -o /licenses/osv-scanner/LICENSE "https://raw.githubusercontent.com/google/osv-scanner/v${OSV_SCANNER_VERSION}/LICENSE" \
-  && echo "${OSV_SCANNER_LICENSE_SHA256}  /licenses/osv-scanner/LICENSE" | sha256sum -c - \
   && curl -fsSL -o /licenses/bun/LICENSE.md "https://raw.githubusercontent.com/oven-sh/bun/bun-v${BUN_VERSION}/LICENSE.md" \
   && echo "${BUN_LICENSE_SHA256}  /licenses/bun/LICENSE.md" | sha256sum -c - \
-  && curl -fsSL -o /osv-scanner \
-       "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${TARGETARCH}" \
-  && echo "${osv_sum}  /osv-scanner" | sha256sum -c - \
   && curl -fsSL -o /tmp/ast-grep.zip \
        "https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VERSION}/app-${ag}-unknown-linux-gnu.zip" \
   && echo "${ag_sum}  /tmp/ast-grep.zip" | sha256sum -c - \
   && unzip -o /tmp/ast-grep.zip ast-grep -d / \
-  && chmod +x /betterleaks /osv-scanner /ast-grep \
+  && chmod +x /ast-grep \
   && curl -fsSL -o /kodus-graph.tgz \
        "https://registry.npmjs.org/@kodus/kodus-graph/-/kodus-graph-${KODUS_GRAPH_VERSION}.tgz" \
   && echo "${KODUS_GRAPH_SHA512}  /kodus-graph.tgz" | sha512sum -c - \
   && chmod 0644 /kodus-graph.tgz
 
-# node:22.23.4-slim (multi-arch index), as browser-runner/Dockerfile.
-FROM docker.io/library/node:22.23.4-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
+# node:24.24.0-slim (multi-arch index), as browser-runner/Dockerfile.
+FROM docker.io/library/node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 LABEL org.opencontainers.image.source="https://github.com/kodustech/kodus-ai" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND MIT AND Apache-2.0 AND LGPL-2.0-or-later"
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates git ripgrep python3 procps \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=bun-source /usr/local/bin/bun /usr/local/bin/bun
-COPY --from=analyzers /betterleaks /osv-scanner /ast-grep /usr/local/bin/
+COPY --from=analyzer-build /out/betterleaks /out/osv-scanner /usr/local/bin/
+COPY --from=analyzers /ast-grep /usr/local/bin/
 COPY --from=analyzers /licenses/ /usr/share/licenses/
+COPY --from=analyzer-build /out/betterleaks.LICENSE /usr/share/licenses/betterleaks/LICENSE
+COPY --from=analyzer-build /out/osv-scanner.LICENSE /usr/share/licenses/osv-scanner/LICENSE
 COPY --from=guest /out/kody-guest /usr/local/bin/kody-guest
 USER 1000
 # The verified tarball, bound (it stays out of the image's layers), and its

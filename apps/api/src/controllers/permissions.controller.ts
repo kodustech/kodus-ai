@@ -44,11 +44,14 @@ import {
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { createLogger } from '@libs/core/log/logger';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Permissions')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
 @ApiExtraModels(PermissionResourceDto, PermissionActionScopeDto)
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('permissions')
 export class PermissionsController {
     private readonly logger = createLogger(PermissionsController.name);

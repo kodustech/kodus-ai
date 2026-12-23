@@ -191,8 +191,14 @@ export class RepositoryConnectionService {
     findRepositoryRecord(
         platform: string,
         externalId: string,
+        organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<RepositoryModel | null> {
-        return this.repositoryService.findByExternalId(platform, externalId);
+        return this.repositoryService.findForConnection({
+            platform,
+            externalId,
+            teamId: organizationAndTeamData.teamId,
+            integrationId: organizationAndTeamData.integrationId,
+        });
     }
 
     /** Enqueues a full AST build unless the graph is ready or building. */

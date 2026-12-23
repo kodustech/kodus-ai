@@ -1,7 +1,18 @@
 import { ForbiddenException } from '@nestjs/common';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import { JoinOrganizationUseCase } from './join-organization.use-case';
 
+const mockEnvironment = { API_CLOUD_MODE: false };
+jest.mock('@libs/ee/configs/environment', () => ({
+    get environment() {
+        return mockEnvironment;
+    },
+}));
+jest.mock(
+    '@libs/notifications/infrastructure/adapters/email-providers/email-delivery',
+    () => ({ isEmailDeliveryConfigured: jest.fn(() => true) }),
+);
 
 const joinableOrganizations = (orgs: { uuid: string }[]) => ({
     execute: jest.fn().mockResolvedValue(orgs),
@@ -57,12 +68,14 @@ describe('JoinOrganizationUseCase', () => {
     const setupDefaultFlow = (
         deps: ReturnType<typeof createDeps>,
         emailVerifiedAt: Date | null = null,
+        emailVerifiedBy: string | null = emailVerifiedAt ? 'email' : null,
     ) => {
         const user = {
             uuid: 'user-1',
             email: 'dev@kodus.io',
             organization: { uuid: 'org-old' },
             emailVerifiedAt,
+            emailVerifiedBy,
         };
         const organization = {
             uuid: 'org-new',
@@ -84,6 +97,8 @@ describe('JoinOrganizationUseCase', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.mocked(isEmailDeliveryConfigured).mockReturnValue(true);
+        mockEnvironment.API_CLOUD_MODE = false;
     });
 
     // Cloud and self-hosted run the same rule: what decides is whether the
@@ -183,6 +198,130 @@ describe('JoinOrganizationUseCase', () => {
             recipients: { kind: 'user', userId: 'user-1' },
         });
         expect(result).toEqual({ status: STATUS.PENDING_EMAIL });
+    });
+
+    // A record that says the email was proved but not how may come from an
+    // accepted invitation link its inviter copied: that proves nothing.
+    describe('a proof recorded without how it was made', () => {
+        const join = async (deps: ReturnType<typeof createDeps>) => {
+            const useCase = new JoinOrganizationUseCase(
+                deps.userService as any,
+                deps.organizationService as any,
+                deps.teamService as any,
+                deps.teamMembersService as any,
+                deps.profileService as any,
+                deps.authService as any,
+                deps.parametersService as any,
+                deps.notificationService as any,
+                { organizationJoined: jest.fn() } as any,
+                joinableOrganizations([{ uuid: 'org-new' }]) as any,
+            );
+            jest.spyOn(useCase, 'cleanUp').mockResolvedValue(undefined);
+            return useCase.execute(
+                { userId: 'user-1', organizationId: 'org-new' },
+                { uuid: 'user-1', email: 'dev@acme.dev' },
+            );
+        };
+
+        it.each([
+            ['cloud', true, false],
+            ['an install that sends email', false, true],
+        ])(
+            'is proved again by email before the account gets in (%s)',
+            async (_, cloud, delivery) => {
+                mockEnvironment.API_CLOUD_MODE = cloud;
+                jest.mocked(isEmailDeliveryConfigured).mockReturnValue(
+                    delivery,
+                );
+                const deps = createDeps();
+                const { organization } = setupDefaultFlow(
+                    deps,
+                    new Date(),
+                    null,
+                );
+                deps.authService.createEmailToken.mockResolvedValue(
+                    'email-token',
+                );
+                deps.userService.update.mockResolvedValue({
+                    toObject: () => ({ status: STATUS.PENDING_EMAIL }),
+                });
+
+                await join(deps);
+
+                expect(deps.userService.update).toHaveBeenCalledWith(
+                    { uuid: 'user-1' },
+                    expect.objectContaining({
+                        status: STATUS.PENDING_EMAIL,
+                        organization,
+                    }),
+                );
+                expect(deps.authService.createEmailToken).toHaveBeenCalledWith(
+                    'user-1',
+                    'dev@kodus.io',
+                );
+            },
+        );
+
+        it('still counts on an install that cannot send the email', async () => {
+            jest.mocked(isEmailDeliveryConfigured).mockReturnValue(false);
+            const deps = createDeps();
+            setupDefaultFlow(deps, new Date(), null);
+            deps.userService.update.mockResolvedValue({
+                toObject: () => ({ status: STATUS.ACTIVE }),
+            });
+
+            await join(deps);
+
+            expect(deps.userService.update).toHaveBeenCalledWith(
+                { uuid: 'user-1' },
+                expect.objectContaining({ status: STATUS.ACTIVE }),
+            );
+            expect(deps.authService.createEmailToken).not.toHaveBeenCalled();
+        });
+    });
+
+    // Self-hosted SSO domains are taken as declared: an address SSO vouched
+    // for proves no domain outside the organization that configured it.
+    describe('an address proven by SSO', () => {
+        const join = async (deps: ReturnType<typeof createDeps>) => {
+            const useCase = new JoinOrganizationUseCase(
+                deps.userService as any,
+                deps.organizationService as any,
+                deps.teamService as any,
+                deps.teamMembersService as any,
+                deps.profileService as any,
+                deps.authService as any,
+                deps.parametersService as any,
+                deps.notificationService as any,
+                { organizationJoined: jest.fn() } as any,
+                joinableOrganizations([{ uuid: 'org-new' }]) as any,
+            );
+            jest.spyOn(useCase, 'cleanUp').mockResolvedValue(undefined);
+            return useCase.execute(
+                { userId: 'user-1', organizationId: 'org-new' },
+                { uuid: 'user-1', email: 'dev@acme.dev' },
+            );
+        };
+
+        it.each([
+            ['self-hosted', false, STATUS.PENDING_EMAIL],
+            ['cloud, where the SSO domain was proven', true, STATUS.ACTIVE],
+        ])('enters by domain as %s', async (_, cloud, status) => {
+            mockEnvironment.API_CLOUD_MODE = cloud;
+            const deps = createDeps();
+            setupDefaultFlow(deps, new Date(), 'sso');
+            deps.authService.createEmailToken.mockResolvedValue('email-token');
+            deps.userService.update.mockResolvedValue({
+                toObject: () => ({ status }),
+            });
+
+            await join(deps);
+
+            expect(deps.userService.update).toHaveBeenCalledWith(
+                { uuid: 'user-1' },
+                expect.objectContaining({ status }),
+            );
+        });
     });
 
     it('completes the join when removing the organization left behind fails', async () => {

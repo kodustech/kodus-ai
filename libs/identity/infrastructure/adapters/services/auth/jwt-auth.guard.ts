@@ -7,6 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import { IS_PUBLIC_KEY } from './public.decorator';
+import { isSessionExemptRoute } from './session-exempt-routes';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
@@ -35,56 +36,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
 
         const request = context.switchToHttp().getRequest();
 
-        // We can use this to allow public routes;
-        const excludePaths = [
-            '/health',
-            '/health/ready',
-            '/health/simple',
-            '/health/live',
-            '/health/serving',
-            '/auth/refresh',
-            '/auth/login',
-            '/auth/signup',
-            '/auth/forgot-password',
-            '/auth/reset-password',
-            '/auth/oauth',
-            '/user/email',
-            '/github/webhook/installation',
-            '/github/integration',
-            '/code-management/create-auth-integration',
-            '/organization/name-by-tenant',
-            '/interaction/users',
-            '/team/team-infos',
-            '/user/invite',
-            '/user/invite/complete-invitation',
-            '/github/webhook',
-            '/gitlab/webhook',
-            '/bitbucket/webhook',
-            '/azure-repos/webhook',
-            '/forgejo/webhook',
-            '/user-log/status-change',
-            '/kody-rules/find-library-kody-rules',
-            '/kody-rules/find-library-kody-rules-buckets',
-            '/auth/resend-email',
-            '/cli/trial/review',
-            '/cli/validate-key',
-            '/cli/review',
-            '/api/cli/trial/review',
-            '/api/cli/validate-key',
-            '/api/cli/review',
-            '/pull-requests/cli/suggestions',
-            '/api/pull-requests/cli/suggestions',
-            '/pull-requests/suggestions',
-            '/api/pull-requests/suggestions',
-        ];
-
-        const wildCardExcludePaths = ['/auth/sso/'];
-
-        // Allow access to public routes
-        if (
-            excludePaths?.includes(request?.path) ||
-            wildCardExcludePaths?.some((path) => request?.path.startsWith(path))
-        ) {
+        // Routes served without a session beside the `@Public()` handlers:
+        // a method and an exact path each (see session-exempt-routes.ts).
+        if (isSessionExemptRoute(request?.method, request?.path)) {
             return true;
         }
 

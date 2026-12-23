@@ -165,10 +165,11 @@ type writer struct {
 	lim   Limits
 	st    Stats
 	links []string
+	made  int // directories created, named by an entry or only by a path
 }
 
 func (w *writer) count(name string) error {
-	if w.st.Files+w.st.Dirs >= w.lim.MaxFiles {
+	if w.st.Files+w.made >= w.lim.MaxFiles {
 		return &RefusedError{name, "too many entries"}
 	}
 	return nil
@@ -181,7 +182,7 @@ func (w *writer) dir(name, rel string) error {
 	if err := w.count(name); err != nil {
 		return err
 	}
-	if err := mkdirAll(w.root, rel); err != nil {
+	if err := w.mkdirAll(name, rel); err != nil {
 		return err
 	}
 	w.st.Dirs++
@@ -204,7 +205,7 @@ func (w *writer) file(name, rel string, exec bool, declared int64, r io.Reader) 
 		return &RefusedError{name, "archive too large"}
 	}
 	if dir := path.Dir(rel); dir != "." {
-		if err := mkdirAll(w.root, dir); err != nil {
+		if err := w.mkdirAll(name, dir); err != nil {
 			return err
 		}
 	}
@@ -257,7 +258,7 @@ func (w *writer) symlink(name, rel, target string) error {
 		return nil
 	}
 	if dir := path.Dir(rel); dir != "." {
-		if err := mkdirAll(w.root, dir); err != nil {
+		if err := w.mkdirAll(name, dir); err != nil {
 			return err
 		}
 	}
@@ -385,22 +386,34 @@ func cleanName(name string) (string, error) {
 	return clean, nil
 }
 
-func mkdirAll(root *os.Root, rel string) error {
+// mkdirAll makes rel and the parents it implies. Every directory it
+// creates counts toward MaxFiles, whether an entry named it or only its
+// path did; one that already exists costs nothing.
+func (w *writer) mkdirAll(name, rel string) error {
+	root := w.root
 	cur := ""
 	for _, p := range strings.Split(rel, "/") {
 		cur = path.Join(cur, p)
-		err := root.Mkdir(cur, 0o755)
-		if err == nil || errors.Is(err, fs.ErrExist) {
-			fi, serr := root.Lstat(cur)
-			if serr != nil {
-				return serr
+		fi, err := root.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := w.count(name); err != nil {
+				return err
 			}
-			if !fi.IsDir() {
-				return &RefusedError{rel, "a file is in the way of a directory"}
+			if err = root.Mkdir(cur, 0o755); err == nil {
+				w.made++
+				continue
 			}
-			continue
+			if !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			fi, err = root.Lstat(cur) // made by someone else meanwhile
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return &RefusedError{rel, "a file is in the way of a directory"}
+		}
 	}
 	return nil
 }

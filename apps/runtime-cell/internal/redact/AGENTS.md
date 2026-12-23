@@ -5,7 +5,7 @@ The cell's last pass over everything that leaves it (S-51): exact values the cel
 ## Owns
 - `redact.go` `Redactor` (`New` with `Known` values, `String`), `Patterns` (the rule net alone), `Rule`, `LoadRules`, `DefaultRules`, `Marker`, `MinKnownLen`.
 - Spellings of a known value: `variants.go` `Variants` (base64 and base64url with their embedded cores, percent encoding, hex, JSON escapes; a port of the TS `secretVariants`), `EncodeURIComponent`.
-- Masking streams: `mask.go` `Mask`, `Contains`, `MaskingWriter` (across chunk boundaries).
+- Masking streams: `mask.go` `Mask`, `Contains`, `MaskingWriter` (across chunk boundaries); besides `Variants` they know each value lower-cased and upper-cased, and `spellings.go` `moreSpellings`: the other common percent encoders (RFC 3986, form encoding with `+`, a kept `/`, either hex case) and JSON writers (`\/`, ASCII-only, `<>&` escaped). At most 36 more per value, none for a value of letters, digits, `-` and `_`. HTML entities and arbitrary mixed case are not covered.
 - Frames: `protocol.go` `Redactor.StepResult` and `StepStream` (every text field, kept under the protocol's caps), `Clip`, `ClipMiddle`.
 - Cutting a log for a blocker: `exception.go` `FirstException`, `TailKeepingException`, `ClipMiddleKeepingException`: the app's first exception line (`Error:`, `TypeError:`, `Uncaught`, `panic:`, a Python traceback's last line) stays beside the bounded tail. Its patterns match `libs/runtime/blockers/exception-line.ts`.
 - The rule data: `rules/gitleaks-rules.json` (a curated subset of gitleaks' default rules, MIT).
@@ -32,7 +32,7 @@ The cell's last pass over everything that leaves it (S-51): exact values the cel
 
 ## Module map
 
-Files (5, tests apart): `exception.go`, `mask.go`, `protocol.go`, `redact.go`, `variants.go`
+Files (6, tests apart): `exception.go`, `mask.go`, `protocol.go`, `redact.go`, `spellings.go`, `variants.go`
 
 Imports these Runtime modules:
 

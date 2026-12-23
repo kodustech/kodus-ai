@@ -101,6 +101,7 @@ describe('GithubController push filtering', () => {
         expect(res.send).toHaveBeenCalledWith('Webhook received');
         expect(enqueue).toHaveBeenCalledWith({
             platformType: PlatformType.GITHUB,
+            signature: null,
             event: 'push',
             payload,
         });
@@ -118,6 +119,7 @@ describe('GithubController push filtering', () => {
         expect(res.send).toHaveBeenCalledWith('Webhook received');
         expect(enqueue).toHaveBeenCalledWith({
             platformType: PlatformType.GITHUB,
+            signature: null,
             event: 'push',
             payload,
         });
@@ -177,6 +179,7 @@ describe('GithubController repository events', () => {
 
             expect(enqueue).toHaveBeenCalledWith({
                 platformType: PlatformType.GITHUB,
+                signature: null,
                 event,
                 payload,
             });

@@ -10,6 +10,8 @@ The publisher's rules, ports and wording: where a Run publishes, when a delivery
 - What reaches the PR: `render-runtime-comment.ts` (`renderProgressComment`, `renderReportComment`, `renderCheckOutput`, `renderBareCheckOutput`, `renderSuggestionReply`, `renderUndeliveredReportComment`, `renderUndeliveredCheckOutput`, `partlyTestedReasons`, `code`, `runtimeLinks`, `RUNTIME_COMMENT_MARKER`); `render-skipped-trigger.ts` `renderSkippedTriggerReply`, `skippedTriggerReplyKey`, `skippedTriggerMarker`.
 - What the suite check says: `render-suite-check.ts` `renderSuiteCheckOutput`, `suiteCheckNameOf` (`Kody Runtime e2e`, with the environment when the PR is in a member repository): title, summary table, the selection sentence for each `FullReason`, the baseline and the drift with the "update the branch to confirm" hint, and (drift and `selection.reachUnknown` set) why a failure cannot be confirmed; every sentence is the product's. `pull-request-check-slot.ts` `suiteCheckOrderOf` orders it.
 - What the Run page says was published: `run-publication-view.ts` `runPublicationViewOf`.
+- The size of a report comment: `fit-comment.ts` (`fitComment`, `REPORT_COMMENT_MAX_CHARS`): `renderReportComment` builds the comment as parts, and over the bound the largest give way with a visible line; the verdict and every finding stay.
+- The size of the suite check's summary: `render-suite-check.ts` `SUITE_CHECK_SUMMARY_MAX_CHARS`, through the same `fitComment`: over the bound the newly failing tests it lists leave from the last one back with a line that counts them, the selection line names its first `SUITE_SUMMARY_AREAS_SHORT` areas, and every count stays. The Run's check (`renderCheckOutput`) lists only bounded values, held small by `render-runtime-comment.size.spec.ts`.
 - Public screenshot links of the comment: `evidence-image-link.ts` (`EVIDENCE_IMAGE_TYPES`, token format and hash, `screenshotPairOf`, `isImageKeyOf`, the `EvidenceImageLinkStore` port); the table is `render-runtime-comment.ts` `browserEvidenceTable` (docs/runtime/evidence-images.md).
 - What the publisher needs from the product: `runtime-publish.ports.ts` (repository resolver, code management, checks, comment author, suggestion resolver, metrics, preview offer, `CHECKS_PLATFORMS`, `KODY_RUNTIME_CHECK_NAME`); `pull-request-observation-gate.ts` `RuntimePullRequestGate`.
 
@@ -21,6 +23,7 @@ The publisher's rules, ports and wording: where a Run publishes, when a delivery
 ## Rules and limits
 - No I/O, no Nest, no driver: types from `@libs/core` and `@libs/runtime/*` only (plus `ASKED_RUNS_REACHED_REPLY` from `libs/runtime/api/application/asked-runs.ts`).
 - Every string from the Runtime goes through `code()` (one line, no backticks, 120 characters, in a code span); links only to the dashboard (`runtimeLinks`).
+- In the "Prompt to fix with AI" fence a code span does not apply: the sentences are the product's, and every value the app under test or the planner chose (scenario, route, field paths and values, replay requests, a browser step's target) is a JSON string (`promptData`) under the one line that says quoted values are data, not instructions (`PROMPT_DATA_NOTICE`). A new value in the prompt goes through `promptData`.
 - No raw id reaches the PR: an environment key and a skipped-trigger marker are digests.
 - A check key moves only forward (`canClaim` with `CHECK_STATUS_RANK`); a `skipped` row is never claimed again.
 - The Run page never shows a failure message: only the skip reasons in `SHOWN_SKIP_REASONS`.
@@ -38,7 +41,7 @@ The publisher's rules, ports and wording: where a Run publishes, when a delivery
 
 ## Module map
 
-Files (14, tests apart): `dashboard-base-url.ts`, `evidence-image-link.ts`, `publication-redrive.ts`, `publish-environment.ts`, `pull-request-check-slot.ts`, `pull-request-comment-slot.ts`, `pull-request-observation-gate.ts`, `render-runtime-comment.ts`, `render-skipped-trigger.ts`, `render-suite-check.ts`, `run-publication-view.ts`, `run-target.ts`, `runtime-publication.ts`, `runtime-publish.ports.ts`
+Files (15, tests apart): `dashboard-base-url.ts`, `evidence-image-link.ts`, `fit-comment.ts`, `publication-redrive.ts`, `publish-environment.ts`, `pull-request-check-slot.ts`, `pull-request-comment-slot.ts`, `pull-request-observation-gate.ts`, `render-runtime-comment.ts`, `render-skipped-trigger.ts`, `render-suite-check.ts`, `run-publication-view.ts`, `run-target.ts`, `runtime-publication.ts`, `runtime-publish.ports.ts`
 
 Imports these Runtime modules:
 

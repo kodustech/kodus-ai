@@ -17,6 +17,8 @@ describe('ChatWithKodyFromGitUseCase business-logic integration', () => {
         addReactionToComment: jest.Mock;
         createIssueComment: jest.Mock;
         removeReactionsFromComment: jest.Mock;
+        userCanWrite: jest.Mock;
+        readComment: jest.Mock;
     };
 
     beforeEach(() => {
@@ -47,6 +49,14 @@ describe('ChatWithKodyFromGitUseCase business-logic integration', () => {
             addReactionToComment: jest.fn().mockResolvedValue(undefined),
             createIssueComment: jest.fn().mockResolvedValue({ id: 999 }),
             removeReactionsFromComment: jest.fn().mockResolvedValue(undefined),
+            // The commenter has write access, and GitHub stores the comment
+            // as delivered.
+            userCanWrite: jest.fn().mockResolvedValue(true),
+            readComment: jest.fn(async () => ({
+                login: 'alice',
+                body: '@kody -v business-logic https://kodustech.atlassian.net/jira/software/c/projects/KC/boards/2?selectedIssue=KC-1441',
+                pullRequestNumber: 132,
+            })),
         };
 
         chatUseCase = new ChatWithKodyFromGitUseCase(

@@ -16,6 +16,11 @@ import { IUserRepository } from '@libs/identity/domain/user/contracts/user.repos
 import { UserEntity } from '@libs/identity/domain/user/entities/user.entity';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/mappers';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('UserDatabaseRepository');
 
 @Injectable()
 export class UserDatabaseRepository implements IUserRepository {
@@ -195,7 +200,11 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return this.userRepository.count(findOneOptions);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'count failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -241,7 +250,11 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'getLoginData failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -402,7 +415,11 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return users?.map((user: any) => user.profile.uuid) || [];
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findProfileIdsByOrganizationAndRole failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
     }
 }

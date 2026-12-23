@@ -242,6 +242,37 @@ func TestMaskingWriterMasksAcrossChunkBoundaries(t *testing.T) {
 	}
 }
 
+// A host that reflects a value in one case (lower-cased in a Location, upper-
+// cased in a field) used to hand it back unmasked: only the value as written
+// and its encodings were known. Mask, Contains and the stream now know both.
+func TestAValueFoldedToOneCaseIsMasked(t *testing.T) {
+	secret := "Kodus-Test-AbCdEf0123456789"
+	for name, got := range map[string]string{"lower": strings.ToLower(secret), "upper": strings.ToUpper(secret)} {
+		t.Run(name, func(t *testing.T) {
+			text := "Location: https://api.example.com/cb?k=" + got + "&x=1"
+			if out := Mask(text, []string{secret}, "***"); strings.Contains(out, got) || !strings.Contains(out, "k=***&x=1") {
+				t.Fatalf("Mask left %q", out)
+			}
+			if !Contains([]byte(text), []string{secret}) {
+				t.Fatal("Contains did not see it")
+			}
+			var buf bytes.Buffer
+			mw := NewMaskingWriter(&buf, []string{secret}, "***")
+			for i := 0; i < len(text); i += 5 {
+				_, _ = mw.Write([]byte(text[i:min(i+5, len(text))]))
+			}
+			_ = mw.Close()
+			if out := buf.String(); strings.Contains(out, got) || !strings.Contains(out, "k=***&x=1") {
+				t.Fatalf("the stream left %q", out)
+			}
+		})
+	}
+	// Unrelated text keeps its case and its content.
+	if out := Mask("nothing to see", []string{secret}, "***"); out != "nothing to see" {
+		t.Fatalf("masked %q", out)
+	}
+}
+
 // A writer with nothing long enough to mask passes the stream through: no
 // secret, or only ones shorter than MinKnownLen, must not hold bytes back
 // past the end of the buffer.

@@ -42,6 +42,7 @@ export type {
     CompressionResult,
 } from './compression.contract';
 export type {
+    ConversationOwner,
     ConversationStore,
     ConversationMessage,
     ConversationAppendMeta,

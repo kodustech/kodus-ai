@@ -4,7 +4,7 @@ import type { DefaultSession } from "next-auth";
 // Type augmentation for next-auth v5. The Kodus JWT carries these claims and
 // the auth callbacks stamp them onto the token — see src/core/config/auth.ts
 // (getDataFromPayload + the jwt/session callbacks). The `session` callback sets
-// `session.user = token`, so Session["user"] and JWT share the same shape.
+// `session.user` to the token without its refresh token.
 //
 // This only DECLARES what the runtime already populates; it changes no auth
 // behaviour. Its point is to make RBAC and tenant reads type-checked instead of
@@ -36,8 +36,9 @@ declare module "next-auth" {
         refreshToken: string;
     }
 
+    /** The token's fields without the refresh token, which stays in the cookie. */
     interface Session {
-        user: KodusAuthFields & DefaultSession["user"];
+        user: Omit<KodusAuthFields, "refreshToken"> & DefaultSession["user"];
     }
 }
 

@@ -4,6 +4,7 @@ import { BadRequestException, ValidationPipe } from '@nestjs/common';
 
 import { AcceptUserInvitationDto } from '@libs/identity/dtos/accept-user-invitation.dto';
 import { SignUpDTO } from '@libs/identity/dtos/create-user-organization.dto';
+import { CreateUserOrganizationOAuthDto } from '../create-user-organization-oauth.dto';
 
 import { AuthController } from '../../controllers/auth.controller';
 import { OrganizationController } from '../../controllers/organization.controller';
@@ -171,10 +172,42 @@ describe('names on signup and invitation', () => {
         await rejects(AcceptUserInvitationDto, { ...invite, name });
     });
 
+    it.each([
+        '"jane@example.com@"@other.example',
+        '"jane@example.com"@other.example',
+        'jane@example',
+    ])('refuse the address %j', async (email) => {
+        await rejects(SignUpDTO, { ...signUp, email });
+    });
+
     it('cap the password length', async () => {
         await rejects(SignUpDTO, {
             ...signUp,
             password: `Aa1!${'a'.repeat(200)}`,
         });
     });
+});
+
+describe('OAuth sign-in', () => {
+    const body = {
+        name: 'Jane Doe',
+        email: 'jane@example.com',
+        refreshToken: 'provider-token',
+    };
+
+    it.each(['github', 'gitlab'])('accepts the provider %s', async (p) => {
+        await expect(
+            run(CreateUserOrganizationOAuthDto, { ...body, authProvider: p }),
+        ).resolves.toMatchObject({ authProvider: p });
+    });
+
+    it.each(['google', 'credentials', 'sso', 'bitbucket', ''])(
+        'refuses the provider %j',
+        async (authProvider) => {
+            await rejects(CreateUserOrganizationOAuthDto, {
+                ...body,
+                authProvider,
+            });
+        },
+    );
 });

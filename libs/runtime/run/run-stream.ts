@@ -26,6 +26,15 @@ export interface RunStreamStore {
     read(orgId: string, runId: string, offset?: string, maxEvents?: number): Promise<RunStreamPage | null>;
 }
 
+/**
+ * The streams kept as files (RUNTIME_STREAM_DIR), as the organization purge sees them: the Postgres rows go with the
+ * organization's other rows, the files only when the process that holds the directory removes them.
+ */
+export interface RunStreamFiles {
+    /** Removes every stream file of one organization; resolves to how many there were. */
+    deleteOrganization(orgId: string): Promise<number>;
+}
+
 const SAFE = /^[A-Za-z0-9_-]{1,128}$/;
 
 export class InvalidStreamOffsetError extends Error {}
@@ -42,6 +51,11 @@ export function decodeStreamOffset(offset?: string): number {
 }
 
 /** Validates the tenant and Run ids that name a stream (they become a path or an object key). */
+/** Whether one part of a stream key (an organization or Run id) can name a stream. */
+export function isStreamKeyPart(id: string): boolean {
+    return SAFE.test(id);
+}
+
 export function streamKeyOf(orgId: string, runId: string): { orgId: string; runId: string } {
     if (!SAFE.test(orgId) || !SAFE.test(runId)) throw new Error('invalid stream key');
     return { orgId, runId };

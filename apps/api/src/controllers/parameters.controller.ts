@@ -71,12 +71,14 @@ import { ParametersKey } from '@libs/core/domain/enums';
 import {
     checkPermissions,
     checkRepoPermissions,
+    checkWorkspacePermissions,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { CreateOrUpdateParametersUseCase } from '@libs/organization/application/use-cases/parameters/create-or-update-use-case';
 import { FindByKeyParametersUseCase } from '@libs/organization/application/use-cases/parameters/find-by-key-use-case';
 import { GetDefaultConfigUseCase } from '@libs/organization/application/use-cases/parameters/get-default-config.use-case';
 import { CreateOrUpdateCodeReviewParameterDto } from '@libs/organization/dtos/create-or-update-code-review-parameter.dto';
 import { createApiValidationPipe } from '../utils/api-validation-pipe';
+import { checkTeamParameterPermissions } from './parameters.policy';
 import { DeleteRepositoryCodeReviewParameterDto } from '@libs/organization/dtos/delete-repository-code-review-parameter.dto';
 import { PreviewPrSummaryDto } from '@libs/organization/dtos/preview-pr-summary.dto';
 import { finished } from 'stream/promises';
@@ -114,6 +116,13 @@ export class ParametersController {
 
         private readonly connectionScope: CentralizedConfigConnectionScope,
     ) {}
+
+    /** A team parameter is written for one team, named by the request. */
+    private requireTeam(teamId: unknown): asserts teamId is string {
+        if (typeof teamId !== 'string' || !teamId.trim()) {
+            throw new BadRequestException('teamId is required');
+        }
+    }
 
     //#region Parameters
     @Post('/create-or-update')
@@ -159,6 +168,7 @@ export class ParametersController {
             action: Action.Create,
             resource: ResourceType.CodeReviewSettings,
         }),
+        checkTeamParameterPermissions(),
     )
     public async createOrUpdate(
         @Body()
@@ -181,6 +191,8 @@ export class ParametersController {
                 'This parameter is set by resetting a Git connection.',
             );
         }
+
+        this.requireTeam(body.organizationAndTeamData?.teamId);
 
         if (body.key === ParametersKey.CODE_REVIEW_CONFIG) {
             // The body is untyped here, so the global pipe validated nothing:
@@ -377,6 +389,8 @@ export class ParametersController {
         if (!organizationId) {
             throw new Error('Organization ID is missing from request');
         }
+
+        this.requireTeam(body.organizationAndTeamData?.teamId);
 
         return maskCliSecrets(
             await this.updateCodeReviewParameterRepositoriesUseCase.execute({
@@ -596,7 +610,8 @@ export class ParametersController {
     @Post('/centralized-config-sync')
     @UseGuards(PolicyGuard)
     @CheckPolicies(
-        checkPermissions({
+        // The centralized config is the workspace's, not a repository's.
+        checkWorkspacePermissions({
             action: Action.Update,
             resource: ResourceType.CodeReviewSettings,
         }),
@@ -628,6 +643,8 @@ export class ParametersController {
         if (!organizationId) {
             throw new Error('Organization ID is missing from request');
         }
+
+        this.requireTeam(body.teamId);
 
         // The web names no Git connection: the sync runs on the one the
         // workspace's config belongs to, reading only its repositories.
@@ -700,7 +717,8 @@ export class ParametersController {
     @Post('/centralized-config-init')
     @UseGuards(PolicyGuard)
     @CheckPolicies(
-        checkPermissions({
+        // The centralized config is the workspace's, not a repository's.
+        checkWorkspacePermissions({
             action: Action.Create,
             resource: ResourceType.CodeReviewSettings,
         }),
@@ -743,6 +761,8 @@ export class ParametersController {
         if (!organizationId) {
             throw new Error('Organization ID is missing from request');
         }
+
+        this.requireTeam(body.teamId);
 
         const result = await this.centralizedConfigInitUseCase.execute({
             user: this.request.user,

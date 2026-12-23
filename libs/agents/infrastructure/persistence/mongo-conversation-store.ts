@@ -7,6 +7,7 @@ import { Model } from 'mongoose';
 import type {
     ConversationAppendMeta,
     ConversationMessage,
+    ConversationOwner,
     ConversationStore,
 } from '@libs/agent-harness/domain/contracts';
 import { createLogger } from '@libs/core/log/logger';
@@ -25,6 +26,12 @@ const DEFAULT_TENANT = 'kodus-agent-conversation';
  *  of context; the store keeps the most recent `MAX_MESSAGES` turns. */
 const MAX_MESSAGES = 100;
 
+/** A thread's record in its organization. */
+const recordOf = (threadId: string, organizationId: string) => ({
+    threadId,
+    'sessionData.organizationId': String(organizationId),
+});
+
 /**
  * Mongo-backed {@link ConversationStore}, writing the recognizable legacy
  * `kodus-agent-sessions` document (see {@link AgentSessionModel}). Reuses the
@@ -42,14 +49,19 @@ export class MongoConversationStore implements ConversationStore {
         private readonly model: Model<AgentSessionModel>,
     ) {}
 
-    async load(threadId: string): Promise<readonly ConversationMessage[]> {
-        if (!threadId) {
+    async load(
+        threadId: string,
+        owner?: ConversationOwner,
+    ): Promise<readonly ConversationMessage[]> {
+        // A thread belongs to an organization: without one there is no
+        // record to read, and a thread id alone could match another's.
+        if (!threadId || !owner?.organizationId) {
             return [];
         }
 
         try {
             const doc = await this.model
-                .findOne({ threadId })
+                .findOne(recordOf(threadId, owner.organizationId))
                 .lean()
                 .exec();
 
@@ -57,7 +69,8 @@ export class MongoConversationStore implements ConversationStore {
             return messages.map((m) => ({ role: m.role, content: m.content }));
         } catch (error) {
             this.logger.warn({
-                message: 'ConversationStore.load failed; returning empty history',
+                message:
+                    'ConversationStore.load failed; returning empty history',
                 context: MongoConversationStore.name,
                 metadata: { threadId },
                 error,
@@ -74,6 +87,15 @@ export class MongoConversationStore implements ConversationStore {
         if (!threadId || turns.length === 0) {
             return;
         }
+        if (!meta?.organizationId) {
+            this.logger.warn({
+                message:
+                    'ConversationStore.append without an organization; turn not persisted',
+                context: MongoConversationStore.name,
+                metadata: { threadId, turns: turns.length },
+            });
+            return;
+        }
 
         const now = Date.now();
         const nowDate = new Date(now);
@@ -87,13 +109,12 @@ export class MongoConversationStore implements ConversationStore {
         // nulls over a previously-set value).
         const set: Record<string, unknown> = {
             threadId,
-            timestamp: now,
+            'timestamp': now,
             'sessionData.status': 'active',
             'sessionData.lastActivityAt': nowDate,
             'sessionData.lastActivityTimestamp': now,
         };
-        if (meta?.organizationId)
-            set['sessionData.organizationId'] = meta.organizationId;
+        set['sessionData.organizationId'] = meta.organizationId;
         if (meta?.teamId) set['sessionData.teamId'] = meta.teamId;
         if (meta?.repositoryId)
             set['sessionData.repositoryId'] = meta.repositoryId;
@@ -113,13 +134,14 @@ export class MongoConversationStore implements ConversationStore {
         try {
             const sessionId = randomUUID();
             await this.model.updateOne(
-                { threadId },
+                recordOf(threadId, meta.organizationId),
                 {
                     $setOnInsert: {
-                        id: sessionId,
+                        'id': sessionId,
                         'sessionData.sessionId': sessionId,
                         'sessionData.threadId': threadId,
-                        'sessionData.tenantId': meta?.tenantId ?? DEFAULT_TENANT,
+                        'sessionData.tenantId':
+                            meta?.tenantId ?? DEFAULT_TENANT,
                         'sessionData.createdAt': nowDate,
                         'sessionData.createdAtTimestamp': now,
                     },

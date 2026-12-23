@@ -1,3 +1,4 @@
+import { hasEmailProof } from '@libs/identity/domain/user/email-proof';
 import { byokAuthKind } from '@libs/llm/slot-auth';
 import { encrypt } from '@libs/common/utils/crypto';
 import {
@@ -57,6 +58,7 @@ import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-re
 import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
 import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
 import { environment } from '@libs/ee/configs/environment';
+import { isPublicEmailDomain } from '@libs/ee/sso/utils/sso-domain-rules.util';
 import { extractEmailDomain } from '@libs/identity/domain/email-address';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
@@ -129,6 +131,7 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                 organizationParametersKey ===
                 OrganizationParametersKey.AUTO_JOIN_CONFIG
             ) {
+                assertAutoJoinShape(processedConfigValue);
                 this.assertAutoJoinDomainsAreTheRequesters(
                     processedConfigValue,
                     previousValue,
@@ -233,10 +236,24 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
             previousValue?.enabled !== true &&
             nextDomains.length > 0;
 
+        // A shared mailbox provider is no company's domain: opened to it,
+        // auto-join would take in everyone who signs up there. Same rule as
+        // the web, with the list SSO uses.
+        const publicDomain = (enablingWithDomains ? nextDomains : added).find(
+            isPublicEmailDomain,
+        );
+        if (publicDomain) {
+            throw new BadRequestException(
+                `Auto-join cannot be opened to ${publicDomain}, a public email provider`,
+            );
+        }
+
         if (
             (added.length > 0 || enablingWithDomains) &&
             (environment.API_CLOUD_MODE || isEmailDeliveryConfigured()) &&
-            !this.request.user.emailVerifiedAt
+            !hasEmailProof(this.request.user, true, {
+                ssoDomainsProven: environment.API_CLOUD_MODE,
+            })
         ) {
             throw new ForbiddenException(
                 'Verify your email address before enabling or adding an auto-join domain',
@@ -940,6 +957,33 @@ function normalizeDomains(domains: unknown): string[] {
     return Array.isArray(domains)
         ? domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
         : [];
+}
+
+/**
+ * The auto-join setting is a switch and a list of domains. Every reader takes
+ * `domains` as a list, so a value of another shape is refused here instead of
+ * being stored.
+ */
+function assertAutoJoinShape(configValue: any): void {
+    const isSetting =
+        configValue !== null &&
+        typeof configValue === 'object' &&
+        !Array.isArray(configValue);
+    const enabled = isSetting ? configValue.enabled : undefined;
+    const domains = isSetting ? configValue.domains : undefined;
+
+    const enabledIsSwitch =
+        enabled === undefined || typeof enabled === 'boolean';
+    const domainsAreList =
+        domains === undefined ||
+        (Array.isArray(domains) &&
+            domains.every((domain) => typeof domain === 'string'));
+
+    if (!isSetting || !enabledIsSwitch || !domainsAreList) {
+        throw new BadRequestException(
+            'Auto-join takes `enabled` (true or false) and `domains` (a list of domain names)',
+        );
+    }
 }
 
 /**

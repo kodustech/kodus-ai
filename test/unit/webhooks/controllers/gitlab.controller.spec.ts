@@ -46,6 +46,7 @@ describe('GitlabController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
+                signature: null,
                 event: 'Merge Request Hook',
                 payload: {
                     object_kind: 'merge_request',
@@ -77,6 +78,7 @@ describe('GitlabController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
+                signature: null,
                 event: 'Push Hook',
                 payload,
             });
@@ -103,6 +105,7 @@ describe('GitlabController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
+                signature: null,
                 event: 'Note Hook',
                 payload: {
                     object_kind: 'note',

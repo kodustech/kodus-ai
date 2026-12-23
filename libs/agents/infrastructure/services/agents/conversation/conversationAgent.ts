@@ -53,6 +53,7 @@ import {
     createWriteAuthorization,
     requireDeclaredAction,
 } from './write-authorization';
+import { ConversationOrganizationAccess } from './conversation-access';
 import { WriteGatePolicy } from './write-gate.policy';
 import { WriteTruthPolicy } from './write-truth.policy';
 import { DecisionLoopPolicy } from './decision-loop.policy';
@@ -90,6 +91,13 @@ const PROMPT_SHARE_OF_BUDGET = 0.75;
  * turn.
  */
 const CONVERSATION_HISTORY_TURNS = 10;
+
+/** A conversation that may use nothing of the organization. */
+const NO_MCP_TOOLS: ConnectedMcpTools = {
+    tools: {},
+    metadata: {},
+    close: async () => undefined,
+};
 
 /**
  * Thread identifier passed by the caller. Structurally compatible with the
@@ -143,10 +151,20 @@ export class ConversationAgentProvider {
              * repository tools.
              */
             openSandbox?: () => Promise<SandboxInstance>;
+            /**
+             * What of the organization this conversation may use. Absent:
+             * none of its MCP servers is connected.
+             */
+            organizationAccess?: ConversationOrganizationAccess;
         },
     ): Promise<string> {
-        const { organizationAndTeamData, prepareContext, thread, openSandbox } =
-            context || ({} as any);
+        const {
+            organizationAndTeamData,
+            prepareContext,
+            thread,
+            openSandbox,
+            organizationAccess,
+        } = context || ({} as any);
 
         if (!organizationAndTeamData?.organizationId) {
             throw new Error(
@@ -177,7 +195,9 @@ export class ConversationAgentProvider {
         // Tools: MCP (memory, integrations) + native sandbox tools (grep,
         // readFile, listDir, exec). Both are plain AI SDK tools, carried into
         // the harness as-is by AiSdkToolRegistry (no schema round-trip).
-        const mcp = await this.connectMcp(organizationAndTeamData);
+        const mcp = organizationAccess
+            ? await this.connectMcp(organizationAndTeamData, organizationAccess)
+            : NO_MCP_TOOLS;
 
         this.logger.log({
             message: 'Conversation agent MCP tools connected',
@@ -303,7 +323,10 @@ export class ConversationAgentProvider {
             // The PR thread strips Kody's own replies on every platform, so an
             // offer it made last turn survives only in the conversation record.
             // Replay it — otherwise a bare "yes, do it" resolves to nothing.
-            const seedMessages = await this.loadThreadHistory(thread);
+            const seedMessages = await this.loadThreadHistory(
+                thread,
+                organizationAndTeamData,
+            );
 
             // The developer's message goes whole; the context around it
             // takes the cut, the PR description first. A quarter of the
@@ -609,6 +632,7 @@ export class ConversationAgentProvider {
      */
     private async loadThreadHistory(
         thread: ConversationThread,
+        organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
         const threadId = thread?.id != null ? String(thread.id) : '';
         if (!this.conversationStore || !threadId) {
@@ -616,7 +640,26 @@ export class ConversationAgentProvider {
         }
 
         try {
-            const messages = await this.conversationStore.load(threadId);
+            const organizationId =
+                organizationAndTeamData?.organizationId?.toString();
+            const current = await this.conversationStore.load(threadId, {
+                organizationId,
+            });
+            // A conversation stored before thread ids became a digest is under
+            // its earlier id, and new turns go to the current one, so both are
+            // read, the earlier first. That id could be shared, so it is read
+            // only within the organization.
+            const legacyThreadId = thread?.metadata?.legacyThreadId;
+            const earlier =
+                organizationId &&
+                typeof legacyThreadId === 'string' &&
+                legacyThreadId !== '' &&
+                legacyThreadId !== threadId
+                    ? await this.conversationStore.load(legacyThreadId, {
+                          organizationId,
+                      })
+                    : [];
+            const messages = [...earlier, ...current];
             return messages
                 .filter(
                     (m) =>
@@ -706,10 +749,13 @@ export class ConversationAgentProvider {
      */
     private async connectMcp(
         organizationAndTeamData: OrganizationAndTeamData,
+        access: ConversationOrganizationAccess,
     ): Promise<ConnectedMcpTools> {
         const servers =
             (await this.mcpManagerService?.getConnections(
                 organizationAndTeamData,
+                true,
+                { repositories: access.repositories },
             )) ?? [];
 
         if (!servers.length) {
@@ -722,7 +768,7 @@ export class ConversationAgentProvider {
                     teamId: organizationAndTeamData?.teamId,
                 },
             });
-            return { tools: {}, metadata: {}, close: async () => undefined };
+            return NO_MCP_TOOLS;
         }
 
         return connectMcpTools(servers, {

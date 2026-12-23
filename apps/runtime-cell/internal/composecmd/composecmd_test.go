@@ -23,6 +23,8 @@ func TestEachVerbIsTheComposeCommandLineTheDriversRun(t *testing.T) {
 		want string
 	}{
 		{"ps lists stopped containers too, as json", Ps("p"), "compose -p p ps -a --format json"},
+		{"logs name the service after the flags", Logs("p", "--follow", 50), "compose -p p logs --no-color --no-log-prefix --tail 50 -- --follow"},
+		{"port names the service after the flags", Port("p", "-f", 8080), "compose -p p port -- -f 8080"},
 		{
 			"logs window is stamped, bounded and in UTC",
 			LogsWindow("p", "api", since, until, 50),

@@ -71,11 +71,17 @@ export class TemplateRebuildPass {
 
     async run(): Promise<number> {
         const pools = await this.d.imagePools();
-        if (pools.length === 0) return 0;
+        // Housekeeping: a store that cannot answer it (a migration mid-rollout) never stops the builds below.
+        const housekeeping = () => this.deleteStranded().catch((e) => this.d.log?.('template.stranded_pass_failed', { error: (e as Error).message }));
+        if (pools.length === 0) {
+            // Nothing to build for, and the snapshots queued for removal still go: an organization whose own pool was the
+            // last image pool leaves them in the queue when it is purged.
+            await housekeeping();
+            return 0;
+        }
         this.baseRevisions = new Map();
         await this.reapStaleBuilds(pools);
-        // Housekeeping: a store that cannot answer it (a migration mid-rollout) never stops the builds below.
-        await this.deleteStranded().catch((e) => this.d.log?.('template.stranded_pass_failed', { error: (e as Error).message }));
+        await housekeeping();
         const admitted = (p: { pool: HostPool }, org: string) => !p.pool.admission || p.pool.admission.allowOrgs.includes(org);
         const orgs = pools.some((p) => !p.pool.admission) ? null : [...new Set(pools.flatMap((p) => p.pool.admission?.allowOrgs ?? []))];
         const now = this.d.now();

@@ -115,16 +115,28 @@ export class WorkflowQueueController {
         };
     }
 
+    /** Queue counts of the caller's organization only. */
     @Get('/metrics')
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
             resource: ResourceType.CodeReviewSettings,
         }),
     )
+    @UseGuards(FullConnectionAccessGuard)
     @HttpCode(HttpStatus.OK)
     async getMetrics() {
-        const metrics = await this.jobStatusService.getMetrics();
+        const organizationId = this.request?.user?.organization?.uuid;
+
+        if (!organizationId) {
+            return {
+                status: HttpStatus.NOT_FOUND,
+                message: 'Organization not found',
+            };
+        }
+
+        const metrics = await this.jobStatusService.getMetrics(organizationId);
 
         return {
             status: HttpStatus.OK,

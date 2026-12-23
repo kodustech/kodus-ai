@@ -3,7 +3,7 @@
 The network rules every piece of the cell's data plane applies the same way: which addresses a connection may go to, the hosts no approval reaches, the Kodus recommended list, and the DNS answers the cell resolver handed out, so the proxy checks a connection against what the machine was actually told. A pure rule package, called by the egress proxy, the resolver, the injector and the agent; `cmd/cell`, `cmd/egress`, `cmd/resolver` and `cmd/injector` read its flags.
 
 ## Owns
-- Destinations: `addr.go` `RefusedDestination` (link-local, multicast, unspecified always; loopback, private, CGNAT and other special ranges unless inside the cell's own networks), `ParseInternalCIDRs` and `CheckInternalCIDRs`, `DefaultClaimSubnets`.
+- Destinations: `addr.go` `RefusedDestination` (link-local, the cloud platform endpoint `168.63.129.16`, multicast, unspecified always; loopback, private, CGNAT and other special ranges unless inside the cell's own networks), `ParseInternalCIDRs` and `CheckInternalCIDRs`, `DefaultClaimSubnets`.
 - The deny list: `deny.go` `DenyList` (`NewDenyList`, `ParseDenyList`, `Denies`), `OnKodusDenyList`, `OwnedHosts`.
 - The operator's entries: `operator.go` `RegisterDenyFlags` (`-deny-hosts`, `-owned-hosts`), `DenyFlags.List`, `DenyList.Fingerprint`.
 - The lists shared with the API: `lists.go` reads the embedded `egress-lists.json` (deny patterns, `Recommended`, `RecommendedInspectRules`, `RecommendedBuildPassthrough`, `MirrorBuildArgNames`, `MatchesPattern`).
@@ -44,6 +44,7 @@ Imported by:
 - [`apps/runtime-cell/cmd/injector`](../../cmd/injector/AGENTS.md)
 - [`apps/runtime-cell/cmd/resolver`](../../cmd/resolver/AGENTS.md)
 - [`apps/runtime-cell/internal/agent`](../agent/AGENTS.md)
+- [`apps/runtime-cell/internal/dockercli`](../dockercli/AGENTS.md)
 - [`apps/runtime-cell/internal/egress`](../egress/AGENTS.md)
 - [`apps/runtime-cell/internal/injector`](../injector/AGENTS.md)
 - [`apps/runtime-cell/internal/resolver`](../resolver/AGENTS.md)

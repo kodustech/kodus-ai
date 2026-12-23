@@ -1,4 +1,5 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { promises as dnsPromises } from 'dns';
 
 import { createLogger } from '@libs/core/log/logger';
 import { NotificationService } from '@libs/notifications/application/notification.service';
@@ -7,17 +8,56 @@ import { CacheService } from '@libs/core/cache/cache.service';
 import { environment } from '@libs/ee/configs/environment';
 import {
     BadRequestException,
+    Inject,
     Injectable,
     NotFoundException,
 } from '@nestjs/common';
 
+import {
+    ISSOConfigService,
+    SSO_CONFIG_SERVICE_TOKEN,
+} from '../domain/contracts/ssoConfig.service.contract';
 import { SSODomainVerificationRecord } from '../domain/interfaces/ssoConfig.interface';
+import {
+    assertSSODomainsAllowed,
+    assertSSODomainsNotClaimed,
+} from '../utils/sso-domain-rules.util';
 import { normalizeDomains } from '../utils/sso-fingerprint.util';
 
 const DOMAIN_VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 const DOMAIN_VERIFICATION_STATUS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const TOKEN_KEY_PREFIX = 'sso:domain-verification:token';
 const STATUS_KEY_PREFIX = 'sso:domain-verification:status';
+
+/** Name under the domain where the TXT record is published. */
+export const DNS_VERIFICATION_LABEL = '_kodus-verification';
+const DNS_VERIFICATION_VALUE_PREFIX = 'kodus-verification=';
+const DNS_LOOKUP_TIMEOUT_MS = 3000;
+
+export type DomainDnsRecord = { type: 'TXT'; name: string; value: string };
+
+export type DomainDnsCheck =
+    | { verified: true; domain: string; verifiedAt: Date }
+    | {
+          verified: false;
+          domain: string;
+          reason: 'not_found' | 'other_value' | 'lookup_failed';
+          record: DomainDnsRecord;
+      };
+
+/** Reads the TXT records at a name; each record arrives in chunks. */
+export type TxtResolver = (name: string) => Promise<string[][]>;
+
+const defaultTxtResolver: TxtResolver = (name) => {
+    const resolver = new dnsPromises.Resolver({
+        timeout: DNS_LOOKUP_TIMEOUT_MS,
+        tries: 2,
+    });
+    return resolver.resolveTxt(name);
+};
+
+/** DNS answers that mean "no such record", as opposed to "could not ask". */
+const NO_RECORD_CODES = new Set(['ENOTFOUND', 'ENODATA', 'NXDOMAIN']);
 
 interface PendingDomainVerificationToken {
     token: string;
@@ -33,9 +73,14 @@ interface PendingDomainVerificationToken {
 export class SSODomainVerificationService {
     private readonly logger = createLogger(SSODomainVerificationService.name);
 
+    /** Replaced in tests; the default asks the host's resolver. */
+    resolveTxt: TxtResolver = defaultTxtResolver;
+
     constructor(
         private readonly cacheService: CacheService,
         private readonly notificationService: NotificationService,
+        @Inject(SSO_CONFIG_SERVICE_TOKEN)
+        private readonly ssoConfigService: ISSOConfigService,
     ) {}
 
     private tokenKey(token: string): string {
@@ -44,6 +89,95 @@ export class SSODomainVerificationService {
 
     private statusKey(organizationId: string, domain: string): string {
         return `${STATUS_KEY_PREFIX}:${organizationId}:${domain}`;
+    }
+
+    /**
+     * The TXT record that proves an organization controls a domain on cloud.
+     * Derived, not stored: the same organization and domain always get the
+     * same value, on every replica and after any restart, so a record the
+     * customer published keeps working. It does not need to be secret: only
+     * whoever controls the domain's DNS can publish it, and it names one
+     * organization.
+     */
+    dnsRecordFor(organizationId: string, domain: string): DomainDnsRecord {
+        const normalizedDomain = this.normalizeDomain(domain);
+        const digest = createHash('sha256')
+            .update(`kodus-sso-domain:v1:${organizationId}:${normalizedDomain}`)
+            .digest('hex');
+        return {
+            type: 'TXT',
+            name: `${DNS_VERIFICATION_LABEL}.${normalizedDomain}`,
+            value: `${DNS_VERIFICATION_VALUE_PREFIX}${digest}`,
+        };
+    }
+
+    /**
+     * Cloud: looks the record up in the domain's DNS now. A match records the
+     * domain as verified for the organization; anything else says why not.
+     * The domain rules are checked first, so a public mailbox domain or one
+     * another organization holds is never looked up.
+     */
+    async checkDomainVerification(params: {
+        organizationId: string;
+        domain: string;
+        requestedBy?: string;
+    }): Promise<DomainDnsCheck> {
+        const domain = this.normalizeDomain(params.domain);
+        if (!domain) {
+            throw new BadRequestException('Domain is required');
+        }
+
+        assertSSODomainsAllowed([domain]);
+        await assertSSODomainsNotClaimed(
+            this.ssoConfigService,
+            params.organizationId,
+            [domain],
+        );
+
+        const record = this.dnsRecordFor(params.organizationId, domain);
+
+        let values: string[];
+        try {
+            values = (await this.resolveTxt(record.name)).map((chunks) =>
+                chunks.join(''),
+            );
+        } catch (error) {
+            const code = (error as { code?: string })?.code;
+            if (code && NO_RECORD_CODES.has(code)) {
+                return { verified: false, domain, reason: 'not_found', record };
+            }
+            this.logger.warn({
+                message: 'SSO domain DNS lookup failed',
+                context: SSODomainVerificationService.name,
+                metadata: { domain, code },
+            });
+            return { verified: false, domain, reason: 'lookup_failed', record };
+        }
+
+        if (!values.some((value) => value.trim() === record.value)) {
+            const ours = values.some((value) =>
+                value.trim().startsWith(DNS_VERIFICATION_VALUE_PREFIX),
+            );
+            return {
+                verified: false,
+                domain,
+                reason: ours ? 'other_value' : 'not_found',
+                record,
+            };
+        }
+
+        const verified: SSODomainVerificationRecord = {
+            domain,
+            verifiedAt: new Date(),
+            verifiedByEmail: params.requestedBy?.trim().toLowerCase(),
+            method: 'dns',
+        };
+        await this.cacheService.addToCache(
+            this.statusKey(params.organizationId, domain),
+            verified,
+            DOMAIN_VERIFICATION_STATUS_TTL_MS,
+        );
+        return { verified: true, domain, verifiedAt: verified.verifiedAt };
     }
 
     normalizeDomain(domain: string): string {
@@ -100,8 +234,33 @@ export class SSODomainVerificationService {
             .trim()
             .toLowerCase();
 
+        // Cloud: the proof is a TXT record in the domain's DNS, which only
+        // whoever runs the domain can publish. A mailbox at the domain is not
+        // enough (any member of the company has one), so no email is sent:
+        // the answer is the record to publish, checked by
+        // `checkDomainVerification`.
+        if (environment.API_CLOUD_MODE) {
+            if (!normalizedDomain) {
+                throw new BadRequestException('Domain is required');
+            }
+            assertSSODomainsAllowed([normalizedDomain]);
+            await assertSSODomainsNotClaimed(
+                this.ssoConfigService,
+                params.organizationId,
+                [normalizedDomain],
+            );
+            return {
+                domain: normalizedDomain,
+                method: 'dns' as const,
+                record: this.dnsRecordFor(
+                    params.organizationId,
+                    normalizedDomain,
+                ),
+            };
+        }
+
         this.assertDomainContactEmail(normalizedDomain, normalizedEmail, {
-            requireDomainMatch: environment.API_CLOUD_MODE,
+            requireDomainMatch: false,
         });
 
         // Self-hosted skip: in self-hosted mode the deployment is
@@ -185,6 +344,15 @@ export class SSODomainVerificationService {
     async confirmDomainVerification(
         token: string,
     ): Promise<SSODomainVerificationRecord> {
+        // Cloud proves a domain by its DNS only: an emailed link proves an
+        // inbox, which any member of the company has.
+        if (environment.API_CLOUD_MODE) {
+            throw new NotFoundException({
+                message: 'Domain verification token not found or expired.',
+                code: 'SSO_DOMAIN_VERIFICATION_TOKEN_INVALID',
+            });
+        }
+
         const payload =
             await this.cacheService.getFromCache<PendingDomainVerificationToken>(
                 this.tokenKey(token),
@@ -201,6 +369,7 @@ export class SSODomainVerificationService {
             domain: payload.domain,
             verifiedByEmail: payload.contactEmail,
             verifiedAt: new Date(),
+            method: 'email',
         };
 
         await this.cacheService.addToCache(
@@ -224,9 +393,18 @@ export class SSODomainVerificationService {
             return null;
         }
 
-        return this.cacheService.getFromCache<SSODomainVerificationRecord>(
-            this.statusKey(params.organizationId, domain),
-        );
+        const record =
+            await this.cacheService.getFromCache<SSODomainVerificationRecord>(
+                this.statusKey(params.organizationId, domain),
+            );
+
+        // Cloud: only a record its DNS check wrote counts; one an email link
+        // wrote is no proof there.
+        if (environment.API_CLOUD_MODE && record?.method !== 'dns') {
+            return null;
+        }
+
+        return record;
     }
 
     async getDomainsVerificationStatus(params: {

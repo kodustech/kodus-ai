@@ -226,6 +226,7 @@ async function runTurn(
     );
 
     await buildProvider(opts.conversationStore).execute(scenario.userMessage, {
+        organizationAccess: {},
         organizationAndTeamData: ORGANIZATION_AND_TEAM_DATA,
         thread: {
             id: `TR-cmc-${scenario.id}`,
@@ -248,6 +249,7 @@ async function runTurnAnswer(
     scriptedModel.current = recordingModel(replies);
 
     return buildProvider().execute(scenario.userMessage, {
+        organizationAccess: {},
         organizationAndTeamData: ORGANIZATION_AND_TEAM_DATA,
         thread: {
             id: `TR-cmc-${scenario.id}`,
@@ -472,6 +474,7 @@ describe('@kody proactive actions in PR threads (issue #1761)', () => {
             'Looked at the file.',
         ]);
         await buildProvider().execute('@kody what does this do?', {
+            organizationAccess: {},
             organizationAndTeamData: ORGANIZATION_AND_TEAM_DATA,
             thread: { id: 'TR-cmc-sandbox' },
             prepareContext: scenarioById('no-durable-signal').prepareContext,

@@ -21,8 +21,10 @@ export class RepositoryRepository implements IRepositoryRepository {
     ) {}
 
     /**
-     * Find or create a repository record.
-     * Looks up by (platform, externalId). If not found, creates with status PENDING.
+     * Find or create the repository record of one Git connection.
+     * Looks up by (integrationConfigId, platform, externalId): two connections,
+     * even on servers that number repositories alike, never share a record.
+     * If not found, creates with status PENDING.
      */
     async findOrCreate(params: {
         integrationConfigId: string;
@@ -34,6 +36,7 @@ export class RepositoryRepository implements IRepositoryRepository {
     }): Promise<RepositoryModel> {
         const existing = await this.repo.findOne({
             where: {
+                integrationConfigId: params.integrationConfigId,
                 platform: params.platform,
                 externalId: params.externalId,
             },
@@ -63,6 +66,7 @@ export class RepositoryRepository implements IRepositoryRepository {
             ) {
                 const retry = await this.repo.findOne({
                     where: {
+                        integrationConfigId: params.integrationConfigId,
                         platform: params.platform,
                         externalId: params.externalId,
                     },
@@ -74,15 +78,46 @@ export class RepositoryRepository implements IRepositoryRepository {
     }
 
     /**
-     * Find by platform + external ID.
+     * The record of a repository as one team's connection lists it. The record
+     * belongs to the connection's REPOSITORIES config row, so a repository
+     * another team or another server numbers alike is never returned. With no
+     * connection named and several of the team's connections holding a record
+     * for the id, none is returned: whose code it is cannot be told.
      */
-    async findByExternalId(
-        platform: string,
-        externalId: string,
-    ): Promise<RepositoryModel | null> {
-        return this.repo.findOne({
-            where: { platform, externalId },
-        });
+    async findForConnection(params: {
+        platform: string;
+        externalId: string;
+        teamId: string;
+        integrationId?: string;
+    }): Promise<RepositoryModel | null> {
+        if (!params.teamId || !params.externalId) {
+            return null;
+        }
+
+        const query = this.repo
+            .createQueryBuilder('repository')
+            .innerJoin(
+                'integration_configs',
+                'config',
+                'config.uuid = repository.integration_config_id',
+            )
+            .where('repository.platform = :platform', {
+                platform: params.platform,
+            })
+            .andWhere('repository.external_id = :externalId', {
+                externalId: params.externalId,
+            })
+            .andWhere('config.team_id = :teamId', { teamId: params.teamId })
+            .andWhere(`config."configKey" = 'repositories'`);
+
+        if (params.integrationId) {
+            query.andWhere('config.integration_id = :integrationId', {
+                integrationId: params.integrationId,
+            });
+        }
+
+        const records = await query.limit(2).getMany();
+        return records.length === 1 ? records[0] : null;
     }
 
     /**

@@ -48,42 +48,47 @@ export class JobStatusService implements IJobStatusService {
         };
     }
 
-    async getMetrics() {
-        // Fetch aggregate metrics from the database (workflow schema)
+    async getMetrics(organizationId: string) {
+        // Every count is of this organization's jobs only.
         const queueSize = await this.dataSource.query(
-            `SELECT COUNT(*) as count FROM workflow.workflow_jobs WHERE status = $1`,
-            [JobStatus.PENDING],
+            `SELECT COUNT(*) as count FROM workflow.workflow_jobs
+             WHERE "organizationId" = $1 AND status = $2`,
+            [organizationId, JobStatus.PENDING],
         );
 
         const processingCount = await this.dataSource.query(
-            `SELECT COUNT(*) as count FROM workflow.workflow_jobs WHERE status = $1`,
-            [JobStatus.PROCESSING],
+            `SELECT COUNT(*) as count FROM workflow.workflow_jobs
+             WHERE "organizationId" = $1 AND status = $2`,
+            [organizationId, JobStatus.PROCESSING],
         );
 
         const completedToday = await this.dataSource.query(
             `SELECT COUNT(*) as count FROM workflow.workflow_jobs
-             WHERE status = $1 AND "completedAt" >= CURRENT_DATE`,
-            [JobStatus.COMPLETED],
+             WHERE "organizationId" = $1 AND status = $2 AND "completedAt" >= CURRENT_DATE`,
+            [organizationId, JobStatus.COMPLETED],
         );
 
         const failedToday = await this.dataSource.query(
             `SELECT COUNT(*) as count FROM workflow.workflow_jobs
-             WHERE status = $1 AND "completedAt" >= CURRENT_DATE`,
-            [JobStatus.FAILED],
+             WHERE "organizationId" = $1 AND status = $2 AND "completedAt" >= CURRENT_DATE`,
+            [organizationId, JobStatus.FAILED],
         );
 
         const avgProcessingTime = await this.dataSource.query(
             `SELECT AVG(EXTRACT(EPOCH FROM ("completedAt" - "startedAt")) * 1000) as avg_ms
              FROM workflow.workflow_jobs
-             WHERE status = $1 AND "completedAt" IS NOT NULL AND "startedAt" IS NOT NULL
+             WHERE "organizationId" = $1 AND status = $2
+             AND "completedAt" IS NOT NULL AND "startedAt" IS NOT NULL
              AND "completedAt" >= CURRENT_DATE`,
-            [JobStatus.COMPLETED],
+            [organizationId, JobStatus.COMPLETED],
         );
 
         const byStatus = await this.dataSource.query(
             `SELECT status, COUNT(*) as count
              FROM workflow.workflow_jobs
+             WHERE "organizationId" = $1
              GROUP BY status`,
+            [organizationId],
         );
 
         const totalCompleted = parseInt(completedToday[0]?.count || '0');

@@ -34,6 +34,7 @@ import { OrganizationMemberListService } from '../application/services/organizat
 import { WebhookContextService } from '../application/services/webhook-context.service';
 import { RepositoryConnectionService } from '../application/services/repository-sync/repository-connection.service';
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
+import { WebhookSecretUpgradeService } from '../application/services/webhook-secret-upgrade.service';
 import { GetConnectionsUseCase } from '../application/use-cases/integrations/get-connections.use-case';
 import { UpdateConnectionUseCase } from '../application/use-cases/integrations/update-connection.use-case';
 import { GetOrganizationLanguageUseCase } from '../application/use-cases/organization/get-organization-language.use-case';
@@ -94,6 +95,7 @@ import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
         ConnectionBillingService,
         DistributedLockService,
         GithubChecksService,
+        WebhookSecretUpgradeService,
         BusinessLogicPublisher,
         BusinessLogicReplies,
         BusinessLogicRecheckService,

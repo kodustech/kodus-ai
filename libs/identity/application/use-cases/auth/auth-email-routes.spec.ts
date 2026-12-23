@@ -138,12 +138,25 @@ describe('resend-email only mails accounts waiting on a confirmation', () => {
         expect(notificationService.emit).toHaveBeenCalledTimes(1);
     });
 
+    // Verified before the way was recorded: a domain decision asks it to
+    // prove the address again, so it can get the link.
+    it('sends the link to an ACTIVE account verified without saying how', async () => {
+        const { useCase, notificationService } = makeSut({
+            ...user(STATUS.ACTIVE),
+            emailVerifiedAt: new Date(),
+            emailVerifiedBy: null,
+        });
+        await useCase.execute('member@acme.example');
+        expect(notificationService.emit).toHaveBeenCalledTimes(1);
+    });
+
     it.each([STATUS.ACTIVE, STATUS.INACTIVE, STATUS.REMOVED])(
         'sends nothing to a proven %s account, with the same answer',
         async (status) => {
             const { useCase, notificationService } = makeSut({
                 ...user(status),
                 emailVerifiedAt: new Date(),
+                emailVerifiedBy: 'email',
             });
             await expect(
                 useCase.execute('member@acme.example'),
@@ -231,6 +244,7 @@ describe('confirm-email never revives a switched-off account', () => {
                 {
                     status: STATUS.ACTIVE,
                     emailVerifiedAt: expect.any(Date),
+                    emailVerifiedBy: 'email',
                     password: 'new-hash',
                 },
             );
@@ -337,7 +351,11 @@ describe('reset-password reports an invalid link as an error', () => {
         expect(usersService.update).toHaveBeenCalledWith(
             { uuid: 'user-1', password: 'old-hash', status: STATUS.ACTIVE },
             // The link reached the inbox: the reset is also proof of the email.
-            { password: 'hash', emailVerifiedAt: expect.any(Date) },
+            {
+                password: 'hash',
+                emailVerifiedAt: expect.any(Date),
+                emailVerifiedBy: 'email',
+            },
         );
     });
 
@@ -393,6 +411,7 @@ describe('reset-password reports an invalid link as an error', () => {
                 {
                     password: 'hash',
                     emailVerifiedAt: expect.any(Date),
+                    emailVerifiedBy: 'email',
                     status: STATUS.ACTIVE,
                 },
             );
@@ -416,7 +435,11 @@ describe('reset-password reports an invalid link as an error', () => {
             // No status in the write: the account keeps the one it has.
             expect(usersService.update).toHaveBeenCalledWith(
                 { uuid: 'user-1', password: 'old-hash', status },
-                { password: 'hash', emailVerifiedAt: expect.any(Date) },
+                {
+                    password: 'hash',
+                    emailVerifiedAt: expect.any(Date),
+                    emailVerifiedBy: 'email',
+                },
             );
         },
     );
@@ -430,7 +453,11 @@ describe('reset-password reports an invalid link as an error', () => {
         });
         expect(usersService.update).toHaveBeenCalledWith(
             { email: 'member@acme.example', status: STATUS.ACTIVE },
-            { password: 'hash', emailVerifiedAt: expect.any(Date) },
+            {
+                password: 'hash',
+                emailVerifiedAt: expect.any(Date),
+                emailVerifiedBy: 'email',
+            },
         );
     });
 });

@@ -73,8 +73,14 @@ export class CreateOrUpdatePullRequestMessagesUseCase implements IUseCase {
 
         const organizationId = userInfo.organization.uuid;
 
+        // The level decides what is written, so it is settled before asking
+        // whether the caller may write it.
+        if (pullRequestMessages?.configLevel === ConfigLevel.GLOBAL) {
+            pullRequestMessages.repositoryId = 'global';
+        }
+
         if (!options?.skipAuthorization) {
-            this.authorizationService.ensure({
+            await this.authorizationService.ensure({
                 user: userInfo,
                 action: Action.Create,
                 resource: ResourceType.CodeReviewSettings,
@@ -83,10 +89,6 @@ export class CreateOrUpdatePullRequestMessagesUseCase implements IUseCase {
         }
 
         pullRequestMessages.organizationId = userInfo?.organization?.uuid;
-
-        if (pullRequestMessages?.configLevel === ConfigLevel.GLOBAL) {
-            pullRequestMessages.repositoryId = 'global';
-        }
 
         const teamId = await this.resolveTeamIdForMutation({
             organizationId,
@@ -290,8 +292,7 @@ export class CreateOrUpdatePullRequestMessagesUseCase implements IUseCase {
                 : undefined;
 
         let directoryFolders:
-            | Array<{ id?: string; name?: string; path: string }>
-            | undefined;
+            Array<{ id?: string; name?: string; path: string }> | undefined;
         if (
             pullRequestMessages.configLevel === ConfigLevel.DIRECTORY &&
             pullRequestMessages.directoryId

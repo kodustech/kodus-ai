@@ -150,6 +150,40 @@ const PINNED: Record<string, Record<string, unknown>> = {
         expect(second.deleted).toMatchObject({ runtime_hosts: 1, runtime_host_pools: 1 });
     });
 
+    it("hands the saved snapshots its templates name to runtime-fleet before the rows go, and nothing of another organization's", async () => {
+        const template = (org: string, fingerprint: string, name: string, state: string, extra: { gone?: boolean; retired?: string } = {}) =>
+            pool.query(
+                `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, snapshot_gone_at, retired_snapshot) VALUES ($1, 'env-s', 'pool-s', $2, $3, $4, $5, $6)`,
+                [org, fingerprint.repeat(32), name, state, extra.gone ? new Date() : null, extra.retired ?? null],
+            );
+        await template('org-s', 'a', 'snap-s-ready', 'ready', { retired: 'snap-s-retired' });
+        await template('org-s', 'b', 'snap-s-old', 'replaced');
+        await template('org-s', 'c', 'snap-s-gone', 'replaced', { gone: true });
+        await template('org-s', 'd', 'snap-s-failed', 'failed');
+        await template('org-s', 'e', 'snap-s-build', 'building');
+        await template('org-t', 'a', 'snap-t-ready', 'ready');
+        const queued = async () =>
+            (await pool.query(`SELECT snapshot_name, again_at > now() + interval '2 hours' AS again, remove_after <= now() AS due FROM runtime.runtime_snapshot_removals WHERE snapshot_name LIKE 'snap-_-%' ORDER BY 1`)).rows;
+
+        const out = await store.deleteOrganization('org-s');
+
+        expect(out.snapshotsQueued).toBe(5);
+        expect(await count('runtime_env_templates', `org_id = 'org-s'`)).toBe(0);
+        expect(await count('runtime_env_templates', `org_id = 'org-t'`)).toBe(1);
+        // Every name still at the provider, the one a row replaced and had not retired too; never the one already seen deleted.
+        // A template being built may be saved after the first removal: it is removed once more when no build can be alive.
+        expect(await queued()).toEqual([
+            { snapshot_name: 'snap-s-build', again: true, due: true },
+            { snapshot_name: 'snap-s-failed', again: null, due: true },
+            { snapshot_name: 'snap-s-old', again: null, due: true },
+            { snapshot_name: 'snap-s-ready', again: null, due: true },
+            { snapshot_name: 'snap-s-retired', again: null, due: true },
+        ]);
+        // A retried purge queues nothing new and keeps what is queued.
+        expect((await store.deleteOrganization('org-s')).snapshotsQueued).toBe(0);
+        expect(await queued()).toHaveLength(5);
+    });
+
     it("lists the organization's claims that were not released, and only those", async () => {
         const claim = (id: string, org: string, released: boolean) =>
             pool.query(

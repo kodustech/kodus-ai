@@ -4,6 +4,7 @@ import { PermissionValidationModule } from '@libs/ee/shared/permission-validatio
 import { OrganizationModule } from '@libs/organization/modules/organization.module';
 import { ParametersModule } from '@libs/organization/modules/parameters.module';
 import { McpCoreModule } from '@libs/mcp-server/mcp-core.module';
+import { IntegrationConfigCoreModule } from '@libs/integrations/modules/config-core.module';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
 
 import { AgentSessionModelInstance } from '../infrastructure/persistence/schemas/agent-session.model';
@@ -26,6 +27,7 @@ import { BusinessLogicInsightsService } from '../business-validation/runs/insigh
         forwardRef(() => OrganizationModule),
         forwardRef(() => ParametersModule),
         forwardRef(() => McpCoreModule),
+        forwardRef(() => IntegrationConfigCoreModule),
         // Provides ByokErrorCounter so conversation/business report BYOK failures
         // (byok.llm_errors_threshold) — parity with code-review.
         forwardRef(() => NotificationModule),

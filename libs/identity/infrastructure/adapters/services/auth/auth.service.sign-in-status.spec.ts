@@ -42,7 +42,7 @@ describe('AuthService, which accounts get tokens', () => {
                     authProvider: AuthProvider.CREDENTIALS,
                     authDetails: {},
                 }),
-                updateRefreshToken: async () => undefined,
+                spendRefreshToken: async () => true,
                 saveRefreshToken,
             } as any,
             { findOne: async () => user } as any,

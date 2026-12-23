@@ -11,10 +11,22 @@ const params = {
     repositoryName: 'repo',
     prNumber: 1,
 };
-function setup() {
+function setup(
+    selections: Array<{ connection: string; repositories: object[] }> = [
+        { connection: 'conn-1', repositories: [{ id: 'id', name: 'repo' }] },
+    ],
+) {
     const provider = {
         getRepositories: jest.fn(),
         getFilesByPullRequestId: jest.fn(),
+    };
+    const selection = {
+        findAllOfTeamByConfigKey: jest.fn(async () =>
+            selections.map((entry) => ({
+                integration: { uuid: entry.connection },
+                configValue: entry.repositories,
+            })),
+        ),
     };
     const stored = {
         findByNumberAndRepositoryId: jest
@@ -24,8 +36,9 @@ function setup() {
     const useCase = new GetPullRequestFilesUseCase(
         provider as any,
         stored as any,
+        selection as any,
     );
-    return { provider, stored, useCase };
+    return { provider, stored, selection, useCase };
 }
 describe('PR diff deadline', () => {
     beforeEach(() => {
@@ -52,12 +65,18 @@ describe('PR diff deadline', () => {
         expect(provider.getFilesByPullRequestId).toHaveBeenCalledTimes(1);
     });
     it('does not start a diff after a late repository lookup', async () => {
-        const { provider, useCase } = setup();
-        provider.getRepositories.mockImplementation(
+        const { provider, selection, useCase } = setup();
+        selection.findAllOfTeamByConfigKey.mockImplementation(
             () =>
                 new Promise((resolve) =>
                     setTimeout(
-                        () => resolve([{ id: 'id', name: 'repo' }]),
+                        () =>
+                            resolve([
+                                {
+                                    integration: { uuid: 'conn-1' },
+                                    configValue: [{ id: 'id', name: 'repo' }],
+                                },
+                            ]),
                         13000,
                     ),
                 ),
@@ -135,5 +154,79 @@ describe('PR diff deadline', () => {
             files: [],
             commits: [],
         });
+    });
+});
+
+describe('the repository a PR diff is read from', () => {
+    it('is the one selected with the id, on its connection, whatever name the request carries', async () => {
+        const { provider, useCase } = setup([
+            { connection: 'conn-1', repositories: [{ id: 'x', name: 'a' }] },
+            {
+                connection: 'conn-2',
+                repositories: [{ id: 'id', name: 'group/repo' }],
+            },
+        ]);
+        provider.getFilesByPullRequestId.mockResolvedValue([
+            { filename: 'live' },
+        ]);
+
+        await useCase.execute({ ...params, repositoryName: 'another' });
+
+        expect(provider.getFilesByPullRequestId).toHaveBeenCalledTimes(1);
+        expect(provider.getFilesByPullRequestId).toHaveBeenCalledWith({
+            organizationAndTeamData: {
+                organizationId: 'org',
+                teamId: 'team',
+                integrationId: 'conn-2',
+            },
+            repository: { id: 'id', name: 'group/repo' },
+            prNumber: 1,
+        });
+        expect(provider.getRepositories).not.toHaveBeenCalled();
+    });
+
+    it('is not asked of the provider when the workspace did not select it: the stored snapshot answers', async () => {
+        const { provider, useCase } = setup([
+            {
+                connection: 'conn-1',
+                repositories: [{ id: 'selected', name: 'repo' }],
+            },
+        ]);
+        provider.getFilesByPullRequestId.mockResolvedValue([
+            { filename: 'live' },
+        ]);
+
+        const result = await useCase.execute(params);
+
+        expect(provider.getFilesByPullRequestId).not.toHaveBeenCalled();
+        expect(result.files.map((file) => file.filename)).toEqual(['saved']);
+    });
+
+    it('answers unavailable for a repository neither selected nor stored', async () => {
+        const { provider, stored, useCase } = setup([]);
+        stored.findByNumberAndRepositoryId.mockResolvedValue(null);
+
+        await expect(useCase.execute(params)).rejects.toBeInstanceOf(
+            ServiceUnavailableException,
+        );
+        expect(provider.getFilesByPullRequestId).not.toHaveBeenCalled();
+    });
+
+    it('is not asked of the provider when two connections select a repository with the id', async () => {
+        const { provider, useCase } = setup([
+            {
+                connection: 'conn-1',
+                repositories: [{ id: 'id', name: 'repo' }],
+            },
+            { connection: 'conn-2', repositories: [{ id: 'id', name: 'api' }] },
+        ]);
+
+        const result = await useCase.execute({
+            ...params,
+            repositoryName: 'api',
+        });
+
+        expect(provider.getFilesByPullRequestId).not.toHaveBeenCalled();
+        expect(result.files.map((file) => file.filename)).toEqual(['saved']);
     });
 });

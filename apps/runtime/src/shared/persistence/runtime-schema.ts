@@ -1663,6 +1663,21 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
             ADD COLUMN IF NOT EXISTS pending_shas text[] NOT NULL DEFAULT '{}';`,
     },
     {
+        version: 85,
+        name: 'the saved snapshots a purged organization leaves to runtime-fleet',
+        // The organization purge deletes runtime_env_templates, the only rows that name a provider's saved snapshot, and the
+        // provider cannot list them by organization. Each name the purge still found at the provider goes here first (no
+        // organization column: the name holds hashes only); runtime-fleet's rebuild pass removes it at the provider and then
+        // the row (TemplateStore.strandedSnapshots, markSnapshotGone). again_at: a build of that template was in flight, so
+        // the name is removed once more after the longest a build lives.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_snapshot_removals (
+            snapshot_name text PRIMARY KEY CHECK (snapshot_name ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
+            requested_at timestamptz NOT NULL DEFAULT now(),
+            remove_after timestamptz NOT NULL DEFAULT now(),
+            again_at timestamptz
+        );`,
+    },
+    {
         version: 86,
         name: 'executor liveness (worker drain and orphan sweep)',
         // One row per DBOS executor id (executor-registry.ts). A task writes it at boot and its heartbeat every 15 s; the

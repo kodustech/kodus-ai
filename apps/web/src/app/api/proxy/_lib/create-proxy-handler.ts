@@ -1,6 +1,8 @@
 import "server-only";
 
+import { getToken } from "next-auth/jwt";
 import { NextRequest, NextResponse } from "next/server";
+import { authSecret } from "src/core/config/auth-secret";
 
 /**
  * Shared factory for the browser -> internal service proxy routes
@@ -15,8 +17,8 @@ import { NextRequest, NextResponse } from "next/server";
  *  - Block paths that must never be reachable from the browser
  *    (admin/metrics/internal routes) — applied BEFORE the upstream
  *    request so the backend never even sees them.
- *  - Rate-limit each sessionId to protect the backend from a
- *    compromised browser session.
+ *  - Rate-limit each signed-in user, and each address for everyone
+ *    else, to protect the backend from one caller's volume.
  *  - Strip upstream Content-Encoding / Content-Length / Transfer-Encoding
  *    headers because undici auto-decompresses and the browser would
  *    otherwise reject with ERR_CONTENT_DECODING_FAILED.
@@ -125,32 +127,124 @@ async function readGuardedBody(req: NextRequest): Promise<string | null> {
 /**
  * Small in-process sliding-window limiter. Resets every window. Good
  * enough for single-instance selfhosted; a distributed deploy should
- * swap this for Redis/Memcached. The limit applies per
- * "session-identifying cookie" — we don't have a stable userId at this
- * layer so we hash the auth cookie.
+ * swap this for Redis/Memcached. A request counts against the user of its
+ * session when it carries a session cookie this app issued, and against the
+ * address it came from otherwise (see rateLimitKey).
  */
 const RATE_LIMIT = { maxPerWindow: 120, windowMs: 10_000 } as const;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
-function rateLimitKey(req: NextRequest): string {
-    // Cookie-based key is stable across tabs of the same session. Fall
-    // back to IP-ish signal so unauthenticated misuse still gets bucketed.
-    const cookie = req.headers.get("cookie") ?? "";
-    const m = cookie.match(/authjs\.session-token=([^;]+)/);
-    if (m) return `session:${m[1].slice(0, 16)}`;
-    const fwd = req.headers.get("x-forwarded-for");
-    if (fwd) return `ip:${fwd.split(",")[0].trim()}`;
-    return "anon";
+/** The two names Auth.js gives the session cookie: over https, and not. */
+const SESSION_COOKIE_IS_SECURE = [true, false] as const;
+
+/**
+ * The user of the session cookie, or null when the request has none that
+ * this app issued. The cookie is decrypted with the app's secret (whole, or
+ * joined from its `.0`, `.1`, ... parts), so a value the caller made up
+ * names nobody. Nothing else is done with the session here: no callback
+ * runs and no token is renewed.
+ */
+async function sessionUserId(req: NextRequest): Promise<string | null> {
+    const cookie = req.headers.get("cookie");
+    if (!cookie || !authSecret || !cookie.includes("authjs.session-token")) {
+        return null;
+    }
+    // Only the cookie is handed over: getToken would otherwise also accept
+    // a session token sent as a bearer.
+    const headers = new Headers({ cookie });
+    for (const secureCookie of SESSION_COOKIE_IS_SECURE) {
+        try {
+            const token = await getToken({
+                req: { headers },
+                secret: authSecret,
+                secureCookie,
+            });
+            const userId = token?.userId ?? token?.sub;
+            if (typeof userId === "string" && userId) return userId;
+        } catch {
+            // Unreadable: treated as no session.
+        }
+    }
+    return null;
 }
 
-function isRateLimited(key: string): boolean {
-    const now = Date.now();
-    const bucket = rateBuckets.get(key);
+/** Longest address kept in a key; an IPv6 address is 45 characters. */
+const MAX_ADDRESS_LENGTH = 64;
+
+/**
+ * The address the request reached the nearest proxy from: the last
+ * X-Forwarded-For entry. A proxy appends the address it saw, so the entries
+ * before the last are whatever the caller sent. With no proxy in front,
+ * Next sets the header to the socket address unless the caller sent one.
+ */
+function clientAddress(req: NextRequest): string {
+    const forwarded = req.headers.get("x-forwarded-for") ?? "";
+    const last = forwarded.split(",").pop()?.trim();
+    return last ? last.slice(0, MAX_ADDRESS_LENGTH) : "unknown";
+}
+
+type RateLimitKey = {
+    key: string;
+    /** The key cannot be made up by the caller, so it is never pooled. */
+    ownBucket: boolean;
+};
+
+/**
+ * What a request counts against. A session this app issued counts against
+ * its user, across tabs, devices and re-issued cookies. Every other request,
+ * whatever cookie it carries, counts against the address it came from: a
+ * new cookie value per request buys no new bucket.
+ */
+async function rateLimitKey(req: NextRequest): Promise<RateLimitKey> {
+    const userId = await sessionUserId(req);
+    if (userId) return { key: `user:${userId}`, ownBucket: true };
+    return { key: `ip:${clientAddress(req)}`, ownBucket: false };
+}
+
+/**
+ * Keys the limiter remembers at once. An address key comes from the
+ * request, so the number of them is the caller's to choose: past this many
+ * live keys a new address counts in one shared bucket instead of getting
+ * its own. A signed-in user always keeps a bucket of their own, so what
+ * other callers send never counts against them.
+ */
+const MAX_RATE_BUCKETS = 50_000;
+const SHARED_RATE_BUCKET = "shared";
+
+/**
+ * No bucket's window ends before this, so a scan earlier than it frees
+ * nothing. Every bucket written lowers it, so it never passes a live one.
+ */
+let earliestRateReset = Number.POSITIVE_INFINITY;
+
+/** Drops the buckets whose window is over. */
+function pruneRateBuckets(now: number): void {
+    if (now < earliestRateReset) return;
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const [key, bucket] of rateBuckets) {
+        if (bucket.resetAt <= now) rateBuckets.delete(key);
+        else if (bucket.resetAt < earliest) earliest = bucket.resetAt;
+    }
+    earliestRateReset = earliest;
+}
+
+function isRateLimited(
+    key: string,
+    now = Date.now(),
+    ownBucket = false,
+): boolean {
+    let bucket = rateBuckets.get(key);
+    if (!bucket && rateBuckets.size >= MAX_RATE_BUCKETS) {
+        pruneRateBuckets(now);
+        if (!ownBucket && rateBuckets.size >= MAX_RATE_BUCKETS) {
+            key = SHARED_RATE_BUCKET;
+            bucket = rateBuckets.get(key);
+        }
+    }
     if (!bucket || bucket.resetAt <= now) {
-        rateBuckets.set(key, {
-            count: 1,
-            resetAt: now + RATE_LIMIT.windowMs,
-        });
+        const resetAt = now + RATE_LIMIT.windowMs;
+        rateBuckets.set(key, { count: 1, resetAt });
+        if (resetAt < earliestRateReset) earliestRateReset = resetAt;
         return false;
     }
     bucket.count += 1;
@@ -220,7 +314,10 @@ function normalizeUpstreamPath(segments: string[]): string | null {
             return null;
         }
         const parts = decoded.split(/[\\/]/);
-        if (parts.some((part) => part === ".." || part === ".")) {
+        // An empty part is a second "/" in a row once decoded ("%2Fadmin"
+        // joins as "//admin"), which a server that merges slashes reads as
+        // a path the denylist was never shown.
+        if (parts.some((part) => part === ".." || part === "." || !part)) {
             return null;
         }
     }
@@ -328,7 +425,8 @@ async function forward(
         return new NextResponse(null, { status: 404 });
     }
 
-    if (isRateLimited(rateLimitKey(req))) {
+    const rateKey = await rateLimitKey(req);
+    if (isRateLimited(rateKey.key, Date.now(), rateKey.ownBucket)) {
         return new NextResponse("Too Many Requests", { status: 429 });
     }
 
@@ -390,6 +488,9 @@ async function forward(
         // charset and encoding the browser declared are not passed on.
         headers.delete("content-encoding");
         headers.delete("content-type");
+        // The text forwarded is the decoded one, which can differ in length
+        // from the bytes received: fetch sets the length of what it sends.
+        headers.delete("content-length");
         if (bufferedBody.trim()) {
             if (!isJson(bufferedBody)) {
                 return NextResponse.json(
@@ -567,6 +668,11 @@ export function createProxyHandler(options: ProxyHandlerOptions): {
 // Exports kept in-file (rather than in sibling test helpers) so the
 // behaviour stays in one place. Tests import via the public factory.
 export const __testing = {
+    isRateLimited,
+    rateLimitKey,
+    rateBuckets,
+    RATE_LIMIT,
+    MAX_RATE_BUCKETS,
     normalizeUpstreamPath,
     pathIsDenied,
     rewriteLocation,

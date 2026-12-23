@@ -9,8 +9,14 @@ import {
 describe('sessionMatchesUser', () => {
     const secret = 'session-secret';
     const now = 1_800_000_000;
-    const user = { role: 'owner', status: STATUS.ACTIVE, password: 'hash-1' };
+    const user = {
+        organization: { uuid: 'org-a' },
+        role: 'owner',
+        status: STATUS.ACTIVE,
+        password: 'hash-1',
+    };
     const payload = {
+        organizationId: 'org-a',
         role: 'owner',
         status: STATUS.ACTIVE,
         pwd: passwordStamp(secret, 'hash-1'),
@@ -19,8 +25,37 @@ describe('sessionMatchesUser', () => {
     const matches = (p: object | undefined, u: object | undefined) =>
         sessionMatchesUser(p as any, u as any, secret, now);
 
+    // A refresh token holds every claim of the session it renews.
+    it.each([
+        ['says it is a refresh token', { use: 'refresh', jti: 'id-1' }],
+        ['carries a refresh token id only', { jti: 'id-1' }],
+        ['says it is a refresh token, without an id', { use: 'refresh' }],
+    ])('refuses a token that %s', (_label, extra) => {
+        expect(matches({ ...payload, ...extra }, user)).toBe(false);
+    });
+
     it('accepts a session that still describes the account', () => {
         expect(matches(payload, user)).toBe(true);
+    });
+
+    it('refuses a session from before the account moved to another workspace', () => {
+        // Same role, status and password: only the organization changed.
+        expect(
+            matches(payload, { ...user, organization: { uuid: 'org-b' } }),
+        ).toBe(false);
+        expect(matches({ ...payload, organizationId: 'org-b' }, user)).toBe(
+            false,
+        );
+    });
+
+    it('reads the organization id of a user that carries it flat', () => {
+        const { organization: _org, ...flat } = user;
+        expect(matches(payload, { ...flat, organizationId: 'org-a' })).toBe(
+            true,
+        );
+        expect(matches(payload, { ...flat, organizationId: 'org-b' })).toBe(
+            false,
+        );
     });
 
     it('refuses a stamp computed with another secret', () => {

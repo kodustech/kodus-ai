@@ -2,6 +2,10 @@ import { createLogger } from '@libs/core/log/logger';
 import { Controller, HttpStatus, Post, Req, Res } from '@nestjs/common';
 import { Request, Response } from 'express';
 
+import {
+    AZURE_TOKEN_NOT_ISSUED,
+    readAzureWebhookSignature,
+} from '@libs/common/utils/webhooks/webhookSignature';
 import { validateWebhookToken } from '@libs/common/utils/webhooks/webhookTokenCrypto';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
@@ -18,9 +22,19 @@ export class AzureReposController {
 
     @Post('/webhook')
     handleWebhook(@Req() req: Request, @Res() res: Response) {
-        const encrypted = req.query.token as string;
+        const token =
+            typeof req.query.token === 'string' ? req.query.token : undefined;
+        // Which repository a token belongs to can only be checked once the
+        // worker finds the integration, so it travels with the job. That it
+        // was issued here is checked now, for both kinds of token: nothing
+        // reaches the queue on a value this receiver did not issue.
+        const read = readAzureWebhookSignature(token);
+        const signature = read === AZURE_TOKEN_NOT_ISSUED ? null : read;
 
-        if (!validateWebhookToken(encrypted)) {
+        if (
+            read === AZURE_TOKEN_NOT_ISSUED ||
+            (!signature && !validateWebhookToken(token ?? ''))
+        ) {
             this.logger.error({
                 message: 'Webhook Azure DevOps Not Token Valid',
                 context: AzureReposController.name,
@@ -65,6 +79,7 @@ export class AzureReposController {
                 .execute({
                     platformType: PlatformType.AZURE_REPOS,
                     event: eventType,
+                    signature,
                     payload,
                 })
                 .then(() => {

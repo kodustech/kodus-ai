@@ -31,6 +31,8 @@ const event = (patch: Partial<RuntimePullRequestObserved> = {}): RuntimePullRequ
     labels: [],
     author: { login: 'dev', isBot: false },
     observedAt: NOW.toISOString(),
+    // Every platform's handler names the comment it read `@kody proof` in.
+    ...(patch.event === 'comment' ? { commentId: '555' } : {}),
     ...patch,
 });
 
@@ -80,6 +82,8 @@ async function setup(opts: {
     noConnection?: boolean;
     /** The connection lookup fails (the database is down), as against no connection serving the repository. */
     lookupDown?: Error;
+    /** What the Git API says of the comment the event names (default: it is the commenter's command). */
+    commandStored?: boolean;
 } = {}) {
     const head = opts.head === undefined ? { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const } : opts.head;
     const git = {
@@ -94,10 +98,11 @@ async function setup(opts: {
         }),
         userCanWrite: async () => opts.canWrite,
         isOrganizationMember: async () => opts.member,
+        isCommandByIdentity: jest.fn(async () => ('commandStored' in opts ? opts.commandStored : true)),
         repositoryReadAccess: jest.fn(async () => opts.readAccess ?? 'ok'),
         acknowledgeComment: jest.fn(async () => undefined),
         readFileAtCommit: jest.fn(async ({ path, sha }: { path: string; sha: string }) => (sha === BASE_SHA ? (opts.baseFiles?.[path] ?? null) : null)),
-    } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock; acknowledgeComment: jest.Mock; readFileAtCommit: jest.Mock };
+    } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock; acknowledgeComment: jest.Mock; isCommandByIdentity: jest.Mock; readFileAtCommit: jest.Mock };
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const platform = opts.platform ?? fakePlatform(opts.noConnection);
@@ -469,6 +474,26 @@ describe('Runtime PR trigger (PR 2)', () => {
         expect(await human.useCase.execute(event({ author: { login: 'devin-ai-integration[bot]', isBot: true } }))).toMatchObject({ action: 'enqueued' });
         // The event's word is not the Git API's: a head a person authored keeps the org's secrets.
         expect(human.requested()[0].pullRequest.authorIsBot).toBeUndefined();
+    });
+
+    it('@kody proof counts only as the Git API stores the comment, whoever the event names', async () => {
+        const comment = event({ event: 'comment', commenter: { id: '42', login: 'maria' }, commentId: '901' });
+        const stored = await setup({ settings: [rules({ mode: 'on_request' })], canWrite: true });
+        expect(await stored.useCase.execute(comment)).toMatchObject({ action: 'enqueued', trigger: 'comment' });
+        expect(stored.git.isCommandByIdentity).toHaveBeenCalledWith(
+            expect.objectContaining({ prNumber: 7, commentId: '901', identity: { id: '42', login: 'maria' } }),
+        );
+        // A delivery naming a maintainer the comment is not by, or a comment that is not there: denied, even for a writer.
+        const notStored = await setup({ settings: [rules({ mode: 'on_request' })], canWrite: true, commandStored: false });
+        expect(await notStored.useCase.execute(comment)).toEqual({ action: 'skipped', reason: 'commenter_not_allowed' });
+        const anyoneInOrg = await setup({ settings: [rules({ whoCanAsk: 'anyone_in_org' })], member: true, commandStored: false });
+        expect(await anyoneInOrg.useCase.execute(comment)).toEqual({ action: 'skipped', reason: 'commenter_not_allowed' });
+        // The Git API cannot say: denied.
+        const unknown = await setup({ settings: [rules({ mode: 'on_request' })], canWrite: true, commandStored: undefined });
+        expect(await unknown.useCase.execute(comment)).toEqual({ action: 'skipped', reason: 'commenter_not_allowed' });
+        // A comment event that names no comment: nothing to read back, denied.
+        const unnamed = await setup({ settings: [rules({ mode: 'on_request' })], canWrite: true });
+        expect(await unnamed.useCase.execute({ ...comment, commentId: undefined })).toEqual({ action: 'skipped', reason: 'commenter_not_allowed' });
     });
 
     it('@kody runtime runs on request whatever the rules, and only for someone allowed to ask', async () => {

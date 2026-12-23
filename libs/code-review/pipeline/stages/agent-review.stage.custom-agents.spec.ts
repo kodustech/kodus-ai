@@ -55,7 +55,7 @@ const makeStage = (
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),
@@ -769,10 +769,14 @@ describe('AgentReviewStage — custom agents (#2172)', () => {
                 'The entry is booked on one side only.',
             ]);
             // The cross-stream call names its org and PR for its logs.
-            const crossCall = merge.mock.calls.find((c: any[]) => c[6]?.crossStream);
+            const crossCall = merge.mock.calls.find(
+                (c: any[]) => c[6]?.crossStream,
+            );
             expect(crossCall?.[6]).toEqual(
                 expect.objectContaining({
-                    logMeta: expect.objectContaining({ prNumber: expect.any(Number) }),
+                    logMeta: expect.objectContaining({
+                        prNumber: expect.any(Number),
+                    }),
                 }),
             );
         });

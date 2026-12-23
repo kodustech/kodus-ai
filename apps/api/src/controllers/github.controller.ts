@@ -39,7 +39,7 @@ export class GithubController {
     // handshake. The user lands here after a cross-domain redirect from
     // github.com and the NextAuth session may not be re-established yet, so
     // requiring auth would intermittently 403 the handshake. The path is
-    // already listed in JwtAuthGuard.excludePaths (jwt-auth.guard.ts) for the
+    // already listed in SESSION_EXEMPT_ROUTES (session-exempt-routes.ts) for the
     // same reason; @Public() makes that decision explicit at the handler.
     // The response only exposes the install status: the GitHub org login is
     // left out, or any caller could map installation ids to organizations.

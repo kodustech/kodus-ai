@@ -18,6 +18,7 @@ import { Controller, useForm } from "react-hook-form";
 import { Button } from "src/core/components/ui/button";
 import { Input } from "src/core/components/ui/input";
 import { cn } from "src/core/utils/components";
+import { pathAfterSignIn } from "src/core/utils/path-after-sign-in";
 import { completeUserInvitation } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
@@ -142,7 +143,7 @@ export const AcceptInviteForm = (props: {
             email: props.email,
             password,
             redirect: true,
-            redirectTo: callbackUrl ?? "/",
+            redirectTo: pathAfterSignIn(callbackUrl),
         });
     });
 

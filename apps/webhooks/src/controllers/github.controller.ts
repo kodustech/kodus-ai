@@ -11,6 +11,7 @@ import { defaultBranchPushOf } from '@libs/platform/infrastructure/webhooks/gith
 import { isMergeQueuePush } from '@libs/platform/infrastructure/webhooks/github/merge-queue-ref';
 import { isNewRepositoryEvent } from '@libs/platform/infrastructure/webhooks/github/new-repository-event';
 import { isCurrentApproval, requestedReviewerOf } from '@libs/platform/infrastructure/webhooks/github/review-request';
+import { readWebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 
 @Public()
 @Controller('github')
@@ -101,6 +102,12 @@ export class GithubController {
         // Responde imediatamente (não bloqueia a request aguardando persistência/fila)
         res.status(HttpStatus.OK).send('Webhook received');
 
+        const signature = readWebhookSignature(
+            PlatformType.GITHUB,
+            req.headers,
+            (req as Request & { rawBody?: Buffer }).rawBody,
+        );
+
         setImmediate(() => {
             void this.isConfiguredBranch(branch, payload)
                 .then(async (allowed) => {
@@ -108,6 +115,7 @@ export class GithubController {
                     await this.enqueueWebhookUseCase.execute({
                         platformType: PlatformType.GITHUB,
                         event,
+                        signature,
                         payload,
                     });
                     this.logger.log({

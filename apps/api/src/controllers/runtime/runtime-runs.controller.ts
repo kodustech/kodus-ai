@@ -5,7 +5,7 @@ import type { Response } from 'express';
 import type { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
-import { CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import { AppliesConnectionScope, CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import type { RuntimePrincipal } from '@libs/runtime/api/application/run-access.service';
 import { ApproveForkRunUseCase } from '@libs/runtime/api/application/use-cases/approve-fork-run.use-case';
@@ -51,6 +51,7 @@ export class RuntimeRunsController {
     @Get()
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({ summary: 'List Runtime runs', description: 'Runs of the caller org, optionally for one repository and one PR.' })
     listRuns(@Req() req: UserRequest, @Query() query: ListRuntimeRunsQueryDto) {
@@ -61,6 +62,7 @@ export class RuntimeRunsController {
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
     // Any reader of the Run votes: the vote is the reader's own opinion, not a change to the Run.
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({ summary: 'Rate a tested path', description: 'One vote per user and path; null clears it.' })
     setFindingFeedback(@Req() req: UserRequest, @Param('id') id: string, @Param('probeId') probeId: string, @Body() body: FindingFeedbackDto) {
@@ -82,6 +84,7 @@ export class RuntimeRunsController {
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
     // Read-only recorded data; no boot commands or executable host artifact.
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({ summary: 'Get reproduction data', description: 'Versioned JSON with recorded identities, a redacted external probe and observations. Data only; no isolated replay is performed.' })
     @ApiOkResponse({ description: '{ filename: *.json, manifest: { schemaVersion: 1, kind, run, probe } }' })
@@ -93,6 +96,7 @@ export class RuntimeRunsController {
     @Get(':id/suite')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({ summary: "Get a Run's e2e suite", description: "The Run page's e2e suite tab: how the specs were chosen, the failed tests by whose fault they are, the shards. 404 when the Run has no suite." })
     getSuite(@Req() req: UserRequest, @Param('id') id: string) {
@@ -113,6 +117,7 @@ export class RuntimeRunsController {
     @Get(':id/suite/artifacts')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({ summary: 'Get a suite artifact URL', description: 'Signed URL of at most 5 minutes for a file kept for a failed spec (trace, screenshot, log). The key is the one the suite run stored, never one the caller names.' })
     @ApiOkResponse({ description: '{ url, expiresAt, key }' })
@@ -124,6 +129,7 @@ export class RuntimeRunsController {
     @Get(':id')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({ summary: 'Get a Runtime run', description: 'Steps, findings, coverage and cost of one Run.' })
     getRun(@Req() req: UserRequest, @Param('id') id: string) {
@@ -174,6 +180,7 @@ export class RuntimeRunsController {
     @Get(':id/evidence/:stepId')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({ summary: 'Get an evidence URL', description: 'Signed URL of at most 5 minutes for the exact evidence key.' })
     @ApiOkResponse({ description: '{ url, expiresAt, key }' })

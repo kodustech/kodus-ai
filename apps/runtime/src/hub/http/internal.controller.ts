@@ -231,6 +231,16 @@ export class InternalController {
         return this.hub.purgeOrganizationData(parseBody(Id, organizationId));
     }
 
+    /**
+     * The org purge's stream leg: the Run streams this hub keeps as files (RUNTIME_STREAM_DIR) for the organization are
+     * removed, and the answer says how many. With the streams in Postgres and no file left, there is nothing to remove.
+     */
+    @Post('organizations/:organizationId/run-streams-purge')
+    @HttpCode(200)
+    async purgeRunStreams(@Param('organizationId') organizationId: string) {
+        return { deleted: await this.hub.purgeRunStreams(parseBody(Id, organizationId)) };
+    }
+
     @Post('cells/:cellId/acquire')
     @HttpCode(200)
     async acquire(@Param('cellId') cellId: string, @Body() body: unknown) {

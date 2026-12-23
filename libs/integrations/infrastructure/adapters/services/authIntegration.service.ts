@@ -58,6 +58,20 @@ export class AuthIntegrationService implements IAuthIntegrationService {
         return this.authIntegrationRepository.delete(uuid);
     }
 
+    markWebhooksSigned(integrationId: string): Promise<void> {
+        return this.authIntegrationRepository.markWebhooksSigned(integrationId);
+    }
+
+    claimWebhookUpgrade(
+        integrationId: string,
+        retryAfterMs: number,
+    ): Promise<boolean> {
+        return this.authIntegrationRepository.claimWebhookUpgrade(
+            integrationId,
+            retryAfterMs,
+        );
+    }
+
     async getPlatformAuthDetails(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<any> {

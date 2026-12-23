@@ -57,7 +57,8 @@ function neverResolvingHandler(): {
         executeCalled,
         handler: {
             canHandle: jest.fn().mockReturnValue(true),
-            execute: executeCalled as unknown as IWebhookEventHandler['execute'],
+            execute:
+                executeCalled as unknown as IWebhookEventHandler['execute'],
         },
     };
 }
@@ -161,6 +162,30 @@ describe('WebhookProcessingJobProcessorService — AbortSignal propagation', () 
         expect(winner).toBe('work');
     });
 
+    it('hands the handler the signature the webhooks app stored on the job', async () => {
+        const signature = { kind: 'token', token: 'repo-token' };
+        mockJobRepository.findOne.mockResolvedValue({
+            ...makeJob(),
+            metadata: { ...makeJob().metadata, signature },
+        });
+
+        void processor.process('job-webhook-1', new AbortController().signal);
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(executeCalled).toHaveBeenCalledWith(
+            expect.objectContaining({ signature }),
+        );
+    });
+
+    it('a job stored before signatures existed reaches the handler as unsigned', async () => {
+        void processor.process('job-webhook-1', new AbortController().signal);
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(executeCalled).toHaveBeenCalledWith(
+            expect.objectContaining({ signature: null }),
+        );
+    });
+
     it('contract check: signal aborted BEFORE start short-circuits (already working)', async () => {
         const controller = new AbortController();
         controller.abort();
@@ -239,9 +264,9 @@ describe('WebhookProcessingJobProcessorService — rate-limit classification wir
             otherHandlers.forgejo as unknown as IWebhookEventHandler,
         );
 
-        await expect(
-            processor.process('job-webhook-1'),
-        ).rejects.toMatchObject({ name: 'RateLimitError' });
+        await expect(processor.process('job-webhook-1')).rejects.toMatchObject({
+            name: 'RateLimitError',
+        });
 
         expect(mockJobRepository.update).toHaveBeenCalledWith(
             'job-webhook-1',
@@ -254,7 +279,9 @@ describe('WebhookProcessingJobProcessorService — rate-limit classification wir
         // rate limit — that is precisely the bug (review silently lost).
         expect(mockJobRepository.update).not.toHaveBeenCalledWith(
             'job-webhook-1',
-            expect.objectContaining({ errorClassification: ErrorClassification.PERMANENT }),
+            expect.objectContaining({
+                errorClassification: ErrorClassification.PERMANENT,
+            }),
         );
     });
 

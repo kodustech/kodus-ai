@@ -5,7 +5,7 @@ import type { RunProjectionStore } from '@libs/runtime/run';
 
 import type { EvidenceStore } from '../../shared/evidence/file-evidence-store';
 import type { OrganizationPurgeStore } from '../../shared/persistence/organization-purge';
-import type { CellDataPurger, ClaimReleaser } from '../run/ports';
+import type { CellDataPurger, ClaimReleaser, RunStreamPurger } from '../run/ports';
 import type { CommandHandler } from './command-handlers';
 import type { RunEngine } from './run-engine.port';
 
@@ -33,6 +33,13 @@ export class OrganizationPurgeNotReadyError extends Error {
  *   waits for every one that is connected; the evidence and the rows go only after, so a cell that refused (a claim
  *   still live on it) is asked again by the retry. A cell that is offline is not waited for and is logged
  *   (`cellsUnreached`); reaching it when it returns needs the hub's per-cell purge record, which is not built.
+ * - The Run streams the hub keeps as files (RUNTIME_STREAM_STORE=file, or files from before a switch to Postgres) are on
+ *   the hub's directory, which the worker does not mount: the hub removes them when asked (RunStreamPurger,
+ *   `runStreamFiles` in the summary), before the evidence and the rows. A hub that cannot be reached fails the delivery;
+ *   a hub without the route (older, during a deploy) is logged (`organization_purge.run_streams_not_asked`) and not waited for.
+ * - The saved snapshots of the organization's environment templates (a provider's copy of a whole disk) are named by the
+ *   template rows alone, and runtime-fleet holds the provider's key: the store queues each name for the fleet before the
+ *   rows go (`runtime_snapshot_removals`, `snapshotsQueued` in the summary), and the fleet's rebuild pass removes them.
  * - Idempotent: a second command, or a retry after a partial delete, finds the rest (the evidence and every
  *   statement are deletes by prefix or by the organization).
  * - The summary names the organization and counts only.
@@ -50,6 +57,8 @@ export class OrganizationPurgeRequestedHandler implements CommandHandler {
         private readonly evidence: Pick<EvidenceStore, 'deletePrefix' | 'deleteSources'> | null,
         /** Null when the worker has no hub to ask (no cell holds anything). */
         private readonly cells: CellDataPurger | null = null,
+        /** Null when the worker has no hub to ask: no stream file is kept by one. */
+        private readonly streams: RunStreamPurger | null = null,
     ) {}
 
     async handle(body: Record<string, unknown>) {
@@ -86,13 +95,15 @@ export class OrganizationPurgeRequestedHandler implements CommandHandler {
             throw new OrganizationPurgeNotReadyError(0, 0, cellData.cellsPending);
         }
 
-        // The evidence first: a failure retries the command with every row still in place.
+        // The hub's stream files, then the evidence: a failure of either retries the command with every row still in place.
+        const runStreamFiles = this.streams ? await this.streams.purge(organizationId) : undefined;
+        if (runStreamFiles === null) this.logger.warn({ msg: 'organization_purge.run_streams_not_asked', organizationId, reason: 'the hub has no run-streams-purge route' });
         const evidenceObjects = this.evidence ? await this.evidence.deletePrefix(`${organizationId}/`) : 0;
         // The staged source tarballs (`sources/<org>/`): shared by the org's claims, so no release ever deleted them.
         const sourceObjects = (await this.evidence?.deleteSources?.(organizationId)) ?? 0;
-        const { deleted, hostsKept } = await this.purge.deleteOrganization(organizationId);
+        const { deleted, hostsKept, snapshotsQueued } = await this.purge.deleteOrganization(organizationId);
         const rows = Object.values(deleted).reduce((a, b) => a + b, 0);
-        this.logger.log({ msg: 'organization_purge.done', organizationId, reason: p.data.reason, rows, tables: deleted, evidenceObjects, sourceObjects, poolsCordoned: cordoned, hostsKept, cellsPurged: cellData.cellsPurged });
+        this.logger.log({ msg: 'organization_purge.done', organizationId, reason: p.data.reason, rows, tables: deleted, evidenceObjects, sourceObjects, runStreamFiles, poolsCordoned: cordoned, hostsKept, snapshotsQueued, cellsPurged: cellData.cellsPurged });
         if (hostsKept) this.logger.warn({ msg: 'organization_purge.hosts_kept', organizationId, hostsKept });
     }
 }

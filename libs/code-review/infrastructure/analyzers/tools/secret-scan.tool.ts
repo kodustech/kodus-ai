@@ -54,9 +54,16 @@ export class SecretScanTool implements AnalyzerTool {
             return [];
         }
 
-        const targets = files
-            .map((file) => quote(toRepoRelativePath(file.filename)))
-            .join(' ');
+        // A path that starts with "-" would be read as an option of the
+        // scanner (a config file, following symlinks): such files are not
+        // passed. The filenames come from the PR.
+        const paths = files
+            .map((file) => toRepoRelativePath(file.filename))
+            .filter((path) => path && !path.startsWith('-'));
+        if (paths.length === 0) {
+            return [];
+        }
+        const targets = paths.map(quote).join(' ');
 
         const result = await sandbox.run(
             `cd ${quote(sandbox.repoDir)} && betterleaks dir ${targets} ` +

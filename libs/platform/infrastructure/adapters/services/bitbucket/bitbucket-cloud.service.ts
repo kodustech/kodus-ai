@@ -15,6 +15,10 @@ import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { createLogger } from '@libs/core/log/logger';
+import {
+    deriveWebhookSecret,
+    signsExistingWebhooks,
+} from '@libs/common/utils/webhooks/webhookSignature';
 import pLimit from 'p-limit';
 
 import { fitPRDescription } from '@libs/code-review/utils/fit-pr-description';
@@ -77,6 +81,10 @@ import {
     CodeManagementConnectionStatus,
     PullRequestFileChange,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { ICodeManagementService } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
@@ -107,6 +115,7 @@ import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types
 import {
     isDeniedStatus,
     RepositoryAccessDiagnosis,
+    providerErrorStatus,
     summarizeProviderError,
     UNKNOWN_REPOSITORY_ACCESS,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryAccessDiagnosis.type';
@@ -157,6 +166,7 @@ import { listingFailed } from '../repository-listing';
 import {
     failWebhookSetupForAll,
     runWebhookSetup,
+    webhookSetupReachedEveryRepository,
     WebhookSetupResult,
 } from '../webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from '../webhook-setup/webhook-setup-failures.service';
@@ -3634,6 +3644,17 @@ export class BitbucketCloudService implements Omit<
                 result,
             });
         }
+
+        // Every selected repository's hook now carries its secret, so
+        // unsigned deliveries for this integration can be refused.
+        if (
+            resolvedIntegrationId &&
+            webhookSetupReachedEveryRepository(result)
+        ) {
+            await this.authIntegrationService.markWebhooksSigned(
+                resolvedIntegrationId,
+            );
+        }
     }
 
     async ensureRepositoryWebhooks(params: {
@@ -3655,6 +3676,8 @@ export class BitbucketCloudService implements Omit<
         let bitbucketAPI: ReturnType<
             BitbucketCloudService['instanceBitbucketApi']
         >;
+        let host: string | undefined;
+        let signExisting = false;
 
         try {
             if (!webhookUrl) {
@@ -3663,9 +3686,12 @@ export class BitbucketCloudService implements Omit<
                 );
             }
 
-            bitbucketAPI = this.instanceBitbucketApi(
-                await this.getAuthDetails(organizationAndTeamData),
+            const authDetails = await this.getAuthDetails(
+                organizationAndTeamData,
             );
+            host = authDetails?.host;
+            signExisting = signsExistingWebhooks(authDetails);
+            bitbucketAPI = this.instanceBitbucketApi(authDetails);
         } catch (error) {
             this.logger.error({
                 message: 'Could not start Bitbucket webhook setup',
@@ -3679,7 +3705,8 @@ export class BitbucketCloudService implements Omit<
             return failWebhookSetupForAll(repositories, error, labels);
         }
 
-        const result = await runWebhookSetup(
+        let unsigned = 0;
+        const setup = await runWebhookSetup(
             repositories,
             async (repo) => {
                 const existingHooks = await bitbucketAPI.webhooks
@@ -3690,27 +3717,70 @@ export class BitbucketCloudService implements Omit<
                     })
                     .then((res) => this.getPaginatedResults(bitbucketAPI, res));
 
-                if (existingHooks.some((hook) => hook?.url === webhookUrl)) {
+                const existing = existingHooks.find(
+                    (hook) => hook?.url === webhookUrl,
+                );
+
+                const body = {
+                    description: 'Kodus Webhook',
+                    url: webhookUrl,
+                    active: true,
+                    events: [
+                        'pullrequest:created',
+                        'pullrequest:updated',
+                        'pullrequest:rejected',
+                        'pullrequest:fulfilled',
+                        'pullrequest:comment_created',
+                        // Kody Runtime: default-branch pushes.
+                        'repo:push',
+                    ],
+                    secret: deriveWebhookSecret({
+                        platformType: PlatformType.BITBUCKET,
+                        host,
+                        repositoryId: repo.id,
+                    }),
+                };
+
+                if (existing && !signExisting) {
+                    // Only the secret upgrade, or an integration already
+                    // signed, rewrites a hook that exists.
+                    unsigned += 1;
+                    return;
+                }
+
+                if (existing) {
+                    // Bitbucket never returns a hook's secret, so a hook that
+                    // may predate it is updated rather than compared first.
+                    // A hook someone paused stays paused, and events added to
+                    // it stay, as does its certificate setting.
+                    await bitbucketAPI.webhooks.update({
+                        repo_slug: `{${repo.id}}`,
+                        workspace: `{${repo.workspaceId}}`,
+                        uid: existing.uuid,
+                        _body: {
+                            ...body,
+                            active: existing.active ?? true,
+                            ...(existing.skip_cert_verification !== undefined
+                                ? {
+                                      skip_cert_verification:
+                                          existing.skip_cert_verification,
+                                  }
+                                : {}),
+                            events: [
+                                ...new Set([
+                                    ...body.events,
+                                    ...(existing.events ?? []),
+                                ]),
+                            ],
+                        },
+                    } as any);
                     return;
                 }
 
                 await bitbucketAPI.webhooks.create({
                     repo_slug: `{${repo.id}}`,
                     workspace: `{${repo.workspaceId}}`,
-                    _body: {
-                        description: 'Kodus Webhook',
-                        url: webhookUrl,
-                        active: true,
-                        events: [
-                            'pullrequest:created',
-                            'pullrequest:updated',
-                            'pullrequest:rejected',
-                            'pullrequest:fulfilled',
-                            'pullrequest:comment_created',
-                            // Kody Runtime: default-branch pushes.
-                            'repo:push',
-                        ],
-                    },
+                    _body: body as any,
                 });
 
                 this.logger.log({
@@ -3724,6 +3794,8 @@ export class BitbucketCloudService implements Omit<
             },
             labels,
         );
+
+        const result = unsigned ? { ...setup, unsigned } : setup;
 
         this.logger.log({
             message: 'Bitbucket webhook setup finished',
@@ -7120,6 +7192,76 @@ export class BitbucketCloudService implements Omit<
             );
         }
         return text;
+    }
+
+    /** A pull request comment as Bitbucket Cloud stores it, read within its PR. */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const commentId = Number(params.commentId);
+        const pullRequestId = Number(params.pullRequestNumber);
+        const repositoryId = String(params.repository.id ?? '').replace(
+            /[{}]/g,
+            '',
+        );
+        if (
+            !Number.isSafeInteger(commentId) ||
+            !Number.isSafeInteger(pullRequestId) ||
+            !repositoryId
+        ) {
+            return undefined;
+        }
+        try {
+            const authDetails = await this.getAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const workspace = await this.getWorkspaceFromRepository(
+                params.organizationAndTeamData,
+                repositoryId,
+            );
+            const bitbucketAPI = authDetails
+                ? this.instanceBitbucketApi(authDetails)
+                : undefined;
+            if (!workspace || !bitbucketAPI) {
+                return undefined;
+            }
+            const { data } = await bitbucketAPI.pullrequests.getComment({
+                comment_id: commentId,
+                pull_request_id: pullRequestId,
+                repo_slug: `{${repositoryId}}`,
+                workspace: `{${String(workspace).replace(/[{}]/g, '')}}`,
+            });
+            if (!data || data.deleted) {
+                return null;
+            }
+            const comment = data as any;
+            return {
+                login: comment.user?.nickname ?? '',
+                authorId: comment.user?.uuid
+                    ? this.sanitizeUUID(comment.user.uuid)
+                    : undefined,
+                body: comment.content?.raw ?? '',
+                pullRequestNumber: Number(
+                    comment.pullrequest?.id ?? pullRequestId,
+                ),
+            };
+        } catch (error) {
+            if (providerErrorStatus(error) === 404) {
+                return null;
+            }
+            this.logger.warn({
+                message: 'Could not read a pull request comment',
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    repositoryId,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
+        }
     }
 
     /**

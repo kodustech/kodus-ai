@@ -21,6 +21,10 @@ import {
 } from '@libs/common/utils/glob-utils';
 import { createLogger } from '@libs/core/log/logger';
 import {
+    deriveWebhookSecret,
+    signsExistingWebhooks,
+} from '@libs/common/utils/webhooks/webhookSignature';
+import {
     is429Error,
     isTransientFetchError,
 } from '@libs/core/infrastructure/http/rate-limit-retry';
@@ -68,6 +72,10 @@ import {
     CodeManagementConnectionStatus,
     ICodeManagementService,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import {
     PullRequest,
@@ -84,6 +92,7 @@ import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types
 import {
     isDeniedStatus,
     RepositoryAccessDiagnosis,
+    providerErrorStatus,
     summarizeProviderError,
     UNKNOWN_REPOSITORY_ACCESS,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryAccessDiagnosis.type';
@@ -108,6 +117,7 @@ import { listingFailed } from '../repository-listing';
 import {
     failWebhookSetupForAll,
     runWebhookSetup,
+    webhookSetupReachedEveryRepository,
     WebhookSetupResult,
 } from '../webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from '../webhook-setup/webhook-setup-failures.service';
@@ -1108,6 +1118,17 @@ export class BitbucketDataCenterService implements Omit<
                 result,
             });
         }
+
+        // Every selected repository's hook now carries its secret, so
+        // unsigned deliveries for this integration can be refused.
+        if (
+            resolvedIntegrationId &&
+            webhookSetupReachedEveryRepository(result)
+        ) {
+            await this.authIntegrationService.markWebhooksSigned(
+                resolvedIntegrationId,
+            );
+        }
     }
 
     async ensureRepositoryWebhooks(params: {
@@ -1132,6 +1153,8 @@ export class BitbucketDataCenterService implements Omit<
         let axiosClient: ReturnType<
             BitbucketDataCenterService['getAxiosInstance']
         >;
+        let host: string | undefined;
+        let signExisting = false;
 
         try {
             if (!webhookUrl) {
@@ -1150,6 +1173,8 @@ export class BitbucketDataCenterService implements Omit<
                 );
             }
 
+            host = authDetails.host;
+            signExisting = signsExistingWebhooks(authDetails);
             axiosClient = this.getAxiosInstance(authDetails);
         } catch (error) {
             this.logger.error({
@@ -1164,20 +1189,19 @@ export class BitbucketDataCenterService implements Omit<
             return failWebhookSetupForAll(repositories, error, labels);
         }
 
-        const result = await runWebhookSetup(
+        let unsigned = 0;
+        const setup = await runWebhookSetup(
             repositories,
             async (repo) => {
                 const path = `/projects/${repo.workspaceId}/repos/${repo.name}/webhooks`;
                 const existingHooksRes = await axiosClient.get(path);
                 const existingHooks = existingHooksRes?.data?.values || [];
 
-                if (
-                    existingHooks.some((hook: any) => hook?.url === webhookUrl)
-                ) {
-                    return;
-                }
+                const existing = existingHooks.find(
+                    (hook: any) => hook?.url === webhookUrl,
+                );
 
-                await axiosClient.post(path, {
+                const body = {
                     name: 'Kodus Webhook',
                     url: webhookUrl,
                     active: true,
@@ -1192,7 +1216,55 @@ export class BitbucketDataCenterService implements Omit<
                         'pr:from_ref_updated',
                         'repo:refs_changed',
                     ],
-                });
+                    configuration: {
+                        secret: deriveWebhookSecret({
+                            platformType: PlatformType.BITBUCKET,
+                            host,
+                            repositoryId: repo.id,
+                        }),
+                    },
+                };
+
+                if (existing && !signExisting) {
+                    // Only the secret upgrade, or an integration already
+                    // signed, rewrites a hook that exists.
+                    unsigned += 1;
+                    return;
+                }
+
+                if (existing) {
+                    // Data Center never returns a hook's secret, so a hook
+                    // that may predate it is updated rather than compared
+                    // first. A hook someone paused stays paused, and events
+                    // added to it stay. The update replaces the hook, so what
+                    // an admin set on it (its name, SSL verification, other
+                    // configuration) is sent back as it was.
+                    await axiosClient.put(`${path}/${existing.id}`, {
+                        ...body,
+                        name: existing.name ?? body.name,
+                        ...(typeof existing.sslVerificationRequired ===
+                        'boolean'
+                            ? {
+                                  sslVerificationRequired:
+                                      existing.sslVerificationRequired,
+                              }
+                            : {}),
+                        configuration: {
+                            ...(existing.configuration ?? {}),
+                            ...body.configuration,
+                        },
+                        active: existing.active ?? true,
+                        events: [
+                            ...new Set([
+                                ...body.events,
+                                ...(existing.events ?? []),
+                            ]),
+                        ],
+                    });
+                    return;
+                }
+
+                await axiosClient.post(path, body);
 
                 this.logger.log({
                     message: 'Bitbucket Data Center webhook created',
@@ -1205,6 +1277,8 @@ export class BitbucketDataCenterService implements Omit<
             },
             labels,
         );
+
+        const result = unsigned ? { ...setup, unsigned } : setup;
 
         this.logger.log({
             message: 'Bitbucket Data Center webhook setup finished',
@@ -2512,6 +2586,65 @@ export class BitbucketDataCenterService implements Omit<
                 error,
             });
             return null;
+        }
+    }
+
+    /** A pull request comment as Data Center stores it, read within its PR. */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const commentId = Number(params.commentId);
+        const pullRequestId = Number(params.pullRequestNumber);
+        if (
+            !Number.isSafeInteger(commentId) ||
+            !Number.isSafeInteger(pullRequestId) ||
+            !params.repository.id
+        ) {
+            return undefined;
+        }
+        try {
+            const authDetails = await this.getAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const repoConfig = await this.getRepoConfig(
+                params.organizationAndTeamData,
+                params.repository.id,
+            );
+            if (!authDetails || !repoConfig) {
+                return undefined;
+            }
+            const { data } = await this.getAxiosInstance(authDetails).get(
+                `/projects/${encodeURIComponent(repoConfig.workspaceId)}/repos/${encodeURIComponent(repoConfig.name)}/pull-requests/${pullRequestId}/comments/${commentId}`,
+            );
+            if (!data) {
+                return null;
+            }
+            return {
+                login: data.author?.name ?? '',
+                authorId:
+                    data.author?.id === undefined || data.author?.id === null
+                        ? undefined
+                        : String(data.author.id),
+                body: data.text ?? '',
+                pullRequestNumber: pullRequestId,
+            };
+        } catch (error) {
+            if (providerErrorStatus(error) === 404) {
+                return null;
+            }
+            this.logger.warn({
+                message: 'Could not read a pull request comment',
+                context: BitbucketDataCenterService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    teamId: params.organizationAndTeamData.teamId,
+                    repositoryId: params.repository.id,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
         }
     }
 

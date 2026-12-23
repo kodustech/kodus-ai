@@ -8,6 +8,7 @@ import {
     type WebhookSource,
 } from '@libs/common/utils/webhooks/webhook-source-host';
 import { withLangfuseObservation } from '@libs/core/log/langfuse';
+import { WebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
@@ -21,6 +22,8 @@ import { BusinessLogicPublisher } from '@libs/platform/application/services/busi
 import { BusinessLogicReplies } from '@libs/platform/application/services/business-logic-replies.service';
 import { ConversationAgentUseCase } from '@libs/agents/application/use-cases/conversation-agent.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { ConversationOrganizationAccess } from '@libs/agents/infrastructure/services/agents/conversation/conversation-access';
+import { scopeOf } from '@libs/mcp-server/auth/mcp-repository-scope';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
 import { WebhookContextService } from '@libs/platform/application/services/webhook-context.service';
@@ -112,6 +115,9 @@ const CONVERSATION_CLAIM_CONSUMER = 'chat-with-kody-from-git';
 const RETRY = 'retry' as const;
 type FlowOutcome = typeof RETRY | void;
 
+const BUSINESS_LOGIC_NEEDS_WRITE_ACCESS =
+    'Only someone with write access to this repository can ask for the Business Logic check.';
+
 interface CommentClaim {
     key: string;
     holder: string;
@@ -190,6 +196,7 @@ interface WebhookParams {
     event: string;
     payload: any;
     platformType: PlatformType;
+    signature?: WebhookSignature | null;
 }
 
 interface Repository {
@@ -308,12 +315,6 @@ export class ChatWithKodyFromGitUseCase {
                 return;
             }
 
-            const delivery = await this.claimDelivery(params);
-            if (delivery.duplicate) {
-                return;
-            }
-            claim = delivery.claim;
-
             const repository = this.getRepository(params);
             // GitLab, Forgejo, GitHub Enterprise Server and Bitbucket Data
             // Center repository ids are per instance: resolve the team on the
@@ -339,11 +340,10 @@ export class ChatWithKodyFromGitUseCase {
             // does, not as whichever integration is found first.
             const reviewing = this.webhookContextService
                 ? await this.webhookContextService
-                      .getContext(
-                          params.platformType,
-                          String(repository.id),
-                          source,
-                      )
+                      .getContext(params.platformType, String(repository.id), {
+                          ...source,
+                          signature: params.signature,
+                      })
                       .catch((error) => {
                           this.logger.warn({
                               message:
@@ -363,6 +363,31 @@ export class ChatWithKodyFromGitUseCase {
                 (integrationConfig
                     ? this.extractOrganizationAndTeamData(integrationConfig)
                     : null);
+
+            // Before the claim: an unverified delivery carrying a real comment id
+            // must not take the slot the verified delivery needs. `getContext`
+            // only resolves to an integration that accepts the delivery; the
+            // integration config it falls back to is checked here.
+            if (
+                !reviewing &&
+                this.webhookContextService &&
+                !(await this.webhookContextService.acceptsDelivery(
+                    params.platformType,
+                    String(repository.id),
+                    {
+                        signature: params.signature,
+                        integrationId: integrationConfig?.integration?.uuid,
+                    },
+                ))
+            ) {
+                return;
+            }
+
+            const delivery = await this.claimDelivery(params);
+            if (delivery.duplicate) {
+                return;
+            }
+            claim = delivery.claim;
 
             if (
                 !integrationConfig ||
@@ -856,6 +881,45 @@ export class ChatWithKodyFromGitUseCase {
         return { isAuthor, canWrite };
     }
 
+    /**
+     * What of the organization a conversation may use: its integrations,
+     * rules and memories answer someone with write access to the repository,
+     * and its code tools read the PR's repository only. Anyone else, and a
+     * lookup that failed or could not say, gets a reply from the thread and
+     * the PR's checkout alone.
+     */
+    private async conversationAccess(
+        params: WebhookParams,
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: Repository,
+    ): Promise<ConversationOrganizationAccess | undefined> {
+        const canWrite = await commenterCanWrite(
+            this.codeManagementService,
+            params,
+            organizationAndTeamData,
+            repository,
+        ).catch((error) => {
+            this.logAccessFailure(
+                error,
+                params,
+                organizationAndTeamData,
+                repository,
+            );
+            return false;
+        });
+        if (!canWrite) return undefined;
+        const scope = scopeOf({
+            id: repository.id,
+            name: repository.name,
+            fullName:
+                repository.fullName ??
+                (repository.owner && repository.name
+                    ? `${repository.owner}/${repository.name}`
+                    : undefined),
+        });
+        return scope ? { repositories: [scope] } : undefined;
+    }
+
     /** A lookup that failed accepts nothing; the log says why. */
     private logAccessFailure(
         error: Error,
@@ -1000,14 +1064,33 @@ export class ChatWithKodyFromGitUseCase {
             pullRequestTitle: this.getPullRequestTitle(params),
             pullRequestDescription,
             platformType: params.platformType,
-            customInstructions: this.extractCustomInstructions(params),
         };
 
-        const response = await this.handleBusinessLogicValidation({
-            prepareContext,
+        // The check reads the organization's task trackers and posts what it
+        // finds on the PR: like a conversation, it answers only someone with
+        // write access to the repository (a lookup that failed answers no).
+        const canWrite = await commenterCanWrite(
+            this.codeManagementService,
+            params,
             organizationAndTeamData,
-            thread,
+            repository,
+        ).catch((error) => {
+            this.logAccessFailure(
+                error,
+                params,
+                organizationAndTeamData,
+                repository,
+            );
+            return false;
         });
+
+        const response = canWrite
+            ? await this.handleBusinessLogicValidation({
+                  prepareContext,
+                  organizationAndTeamData,
+                  thread,
+              })
+            : BUSINESS_LOGIC_NEEDS_WRITE_ACCESS;
 
         if (!response) {
             this.logger.warn({
@@ -1398,25 +1481,33 @@ export class ChatWithKodyFromGitUseCase {
 
         const gitUser = this.getGitUser(params);
 
-        const originalSuggestion = await this.resolveOriginatingSuggestion({
-            organizationAndTeamData,
-            repositoryId: repository.id,
-            pullRequestNumber,
-            // Azure numbers comments within a thread, so a thread's first
-            // comment is 1 on every thread; a finding stores the thread id,
-            // inline (the created thread) and PR-level (#2420) alike.
-            originalKodyCommentId:
-                params.platformType === PlatformType.AZURE_REPOS
-                    ? (originalKodyComment?.threadId ?? originalKodyComment?.id)
-                    : originalKodyComment?.id,
-            // GitLab stores an inline finding under its first note id, but a
-            // PR-level one under the discussion createIssueComment opened.
-            discussionId:
-                params.platformType === PlatformType.GITLAB
-                    ? (params.payload?.object_attributes?.discussion_id ??
-                      comment.discussionId)
-                    : undefined,
-        });
+        const [originalSuggestion, organizationAccess] = await Promise.all([
+            this.resolveOriginatingSuggestion({
+                organizationAndTeamData,
+                repositoryId: repository.id,
+                pullRequestNumber,
+                // Azure numbers comments within a thread, so a thread's first
+                // comment is 1 on every thread; a finding stores the thread id,
+                // inline (the created thread) and PR-level (#2420) alike.
+                originalKodyCommentId:
+                    params.platformType === PlatformType.AZURE_REPOS
+                        ? (originalKodyComment?.threadId ??
+                          originalKodyComment?.id)
+                        : originalKodyComment?.id,
+                // GitLab stores an inline finding under its first note id, but a
+                // PR-level one under the discussion createIssueComment opened.
+                discussionId:
+                    params.platformType === PlatformType.GITLAB
+                        ? (params.payload?.object_attributes?.discussion_id ??
+                          comment.discussionId)
+                        : undefined,
+            }),
+            this.conversationAccess(
+                params,
+                organizationAndTeamData,
+                repository,
+            ),
+        ]);
 
         const prepareContext = this.prepareContext({
             comment,
@@ -1431,7 +1522,6 @@ export class ChatWithKodyFromGitUseCase {
             headRef,
             baseRef,
             defaultBranch,
-            customInstructions: this.extractCustomInstructions(params),
         });
 
         const thread = createThreadId(
@@ -1455,6 +1545,7 @@ export class ChatWithKodyFromGitUseCase {
             prepareContext,
             organizationAndTeamData,
             thread,
+            organizationAccess,
         });
 
         if (!response) {
@@ -2577,6 +2668,7 @@ export class ChatWithKodyFromGitUseCase {
             prepareContext: any;
             organizationAndTeamData: OrganizationAndTeamData;
             thread: any;
+            organizationAccess?: ConversationOrganizationAccess;
         },
     ): Promise<string> {
         switch (commandType) {
@@ -2691,8 +2783,14 @@ export class ChatWithKodyFromGitUseCase {
         prepareContext: any;
         organizationAndTeamData: OrganizationAndTeamData;
         thread: any;
+        organizationAccess?: ConversationOrganizationAccess;
     }): Promise<string> {
-        const { prepareContext, organizationAndTeamData, thread } = context;
+        const {
+            prepareContext,
+            organizationAndTeamData,
+            thread,
+            organizationAccess,
+        } = context;
 
         // Same prKey as review → warm-resume reuse when both run on the same PR.
         const prKey = buildPrKey(
@@ -2730,6 +2828,7 @@ export class ChatWithKodyFromGitUseCase {
                 prepareContext,
                 thread,
                 openSandbox: canOpen ? sandbox.open : undefined,
+                organizationAccess,
             });
         } finally {
             // An open still in flight when the run ends is waited for, so the
@@ -2924,58 +3023,6 @@ export class ChatWithKodyFromGitUseCase {
             });
         }
         return gitUser;
-    }
-
-    private extractCustomInstructions(
-        params: WebhookParams,
-    ): string | undefined {
-        const payload = params.payload;
-        const candidates: unknown[] = [
-            payload?.customInstructions,
-            payload?.custom_instructions,
-            payload?.kody?.customInstructions,
-            payload?.kody?.custom_instructions,
-            payload?.configuration?.customInstructions,
-            payload?.configuration?.custom_instructions,
-            payload?.summary?.customInstructions,
-            payload?.codeReviewConfig?.summary?.customInstructions,
-            payload?.codeReview?.summary?.customInstructions,
-        ];
-
-        for (const candidate of candidates) {
-            const normalized = this.normalizeCustomInstructions(candidate);
-            if (normalized) {
-                return normalized;
-            }
-        }
-
-        return undefined;
-    }
-
-    private normalizeCustomInstructions(value: unknown): string | undefined {
-        if (typeof value === 'string' && value.trim().length > 0) {
-            return value.trim();
-        }
-
-        if (!value || typeof value !== 'object') {
-            return undefined;
-        }
-
-        const record = value as Record<string, unknown>;
-        const directTextCandidates = [
-            record.text,
-            record.value,
-            record.content,
-            record.body,
-            record.instructions,
-        ];
-        for (const candidate of directTextCandidates) {
-            if (typeof candidate === 'string' && candidate.trim().length > 0) {
-                return candidate.trim();
-            }
-        }
-
-        return undefined;
     }
 }
 

@@ -89,7 +89,9 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
             provide: CellHub,
             inject: [RUNTIME_CONFIG, RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL, CLAIM_SECRET_TOKENS],
             useFactory: async (c: RuntimeConfig, pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null, claimTokens: ClaimSecretTokensAtStart) => {
-                const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : new FileRunStreamStore(c.streamDir);
+                // The directory is this process's: the purge removes an organization's stream files through it, with either store.
+                const streamFiles = new FileRunStreamStore(c.streamDir);
+                const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : streamFiles;
                 const metrics = new RuntimeMetrics();
                 const secretTokens = claimTokens?.tokens;
                 // Survived failures are counted and logged (degrade.ts); production refuses to start without this.
@@ -100,6 +102,7 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
                     ca: hubCa(c),
                     allowInsecureCells: c.allowInsecureCells,
                     logger: logger.child('CellHub'),
+                    streamFiles,
                     machineMinutes: { store: new PgMachineMinuteStore(pool), limitMinutes: c.machineMinutesPerOrgDay },
                     sandboxMemoryMb: c.sandboxMemoryMb,
                     // The same store the source relay reads: without it the hub refuses a staged source before recording or sending.

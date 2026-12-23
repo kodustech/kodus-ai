@@ -2,10 +2,17 @@ import {
     GatewayTimeoutException,
     Inject,
     Injectable,
-    NotFoundException,
     ServiceUnavailableException,
 } from '@nestjs/common';
 
+import {
+    IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    selectedRepositoriesOf,
+    selectedRepositoryById,
+} from '@libs/integrations/domain/integrations/utils/selected-repositories';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
     IPullRequestsService,
@@ -16,6 +23,7 @@ export interface GetPullRequestFilesParams {
     organizationId: string;
     teamId: string;
     repositoryId: string;
+    /** Not read: the repository is the one the workspace selected with this id. */
     repositoryName?: string;
     prNumber: number;
 }
@@ -59,6 +67,8 @@ export class GetPullRequestFilesUseCase {
         private readonly codeManagementService: CodeManagementService,
         @Inject(PULL_REQUESTS_SERVICE_TOKEN)
         private readonly pullRequestsService: IPullRequestsService,
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfigService: IIntegrationConfigService,
     ) {}
 
     async execute(
@@ -71,19 +81,30 @@ export class GetPullRequestFilesUseCase {
         // Start it immediately so fallback doesn't add another round trip.
         let expired = false;
         const live = async () => {
-            const repoName = await this.resolveRepoName(
-                params.repositoryName,
-                repositoryId,
-                organizationAndTeamData,
-            );
-            // A slow repository lookup must not start a second provider call
-            // after the response has already fallen back to stored patches.
-            if (expired) return [];
             try {
+                // The provider is asked about the repository the workspace
+                // selected with this id, on the connection it is selected
+                // on. One it did not select has only its stored snapshot.
+                const selected = selectedRepositoryById(
+                    await selectedRepositoriesOf(
+                        this.integrationConfigService,
+                        organizationAndTeamData,
+                    ),
+                    repositoryId,
+                );
+                // A slow repository lookup must not start a provider call
+                // after the response has already fallen back to stored patches.
+                if (!selected || expired) return null;
                 return await this.codeManagementService.getFilesByPullRequestId(
                     {
-                        organizationAndTeamData,
-                        repository: { name: repoName, id: repositoryId },
+                        organizationAndTeamData: {
+                            ...organizationAndTeamData,
+                            integrationId: selected.integrationId,
+                        },
+                        repository: {
+                            name: selected.repository.name,
+                            id: String(selected.repository.id),
+                        },
                         prNumber,
                     },
                 );
@@ -166,29 +187,6 @@ export class GetPullRequestFilesUseCase {
             commits,
             ...(commitsUnavailable && { commitsUnavailable: true }),
         };
-    }
-
-    private async resolveRepoName(
-        repositoryName: string | undefined,
-        repositoryId: string,
-        organizationAndTeamData: { organizationId: string; teamId: string },
-    ): Promise<string> {
-        if (repositoryName) {
-            return repositoryName;
-        }
-
-        const repositories = await this.codeManagementService.getRepositories({
-            organizationAndTeamData,
-        });
-        const repo = (repositories || []).find(
-            (r: any) => r?.id === repositoryId,
-        );
-        if (!repo) {
-            throw new NotFoundException(
-                `Repository not found (id: ${repositoryId})`,
-            );
-        }
-        return repo.name;
     }
 }
 

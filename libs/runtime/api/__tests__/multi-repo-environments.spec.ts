@@ -131,6 +131,7 @@ function fakeGit(head: Partial<PullRequestHead> = {}) {
         readFileAtCommit: jest.fn(async (i: { path: string }) => (i.path === '.kodus/workspace.yaml' ? 'version: 1\nservices:\n  expose:\n    - { service: app, port: 3000, kind: http }\n' : null)),
         userCanWrite: async () => true,
         isOrganizationMember: async () => true,
+        isCommandByIdentity: async () => true,
         resolveGitIdentity: async () => null,
     };
     return git;

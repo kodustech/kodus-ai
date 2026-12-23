@@ -4,6 +4,7 @@ import {
     InternalServerErrorException,
     UnauthorizedException,
 } from '@nestjs/common';
+import { REFRESH_TOKEN_USE } from '@libs/identity/domain/auth/session-claims';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import axios from 'axios';
@@ -55,6 +56,22 @@ function isProviderTimestamp(value: unknown): boolean {
     return typeof value === 'string' && !Number.isNaN(Date.parse(value));
 }
 
+/**
+ * The requests a browser sends together with one expired session (the proxy
+ * renews on each of them) reach the API within moments of each other. A token
+ * presented again this soon after it was exchanged is one of them, and it
+ * renews too.
+ */
+const REFRESH_TWIN_WINDOW_MS = 10_000;
+
+/** Whether a spent token was exchanged by a renewal moments ago. */
+function isTwinOfRenewal(row: { rotatedAt?: Date | null }): boolean {
+    if (!row.rotatedAt) return false;
+    const rotatedAt = new Date(row.rotatedAt).getTime();
+    const since = Date.now() - rotatedAt;
+    return since >= 0 && since < REFRESH_TWIN_WINDOW_MS;
+}
+
 @Injectable()
 export class AuthService implements IAuthService {
     protected jwtConfig: JWT;
@@ -87,7 +104,6 @@ export class AuthService implements IAuthService {
     async login(
         userEntity: Partial<UserEntity>,
         authProvider: AuthProvider,
-        authDetails?: any,
     ): Promise<any> {
         this.assertCanSignIn(userEntity);
 
@@ -98,12 +114,12 @@ export class AuthService implements IAuthService {
 
         const tokens = await this.createToken(userEntity, teamMember);
 
-        await this.createAuth(userEntity, tokens, authProvider, authDetails);
+        await this.createAuth(userEntity, tokens, authProvider);
 
         return tokens;
     }
 
-    async logout(refreshToken: string): Promise<any> {
+    async logout(refreshToken: string): Promise<{ success: true }> {
         try {
             const refreshTokenAuth = await this.authRepository.findRefreshToken(
                 {
@@ -112,13 +128,10 @@ export class AuthService implements IAuthService {
             );
 
             if (refreshTokenAuth) {
-                await this.authRepository.updateRefreshToken({
-                    ...refreshTokenAuth,
-                    used: true,
-                });
+                await this.authRepository.endRefreshToken(
+                    refreshTokenAuth.uuid,
+                );
             }
-
-            return refreshTokenAuth;
         } catch (error) {
             // Never log the refresh token itself (it's a bearer secret) —
             // only the failure, via the structured logger with redaction.
@@ -128,6 +141,9 @@ export class AuthService implements IAuthService {
                 error,
             });
         }
+
+        // The stored row is the session's secret: it is not the answer.
+        return { success: true };
     }
 
     async refreshToken(oldRefreshToken: string) {
@@ -138,6 +154,9 @@ export class AuthService implements IAuthService {
                 await this.getStoredRefreshToken(oldRefreshToken);
 
             this.validateRefreshToken(refreshTokenAuth);
+            // Exchanged moments ago by a request sent with this one: no turn
+            // is left for it, and it renews as the first did.
+            const twin = refreshTokenAuth.used === true;
 
             const userEntity = await this.userRepository.findOne({
                 uuid: payload.sub,
@@ -156,8 +175,6 @@ export class AuthService implements IAuthService {
                 );
             }
 
-            const authDetails = refreshTokenAuth.authDetails;
-
             const teamMember = await this.teamMemberService.findOne({
                 user: { uuid: userEntity?.uuid },
                 organization: { uuid: userEntity?.organization?.uuid },
@@ -165,12 +182,24 @@ export class AuthService implements IAuthService {
 
             const tokens = await this.createToken(userEntity, teamMember);
 
-            await this.markTokenAsUsed(refreshTokenAuth);
+            // Only one request turns the token. One that loses that race to a
+            // request sent with it renews too; one that lost it to a sign-out
+            // does not.
+            if (
+                !twin &&
+                !(await this.authRepository.spendRefreshToken(
+                    refreshTokenAuth.uuid,
+                ))
+            ) {
+                this.validateRefreshToken(
+                    await this.getStoredRefreshToken(oldRefreshToken),
+                );
+            }
+
             await this.createAuth(
                 userEntity,
                 tokens,
                 refreshTokenAuth.authProvider,
-                authDetails,
             );
 
             return tokens;
@@ -370,7 +399,7 @@ export class AuthService implements IAuthService {
             // signed twice in one second would otherwise give the same JWT,
             // and a rotation would store the token it just marked as used.
             const refresh_token = await this.jwtService.signAsync(
-                { ...payload, jti: uuidv4() },
+                { ...payload, use: REFRESH_TOKEN_USE, jti: uuidv4() },
                 {
                     secret: this.jwtConfig.refreshSecret,
                     expiresIn: this.jwtConfig.refreshExpiresIn,
@@ -390,7 +419,6 @@ export class AuthService implements IAuthService {
         userEntity: Partial<IUser>,
         tokens: TokenResponse,
         authProvider: AuthProvider,
-        authDetails?: any,
     ): Promise<void> {
         try {
             const uuid = uuidv4();
@@ -399,20 +427,15 @@ export class AuthService implements IAuthService {
 
             const expiryDate = getExpiryDate(this.jwtConfig.refreshExpiresIn);
 
-            if (authProvider === AuthProvider.CREDENTIALS) {
-                authDetails = {
-                    refreshToken: tokens.refreshToken,
-                    expiresAt: expiryDate,
-                };
-            }
-
             const tokenEntity: IAuth = {
                 uuid: uuid,
                 user: userModel,
                 refreshToken: tokens.refreshToken,
                 used: false,
                 expiryDate: expiryDate,
-                authDetails,
+                // Nothing of the session or of the sign-in provider is kept
+                // here: the row's own columns say all that is read.
+                authDetails: null,
                 authProvider,
             };
 
@@ -481,23 +504,26 @@ export class AuthService implements IAuthService {
         });
     }
 
+    /**
+     * A refresh token renews once; the requests a browser sends together with
+     * it renew within moments, and any later use is only refused. It ends no
+     * other session: the web can renew in a server-side auth() call that does
+     * not store the successor, so a spent token that comes back is no proof
+     * that another client holds it.
+     *
+     * When it expires is the token's own signed `exp`, checked on verify: the
+     * stored date is derived from the same setting by a looser parser and is
+     * not a second authority.
+     */
     private validateRefreshToken(refreshTokenAuth: any) {
         if (
             !refreshTokenAuth ||
-            refreshTokenAuth.used ||
-            new Date() > refreshTokenAuth.expiry_date
+            (refreshTokenAuth.used && !isTwinOfRenewal(refreshTokenAuth))
         ) {
             throw new UnauthorizedException(
                 'Refresh token is invalid or has expired',
             );
         }
-    }
-
-    private async markTokenAsUsed(refreshTokenAuth: any) {
-        await this.authRepository.updateRefreshToken({
-            ...refreshTokenAuth,
-            used: true,
-        });
     }
 
     async hashPassword(password: string, salt: number): Promise<string> {
@@ -532,8 +558,6 @@ export class AuthService implements IAuthService {
                     return await this.verifyGithubToken(accessToken);
                 case AuthProvider.GITLAB:
                     return await this.verifyGitlabToken(accessToken);
-                case AuthProvider.GOOGLE:
-                    return await this.verifyGoogleToken(accessToken);
                 default:
                     throw new UnauthorizedException(
                         'Unsupported OAuth provider',
@@ -550,15 +574,126 @@ export class AuthService implements IAuthService {
         }
     }
 
+    /**
+     * Confirms the sign-in came through the OAuth app configured for the web
+     * (apps/web/src/core/config/auth.ts). GitHub answers 2xx only for a token
+     * of the app in the URL.
+     */
+    private async assertGithubLoginApp(
+        baseUrl: string,
+        headers: Record<string, string>,
+        accessToken: string,
+    ): Promise<void> {
+        const clientId = this.loginAppSetting('WEB_OAUTH_GITHUB_CLIENT_ID');
+        const clientSecret = this.loginAppSetting(
+            'WEB_OAUTH_GITHUB_CLIENT_SECRET',
+        );
+        if (!clientId || !clientSecret) {
+            return;
+        }
+
+        await this.assertLoginApp(AuthProvider.GITHUB, clientId, async () => {
+            const check = await axios.post(
+                `${baseUrl}/applications/${encodeURIComponent(clientId)}/token`,
+                { access_token: accessToken },
+                {
+                    headers,
+                    auth: { username: clientId, password: clientSecret },
+                    timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+                },
+            );
+            return check.data?.app?.client_id;
+        });
+    }
+
+    /** Same check for GitLab, on the instance the login itself uses. */
+    private async assertGitlabLoginApp(
+        origin: string,
+        accessToken: string,
+    ): Promise<void> {
+        const clientId = this.loginAppSetting('WEB_OAUTH_GITLAB_CLIENT_ID');
+        if (!clientId) {
+            return;
+        }
+
+        await this.assertLoginApp(AuthProvider.GITLAB, clientId, async () => {
+            const info = await axios.get(`${origin}/oauth/token/info`, {
+                headers: { Authorization: `Bearer ${accessToken}` },
+                timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+            });
+            return info.data?.application?.uid;
+        });
+    }
+
+    /**
+     * Unset on self-hosted leaves sign-in as it was before the check existed.
+     * Cloud always sets it, so there an unset value refuses the sign-in.
+     */
+    private loginAppSetting(name: string): string | undefined {
+        const value = process.env[name]?.trim();
+        if (value) {
+            return value;
+        }
+        if (environment.API_CLOUD_MODE) {
+            this.logger.error({
+                message: `Provider login refused: ${name} is not set on the API. Set it to the web's value.`,
+                context: AuthService.name,
+                metadata: { variable: name },
+            });
+            throw new UnauthorizedException(
+                'Could not verify OAuth provider token',
+            );
+        }
+        this.logger.warn({
+            message: `Provider login app check is off: ${name} is not set on the API. Set it to the web's value to turn the check on.`,
+            context: AuthService.name,
+            metadata: { variable: name },
+        });
+        return undefined;
+    }
+
+    private async assertLoginApp(
+        provider: AuthProvider,
+        clientId: string,
+        readAppId: () => Promise<unknown>,
+    ): Promise<void> {
+        let appId: unknown;
+        let status: number | undefined;
+        try {
+            appId = await readAppId();
+        } catch (error) {
+            // Keep the status only: the raw axios error carries the token and
+            // the client secret in its config.
+            status = (error as { response?: { status?: number } })?.response
+                ?.status;
+        }
+        if (appId === clientId) {
+            return;
+        }
+        this.logger.warn({
+            message: `Provider login not confirmed for the configured ${provider} OAuth app`,
+            context: AuthService.name,
+            metadata: { provider, status },
+        });
+        throw new UnauthorizedException(
+            'Could not verify OAuth provider token',
+        );
+    }
+
     private async verifyGithubToken(
         accessToken: string,
     ): Promise<OAuthProviderIdentity> {
         const baseUrl = 'https://api.github.com';
-        const headers = {
-            'Authorization': `Bearer ${accessToken}`,
+        const apiHeaders = {
             'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'kodus-auth',
+        };
+        await this.assertGithubLoginApp(baseUrl, apiHeaders, accessToken);
+
+        const headers = {
+            ...apiHeaders,
+            Authorization: `Bearer ${accessToken}`,
         };
 
         const profile = await axios.get(`${baseUrl}/user`, {
@@ -648,6 +783,7 @@ export class AuthService implements IAuthService {
                 process.env.API_GITLAB_TOKEN_URL ||
                 'https://gitlab.com',
         ).origin;
+        await this.assertGitlabLoginApp(origin, accessToken);
 
         const profile = await axios.get(`${origin}/api/v4/user`, {
             headers: { Authorization: `Bearer ${accessToken}` },
@@ -670,31 +806,6 @@ export class AuthService implements IAuthService {
         };
     }
 
-    private async verifyGoogleToken(
-        accessToken: string,
-    ): Promise<OAuthProviderIdentity> {
-        const profile = await axios.get(
-            'https://www.googleapis.com/oauth2/v3/userinfo',
-            {
-                headers: { Authorization: `Bearer ${accessToken}` },
-                timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
-            },
-        );
-
-        const email: string | undefined = profile.data?.email ?? undefined;
-        // Google marks unverified addresses; never accept one.
-        const verified =
-            profile.data?.email_verified === true ||
-            profile.data?.email_verified === 'true';
-        if (!email || !verified) {
-            throw new UnauthorizedException(
-                'Google token has no verified email',
-            );
-        }
-
-        return { email, name: profile.data?.name, emailVerified: true };
-    }
-
     private async refreshThirdPartyToken(
         refreshToken: string,
         authProvider: AuthProvider,
@@ -708,11 +819,6 @@ export class AuthService implements IAuthService {
         let clientSecret: string;
 
         switch (authProvider) {
-            case AuthProvider.GOOGLE:
-                url = 'https://oauth2.googleapis.com/token';
-                clientId = process.env.API_GOOGLE_CLIENT_ID;
-                clientSecret = process.env.API_GOOGLE_CLIENT_SECRET;
-                break;
             case AuthProvider.GITHUB:
                 url = 'https://github.com/login/oauth/access_token';
                 clientId = process.env.GLOBAL_GITHUB_CLIENT_ID;

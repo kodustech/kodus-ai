@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver/fake"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
@@ -224,6 +226,61 @@ func TestAClaimWithReposOnACellWithoutWorkspacesRevokesTheirTokens(t *testing.T)
 	h.conn.next(t, isReady)
 	if got := rev.tokens(); !slices.Contains(got, billingToken) || !slices.Contains(got, *b.RepoToken) || len(got) != 2 {
 		t.Fatalf("revoked %v, want the claim's own token and %s once each", got, billingToken)
+	}
+}
+
+// A claim of one repository that stops before its fetch (here: a size the
+// cell does not grant, refused at the first step) revokes its download token
+// all the same. It used to leave it: only a claim of several repositories
+// revoked what it never fetched.
+func TestAClaimOfOneRepositoryThatStopsBeforeTheFetchRevokesItsToken(t *testing.T) {
+	rev := &recRevoker{}
+	h := newHarness(t, func(c *Config) {
+		c.Revoker = rev
+		c.Driver.(*fake.Driver).MaxClaimSize = driver.ClaimSize{MemoryMB: 8192, CPUs: 4}
+	})
+	b := h.acquireBody()
+	b.Size = &protocol.MachineSize{MemoryMb: 16384, Cpus: 4}
+	if err := h.handle("claim-1", protocol.MessageTypeClaimAcquire, b); err != nil {
+		t.Fatal(err)
+	}
+	if f := h.conn.next(t, isFailed).(*protocol.ClaimFailedBody); f.Signature != "size_unavailable" {
+		t.Fatalf("claim.failed %+v, want size_unavailable", f)
+	}
+	h.a.Wait()
+	if got := rev.tokens(); !slices.Equal(got, []string{*b.RepoToken}) {
+		t.Fatalf("revoked %v, want the claim's token once", got)
+	}
+}
+
+// A claim released before its preparation began revokes its download token
+// too. It used to leave it: nothing ran that would fetch with it or revoke it.
+func TestAClaimReleasedBeforeItsPreparationRevokesItsToken(t *testing.T) {
+	rev := &recRevoker{}
+	h := newHarness(t, func(c *Config) { c.Revoker = rev })
+	b := h.acquireBody()
+	c := claims.New("claim-1", *b, h.a.log, time.Now())
+	c.Release()
+	h.a.bringUp(context.Background(), c, time.Now().Add(time.Hour))
+	h.a.Wait()
+	if got := rev.tokens(); !slices.Equal(got, []string{*b.RepoToken}) {
+		t.Fatalf("revoked %v, want the claim's token once", got)
+	}
+}
+
+// A claim of one repository that fetched its code revokes its token once:
+// the fetch's own revocation, not a second one when the preparation ends.
+func TestAClaimOfOneRepositoryRevokesItsTokenOnce(t *testing.T) {
+	rev := &recRevoker{}
+	h := newHarness(t, func(c *Config) { c.Revoker = rev })
+	b := h.acquireBody()
+	if err := h.handle("claim-1", protocol.MessageTypeClaimAcquire, b); err != nil {
+		t.Fatal(err)
+	}
+	h.conn.next(t, isReady)
+	h.a.Wait()
+	if got := rev.tokens(); !slices.Equal(got, []string{*b.RepoToken}) {
+		t.Fatalf("revoked %v, want the claim's token once", got)
 	}
 }
 

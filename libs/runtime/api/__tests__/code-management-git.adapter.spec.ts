@@ -344,3 +344,46 @@ describe('CodeManagementRuntimeGitAdapter: file reads per commit (Git API call c
         expect(await adapter.readFilesAtCommit({ ...repo, paths: ['a.ts'], maxBytes: 1024 })).toBe('unsupported_platform');
     });
 });
+
+describe('CodeManagementRuntimeGitAdapter.isCommandByIdentity', () => {
+    const input = (identity: { id?: string; login?: string }) => ({
+        organizationId: 'org',
+        teamId: 'team',
+        repositoryId: 'repo-1',
+        repositoryName: 'acme/shop',
+        prNumber: 7,
+        commentId: '901',
+        identity,
+    });
+    const reading = (stored: unknown) => {
+        const readComment = jest.fn(async () => stored);
+        return { readComment, adapter: new CodeManagementRuntimeGitAdapter({ readComment } as any) };
+    };
+
+    it('reads the comment back by its id, on the PR the event names', async () => {
+        const { readComment, adapter } = reading({ login: 'maria', authorId: '42', body: '@kody proof', pullRequestNumber: 7 });
+        expect(await adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(true);
+        expect(readComment).toHaveBeenCalledWith(
+            expect.objectContaining({ commentId: '901', pullRequestNumber: 7, repository: expect.objectContaining({ id: 'repo-1', name: 'shop', owner: 'acme' }) }),
+        );
+    });
+
+    it('tells the author by id where both name one, and by login otherwise', async () => {
+        // A login can be a display name another user takes: the id decides.
+        expect(await reading({ login: 'maria', authorId: '99', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(false);
+        expect(await reading({ login: 'Maria', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(true);
+        expect(await reading({ login: 'mallory', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ login: 'maria' }))).toBe(false);
+        // Bitbucket Cloud uuids come with or without braces.
+        expect(await reading({ login: 'x', authorId: '{ABC-1}', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: 'abc-1' }))).toBe(true);
+    });
+
+    it('denies a comment that is not a Runtime command, on another PR, or not there', async () => {
+        expect(await reading({ login: 'maria', authorId: '42', body: 'LGTM', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+        expect(await reading({ login: 'maria', authorId: '42', body: '@kody proof', pullRequestNumber: 8 }).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+        expect(await reading(null).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+    });
+
+    it('is unknown when the platform cannot say', async () => {
+        expect(await reading(undefined).adapter.isCommandByIdentity(input({ id: '42' }))).toBeUndefined();
+    });
+});

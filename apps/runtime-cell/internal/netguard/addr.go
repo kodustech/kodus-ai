@@ -27,6 +27,10 @@ var (
 	nat64Local = mustCIDR("64:ff9b:1::/48")
 	sixToFour  = mustCIDR("2002::/16")
 	teredo     = mustCIDR("2001::/32")
+	// A cloud's platform endpoint with a public-looking address: Azure's
+	// wire server, which answers a VM as the metadata service does. The
+	// other clouds' are link-local, CGNAT or IETF-reserved already.
+	platformHost = net.IPv4(168, 63, 129, 16)
 )
 
 func mustCIDR(s string) *net.IPNet {
@@ -90,8 +94,8 @@ func ParseInternalCIDRs(internal, claimPool string) ([]*net.IPNet, error) {
 }
 
 // RefusedDestination says why an egress connection may not go to ip, or "".
-// Link-local (the metadata service), multicast and unspecified addresses are
-// always refused. Loopback, private, CGNAT and other special ranges are
+// Link-local (the metadata service), a cloud's platform endpoint, multicast
+// and unspecified addresses are always refused. Loopback, private, CGNAT and other special ranges are
 // refused unless they fall in one of the networks the cell owns (its mirror,
 // its evidence endpoint), passed as internal.
 func RefusedDestination(ip net.IP, internal []*net.IPNet) string {
@@ -113,6 +117,9 @@ func RefusedDestination(ip net.IP, internal []*net.IPNet) string {
 		}
 	}
 	v4 := ip.To4()
+	if v4 != nil && v4.Equal(platformHost) {
+		return "special_address"
+	}
 	special := ip.IsLoopback() || ip.IsPrivate() ||
 		(v4 != nil && (cgnat.Contains(v4) || thisNet.Contains(v4) || benchmark.Contains(v4) || ietf.Contains(v4) || reserved.Contains(v4)))
 	if !special {
