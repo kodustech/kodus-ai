@@ -229,3 +229,31 @@ it('names the finding in the text, never the id the reader cannot see', () => {
         'There are 2 findings. See finding 99.',
     );
 });
+
+it('tells the ranking what a control does not show', () => {
+    const base = account(1);
+    const [finding] = base.findings;
+    const { input } = triageInput([
+        {
+            ...base,
+            findings: [
+                {
+                    ...finding,
+                    kind: 'account',
+                    source: 'Security Hub',
+                    title: 'Hardware MFA should be enabled for the root user',
+                },
+                {
+                    ...finding,
+                    kind: 'account',
+                    source: 'Security Hub',
+                    title: 'RDS DB instances should not be deployed in public subnets with routes to internet gateways',
+                },
+            ],
+        },
+    ]);
+    expect(input.findings[0].means).toContain(
+        'A virtual MFA app counts as MFA',
+    );
+    expect(input.findings[1].means).toMatch(/did not (?:check|confirm)|may /i);
+});
