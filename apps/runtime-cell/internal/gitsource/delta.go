@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -192,18 +193,21 @@ func markAlone(ops []tarball.FileOp, head []string) {
 	for _, op := range ops {
 		touched[op.Path] = true
 	}
-next:
+	// Sorted, a directory's paths are one run that starts where its prefix would be: one search per file, not one walk of head.
+	left := make([]string, 0, len(head))
+	for _, p := range head {
+		if !touched[p] {
+			left = append(left, p)
+		}
+	}
+	slices.Sort(left)
 	for i := range ops {
 		dir, ok := strings.CutSuffix(ops[i].Path, "/.gitattributes")
 		if !ok {
 			continue
 		}
-		for _, p := range head {
-			if strings.HasPrefix(p, dir+"/") && !touched[p] {
-				continue next
-			}
-		}
-		ops[i].Alone = true
+		at, _ := slices.BinarySearch(left, dir+"/")
+		ops[i].Alone = at == len(left) || !strings.HasPrefix(left[at], dir+"/")
 	}
 }
 
