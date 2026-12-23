@@ -246,6 +246,9 @@ describe('every builder of fix text goes through the guard', () => {
         for (const f of Object.keys(REGISTRY)) {
             if (f === 'domain/repository-checks.ts') continue;
             const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
+            // The mutation run rewrites the file in place and wraps each
+            // literal, so its text is no longer what we wrote.
+            if (src.includes('stryMutAct_')) continue;
             // Prompts instruct a model; they are checked by the review guard.
             if (f === 'application/inventory-review.ts') continue;
             for (const m of src.matchAll(/(['"`])((?:\\.|(?!\1).){25,})\1/g)) {
