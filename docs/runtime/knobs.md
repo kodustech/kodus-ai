@@ -522,6 +522,8 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `API_RUNTIME_MACHINE_USD_PER_GB_MINUTE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:116` | API | number >= 0, 0 | usage report unit price; 0 prices nothing | no |
 | `API_RUNTIME_MACHINE_USD_PER_VCPU_MINUTE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:117` | API | number >= 0, 0 | usage report unit price; 0 prices nothing | no |
 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` | `libs/runtime/api/infrastructure/runtime-api.config.ts:32` | API (default-branch push trigger) | int 0..1000, 12 | setups a default-branch push may start per environment per UTC day, at most one per 24 h / limit after the environment's latest setup (12: one every 2 h; the newest commit waits as pending and the drain cron asks for it); a recipe change is not held, nor is "Set up again"; 0 turns the push trigger off (template rebuild on push) | tune (12/day: the template is at most ~2 h behind a busy main) |
+| `API_RUNTIME_E2E_REPAIR_ENVIRONMENTS` | `libs/runtime/api/infrastructure/runtime-api.config.ts` `loadE2eRepairConfig` | product worker | csv of `<organizationId>/<environmentId>`, unset (off); a bad entry stops the boot | environments where Kody opens a pull request to repair an e2e test that always fails on main (e2e-suites.md section 20) | no |
+| `API_RUNTIME_E2E_REPAIRS_PER_DAY` | same | product worker | int 1..20, 2 | repair attempts per environment per UTC day | no |
 | `API_RUNTIME_WEBHOOK_RECONCILER_ENABLED` | `libs/runtime/api/infrastructure/runtime-api.config.ts:21` | API cron | true, off | recovers pull requests whose webhook was lost | yes (off: lost webhooks stay lost) |
 | `API_RUNTIME_WEBHOOK_RECONCILER_WINDOW_MINUTES` | `libs/runtime/api/infrastructure/runtime-api.config.ts:22` | API cron | int 1..10080, 1440 | lookback window | no |
 | `API_RUNTIME_WEBHOOK_RECONCILER_GRACE_MINUTES` | `libs/runtime/api/infrastructure/runtime-api.config.ts:23` | API cron | int 1..1440, 10 | a PR newer than this is left alone | no |
@@ -569,6 +571,7 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `API_RUNTIME_CRON_POOL_SCHEDULER` | `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:21` | API cron | cron expr, */5 * * * * | warm-pool scheduler | no |
 | `API_RUNTIME_CRON_PUBLICATION_REDRIVE` | `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:22` | API cron | cron expr, * * * * * | redrive of unpublished results | no |
 | `API_RUNTIME_CRON_PUSH_SETUP_DRAIN` | `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:23` | API cron | cron expr, */2 * * * * | setups a default-branch push held back while another setup ran | no |
+| `API_RUNTIME_CRON_E2E_REPAIR` | `libs/runtime/api/infrastructure/runtime-cron-schedules.ts` | product worker cron | cron expr, */10 * * * * | one e2e repair attempt, and what the open repairs proved; does nothing while no environment opted in | no |
 
 ## Pool YAML (`runtime-fleet apply -f pool.yaml`)
 

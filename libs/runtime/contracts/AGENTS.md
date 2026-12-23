@@ -84,6 +84,7 @@ Imported by:
 - [`libs/runtime-publish/infrastructure`](../../runtime-publish/infrastructure/AGENTS.md)
 - [`libs/runtime/api`](../api/AGENTS.md)
 - [`libs/runtime/api/application`](../api/application/AGENTS.md)
+- [`libs/runtime/api/application/e2e-repair`](../api/application/e2e-repair/AGENTS.md)
 - [`libs/runtime/api/application/recipe-author`](../api/application/recipe-author/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](../api/application/use-cases/AGENTS.md)
 - [`libs/runtime/api/domain`](../api/domain/AGENTS.md)

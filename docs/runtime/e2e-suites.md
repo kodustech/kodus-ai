@@ -1173,3 +1173,37 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
   https://www.harness.io/blog/flaky-test-tooling-landscape-2026 (found by search; Datadog, Nx and Tuist points are the
   search summary, not read in full; Buildkite Test Engine was not found).
 - agent37 VM instances: https://www.agent37.com/docs/agents-api/vm-instances (cited by `host-providers.md`).
+
+## 20. Repairing a test that always fails on main
+
+> Status: written and covered by specs, off by default (`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS`). Not yet run in a deployment.
+
+Quarantine takes in flaky tests only. A test that fails on main every time is reported as `pre_existing` and stays broken until
+someone looks. Where an environment opted in, Kody looks.
+
+```mermaid
+flowchart LR
+  A[main observations] -->|same error twice in a row, no pass on that commit| B[agent reads the repository]
+  B --> C{guard}
+  C -->|refused| B
+  C -->|ok| D[pull request]
+  B -->|cause not proved| E[nothing changes]
+  D --> F[the suite runs on it] --> G[comment: proven, not fixed or not proven]
+  D --> H[a person merges]
+```
+
+- **What it picks.** Tests that share an error are one repair (`domain/e2e-repair.ts` `groupByError`). A flaky test is never picked.
+- **What the agent can do.** Search, list, read, and edit in memory (`application/e2e-repair/e2e-repair.agent.ts`). It runs no
+  command and holds no credential. It names the cause: `product_bug`, `outdated_test`, `test_environment` or `unknown`.
+- **The guard** (`repair-guard.ts`, no model). A product bug is never fixed in a test, and an outdated test is never fixed in the
+  product. An outdated test also needs a quote of product code. In any test or runner config it refuses a removed or weaker
+  assertion, a skip, a renamed test, a mock, a retry, a wait, a timeout and a condition. CI files, lockfiles, secret files and
+  `.kodus/` are out of reach. What it cannot know is whether a value the test expects was right: that is why such a pull request
+  asks the reviewer to confirm.
+- **The proof** is read test by test from the pull request's own suite run (`proofOf`). The check does not say it: a failure main
+  already has never blocks a pull request, and a spec whose tests were skipped ends green.
+- **Limits.** One attempt per tick, `API_RUNTIME_E2E_REPAIRS_PER_DAY` per environment, at most 1.2 M tokens of the organization's own
+  budget, and the same failure is not tried again for 30 days. An environment that does not run the suite on pull requests is
+  skipped, because nothing would prove the repair.
+- **Not covered.** Flaky tests, the run's screenshots and logs (the agent gets the error text only), and a notice when no cause was
+  found (it is only logged).
