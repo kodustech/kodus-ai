@@ -4,7 +4,9 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
-import { LoginError, maskerOf, scrubHar, signIn } from './login.mjs';
+import { maskInit, maskValuesOf } from './privacy-mask.mjs';
+import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
+import { sessionState } from './login-job.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
@@ -118,7 +120,14 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const job = checkJob(raw);
     const full = job.evidence === 'full';
     // The test user's login (login.mjs): its values are masked in everything returned, and it keeps no trace.
-    const mask = maskerOf(job.login);
+    // The privacy mask's values (the open accounts' emails and local parts) are masked there too.
+    const hidden = [...new Set([...(job.privacyMask ?? []), ...maskValuesOf(job.login?.email)])];
+    // The page mask ignores case; the text masker does not, so it gets each email in the three cases. A local part (no
+    // "@") is masked as a whole token only, as plain substring it would rewrite "/admin/users" in the round's URLs.
+    const textHidden = [...new Set(hidden.filter((v) => v.includes('@')).flatMap((v) => [v, v.toLowerCase(), v.toUpperCase()]))];
+    const localHidden = hidden.filter((v) => !v.includes('@'));
+    const mask = maskerOf(job.login, textHidden, localHidden);
+    const signed = Boolean(job.login || job.storageState);
     const t0Epoch = Date.now();
     const t0 = clock();
     // Result times are integer milliseconds on the Go side; keep a monotonic clock.
@@ -157,7 +166,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         const onBlocked=host=>{if(blockedHosts.size<32&&!blockedHosts.has(host)){blockedHosts.add(host);log('network.blocked',{host:host.slice(0,253)});}};
         const baseOptions = { viewport: job.viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', serviceWorkers: 'block', acceptDownloads: false };
         // Signed in once on a context nothing records; the recorded one starts from that state, so base and PR share it.
-        let storageState; let loginFailure;
+        let storageState = job.storageState; let loginFailure;
         if (job.login) {
             try {
                 storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, job.timeoutMs - now())), guard: { network: job.network, remaining: () => job.timeoutMs - now(), onDenied: rejectDenied, onBlocked } });
@@ -172,6 +181,9 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             ...(storageState ? { storageState } : {}),
             ...(full ? { recordVideo: { dir: join(work, 'video'), size: job.viewport }, recordHar: { path: join(work, 'har.json'), content: 'embed', mode: 'full' } } : {}),
         });
+        // The account's email never shows in a recorded page: the init script runs in every frame before the page's own code, on base and PR alike.
+        const init = maskInit(hidden);
+        if (init) { await context.addInitScript(init.script, init.arg); active(); }
         if (ended) { await context.close(); context = undefined; active(); }
         active();
         const observed = observeNetwork(context, now, job.origin, (request) => networkGuard?.unmeasured(request) ?? false);
@@ -180,7 +192,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
         networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
         active();
-        if (full && !job.login) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
+        // A trace holds DOM snapshots the page mask does not cover: a round with a login or a mask never records one.
+        if (full && !signed && !hidden.length) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
         const page = await context.newPage(); active();networkGuard.bindPage(page);
         pageOpen = true;
         if (full) videoStartMs = now();
@@ -209,7 +222,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         active();
         network = finishNetwork(); finishNetwork = undefined;
     };
-    let output;
+    let output; let sessionEnd; let rotatedCookies = [];
     try {
         let failure; let closeFailure;
         try { await Promise.race([execute(), expired, denied]); } catch (e) { failure = e; }
@@ -219,6 +232,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             if (finishNetwork) { network = finishNetwork(); finishNetwork = undefined; }
             for (const remove of listeners) remove();
             if (context && traceStarted) await stopTrace(context, join(work, 'trace.zip'), log);
+            // The storage the signed-in context ends with: the cell reads it only to mask what the app rotated.
+            if (context && job.storageState) { try { sessionEnd = await sessionState(context); } catch { sessionEnd = undefined; } }
             try { if (context) await context.close(); } catch (e) { closeFailure ??= e; }
             try { if (browser) await browser.close(); } catch (e) { closeFailure ??= e; }
         }
@@ -235,9 +250,10 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             for (const name of ['trace.zip', 'har.json']) {
                 const data = await readFile(join(work, name)).catch(() => undefined);
                 if (!data) continue;
-                if (!job.login) { files.push([name, data]); continue; }
+                if (!signed && !hidden.length) { files.push([name, data]); continue; }
                 // After a login the HAR keeps no session cookie or credential; one this cannot read is dropped.
-                const kept = name === 'har.json' ? scrubHar(data, job.login) : null;
+                if (name === 'har.json') rotatedCookies = setCookieValuesOf(data);
+                const kept = name === 'har.json' ? scrubHar(data, job.login, textHidden, localHidden) : null;
                 if (kept) files.push([name, kept]);
             }
         }
@@ -246,8 +262,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             const hard = /deadline/.test(String(failure?.message)) ? 'timeout' : 'error';
             consoleLines.push({ level: 'error', text: failureText(failure), at: now() });
             log('runner.partial', { err: String(failure?.message ?? failure).slice(0, 200), files: files.length });
-            output = { result: mask({ t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }), files };
-        } else output = { result: mask({ t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }), files };
+            output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(rotatedCookies.length ? { rotatedCookies } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }), files };
+        } else output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(rotatedCookies.length ? { rotatedCookies } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }), files };
     } finally {
         try{await rm(work, { recursive: true, force: true });}
         finally{await networkGuard?.finish();}

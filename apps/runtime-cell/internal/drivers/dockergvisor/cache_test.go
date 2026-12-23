@@ -196,6 +196,8 @@ func TestAPromotionLeavesTheGenerationABuildReads(t *testing.T) {
 	if err := d.ReclaimDisk(); err != nil {
 		t.Fatal(err)
 	}
+	// The retired generation is deleted in the background as it leaves the tree (the sweep skips it meanwhile).
+	d.caches.WaitRemovals()
 	if entries, _ := os.ReadDir(filepath.Join(d.workDir(), "cache", "trash")); len(entries) != 0 {
 		t.Fatalf("the sweep left the retired generation's bytes: %v", entries)
 	}

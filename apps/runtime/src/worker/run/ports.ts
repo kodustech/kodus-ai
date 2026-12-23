@@ -1,3 +1,5 @@
+import type { WorkerModelTurnClient } from '../agent/http-model-turn';
+import type { LoginScripts } from './pg-login-scripts';
 import type { KeptCheckOutcome } from '@libs/runtime/contracts/kept-check';
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
 import type { Claim, EnvironmentRuntime } from '@libs/runtime/environment';
@@ -255,4 +257,10 @@ export interface RunDeps {
     templates?: { hasReady(organizationId: string, environmentId: string): Promise<boolean> };
     /** Where each Run's kept-check outcomes go (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
+    /** The learned logins per role (runtime_login_scripts); absent: no login is learned or replayed. */
+    loginScripts?: LoginScripts;
+    /** The product model-turn gateway the login learner talks to (task runtime.plan); absent: no login is learned. */
+    loginModel?: WorkerModelTurnClient;
+    /** A test seam: replaces the gateway loop of the learner (never set in production). */
+    loginLoop?: (a: { role: string; runId: string; attempt: number; runToken: string; signal?: AbortSignal }) => import('../agent/login-learner').LoginModelLoop;
 }

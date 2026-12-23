@@ -213,3 +213,56 @@ func TestBrowserExploreFollowsTheRequestedHTTPExposeAndKeepsTargetOutOfTheRunner
 		})
 	}
 }
+
+// A role's exploration follows its probe: a session whose token the browser cannot restore (the app keeps it in
+// sessionStorage) is refused, never explored signed out to show the planner the login page as the role's view. A
+// session cookie explores.
+func TestARoleExplorationOfASessionTheBrowserCannotRestoreIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   string
+		explore bool
+	}{
+		{"no browser state", `{"cookies":[],"origins":[]}`, false},
+		{"an httpOnly session cookie", `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":true}],"origins":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &explorationRunner{}
+			h := newHarness(t, func(c *Config) {
+				c.BrowserExplore = &fakeRunner{session: `{"ok":true,"authorization":"` + bearerValue + `","storageState":` + tc.state + `}`}
+				c.BindingReader = func(_ context.Context, _, _, key, _ string) (string, error) {
+					if key == "email-pin-v1" {
+						return loginEmail, nil
+					}
+					return loginPassword, nil
+				}
+			})
+			h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowserExplore, protocol.FeatureLoginSessions}})
+			h.ready("claim-1", withApp, withLoginBinding)
+			c, _ := h.a.claims.Get("claim-1")
+			if res := h.a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
+				t.Fatalf("session %+v", res)
+			}
+			h.a.cfg.BrowserExplore = runner
+			body := explorationBody()
+			body.Request.Role = ptr("admin")
+			if err := h.handle("claim-1", protocol.MessageTypeBrowserExplore, body); err != nil {
+				t.Fatal(err)
+			}
+			r := h.conn.next(t, isResult(step1)).(*protocol.StepResultBody)
+			runner.mu.Lock()
+			calls := runner.calls
+			runner.mu.Unlock()
+			if r.BrowserExploration == nil {
+				t.Fatalf("no exploration result: %+v", r)
+			}
+			blocked := r.BrowserExploration.Status == protocol.BrowserExploreStatusBlocked && calls == 0
+			if tc.explore && (blocked || calls != 1) {
+				t.Fatalf("refused a session the browser restores: status %s calls %d", r.BrowserExploration.Status, calls)
+			}
+			if !tc.explore && !blocked {
+				t.Fatalf("explored signed out: status %s calls %d", r.BrowserExploration.Status, calls)
+			}
+		})
+	}
+}

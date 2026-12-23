@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, browserSelectorProblem } from './browser-exploration';
+import { MAX_ENVIRONMENT_ACCOUNTS } from './environment-bindings';
+import { ROLE_LIMITS } from '@libs/runtime/protocol/recipe';
 
 import { ANY_METHOD, requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import type { EntryPoint } from '@libs/runtime/entry-points/extract';
@@ -19,9 +21,19 @@ import { type Given, GivenSchema, givenProblem } from './probe-given';
 export const RUN_PLAN_PATH = 'internal/runtime/plan';
 
 export const RUN_PLAN_LIMITS = {
-    /** Shell commands on the base machine, over all rounds of one plan. */
-    maxExplore: 5,
-    /** Rounds that ran commands; the round after the last one has no exec tool. */
+    /**
+     * Shell commands on the base machine, over all rounds of one plan. 5 left a planner that tried one wrong request per
+     * candidate route (method, prefix, credential) with nothing to try the route that runs the change. Their output goes
+     * into the later rounds (laterRoundTokens, test-planner.agent.ts), resent on every step: the planner shares what 5 full
+     * outputs took between them (RESENT_OUTPUTS), so 8 long outputs leave a later round the room 5 did. The product validates a request against this,
+     * so it ships before the runtime-worker, and a product rollback goes with the runtime-worker's.
+     */
+    maxExplore: 8,
+    /**
+     * Rounds that ran commands; the round after the last one has no exec tool. Rounds 0, 1 and 2 already spend
+     * 80k + 50k + 50k of a Run's default 200k tokens (DEFAULT_MAX_TOKENS_PER_RUN): a fourth round would end the Run on
+     * the budget, so more exploring goes into commands, not rounds.
+     */
     maxExecRounds: 2,
     /** Observed output of one command the model reads. */
     stdoutChars: 4_000,
@@ -199,13 +211,29 @@ const MAX_UNREACHABLE = 8;
  * Why the planner left an entry point or file without a probe, as a closed word (its `cannotProve` text stays for the
  * comment). Only `no_request_reaches` may let a Run's check be neutral (run-state.ts onlyUnreachableLeft); a missing
  * cause never does. could_not_trace: it searched and found no route; needs_login: the environment declares no test
- * login or credential; port_not_target: a service on a port no target covers; other: anything else.
+ * login or credential; port_not_target: a service on a port no target covers, a webhook handler included; job_only:
+ * only a queue consumer, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so
+ * no probe can reach it from outside (a test account cannot help; a webhook a target serves is a route and gets a
+ * probe); other: anything else.
  */
-export const CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const;
+export const CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'job_only', 'other'] as const;
 export type CannotProveCause = (typeof CANNOT_PROVE_CAUSES)[number];
 export interface DeclinedCause {
     entryPoint: string;
     cause: CannotProveCause;
+}
+
+/**
+ * The causes a runtime-worker built before `job_only` accepts in a plan's `declinedCauses` (its schema is a strict enum
+ * of them, and it refuses the whole plan for any other). The API answers with these there, and with every cause in
+ * `allDeclinedCauses`, which such a worker strips and a newer one reads instead. A cause added later goes only in
+ * `allDeclinedCauses` too.
+ */
+export const LEGACY_CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const satisfies readonly CannotProveCause[];
+
+/** The planner's causes as an older runtime-worker reads them: a cause it does not know becomes `other`. */
+export function legacyDeclinedCauses(causes: readonly DeclinedCause[]): DeclinedCause[] {
+    return causes.map((d) => ((LEGACY_CANNOT_PROVE_CAUSES as readonly string[]).includes(d.cause) ? d : { ...d, cause: 'other' }));
 }
 
 /**
@@ -498,7 +526,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => names(c, e))),
         ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => names(c, f) || names(c, `${UNMAPPED_PREFIX}${f}`))),
     ];
-    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
+    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.allDeclinedCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
 }
 
 /**
@@ -564,12 +592,16 @@ export type ReconAnswer = z.infer<typeof ReconAnswerSchema>;
  * A probe role the recipe declares, as the planner is told it: the name a probe's `role` takes, the header it sets and the
  * NAME of the variable the app reads it from. Never the value: the worker reads that from the machine when it sends the probe.
  */
-export const RunPlanRoleSchema = z.strictObject({
-    name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
-    header: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
-    scheme: z.string().regex(/^[A-Za-z]{1,16}$/).optional(),
-    env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
-});
+export const RunPlanRoleSchema = z.union([
+    z.strictObject({
+        name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+        header: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
+        scheme: z.string().regex(/^[A-Za-z]{1,16}$/).optional(),
+        env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+    }),
+    // A learned login (docs/runtime/environment-login.md): the cell holds the session; the planner only names the role.
+    z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), kind: z.literal('session') }),
+]);
 export type RunPlanRole = z.infer<typeof RunPlanRoleSchema>;
 
 export const RunPlanRequestSchema = z.strictObject({
@@ -583,8 +615,11 @@ export const RunPlanRequestSchema = z.strictObject({
     changedPaths: z.array(z.string().min(1).max(1_024)).max(501),
     diff: z.string().max(RUN_PLAN_LIMITS.diffChars),
     targets: z.array(z.strictObject({ service: z.string().min(1).max(128), port: z.number().int().min(1).max(65_535), kind: z.string().min(1).max(32) })).max(32),
-    /** The probe roles the recipe declares (docs/runtime/probe-roles.md); absent: none. */
-    roles: z.array(RunPlanRoleSchema).max(8).optional(),
+    /**
+     * The probe roles the planner may name (docs/runtime/probe-roles.md): the recipe's, then the environment's test accounts
+     * (header roles and email & password logins, kind 'session'); absent: none. At most what both may hold together.
+     */
+    roles: z.array(RunPlanRoleSchema).max(ROLE_LIMITS.roles + MAX_ENVIRONMENT_ACCOUNTS).optional(),
     /**
      * The recipe declares the test user's login (docs/runtime/environment-login.md): every browser probe signs in before
      * its steps. Only where it signs in and what shows once signed in; never a selector it fills or a credential. Absent: none.
@@ -609,8 +644,16 @@ const ShownPlan = z.object({
     cannotProve: z.array(z.string().max(500)).max(50),
     intent: z.string().max(CHANGE_INTENT_MAX).optional(),
     unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string().regex(UNREACHABLE_SERVICE), port: z.number().int().min(1).max(65_535) })).max(MAX_UNREACHABLE).optional(),
-    /** Optional: an older API sends none (then nothing qualifies as unreachable), an older worker strips it (z.object). */
+    /**
+     * Optional: an older API sends none (then nothing qualifies as unreachable). Only LEGACY_CANNOT_PROVE_CAUSES, which an
+     * older worker's strict enum accepts; read only when allDeclinedCauses is absent.
+     */
     declinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.enum(CANNOT_PROVE_CAUSES) })).max(50).optional(),
+    /**
+     * Every cause, `job_only` and any later one included: an older worker strips the key (z.object). A cause this worker
+     * does not know passes here and is dropped by declinedCausesOf, so a newer API never fails the plan.
+     */
+    allDeclinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.string().min(1).max(64) })).max(50).optional(),
 });
 
 export const RunPlanResponseSchema = z.discriminatedUnion('status', [

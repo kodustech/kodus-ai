@@ -39,7 +39,7 @@ import {
     type RuntimeRepositorySettingsRecord,
     type RuntimeSettingsStore,
 } from '../../domain/ports';
-import { EnvironmentNotPreparedException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
+import { BasePredatesRecipeException, EnvironmentNotPreparedException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
 import { RuntimeSuiteCiTrigger } from '../suite-ci-trigger.service';
 import { RuntimePullRequestDescriptions } from '../pr-author-description.service';
 import { NoGitConnectionForRunException, RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
@@ -295,6 +295,7 @@ export class RuntimePullRequestTriggerUseCase {
             headSha: facts.head?.headSha ?? ev.headSha,
             reason: skipped.reason,
             ...(skipped.setup ? { setup: skipped.setup } : {}),
+            ...(skipped.reason === 'base_predates_recipe' && facts.head?.baseBranch ? { baseBranch: facts.head.baseBranch } : {}),
         };
         try {
             return (await this.skipReplies.answer(request)).outcome;
@@ -637,6 +638,8 @@ export class RuntimePullRequestTriggerUseCase {
         } catch (e) {
             // Not a pinning problem: the environment's own image is not there yet (it can be, on the next comment).
             if (e instanceof EnvironmentNotPreparedException) return { action: 'skipped', reason: 'environment_not_prepared', detail: e.message };
+            // The PR's base commit has none of the recipe's compose files: its base cannot boot until the branch is updated.
+            if (e instanceof BasePredatesRecipeException) return { action: 'skipped', reason: 'base_predates_recipe', detail: e.message };
             // A repository of the environment Kodus cannot pin never becomes valid on a retry of this event.
             if (e instanceof ConflictException) return { action: 'skipped', reason: 'workspace_unresolved', detail: e.message };
             // Nor does a Git connection that cannot give the Runtime its download token (a PAT, no App installation).

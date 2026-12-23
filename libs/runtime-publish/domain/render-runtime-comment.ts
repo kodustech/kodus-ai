@@ -14,7 +14,8 @@ import {
 } from '@libs/runtime/run';
 import { type BrowserRefusal, exposeNeedSentence, VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
-import { BROWSER_REFUSAL_WORDS, type BootBlockerCause, type NoProbeCause, NO_PROBE_CAUSE_WORDS } from '@libs/runtime/run/run-report';
+import { BROWSER_REFUSAL_WORDS, type BootBlockerCause, type NoProbeCause, noProbeWordsOf } from '@libs/runtime/run/run-report';
+import type { CannotProveCause } from '@libs/runtime/contracts/run-plan';
 import { isProvedRegression } from '@libs/runtime/run/side-outcome';
 import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@libs/runtime/run/exercised-lines';
 import { NOTHING_TESTED_LABEL, testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
@@ -352,7 +353,7 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
         : u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService
         ? `it belongs to the \`${u.notBootedService}\` service, which this environment does not boot`
         : u.reason === 'no_probe' && u.noProbeCause
-        ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
+        ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause })
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
           ? u.refusedRole
             ? `the app refused the \`${u.refusedRole}\` test account with 401 or 403. Check that account under Test Accounts & Auth on the environment page`
@@ -391,6 +392,14 @@ const NO_PROBE_FIX: Record<NoProbeCause, string> = {
     service_not_booted: SERVICE_NOT_BOOTED_FIX,
 };
 
+/** What would make an entry the planner declined testable, for the causes whose fix is not the generic one. */
+const DECLINED_FIX: Partial<Record<CannotProveCause, string>> = {
+    needs_login: "Add or check the Header / Token test account for the route, then run again",
+    port_not_target: "Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again",
+    // A test account or a rerun changes nothing here: the generic fix would send the developer the wrong way.
+    job_only: 'Check it by hand, or through the request that enqueues it',
+};
+
 /** What would make an entry testable, per group; absent when its why already says it. */
 const NOT_TESTED_FIX: Partial<Record<UncoveredGroup, string>> = {
     service_not_booted: SERVICE_NOT_BOOTED_FIX,
@@ -409,7 +418,9 @@ const NOT_TESTED_FIX: Partial<Record<UncoveredGroup, string>> = {
 const notTestedLabel = (u: RuntimeRunReport['uncovered'][number]): string => {
     const why = notTestedWhy(u);
     const group = uncoveredGroupOf(u);
-    const fix = group === 'no_probe' && u.noProbeCause ? NO_PROBE_FIX[u.noProbeCause] : group ? NOT_TESTED_FIX[group] : undefined;
+    // A login is what is missing: the file-level "nothing to do" line would send the developer the wrong way.
+    const declinedFix = u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && u.declinedCause ? DECLINED_FIX[u.declinedCause] : undefined;
+    const fix = declinedFix ?? (group === 'no_probe' && u.noProbeCause ? NO_PROBE_FIX[u.noProbeCause] : group ? NOT_TESTED_FIX[group] : undefined);
     return fix ? `${why}. ${fix}.` : why;
 };
 
@@ -608,9 +619,19 @@ export const regressionNotProven = (report: RuntimeRunReport): boolean =>
 /** What a not proven regression's check adds to "Partly tested" (or "Nothing tested", when it compared none of the PR's entry points). */
 const NOT_PROVEN_SUFFIX = ' - regression not proven';
 
-/** The report as it reads once an unproven regression is partly tested. */
-const provenView = (report: RuntimeRunReport): RuntimeRunReport =>
-    regressionNotProven(report) ? { ...report, ...(report.state === 'regression' ? { state: 'partly_tested' as const } : {}), verdictState: 'partly_tested' as const } : report;
+/**
+ * The report as it reads once an unproven regression is partly tested. A report the worker flagged `unreachableOnly`
+ * without the planner's closed causes (a runtime-worker older than the publisher, during a deploy) has only causes
+ * `no_request_reaches` (the worker sets the flag only then), so its declined entries say that, as its title does.
+ */
+const provenView = (report: RuntimeRunReport): RuntimeRunReport => {
+    const view = regressionNotProven(report) ? { ...report, ...(report.state === 'regression' ? { state: 'partly_tested' as const } : {}), verdictState: 'partly_tested' as const } : report;
+    if (!unreachableOnlyOf(view) || !view.uncovered.some((u) => u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && !u.declinedCause)) return view;
+    return {
+        ...view,
+        uncovered: view.uncovered.map((u) => (u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && !u.declinedCause ? { ...u, declinedCause: 'no_request_reaches' as const } : u)),
+    };
+};
 
 /** The check of the §3 table, computed by the product from the structured fields. */
 export function checkOf(original: RuntimeRunReport): CheckOutcome {
@@ -1232,11 +1253,26 @@ function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
     });
 }
 
-/** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
-function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): NoProbeCause | undefined {
-    const causes = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => u.noProbeCause));
-    const [only] = causes;
-    return causes.size === 1 && only && only !== 'target_not_exposed' ? only : undefined;
+/**
+ * The entry points of a group without a probe, split by the words of their cause (target_not_exposed has its own
+ * sentence): planner_declined entries share a line only when the planner gave them the same closed cause, and an entry
+ * point with no cause, or with more than one, is under `undefined`. Each line carries the fix of the planner's cause
+ * when it has one (DECLINED_FIX): the same words always come from the same cause.
+ */
+function byNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): { words?: string; fix?: string; entryPoints: string[] }[] {
+    const noProbe = new Map<string, RuntimeRunReport['uncovered']>();
+    for (const u of report.uncovered) if (u.reason === 'no_probe') noProbe.set(u.entryPoint, [...(noProbe.get(u.entryPoint) ?? []), u]);
+    const by = new Map<string | undefined, { words?: string; fix?: string; entryPoints: string[] }>();
+    for (const entryPoint of entryPoints) {
+        const mine = noProbe.get(entryPoint) ?? [];
+        const words = new Set(mine.map((u) => (u.noProbeCause && u.noProbeCause !== 'target_not_exposed' ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause }) : undefined)));
+        const key = words.size === 1 ? [...words][0] : undefined;
+        const declined = key ? mine.find((u) => u.noProbeCause === 'planner_declined' && u.declinedCause)?.declinedCause : undefined;
+        const group = by.get(key) ?? { words: key, fix: declined ? DECLINED_FIX[declined] : undefined, entryPoints: [] };
+        group.entryPoints.push(entryPoint);
+        by.set(key, group);
+    }
+    return [...by.values()];
 }
 
 /**
@@ -1258,14 +1294,16 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
         if (g === 'probe_not_sent') return probeNotSentReasons(report);
         if (g === 'not_authenticated') return notAuthenticatedReasons(report);
         const entryPoints = groups.get(g)!;
-        const cause = g === 'no_probe' || g === 'unmapped_file' ? sharedNoProbeCause(report, entryPoints) : undefined;
-        // The planner's own cause (a closed set) when every entry point of the group has the same one.
-        if (cause) {
-            const many = entryPoints.length > 1;
-            const unknown = `${listOf(entryPoints)}: ${NO_PROBE_CAUSE_WORDS[cause]}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
-            return [g === 'unmapped_file' ? `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.` : unknown];
-        }
-        return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];
+        if (g !== 'no_probe' && g !== 'unmapped_file') return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];
+        // One sentence per cause (the planner's own, a closed set), so a mix of causes hides none of them.
+        return byNoProbeCause(report, entryPoints).map(({ words, fix, entryPoints: eps }) => {
+            const many = eps.length > 1;
+            if (!words) return GROUP_REASON[g](listOf(eps), many, links);
+            const unknown = `${listOf(eps)}: ${words}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
+            if (g !== 'unmapped_file') return unknown;
+            // A cause with its own fix (a login, a port) says it: "nothing to do" would send the developer the wrong way.
+            return fix ? `${unknown} ${fix}.` : `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`;
+        });
     });
     const shortfall = exercisedShortfallOf(report);
     if (shortfall) {
@@ -1285,7 +1323,9 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     pre_existing: (n) => `${n} with an existing failure on both versions`,
     unmapped_file: (n) => `${plural(n, 'file')} Kody cannot map to a route, job or command`,
     diff_truncated: () => 'the diff was too large to test whole',
-    no_probe: (n) => `${n} not reached by any request`,
+    // Neutral: the group holds every cause (a missing login, a port, a request not found, probes both sides refused alike),
+    // which the comment says per line.
+    no_probe: (n) => `${n} not tested`,
     inconclusive: (n) => `${n} inconclusive`,
     not_authenticated: (n) => `${n} not authenticated`,
     browser_not_played: (n) => `${n} browser ${n === 1 ? 'probe' : 'probes'} could not play`,
@@ -1396,7 +1436,8 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             // In a multi-repository environment, the repository that did not boot.
             const alias = report.bootFailure?.alias;
             const where = alias && REPOSITORY_ALIAS_PATTERN.test(alias) ? ` in ${alias}` : '';
-            const label = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
+            // Its cause when the report names one: a boot that outlived its wait is kind resources, not a machine out of them.
+            const label = kind ? `: ${bootBlockerWords({ kind, cause: report.bootFailure?.cause })}${where}` : '';
             // Kodus's own steps failed (staging the source, its ticket expired while the Run waited for a machine, the cell's
             // agent): main "failing too" is no fact about main, and read as a bug there. Said as Kodus's, with Run again.
             if (kind === 'platform') {
@@ -1404,7 +1445,8 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             }
             return report.bootFailure?.failsOnBase === false
                 ? `The environment did not boot${label}. This is not a bug in the pull request. The review is not affected.`
-                : `Fails on main too${label}. This is not a bug in the pull request. The review is not affected.`;
+                : // The base side boots the PR's base commit, which is the default branch's tip only when the branch is up to date.
+                  `Fails on this pull request's base too${label}. This is not a bug in the pull request. The review is not affected.`;
         }
         case 'skipped': {
             const reason = report.skipReason

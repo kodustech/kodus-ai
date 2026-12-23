@@ -48,6 +48,7 @@
             "claim.renew",
             "claim.release",
             "browser.explore",
+            "session.open",
             "probe.run",
             "exec",
             "upload",
@@ -960,7 +961,8 @@
                 "enum": [
                   "suite",
                   "probe",
-                  "app"
+                  "app",
+                  "login"
                 ]
               },
               "name": {
@@ -988,6 +990,11 @@
               "service": {
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$"
+              },
+              "emailRef": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
               }
             },
             "required": [
@@ -2100,6 +2107,10 @@
               ],
               "additionalProperties": false
             },
+            "role": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
             "steps": {
               "minItems": 1,
               "maxItems": 10,
@@ -2245,6 +2256,189 @@
           },
           "required": [
             "steps",
+            "viewport",
+            "timeoutMs"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "stepId",
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "session.open": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "role": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
+            "script": {
+              "type": "object",
+              "properties": {
+                "steps": {
+                  "minItems": 2,
+                  "maxItems": 12,
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "goto": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "pattern": "^\\/([^/\\\\][^\\\\]*)?$"
+                          }
+                        },
+                        "required": [
+                          "goto"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "click": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          }
+                        },
+                        "required": [
+                          "click"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "fill": {
+                            "type": "array",
+                            "prefixItems": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024
+                              },
+                              {
+                                "type": "string",
+                                "maxLength": 8192
+                              }
+                            ],
+                            "items": false,
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        },
+                        "required": [
+                          "fill"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "press": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          }
+                        },
+                        "required": [
+                          "press"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "waitFor": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          }
+                        },
+                        "required": [
+                          "waitFor"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "signedIn": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "steps",
+                "signedIn"
+              ],
+              "additionalProperties": false
+            },
+            "target": {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "service",
+                "port"
+              ],
+              "additionalProperties": false
+            },
+            "viewport": {
+              "type": "object",
+              "properties": {
+                "width": {
+                  "type": "integer",
+                  "minimum": 200,
+                  "maximum": 4096
+                },
+                "height": {
+                  "type": "integer",
+                  "minimum": 200,
+                  "maximum": 4096
+                }
+              },
+              "required": [
+                "width",
+                "height"
+              ],
+              "additionalProperties": false
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 45000
+            }
+          },
+          "required": [
+            "role",
+            "script",
             "viewport",
             "timeoutMs"
           ],
@@ -4506,6 +4700,59 @@
             "durationMs",
             "cliCalls",
             "truncated"
+          ],
+          "additionalProperties": false
+        },
+        "session": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "failed"
+              ]
+            },
+            "carries": {
+              "maxItems": 2,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "cookies",
+                  "authorization"
+                ]
+              }
+            },
+            "code": {
+              "type": "string",
+              "enum": [
+                "credential_unavailable",
+                "placeholder_refused",
+                "login_page",
+                "field_missing",
+                "not_a_password_field",
+                "step_failed",
+                "not_signed_in",
+                "timeout",
+                "runner_failed",
+                "unavailable"
+              ]
+            },
+            "step": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120000
+            }
+          },
+          "required": [
+            "status",
+            "durationMs"
           ],
           "additionalProperties": false
         },

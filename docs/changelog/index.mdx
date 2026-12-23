@@ -71,6 +71,143 @@ rss: true
 
     <div className="kodus-changelog-release">
         <div className="kodus-changelog-meta">
+            <span className="kodus-changelog-date">December 17, 2026</span>
+        </div>
+
+        <div className="kodus-changelog-content">
+            <div className="kodus-changelog-section">
+                <div role="heading" aria-level="2" className="kodus-changelog-section-label">What's new</div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-custom-agents filter-cli">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Run conditions for custom agents (Beta)</div>
+                    <p className="kodus-changelog-copy">You can now choose which pull requests a custom agent runs on automatically, based on the PR title, description, branch, or labels.</p>
+                    <p className="kodus-changelog-copy">Previously, a custom agent ran on every PR that changed files in its scope, or only when Risk assessment found a risk.</p>
+                    <p className="kodus-changelog-copy">Under <strong>Run automatically</strong>, choose one of the options:</p>
+                    <ul className="kodus-changelog-list">
+                        <li><strong>Every pull request:</strong> runs whenever the PR changes the agent's files.</li>
+                        <li><strong>Pull requests that meet conditions:</strong> runs only when the title, description, branch, or labels match.</li>
+                        <li><strong>When risk is found:</strong> runs only after Risk assessment confirms a risk on the PR.</li>
+                    </ul>
+                    <p className="kodus-changelog-copy">Title, description, and branch conditions support <strong>contains</strong> and <strong>starts with</strong>. Label conditions support <strong>is one of</strong>. All conditions must match, and within a single condition any one value is enough. Matching is case-insensitive.</p>
+                    <p className="kodus-changelog-copy"><code className="kodus-changelog-code">@kody -v</code> ignores the conditions. If you edit the title, description, or labels without pushing a new commit, comment <code className="kodus-changelog-code">@kody start-review --force</code> to check the conditions again.</p>
+                    <p className="kodus-changelog-copy">In the CLI, use <code className="kodus-changelog-code">--pr-condition</code> and <code className="kodus-changelog-code">--clear-pr-conditions</code> starting with version 0.4.23. Version 0.4.22 can erase other agents' conditions when you edit an agent.</p>
+                    <video autoPlay loop muted playsInline preload="auto" className="kodus-changelog-video">
+                        <source src="/videos/changelog-2026-12-17/agent-conditions.mp4" type="video/mp4" />
+                    </video>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-custom-agents filter-cli">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Spec citations in custom agents (Beta)</div>
+                    <p className="kodus-changelog-copy">A custom agent linked to a spec folder can now cite the spec that the pull request changes or names, once it has read it.</p>
+                    <p className="kodus-changelog-copy">To set it up, add the path to the agent's knowledge with the <strong>Spec (one per pull request)</strong> option, for example <code className="kodus-changelog-code">openspec/changes/**</code>. Each agent supports up to 10 spec paths.</p>
+                    <p className="kodus-changelog-copy">Kody only cites specs that belong to the PR: files changed in any review round, or whose path appears in the title or description. Specs from other changes are not cited.</p>
+                    <p className="kodus-changelog-copy">In the CLI, use <code className="kodus-changelog-code">--spec</code> or <code className="kodus-changelog-code">--kind spec</code>.</p>
+                    <video autoPlay loop muted playsInline preload="auto" className="kodus-changelog-video">
+                        <source src="/videos/changelog-2026-12-17/agent-specs.mp4" type="video/mp4" />
+                    </video>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-ux-interface filter-git-provider">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Approval decision on the PR page</div>
+                    <p className="kodus-changelog-copy">The PR page now shows the <strong>Approval decision</strong> card, with Kody's decision, the result of each approval policy, and the risk found along with its reason. The PR list also shows whether each PR was approved or held.</p>
+                    <p className="kodus-changelog-copy">The card tells you when:</p>
+                    <ul className="kodus-changelog-list">
+                        <li>The decision applies to an earlier commit than the current one.</li>
+                        <li>The Git provider did not accept the approval.</li>
+                        <li>The PR changed during the review.</li>
+                        <li>Evaluation stopped before the policies were checked. In that case, they appear as <strong>Not evaluated</strong>.</li>
+                    </ul>
+                    <p className="kodus-changelog-copy">The decision comment on the PR is now shorter and leaves out policies limited to other authors, noting how many were left out. The full result is still available in the app.</p>
+                    <p className="kodus-changelog-copy"><strong>Availability:</strong> The card appears on PRs in repositories with automatic approval or Risk assessment enabled.</p>
+                    <video autoPlay loop muted playsInline preload="auto" className="kodus-changelog-video">
+                        <source src="/videos/changelog-2026-12-17/approval-decision.mp4" type="video/mp4" />
+                    </video>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-self-hosted filter-security">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Invite-only sign-up for self-hosted</div>
+                    <p className="kodus-changelog-copy">With <code className="kodus-changelog-code">API_SIGNUP_INVITE_ONLY=true</code>, once the first account is created, self-hosted installations accept new accounts only through invitations or SSO. Password and OAuth sign-ups, as well as joining by email domain, are refused, and the sign-in and sign-up screens explain why.</p>
+                </div>
+            </div>
+
+            <div className="kodus-changelog-section">
+                <div role="heading" aria-level="2" className="kodus-changelog-section-label">Improvements</div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-cockpit filter-custom-agents filter-cli">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Custom agent implementation rate in Cockpit</div>
+                    <p className="kodus-changelog-copy">Cockpit now shows the implementation rate, suggestion volume, and 👍/👎 votes for each custom agent. In the explorer, you can filter suggestions by agent.</p>
+                    <p className="kodus-changelog-copy">The weekly implementation chart marks the weeks when the measurement method or the organization's configuration changed. Markers are grouped, and a side panel lists the changes by day, with filters by week and type. Cockpit also shows how many unimplemented suggestions received a 👎.</p>
+                    <p className="kodus-changelog-copy">On GitHub, the implementation check now works even after base branch merges with many files, by comparing the files at the reviewed commit with those at the PR's current commit.</p>
+                    <p className="kodus-changelog-copy">In the CLI, <code className="kodus-changelog-code">kodus cockpit kodus-review</code> returns the same data.</p>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-security filter-self-hosted">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Verified email to join by domain</div>
+                    <p className="kodus-changelog-copy">To join an organization by email domain, an account now needs a verified email, on both Kodus Cloud and self-hosted. Unverified accounts stay pending until they use the link sent by email. Accepted invitations, SSO, and sign-in with GitHub, Google, or GitLab (with a confirmed email) count as verification.</p>
+                    <p className="kodus-changelog-copy">On installations without email delivery configured, joining by domain is unavailable for unverified accounts.</p>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-performance filter-ux-interface">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Repositories page loading</div>
+                    <p className="kodus-changelog-copy">The <strong>Repositories</strong> page now loads only the list of repositories, without the full code review configuration. Git members are fetched only when you open the PR author filters. The reviews list also applies filters before loading counts and timelines.</p>
+                </div>
+
+                <div className="kodus-changelog-item kodus-changelog-filterable filter-kody-rules filter-performance">
+                    <div role="heading" aria-level="3" className="kodus-changelog-title">Kody Rules in incremental reviews</div>
+                    <p className="kodus-changelog-copy">Kody Rules no longer receive comments from earlier review rounds of the PR, which lowers the cost of incremental reviews. The repeat check at the end of the review still prevents duplicate comments, and locations listed under <strong>Also found in</strong> on an earlier comment now count as covered.</p>
+                </div>
+            </div>
+
+            <div className="kodus-changelog-section">
+                <div role="heading" aria-level="2" className="kodus-changelog-section-label">Bug fixes</div>
+
+                <div className="kodus-changelog-fix-list">
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">GitLab comments on line ranges:</strong> Fixed the placement of comments that span multiple lines. Previously, the note was placed on the first line of the range, above the issue. Comments now highlight the whole range, as on GitHub and Azure Repos. When the range can't be found in the diff, the comment is placed on the last line.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Label and team approval policies:</strong> Fixed the <strong>Connect a code provider</strong> error when saving policies with labels or teams on connected repositories. In workspaces with both GitHub and GitLab, the provider is now resolved per repository.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-ux-interface">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Approval status on the card and list:</strong> Fixed cases where a PR showed as <strong>Held</strong> while the Git provider and the comment showed it as approved, such as after a push to an already approved PR. When the latest review doesn't finish, the card now reflects that.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-billing-licenses">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Plan in workspaces with multiple Git connections:</strong> Fixed the sidebar badge and access to Cockpit, SSO, and the activity log, which showed the Free plan when the plan had been purchased on a connection other than the primary one.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">SHA-256 repositories:</strong> Fixed checkout for repositories that use Git's SHA-256 object format. Previously, Kody couldn't fetch the code from these repositories and reviewed only the diff.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-custom-agents filter-git-provider">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Custom Agents (Beta), Azure Repos labels:</strong> Custom agents with label conditions now read labels on Azure Repos PRs.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-cockpit filter-custom-agents">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Custom Agents (Beta), summary votes:</strong> Fixed the count in Cockpit, which now counts one vote per summary comment.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-security">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Password rule:</strong> Account screens and the API now follow the same rule: 8 or more characters, an uppercase letter, a number, and a symbol. Previously, the API rejected passwords the screen accepted, such as passwords with accented letters.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-security filter-cli">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Email links:</strong> Password reset links now work only once. Accounts with an unconfirmed email can't access the API or the CLI until they confirm it.</p>
+                    </div>
+
+                    <div className="kodus-changelog-fix kodus-changelog-filterable filter-security">
+                        <p className="kodus-changelog-copy"><strong className="kodus-changelog-fix-label">Disposable emails:</strong> On Kodus Cloud, sign-ups with disposable email domains are now rejected.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div className="kodus-changelog-release">
+        <div className="kodus-changelog-meta">
             <span className="kodus-changelog-date">December 14, 2026</span>
         </div>
 
@@ -2650,6 +2787,84 @@ rss: true
 </div>
 
 <div className="kodus-changelog-rss-source" aria-hidden="true">
+    <Update label="December 17, 2026 - Run conditions for custom agents (Beta)" tags={["Custom Agents", "CLI"]}>
+        You can now choose which pull requests a custom agent runs on automatically, based on the PR title, description, branch, or labels. Previously, a custom agent ran on every PR that changed files in its scope, or only when Risk assessment found a risk. Under Run automatically, choose one of the options: Title, description, and branch conditions support contains and starts with. Label conditions support is one of. All conditions must match, and within a single condition any one value is enough. Matching is case-insensitive. `@kody -v` ignores the conditions. If you edit the title, description, or labels without pushing a new commit, comment `@kody start-review --force` to check the conditions again. In the CLI, use `--pr-condition` and `--clear-pr-conditions` starting with version 0.4.23. Version 0.4.22 can erase other agents' conditions when you edit an agent.
+
+        Video: /videos/changelog-2026-12-17/agent-conditions.mp4
+    </Update>
+
+    <Update label="December 17, 2026 - Spec citations in custom agents (Beta)" tags={["Custom Agents", "CLI"]}>
+        A custom agent linked to a spec folder can now cite the spec that the pull request changes or names, once it has read it. To set it up, add the path to the agent's knowledge with the Spec (one per pull request) option, for example `openspec/changes/**`. Each agent supports up to 10 spec paths. Kody only cites specs that belong to the PR: files changed in any review round, or whose path appears in the title or description. Specs from other changes are not cited. In the CLI, use `--spec` or `--kind spec`.
+
+        Video: /videos/changelog-2026-12-17/agent-specs.mp4
+    </Update>
+
+    <Update label="December 17, 2026 - Approval decision on the PR page" tags={["UX & Interface", "GIT Provider"]}>
+        The PR page now shows the Approval decision card, with Kody's decision, the result of each approval policy, and the risk found along with its reason. The PR list also shows whether each PR was approved or held. The card tells you when: The decision comment on the PR is now shorter and leaves out policies limited to other authors, noting how many were left out. The full result is still available in the app. Availability: The card appears on PRs in repositories with automatic approval or Risk assessment enabled.
+
+        Video: /videos/changelog-2026-12-17/approval-decision.mp4
+    </Update>
+
+    <Update label="December 17, 2026 - Invite-only sign-up for self-hosted" tags={["Self-hosted", "Security"]}>
+        With `API_SIGNUP_INVITE_ONLY=true`, once the first account is created, self-hosted installations accept new accounts only through invitations or SSO. Password and OAuth sign-ups, as well as joining by email domain, are refused, and the sign-in and sign-up screens explain why.
+    </Update>
+
+    <Update label="December 17, 2026 - Custom agent implementation rate in Cockpit" tags={["Cockpit", "Custom Agents", "CLI"]}>
+        Cockpit now shows the implementation rate, suggestion volume, and 👍/👎 votes for each custom agent. In the explorer, you can filter suggestions by agent. The weekly implementation chart marks the weeks when the measurement method or the organization's configuration changed. Markers are grouped, and a side panel lists the changes by day, with filters by week and type. Cockpit also shows how many unimplemented suggestions received a 👎. On GitHub, the implementation check now works even after base branch merges with many files, by comparing the files at the reviewed commit with those at the PR's current commit. In the CLI, `kodus cockpit kodus-review` returns the same data.
+    </Update>
+
+    <Update label="December 17, 2026 - Verified email to join by domain" tags={["Security", "Self-hosted"]}>
+        To join an organization by email domain, an account now needs a verified email, on both Kodus Cloud and self-hosted. Unverified accounts stay pending until they use the link sent by email. Accepted invitations, SSO, and sign-in with GitHub, Google, or GitLab (with a confirmed email) count as verification. On installations without email delivery configured, joining by domain is unavailable for unverified accounts.
+    </Update>
+
+    <Update label="December 17, 2026 - Repositories page loading" tags={["Performance", "UX & Interface"]}>
+        The Repositories page now loads only the list of repositories, without the full code review configuration. Git members are fetched only when you open the PR author filters. The reviews list also applies filters before loading counts and timelines.
+    </Update>
+
+    <Update label="December 17, 2026 - Kody Rules in incremental reviews" tags={["Kody Rules", "Performance"]}>
+        Kody Rules no longer receive comments from earlier review rounds of the PR, which lowers the cost of incremental reviews. The repeat check at the end of the review still prevents duplicate comments, and locations listed under Also found in on an earlier comment now count as covered.
+    </Update>
+
+    <Update label="December 17, 2026 - GitLab comments on line ranges" tags={["GIT Provider"]}>
+        Fixed the placement of comments that span multiple lines. Previously, the note was placed on the first line of the range, above the issue. Comments now highlight the whole range, as on GitHub and Azure Repos. When the range can't be found in the diff, the comment is placed on the last line.
+    </Update>
+
+    <Update label="December 17, 2026 - Label and team approval policies" tags={["GIT Provider"]}>
+        Fixed the Connect a code provider error when saving policies with labels or teams on connected repositories. In workspaces with both GitHub and GitLab, the provider is now resolved per repository.
+    </Update>
+
+    <Update label="December 17, 2026 - Approval status on the card and list" tags={["UX & Interface"]}>
+        Fixed cases where a PR showed as Held while the Git provider and the comment showed it as approved, such as after a push to an already approved PR. When the latest review doesn't finish, the card now reflects that.
+    </Update>
+
+    <Update label="December 17, 2026 - Plan in workspaces with multiple Git connections" tags={["Billing & Licenses"]}>
+        Fixed the sidebar badge and access to Cockpit, SSO, and the activity log, which showed the Free plan when the plan had been purchased on a connection other than the primary one.
+    </Update>
+
+    <Update label="December 17, 2026 - SHA-256 repositories" tags={["GIT Provider"]}>
+        Fixed checkout for repositories that use Git's SHA-256 object format. Previously, Kody couldn't fetch the code from these repositories and reviewed only the diff.
+    </Update>
+
+    <Update label="December 17, 2026 - Custom Agents (Beta), Azure Repos labels" tags={["Custom Agents", "GIT Provider"]}>
+        Custom agents with label conditions now read labels on Azure Repos PRs.
+    </Update>
+
+    <Update label="December 17, 2026 - Custom Agents (Beta), summary votes" tags={["Cockpit", "Custom Agents"]}>
+        Fixed the count in Cockpit, which now counts one vote per summary comment.
+    </Update>
+
+    <Update label="December 17, 2026 - Password rule" tags={["Security"]}>
+        Account screens and the API now follow the same rule: 8 or more characters, an uppercase letter, a number, and a symbol. Previously, the API rejected passwords the screen accepted, such as passwords with accented letters.
+    </Update>
+
+    <Update label="December 17, 2026 - Email links" tags={["Security", "CLI"]}>
+        Password reset links now work only once. Accounts with an unconfirmed email can't access the API or the CLI until they confirm it.
+    </Update>
+
+    <Update label="December 17, 2026 - Disposable emails" tags={["Security"]}>
+        On Kodus Cloud, sign-ups with disposable email domains are now rejected.
+    </Update>
+
     <Update label="December 14, 2026 - Multiple Git connections in a single workspace" tags={["GIT Provider", "UX & Interface"]}>
         You can now connect multiple Git organizations and providers to a single workspace, including multiple connections from the same provider.
 

@@ -1,3 +1,4 @@
+import { LOGIN_SESSION_LIMITS, SessionOpenRequestSchema, SessionOpenResultSchema, type SessionOpenRequest, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import { ClaimBindingSchema, type ClaimBinding, type SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import { DEFAULT_RESET_TIMEOUT_MS } from './ready-check';
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
@@ -398,9 +399,10 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
 }
 
 /** The acquire as the hub takes it: placement-only fields (boundKey) stay on the worker. */
-function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId'> {
+function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId'> & { contractedSize?: MachineSize } {
     const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, templateHostId: _templateHost, ...wire } = req;
-    return wire;
+    // `size` becomes the host's own grant on a host bound to the claim (sizeOnOwnHost); what the customer chose is billed.
+    return { ...wire, ...(req.size ? { contractedSize: req.size } : {}) };
 }
 
 /**
@@ -728,19 +730,30 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         const grants = this.run.bindings;
         if (!grants || req.forkPullRequest || req.ref.side === 'setup' || (req.consumer !== 'runtime' && req.consumer !== 'suite' && !(req.consumer === 'preview' && req.previewSecrets))) return [];
         const rows: ClaimBinding[] = [];
-        const add = (consumer: ClaimBinding['consumer'], name: string, sealed: string, target: { service?: string; header?: string; scheme?: string } = {}) => {
+        const add = (consumer: ClaimBinding['consumer'], name: string, sealed: string, target: { service?: string; header?: string; scheme?: string; emailReference?: string } = {}) => {
             const ref = JSON.parse(this.secrets.open(sealed, this.run.tokenBinding));
             if (ref.organizationId !== req.organizationId || ref.environmentId !== req.environmentId || ref.consumer !== consumer || ref.destination !== name)
                 throw new Error('Environment credential binding does not match this claim');
             if (consumer === 'probe' && (ref.header !== target.header || ref.service !== target.service || ref.scheme !== target.scheme))
                 throw new Error('Credential target does not match this probe');
-            rows.push(ClaimBindingSchema.parse({ consumer, name, ref: ref.ref, version: ref.version, ...target }));
+            const { emailReference, ...rest } = target;
+            // A login's email is a second vault entry the cell reads: only its immutable path (a uuid) rides the frame.
+            let emailRef: string | undefined;
+            if (emailReference !== undefined) {
+                const email = JSON.parse(this.secrets.open(emailReference, this.run.tokenBinding));
+                if (email.organizationId !== req.organizationId || email.environmentId !== req.environmentId || email.consumer !== 'login' || email.destination !== name + '.email' || email.version !== 1)
+                    throw new Error('Environment credential binding does not match this claim');
+                emailRef = email.ref;
+            }
+            rows.push(ClaimBindingSchema.parse({ consumer, name, ref: ref.ref, version: ref.version, ...rest, ...(emailRef ? { emailRef } : {}) }));
         };
         for (const [name, reference] of Object.entries(grants.app ?? {})) add('app', name, reference, req.consumer === 'suite' ? { service: grants.suiteService } : {});
         if (req.consumer === 'suite') {
             for (const [name, reference] of Object.entries(grants.suite ?? {})) add('suite', name, reference, { service: grants.suiteService });
         } else if (req.consumer === 'runtime') {
             for (const [name, { reference, ...target }] of Object.entries(grants.roles ?? {})) add('probe', name, reference, target);
+            // Learned login: both sides carry it (the PR side only replays); never setup, never a fork's PR side (returned above).
+            for (const [name, { reference, emailReference }] of Object.entries(grants.logins ?? {})) add('login', name, reference, { emailReference });
         }
         return rows;
     }
@@ -841,6 +854,14 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         if ('code' in result) return result;
         const valid = BrowserExploreResultSchema.safeParse(result);
         return valid.success ? valid.data : { status: 'unavailable', snapshot: '', candidates: [], actionsCompleted: 0, durationMs: 0, cliCalls: 0, truncated: false };
+    }
+
+    async openSession(claimId: string, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError> {
+        const parsed = SessionOpenRequestSchema.parse(request);
+        const result = await this.onClaim<SessionOpenResult>(claimId, '/session-open', { request: parsed, stepId }, TIMEOUT.step(parsed.timeoutMs + LOGIN_SESSION_LIMITS.runnerGraceMs));
+        if ('code' in result && !('status' in result)) return result as EnvError;
+        const valid = SessionOpenResultSchema.safeParse(result);
+        return valid.success ? valid.data : { status: 'failed', code: 'unavailable', durationMs: 0 };
     }
 
     exec(claimId: string, req: ExecRequest): Promise<StepResult | EnvError> {

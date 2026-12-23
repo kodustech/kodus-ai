@@ -3,10 +3,11 @@
 jest.mock('@libs/llm/model-invocation', () => ({ resolveModelConfig: jest.fn() }));
 
 import { MockLanguageModelV3 } from 'ai/test';
+import { z } from 'zod';
 
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
-import { checkPlanSubmission, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
+import { checkPlanSubmission, RUN_PLAN_LIMITS, RunPlanResponseSchema, type RunPlanRequest } from '@libs/runtime/contracts/run-plan';
 
 import type { RepoReader } from './repo-reader';
 import { searchCode } from './code-search';
@@ -15,7 +16,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown } from './test-planner.agent';
+import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -241,6 +242,32 @@ describe('planTests on the harness (the Grafana PR)', () => {
         if (r.status !== 'planned') return;
         expect(r.plan.probes[0]).toMatchObject({ assertions });
         expect(checkPlanSubmission(r.plan, { mapped: [], unmappedFiles: ['pkg/api/health.go'] }).probes[0]).toMatchObject({ assertions });
+    });
+
+    // The API deploys before the runtime-worker: a worker of the release before parsed declinedCauses with a strict enum
+    // that has no job_only, and refused the whole plan (the Run errored after the planner tokens were spent).
+    it('answers job_only so a runtime-worker of the release before still accepts the plan, and a newer one reads job_only', async () => {
+        scripted([{ tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['pkg/api/health.go: only the queue consumer runs it'], cannotProveCauses: [{ file: 'pkg/api/health.go', cause: 'job_only' }] } }]);
+        const r = await run();
+        expect(r.status).toBe('planned');
+        // origin/main's ShownPlan and planned answer, as that worker parses them (contracts/run-plan.ts before job_only).
+        const OLD_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const;
+        const OldShownPlan = z.object({
+            probes: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxProbes),
+            tests: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxTests),
+            claims: z.array(z.unknown()).max(50),
+            cannotProve: z.array(z.string().max(500)).max(50),
+            intent: z.string().optional(),
+            unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string(), port: z.number().int().min(1).max(65_535) })).max(8).optional(),
+            declinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.enum(OLD_CAUSES) })).max(50).optional(),
+        });
+        const OldPlanned = z.object({ status: z.literal('planned'), plan: OldShownPlan, rejected: z.array(z.string().max(500)).max(50), usage: z.unknown(), steps: z.number().int().min(0) });
+        const old = OldPlanned.safeParse(r);
+        expect(old.success).toBe(true);
+        expect(old.data?.plan.declinedCauses).toEqual([{ entryPoint: 'unmapped:pkg/api/health.go', cause: 'other' }]);
+        const parsed = RunPlanResponseSchema.parse(r);
+        if (parsed.status !== 'planned') throw new Error('not planned');
+        expect(checkPlanSubmission(parsed.plan, { mapped: [], unmappedFiles: ['pkg/api/health.go'] }).declinedCauses).toEqual([{ entryPoint: 'unmapped:pkg/api/health.go', cause: 'job_only' }]);
     });
 
     it('teaches explicit media types and HTTP assertions in the planner prompt', () => {
@@ -783,6 +810,29 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
         expect(r).toMatchObject({ status: 'explore', commands: [expect.stringContaining('wget')], notes: expect.stringContaining('POST /orders') });
     });
 
+    // Behavior: the import graph ran out of budget before it found a route (a large monorepo), so "no route" is not known:
+    // the no-probe plan is sent back to explore too, as when a route was found.
+    it('sends a no-probe plan back to explore when the import graph stopped at its budget without a route', async () => {
+        const big: Record<string, string> = { ...MONO };
+        delete big['functions/orders/src/index.ts'];
+        delete big['functions/health/src/index.ts'];
+        for (let i = 0; i < 40; i++) big[`packages/shared/src/use${String(i).padStart(2, '0')}.ts`] = "import { total } from './total';\nexport const x = total([]);";
+        const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: could not trace a route'] } };
+        const prompts = scripted([decline, { tool: EXEC_ON_BASE_TOOL, input: { commands: ['ls /app'], notes: 'look for the server' } }]);
+        const req = monoRequest();
+        const r = await planTests(
+            { runner: new AiSdkAgentRunner(undefined), base: readerOf(big), head: readerOf(big) },
+            { runId: req.runId, organizationId: 'org-a', repositoryName: 'acme/mono-cut', baseSha: 'e'.repeat(40), request: req, importGraph: { reads: 5 } },
+        );
+        expect(r.finder.graph?.stopped).toBe('reads');
+        expect(r.finder.filesWithRoutes).toBe(0);
+        expect(r.finder.candidates).toBe(0);
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain('stopped at its budget before it found a route');
+        expect(prompts[1]).not.toContain('a route reaches the changed code');
+        expect(r).toMatchObject({ status: 'explore', commands: ['ls /app'] });
+    });
+
     // Behavior: the nudge happens once; a second empty plan from the same round stands with its reasons.
     it('lets a no-probe plan stand once it was sent back and still holds', async () => {
         const empty = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: only a job reaches it'] } };
@@ -1041,9 +1091,77 @@ describe('the closed cause the planner gives a cannotProve line', () => {
     });
 });
 
+describe('job_only, the cause for code no probe reaches from outside', () => {
+    // A webhook handler a target serves is an HTTP route a request reaches: "Code a request reaches always gets a probe".
+    // Nothing in the Runtime turns queues, crons or webhooks off, so neither text gives the model that premise.
+    it('covers only a webhook no service serves, and never says the environment turns anything off', () => {
+        const tools = testPlannerTools({ base: readerOf(BASE), head: readerOf(HEAD) }, request(), plannerState());
+        const description: string = (tools.find((t) => t.name === SUBMIT_PLAN_TOOL)!.inputSchema as any).properties.cannotProveCauses.description;
+        const prompt = testPlannerSystemPrompt([]);
+        for (const text of [description, prompt]) {
+            const hint = text.slice(text.indexOf('job_only'), text.indexOf('port_not_target', text.indexOf('job_only')));
+            expect(hint).toContain('a webhook no service of the environment serves');
+            // A webhook a service serves on a port no target covers is port_not_target, whose advice gets it probed.
+            expect(hint).not.toContain('served on no target');
+            expect(hint).toMatch(/a webhook (handler )?a target serves is a route/);
+            expect(hint).not.toMatch(/turns? (those )?off/);
+            expect(hint).not.toContain('a webhook from another system');
+            const portRule = text.slice(text.indexOf('port_not_target', text.indexOf('job_only')), text.indexOf('other', text.indexOf('port_not_target', text.indexOf('job_only'))));
+            expect(portRule).toContain('a webhook handler included');
+        }
+    });
+});
+
 describe('browser target wording', () => {
     it('tells the model a browser probe runs on the first http target unless it sets target', () => {
         expect(BROWSER_PROBE_RULES).toContain('first http target');
         expect(BROWSER_PROBE_RULES).toContain('"target":{"service","port"}');
+    });
+});
+
+describe('observedOutputs', () => {
+    // The worker keeps the end of stderr (the error is in its last lines), so its last line is the error.
+    const long = (i: number) => ({ command: `curl -si http://app:3000/try/${i}`, exitCode: 0, stdout: `${i}`.repeat(RUN_PLAN_LIMITS.stdoutChars), stderr: `${'e'.repeat(RUN_PLAN_LIMITS.stderrChars - 20)}\ncurl: (7) refused ${i}` });
+    const cut = (text: string, chars: number) => `${text.slice(0, chars - '\n[cut to fit the round]'.length)}\n[cut to fit the round]`;
+    const cutStart = (text: string, chars: number) => `[cut to fit the round]\n${text.slice(-(chars - '[cut to fit the round]\n'.length))}`;
+
+    it('re-sends 5 full outputs unchanged', () => {
+        const five = [0, 1, 2, 3, 4].map(long);
+        expect(observedOutputs(five)).toBe(five.map((o) => `$ ${o.command}\nexit 0\n${o.stdout}\n[stderr]\n${o.stderr}`).join('\n\n'));
+    });
+
+    it('shares among 8 long outputs what 5 full ones took', () => {
+        const eight = [0, 1, 2, 3, 4, 5, 6, 7].map(long);
+        // 5 × 4,000 stdout chars and 5 × 1,000 stderr chars, split evenly between the 8.
+        const [out, err] = [(RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars) / 8, (RESENT_OUTPUTS * RUN_PLAN_LIMITS.stderrChars) / 8];
+        expect([out, err]).toEqual([2_500, 625]);
+        const text = observedOutputs(eight);
+        expect(text).toBe(eight.map((o) => `$ ${o.command}\nexit 0\n${cut(o.stdout, out)}\n[stderr]\n${cutStart(o.stderr, err)}`).join('\n\n'));
+        // Every command keeps the error its stderr ends with.
+        for (let i = 0; i < 8; i++) expect(text).toContain(`curl: (7) refused ${i}`);
+    });
+
+    it('never cuts a character in half', () => {
+        const emoji = (i: number) => ({ command: `c${i}`, exitCode: 1, stdout: '😀'.repeat(RUN_PLAN_LIMITS.stdoutChars / 2), stderr: '😀'.repeat(RUN_PLAN_LIMITS.stderrChars / 2) });
+        const text = observedOutputs([0, 1, 2, 3, 4, 5, 6].map(emoji));
+        expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    });
+
+    it('keeps short outputs whole and cuts only the long ones', () => {
+        const short = { command: 'ls', exitCode: 0, stdout: 'bin\nconf' };
+        const text = observedOutputs([short, ...[0, 1, 2, 3, 4, 5, 6].map(long)]);
+        expect(text.startsWith('$ ls\nexit 0\nbin\nconf\n\n')).toBe(true);
+        expect(text.match(/\[cut to fit the round\]/g)).toHaveLength(14);
+        expect(RESENT_OUTPUTS).toBe(5);
+    });
+
+    it('never cuts an emoji in half', () => {
+        const share = (RESENT_OUTPUTS * RUN_PLAN_LIMITS.stdoutChars) / 8;
+        const end = share - '\n[cut to fit the round]'.length;
+        // An emoji whose first half sits at the last kept position.
+        const emoji = { command: 'cat log', exitCode: 0, stdout: `${'a'.repeat(end - 1)}😀${'b'.repeat(RUN_PLAN_LIMITS.stdoutChars)}` };
+        const text = observedOutputs([emoji, ...[1, 2, 3, 4, 5, 6, 7].map(long)]);
+        const stdout = text.split('\n')[2];
+        expect(stdout).toBe('a'.repeat(end - 1));
     });
 });

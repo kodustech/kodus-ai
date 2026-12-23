@@ -158,6 +158,7 @@ import {
     RUNTIME_FINDING_FEEDBACK_STORE,
     RUNTIME_FINDING_INTENT_STORE,
     RUNTIME_KEPT_CHECK_RESULTS_READER,
+    RUNTIME_LOGIN_SCRIPTS_READER,
     RUNTIME_KEPT_CHECK_STORE,
     RUNTIME_PR_AUTHOR_DESCRIPTION_STORE,
     RUNTIME_LLM_SPEND_READER,
@@ -243,6 +244,7 @@ import { MergeUnavailableCheck } from './infrastructure/merge-unavailable-check'
 import { RuntimeSuiteRequester } from './application/suite-requester.service';
 import { RuntimeTemplateSetupRequests } from './application/template-setup-requests.service';
 import { PgExternalStopReader } from './infrastructure/pg-external-stop.reader';
+import { PgLoginScriptsReader } from './infrastructure/pg-login-scripts.reader';
 import { PgKeptCheckResultsReader } from './infrastructure/pg-kept-check-results.reader';
 import { TypeOrmKeptCheckStore } from './infrastructure/typeorm-kept-checks.store';
 import { API_RUNTIME_A2A_BASE_URL, RuntimeA2AAdapter } from './infrastructure/a2a/runtime-a2a.adapter';
@@ -593,6 +595,11 @@ const useCases = [
         { provide: RUNTIME_KEPT_CHECK_STORE, useClass: TypeOrmKeptCheckStore },
         { provide: RUNTIME_PR_AUTHOR_DESCRIPTION_STORE, useClass: TypeOrmPullRequestAuthorDescriptionStore },
         {
+            provide: RUNTIME_LOGIN_SCRIPTS_READER,
+            inject: [RuntimeReadDb],
+            useFactory: (db: RuntimeReadDb) => new PgLoginScriptsReader(db),
+        },
+        {
             provide: RUNTIME_KEPT_CHECK_RESULTS_READER,
             inject: [RuntimeReadDb],
             useFactory: (db: RuntimeReadDb) => new PgKeptCheckResultsReader(db),
@@ -719,6 +726,8 @@ const useCases = [
         RuntimeA2ABearerGuard,
         ...useCases,
     ],
-    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
+    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard,
+        // Kody's repair of e2e tests (RuntimeTriggerModule): only the product worker runs it.
+        RuntimeReadDb, IntegrationConfigRepositoryResolver, RUNTIME_API_CONFIG, RUNTIME_PRODUCT_ENVIRONMENT_STORE, RUNTIME_GIT_PORT, RUNTIME_AGENT_RUNNER_FACTORY, RUNTIME_LLM_USAGE_STORE, RUNTIME_SETTINGS_STORE, RUNTIME_RECIPE_AUTHOR_RECEIPTS, RUNTIME_SETUP_CALL_COUNTER],
 })
 export class RuntimeApiModule {}

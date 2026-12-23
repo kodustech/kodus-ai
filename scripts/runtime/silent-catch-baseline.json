@@ -462,16 +462,6 @@
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
     },
     {
-      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | contextOf>readFirst | R2 | reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes) | #0",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
-    },
-    {
-      "fingerprint": "libs/runtime/planner/import-graph/reach.ts | contextOf>read | R2 | reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes) | #0",
-      "status": "baseline",
-      "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."
-    },
-    {
       "fingerprint": "libs/runtime/planner/import-graph/reach.ts | reachGraph | R2 | pending | #0",
       "status": "baseline",
       "reason": "Existing site, not yet converted to degrade/settled (Wave 1 converts the critical path)."

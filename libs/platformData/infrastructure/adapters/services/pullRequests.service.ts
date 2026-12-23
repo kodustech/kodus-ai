@@ -1,4 +1,5 @@
 import type {
+    SuggestionWrite,
     UpdateSuggestionOptions,
     KodyChangeRequestFinding,
     KodyChangeRequestRecord,
@@ -898,6 +899,18 @@ export class PullRequestsService implements IPullRequestsService {
         return this.pullRequestsRepository.updateSuggestion(
             suggestionId,
             updateData,
+            organizationAndTeamData,
+            options,
+        );
+    }
+
+    async updateSuggestionsOfPullRequest(
+        writes: SuggestionWrite[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        options: { pullRequestId?: string; projection?: string[] },
+    ): Promise<PullRequestsEntity | null> {
+        return this.pullRequestsRepository.updateSuggestionsOfPullRequest(
+            writes,
             organizationAndTeamData,
             options,
         );

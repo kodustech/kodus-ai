@@ -31,7 +31,7 @@ export interface PoolView {
     /** The hosts of the pool's class the provider account holds awake at once (the controller's word); absent: no limit known. */
     maxHosts?: number;
     /**
-     * The machine size preset one host of the pool is (its VM shape: agent37 4x8 is small, 4x16 medium, 4x32 large, 8x64
+     * The machine size preset one host of the pool is (its VM shape: agent37 4x8 is small, 4x16 medium, 8x32 large, 8x64
      * xlarge; `presetOfAgent37Size`). A sized claim goes only to a perRun pool of its preset. Absent: the pool's shape is not
      * known (a fake or a pooled pool), and it takes any size, as before.
      */

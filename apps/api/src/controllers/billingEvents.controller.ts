@@ -16,6 +16,10 @@ import {
     BillingNotificationBody,
     EmitBillingNotificationUseCase,
 } from '@libs/notifications/application/use-cases/emit-billing-notification.use-case';
+import {
+    RegisterUserStatusLogUseCase,
+    UserStatusChangedBody,
+} from '@libs/ee/codeReviewSettingsLog/application/use-cases/register-use-status-log.use-case';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import { BillingSignatureGuard } from '../guards/billing-signature.guard';
@@ -53,6 +57,7 @@ export class BillingEventsController {
     constructor(
         private readonly emitBillingNotificationUseCase: EmitBillingNotificationUseCase,
         private readonly syncRulesOnPlanChangeUseCase: SyncRulesOnPlanChangeUseCase,
+        private readonly registerUserStatusLogUseCase: RegisterUserStatusLogUseCase,
         private readonly telemetry: TelemetryService,
     ) {}
 
@@ -136,6 +141,19 @@ export class BillingEventsController {
             exhausted: !!body.exhausted,
         });
 
+        return 'ok';
+    }
+
+    // ── Seats ─────────────────────────────────────────────────────────────
+
+    /** A seat's license was assigned or released: one "User Enabled" /
+     *  "User Disabled" entry in the org's activity log. */
+    @Post('/user-status-changed')
+    @HttpCode(HttpStatus.OK)
+    async userStatusChanged(
+        @Body() body: UserStatusChangedBody,
+    ): Promise<string> {
+        await this.registerUserStatusLogUseCase.execute(body);
         return 'ok';
     }
 }

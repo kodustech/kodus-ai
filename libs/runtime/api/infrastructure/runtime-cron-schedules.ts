@@ -11,6 +11,8 @@ export interface RuntimeCronSchedules {
     publicationRedrive: string;
     /** API_RUNTIME_CRON_PUSH_SETUP_DRAIN: the setups a default-branch push held back while another setup ran. */
     pushSetupDrain: string;
+    /** API_RUNTIME_CRON_E2E_REPAIR: one repair attempt, and what the open ones proved. */
+    e2eRepair: string;
 }
 
 export function loadRuntimeCronSchedules(env: NodeJS.ProcessEnv): RuntimeCronSchedules {
@@ -21,6 +23,7 @@ export function loadRuntimeCronSchedules(env: NodeJS.ProcessEnv): RuntimeCronSch
         poolScheduler: env.API_RUNTIME_CRON_POOL_SCHEDULER || '*/5 * * * *',
         publicationRedrive: env.API_RUNTIME_CRON_PUBLICATION_REDRIVE || '* * * * *',
         pushSetupDrain: env.API_RUNTIME_CRON_PUSH_SETUP_DRAIN || '*/2 * * * *',
+        e2eRepair: env.API_RUNTIME_CRON_E2E_REPAIR || '*/10 * * * *',
     };
 }
 

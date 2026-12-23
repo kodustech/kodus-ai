@@ -10,6 +10,7 @@
 // by Playwright's message.
 
 import { installNetworkGuard } from './network-guard.mjs';
+import { tokenForms } from './privacy-mask.mjs';
 import { checkLogin, LOGIN_KEYS, LOGIN_VALUE_MIN } from './login-check.mjs';
 
 export { checkLogin, LOGIN_KEYS, LOGIN_VALUE_MIN };
@@ -27,13 +28,19 @@ const forms = (v) => {
 };
 
 /** A masker for the login's values in every form a page or a header may carry them; the identity when there is no login. */
-export function maskerOf(login) {
-    if (!login) return (x) => x;
-    const needles = [login.email, login.password].flatMap(forms).filter(Boolean).sort((a, b) => b.length - a.length);
+export function maskerOf(login, extra = [], tokens = []) {
+    const values = [...(login ? [login.email, login.password] : []), ...extra];
+    if (!values.length && !tokens.length) return (x) => x;
+    const needles = values.flatMap(forms).filter(Boolean).sort((a, b) => b.length - a.length);
+    // An email's local part ("admin"): masked as a whole token only, in any letter case, never inside a longer word or
+    // next to a "/" (a URL path is not text a person reads). The same rule as the cell's redactor (Known.Token).
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const tokenSource = [...new Set(tokens.filter(Boolean).flatMap(tokenForms))].sort((a, b) => b.length - a.length).map(escape).join('|');
+    const tokenRe = tokenSource ? new RegExp('(?<![\\p{L}\\p{N}_/])(?:' + tokenSource + ')(?![\\p{L}\\p{N}_/])', 'giu') : undefined;
     const text = (s) => {
         let out = s;
         for (const n of needles) if (out.includes(n)) out = out.split(n).join('[redacted:login]');
-        return out;
+        return tokenRe ? out.replace(tokenRe, '[redacted:login]') : out;
     };
     const deep = (v) => {
         if (typeof v === 'string') return text(v);
@@ -47,10 +54,37 @@ export function maskerOf(login) {
 const SECRET_HEADERS = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization']);
 
 /**
+ * The cookie values the HAR's responses set, read before scrubHar blanks them: a cookie the app replaces or deletes before the
+ * context ends is in no storage state, so the cell is told of it here, for its redactor only (never kept in the evidence).
+ */
+export function setCookieValuesOf(data) {
+    let har;
+    try {
+        har = JSON.parse(Buffer.from(data).toString('utf8'));
+    } catch {
+        return [];
+    }
+    const out = new Set();
+    for (const e of Array.isArray(har?.log?.entries) ? har.log.entries : []) {
+        for (const c of Array.isArray(e?.response?.cookies) ? e.response.cookies : []) if (typeof c?.value === 'string' && c.value) out.add(c.value);
+        for (const h of Array.isArray(e?.response?.headers) ? e.response.headers : []) {
+            if (String(h?.name).toLowerCase() !== 'set-cookie' || typeof h.value !== 'string') continue;
+            for (const line of h.value.split('\n')) {
+                const [pair] = line.split(';');
+                const at = pair.indexOf('=');
+                const v = at < 0 ? '' : pair.slice(at + 1).trim().replace(/^"|"$/g, '');
+                if (v) out.add(v);
+            }
+        }
+    }
+    return [...out].slice(0, 64);
+}
+
+/**
  * The HAR as it may be kept after a login: the session's cookies and authorization headers blanked, the login's values
  * masked wherever they appear (a form body, a URL). null when it is not a HAR this can read: the caller drops it.
  */
-export function scrubHar(data, login) {
+export function scrubHar(data, login, extra = [], tokens = []) {
     let har;
     try {
         har = JSON.parse(Buffer.from(data).toString('utf8'));
@@ -70,7 +104,7 @@ export function scrubHar(data, login) {
             e.response.cookies = [];
         }
     }
-    return Buffer.from(JSON.stringify(maskerOf(login)(har)));
+    return Buffer.from(JSON.stringify(maskerOf(login, extra, tokens)(har)));
 }
 
 /**

@@ -27,7 +27,7 @@ The cell's record of the claims it holds: each claim's state machine, its machin
 
 ## Module map
 
-Files (3, tests apart): `claim.go`, `id.go`, `registry.go`
+Files (4, tests apart): `claim.go`, `id.go`, `known.go`, `registry.go`
 
 Imports these Runtime modules:
 

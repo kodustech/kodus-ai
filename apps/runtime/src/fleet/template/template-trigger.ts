@@ -208,7 +208,7 @@ export class TemplateBuildTrigger {
      * image pools (§8.2.4). Only for the setup the host ran: a newer setup decides for itself. Idempotent with an adoption and with
      * the rebuild pass: `start` skips a held key, a ready or building template and a lately failed build. Never throws.
      */
-    async setupHostEnded(req: Omit<SetupHostAdoption, 'providerId' | 'source'>): Promise<void> {
+    async setupHostEnded(req: Omit<SetupHostAdoption, 'providerId' | 'source' | 'cellBase'>): Promise<void> {
         try {
             const rec = await this.d.environmentSetups.get(req.environmentId);
             if (!rec || rec.organizationId !== req.organizationId || boundKeyOfSetup(rec.organizationId, rec.key) !== req.boundKey) return;
@@ -277,6 +277,8 @@ export class TemplateBuildTrigger {
                 return 'no';
             }
             const cellBase = cellBaseOf(pool.hostClass) ?? '';
+            // The pool moved to another base while the setup ran: this disk holds the old cell, so the build boots the new one.
+            if (req.cellBase !== cellBase) return skipped('other_cell_base');
             const found = await this.d.store.find(req.organizationId, req.environmentId, req.poolId, inputKey);
             if (found?.state === 'ready' && found.cellBase === cellBase) return skipped('template_ready');
             const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);

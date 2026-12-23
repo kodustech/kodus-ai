@@ -6,7 +6,10 @@ import {
     getFixedEgressIp,
     type FixedEgressIp,
 } from "@services/organizationParameters/fixedEgressIp";
-import { getOrganizationId } from "@services/organizations/fetch";
+import {
+    getOrganizationId,
+    getOrganizationName,
+} from "@services/organizations/fetch";
 import {
     OrganizationParametersAutoJoinConfig,
     OrganizationParametersConfigKey,
@@ -144,21 +147,40 @@ export default async function OrganizationSettingsPage() {
             },
         );
 
+    // Undefined when the read failed: the field shows it could not load and
+    // is never saved.
+    const loadOrganizationName = (): Promise<string | undefined> =>
+        getOrganizationName().then(
+            (name) => name ?? "",
+            (error: unknown) => {
+                rethrowNextControlFlow(error);
+                return undefined;
+            },
+        );
+
     // The parameter loads are independent of each other.
-    const [, , reviewCommandModes, fixedEgressIp, emailStatus] =
-        await Promise.all([
-            loadTimezone(),
-            loadAutoJoin(),
-            loadReviewCommandModes(),
-            loadFixedEgressIp(),
-            loadEmailVerificationStatus(),
-        ]);
+    const [
+        organizationName,
+        ,
+        ,
+        reviewCommandModes,
+        fixedEgressIp,
+        emailStatus,
+    ] = await Promise.all([
+        loadOrganizationName(),
+        loadTimezone(),
+        loadAutoJoin(),
+        loadReviewCommandModes(),
+        loadFixedEgressIp(),
+        loadEmailVerificationStatus(),
+    ]);
 
     return (
         <GeneralOrganizationSettingsPage
             email={email}
             emailVerified={emailStatus.emailVerified}
             emailVerificationRequired={emailStatus.emailVerificationRequired}
+            organizationName={organizationName}
             timezone={timezoneConfigValue}
             autoJoinConfig={autoJoinConfigValue}
             reviewCommandModes={

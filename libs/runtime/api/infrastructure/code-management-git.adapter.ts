@@ -419,7 +419,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * answers as reading each path alone; a Git API failure throws.
      */
     async readFilesAtCommit(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number; singleReads?: { count: number } },
     ): Promise<Map<string, string | null> | 'unsupported_platform'> {
         const out = new Map<string, string | null>();
         const missing: string[] = [];
@@ -449,6 +449,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             out.set(path, text);
         }
         // Not settled by the batch (or no batch read here): one call each, a few at a time.
+        if (input.singleReads) input.singleReads.count += single.length;
         for (let i = 0; i < single.length; i += CONTENT_CONCURRENCY) {
             const group = single.slice(i, i + CONTENT_CONCURRENCY);
             const texts = await Promise.all(group.map((path) => this.readFileAtCommit({ ...input, path })));

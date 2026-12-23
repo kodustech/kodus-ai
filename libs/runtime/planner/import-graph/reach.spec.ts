@@ -190,6 +190,125 @@ export default [
         expect(base.reads.length).toBeLessThanOrEqual(IMPORT_GRAPH_LIMITS.reads + IMPORT_GRAPH_LIMITS.configReads);
     });
 
+    it('reads up to the read budget with a batched reader, and keeps the lower one when most reads were single platform calls', async () => {
+        const files: Record<string, string> = { 'src/target.ts': 'export const t = 1;' };
+        for (let i = 0; i < IMPORT_GRAPH_LIMITS.reads + 50; i++) files[`src/f${i}.ts`] = 'export const x = 1;';
+        const batched = treeOf(files, { batch: true });
+        await routesReaching({ base: batched, budget: { calls: 10_000 } }, ['src/target.ts']);
+        expect(batched.reads.length).toBeGreaterThan(IMPORT_GRAPH_LIMITS.singleCallReads + 50);
+        expect(batched.reads.length).toBeLessThanOrEqual(IMPORT_GRAPH_LIMITS.reads + IMPORT_GRAPH_LIMITS.configReads);
+        // A platform with no batch read: the reader says every file was a call of its own.
+        const single = treeOf(files, { batch: true });
+        single.singleReads = () => single.reads.length;
+        await routesReaching({ base: single, budget: { calls: 10_000 } }, ['src/target.ts']);
+        expect(single.reads.length).toBeLessThanOrEqual(IMPORT_GRAPH_LIMITS.singleCallReads + IMPORT_GRAPH_LIMITS.configReads + IMPORT_GRAPH_LIMITS.batch);
+    });
+
+    it('stops the walk at one deadline the caller gives', async () => {
+        let now = 1_000_000;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const files: Record<string, string> = { 'src/target.ts': 'export const t = 1;' };
+            for (let i = 0; i < 700; i++) files[`src/f${i}.ts`] = 'export const x = 1;';
+            const base = treeOf(files);
+            const read = base.read;
+            base.read = async (path, max) => ((now += 400), read(path, max));
+            // 10 s at 400 ms a read: about 25 reads, far below what the default time cap allows.
+            const { graph } = await entriesReaching({ base, deadline: now + 10_000 }, ['src/target.ts'], ['src/target.ts']);
+            expect(graph?.stopped).toBe('time');
+            expect(base.reads.length).toBeLessThan(60);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('reads no configuration and no file once the deadline passed while the tree was listed', async () => {
+        let now = 1_000_000;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const files: Record<string, string> = {
+                'package.json': '{"workspaces":["packages/*"]}',
+                'tsconfig.json': '{"compilerOptions":{"paths":{"@a/*":["src/*"]}}}',
+                'packages/a/package.json': '{"name":"a"}',
+                'src/target.ts': 'export const t = 1;',
+                'src/server.ts': "import { t } from './target';\napp.get('/t', t);",
+            };
+            for (const batch of [false, true]) {
+                const base = treeOf(files, { batch });
+                const paths = base.paths!;
+                base.paths = async () => ((now += 20_000), paths());
+                expect(await routesReaching({ base, deadline: now + 10_000 }, ['src/target.ts'])).toEqual({});
+                expect(base.reads).toEqual([]);
+            }
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('keeps no graph the deadline cut, so the next round resolves the aliases it missed', async () => {
+        let now = 1_000_000;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const files: Record<string, string> = {
+                'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}',
+                'lib/money.ts': 'export const price = 1;',
+                'src/server.ts': "import { price } from '@lib/money';\napp.get('/price', price);",
+            };
+            const cache = new ImportGraphCache();
+            const base = treeOf(files);
+            const paths = base.paths!;
+            // Round 0: the tree listing ends past the call's deadline, so no config is read.
+            base.paths = async () => ((now += 101_000), paths());
+            expect(await routesReaching({ base, cacheKey: 'repo@sha', cache, deadline: now + 100_000 }, ['lib/money.ts'])).toEqual({});
+            // Round 1: a fast reader and a fresh deadline build the graph again, aliases included.
+            base.paths = paths;
+            expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({
+                'lib/money.ts': [{ route: 'GET /price', file: 'src/server.ts', hops: 1 }],
+            });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it.each([true, false])('keeps no graph whose configs failed to read (batch reads: %s), so the next round resolves the aliases', async (batch) => {
+        const files: Record<string, string> = {
+            'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}',
+            'lib/money.ts': 'export const price = 1;',
+            'src/server.ts': "import { price } from '@lib/money';\napp.get('/price', price);",
+        };
+        const cache = new ImportGraphCache();
+        const base = treeOf(files, { batch });
+        const read = base.read;
+        const readMany = base.readMany;
+        // Round 0: the platform answers the config reads with an error (a 429 or 5xx), so no alias is known.
+        base.read = async (p, max) => (p === 'tsconfig.json' ? Promise.reject(new Error('503')) : read(p, max));
+        if (readMany) base.readMany = async () => Promise.reject(new Error('429'));
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({});
+        // Round 1: the platform answers again, and the graph is built again with the aliases.
+        base.read = read;
+        base.readMany = readMany;
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({
+            'lib/money.ts': [{ route: 'GET /price', file: 'src/server.ts', hops: 1 }],
+        });
+    });
+
+    it('keeps no graph whose calls ran out before the configs were read, so the next round resolves the aliases', async () => {
+        const files: Record<string, string> = {
+            'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["lib/*"]}}}',
+            'lib/money.ts': 'export const price = 1;',
+            'src/server.ts': "import { price } from '@lib/money';\napp.get('/price', price);",
+        };
+        const cache = new ImportGraphCache();
+        // No whole-tree call: the listings of '', 'lib' and 'src' take the 3 calls round 0 has, so no config is read.
+        const base = treeOf(files, { paths: false });
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache, budget: { calls: 3 } }, ['lib/money.ts'])).toEqual({});
+        expect(base.reads).not.toContain('tsconfig.json');
+        // Round 1, with the default calls: the graph is built again with the aliases.
+        expect(await routesReaching({ base, cacheKey: 'repo@sha', cache }, ['lib/money.ts'])).toEqual({
+            'lib/money.ts': [{ route: 'GET /price', file: 'src/server.ts', hops: 1 }],
+        });
+    });
+
     /** A target, 700 files that rank before its importer, and the importer that declares the route. */
     const farImporter = () => {
         const files: Record<string, string> = { 'src/a/target.ts': 'export const t = 1;' };
@@ -268,23 +387,24 @@ export default [
         expect(base.reads.length).toBeLessThanOrEqual(100 + 1);
     });
 
-    it('stops reading at the 60 s cap before the read budget runs out', async () => {
+    it('stops reading at the time cap before the read budget runs out', async () => {
         let now = 1_000_000;
         const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
         try {
             const base = treeOf(farImporter());
             const read = base.read;
             // One call a file, as many as the reads: the clock, not the call bound, ends the walk.
-            // Each read takes 400 ms: the 60 s cap allows about 150 of the 1,000.
+            // Each read takes 400 ms: the time cap allows a quarter of the reads the budget gives.
             base.read = async (path, max) => ((now += 400), read(path, max));
             expect(await routesReaching({ base }, ['src/a/target.ts'])).toEqual({});
-            expect(base.reads.length).toBeLessThan(200);
+            expect(base.reads.length).toBeLessThan(IMPORT_GRAPH_LIMITS.millis / 400 + 50);
+            expect(base.reads.length).toBeLessThan(IMPORT_GRAPH_LIMITS.reads / 2);
         } finally {
             clock.mockRestore();
         }
     });
 
-    it('tells the caller it stopped at the 60 s cap and how many files it read', async () => {
+    it('tells the caller it stopped at the time cap and how many files it read', async () => {
         let now = 1_000_000;
         const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
         try {
@@ -293,8 +413,8 @@ export default [
             base.read = async (path, max) => ((now += 400), read(path, max));
             const { graph } = await entriesReaching({ base }, ['src/a/target.ts'], ['src/a/target.ts']);
             expect(graph?.stopped).toBe('time');
-            expect(graph?.reads).toBeGreaterThan(100);
-            expect(graph?.reads).toBeLessThan(200);
+            expect(graph?.reads).toBeGreaterThan(IMPORT_GRAPH_LIMITS.millis / 400 - 50);
+            expect(graph?.reads).toBeLessThan(IMPORT_GRAPH_LIMITS.millis / 400 + 50);
         } finally {
             clock.mockRestore();
         }

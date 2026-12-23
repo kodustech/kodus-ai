@@ -27,6 +27,7 @@ function fake({ finalPath = '/profile', passwordVisible = false, sectionPresent 
     }) });
     context.clock = { setFixedTime: async () => {} };
     context.routeWebSocket = async () => {};
+        context.addInitScript = async (_fn, arg) => { (context.inits ??= []).push(arg); };
     context.route = async () => {};
     context.storageState = async () => ({ cookies: [], origins: [] });
     context.tracing = { start: async () => {}, stop: async () => {} };

@@ -46,7 +46,23 @@ type Stats struct {
 	// SkippedLinks are the first maxSkippedLinks links to an absolute path
 	// the archive held, relative to dest: never created, left out.
 	SkippedLinks []string
+	// Source is where a fetch with a cache got the tree: SourceDownload,
+	// SourceCached or SourceDelta ("" for a fetch with none).
+	Source string
+	// DeltaBase and DeltaFiles are SourceDelta's: the cached commit the tree
+	// started from and how many of its paths changed.
+	DeltaBase  string
+	DeltaFiles int
+	// Fallback says why a fetch with a cache downloaded the whole tarball.
+	Fallback string
 }
+
+// Where a fetch with a cache got the tree (Stats.Source).
+const (
+	SourceDownload = "download" // the forge's whole tarball
+	SourceCached   = "cache"    // the commit's own cached tarball
+	SourceDelta    = "delta"    // a cached commit's tarball plus what differs
+)
 
 // maxSkippedLinks bounds the links to an absolute path Stats names.
 const maxSkippedLinks = 20

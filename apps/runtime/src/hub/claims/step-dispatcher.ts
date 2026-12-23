@@ -1,3 +1,4 @@
+import { LOGIN_SESSION_LIMITS, SessionOpenRequestSchema, SessionOpenResultSchema, type SessionOpenRequest, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, type BrowserExploreRequest, type BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import { createHash, randomUUID } from 'crypto';
 import { SpanStatusCode } from '@opentelemetry/api';
@@ -30,7 +31,7 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 /** The longest a step's result is awaited (6 h): far past every step's own timeout, far below setTimeout's 2^31-1 ms. */
 const MAX_STEP_WAIT_MS = 6 * 60 * 60_000;
 
-type StepKind = 'probe.run' | 'exec' | 'machine.reset' | 'browser.explore' | 'sandbox.op' | 'claim.snapshot' | 'claim.exercised' | 'upload';
+type StepKind = 'probe.run' | 'exec' | 'machine.reset' | 'browser.explore' | 'session.open' | 'sandbox.op' | 'claim.snapshot' | 'claim.exercised' | 'upload';
 // Known cell admission failures only. A customer's arbitrary nack code is not
 // diagnostic data and must not reach a stream, span or structured log.
 const STEP_REFUSALS = new Set([
@@ -58,7 +59,7 @@ export class StepDispatcher {
     ) {}
 
     /** The cell's session; a read that fails is logged and answers as no session, so each caller refuses the feature or sends no evidence. */
-    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
+    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'login_session' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
         if (!this.sessionOf) return null;
         try {
             return await this.sessionOf(cellId);
@@ -89,7 +90,7 @@ export class StepDispatcher {
         const stepId = (body as { stepId: string }).stepId;
         const conn = this.connections.get(claim.cellId);
         if (!conn || (expectedConnection && conn !== expectedConnection)) return { code: 'cell_unavailable', cellId: claim.cellId };
-        const fresh = await this.steps.insertStep({ stepId, cellId: claim.cellId, claimId: claim.claimId, orgId: claim.orgId, runId: claim.runId, commandHash: hash(commandForHash) }, type === 'browser.explore' ? { requireFresh: true } : undefined);
+        const fresh = await this.steps.insertStep({ stepId, cellId: claim.cellId, claimId: claim.claimId, orgId: claim.orgId, runId: claim.runId, commandHash: hash(commandForHash) }, (type === 'browser.explore' || type === 'session.open') ? { requireFresh: true } : undefined);
         if (!fresh) {
             this.metrics.recordProtocolViolation({ cellId: claim.cellId, code: 'step_reused' });
             return { code: 'transport_lost', stepId };
@@ -272,6 +273,28 @@ export class StepDispatcher {
         if ('code' in result) return result;
         if (result.body.executor !== 'observer' || result.body.exec || result.body.probe) return unavailable();
         const body = BrowserExploreResultSchema.safeParse(result.body.browserExploration);
+        return body.success ? body.data : unavailable();
+    }
+
+    /**
+     * session.open: sign a runtime claim in as a role (docs/runtime/environment-login.md). Both sides, since the PR side only
+     * replays the saved script. A cell that does not name loginSessions answers `unavailable`; the answer never carries the session.
+     */
+    async openSession(ref: ClaimRef, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError> {
+        const unavailable = (): SessionOpenResult => ({ status: 'failed', code: 'unavailable', durationMs: 0 });
+        const claim = await this.claims.findActiveClaim(ref);
+        if (!claim) return { code: 'lease_expired' };
+        const parsed = SessionOpenRequestSchema.safeParse(request);
+        if ((claim.side !== 'base' && claim.side !== 'pr') || !parsed.success) return unavailable();
+        const connection = this.connections.get(claim.cellId);
+        if (!connection) return { code: 'cell_unavailable', cellId: claim.cellId };
+        const session = await this.sessionFor(claim.cellId, 'login_session');
+        if (!this.connections.isCurrent(connection) || !connection.helloDone || connection.closed) return { code: 'cell_unavailable', cellId: claim.cellId };
+        if (session?.sessionEpoch !== connection.sessionEpoch || !session.features?.includes('loginSessions')) return unavailable();
+        const result = await this.sendStep(ref, 'session.open', { stepId, request: parsed.data }, JSON.stringify({ kind: 'session.open', role: parsed.data.role }), parsed.data.timeoutMs + LOGIN_SESSION_LIMITS.runnerGraceMs + 10_000, connection);
+        if ('code' in result) return result;
+        if (result.body.executor !== 'observer' || result.body.exec || result.body.probe) return unavailable();
+        const body = SessionOpenResultSchema.safeParse(result.body.session);
         return body.success ? body.data : unavailable();
     }
 

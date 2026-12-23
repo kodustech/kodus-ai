@@ -205,6 +205,8 @@ export type RunBootFailure = {
     errorLine?: string;
     logTail: string[];
     at: string;
+    /** A PR side the egress proxy stopped: the hosts it denied (libs/runtime/run/boot-failure.ts). */
+    deniedHosts?: string[];
 };
 
 export const RUN_STATES = [
@@ -620,6 +622,7 @@ export type RuntimeEnvironment = Omit<
 export type RuntimeEnvironmentStatus = {
     environmentId: string;
     state?: RuntimeEnvironment["state"];
+    setupRequestedAt?: string;
     setup?: {
         state: NonNullable<RuntimeEnvironment["setup"]>["state"];
         requestedAt: string;

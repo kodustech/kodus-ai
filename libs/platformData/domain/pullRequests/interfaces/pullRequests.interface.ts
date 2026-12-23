@@ -392,6 +392,14 @@ export interface IPullRequestUserMapping {
 export type UpdateSuggestionOptions = {
     /** Writes the suggestion only while its stored status is none of these. */
     implementationStatusNotIn?: ImplementationStatus[];
+    /**
+     * Writes the suggestion only while it stores this many
+     * `implementationCheck.implementedLocations` (0 also matches none stored),
+     * the state the write was decided from.
+     */
+    implementedLocationsSize?: number;
+    /** Writes the suggestion only while its `implementationCheck` is null or not stored. */
+    implementationCheckIsNull?: boolean;
     /** false: return only whether a suggestion was written, not the PR document. */
     returnDocument?: boolean;
     /** Values added, each once, to array fields of the suggestion (dotted paths), in the same write. */
@@ -406,4 +414,31 @@ export type UpdateSuggestionOptions = {
      * for one that holds the suggestion id.
      */
     pullRequestId?: string;
+};
+
+/** One suggestion's part of a write that changes several suggestions of one PR at once. */
+export type SuggestionWrite = {
+    id: string;
+    /** Fields of the suggestion (dotted paths) set. */
+    set?: Record<string, unknown>;
+    /** Fields of the suggestion (dotted paths) removed. */
+    unset?: string[];
+    /** Values added, each once, to array fields of the suggestion (dotted paths). */
+    addToSet?: Record<string, string[]>;
+    /**
+     * Writes `set`, `unset` and `addToSet` only while the suggestion still
+     * stores this many `implementationCheck.implementedLocations` (0 also
+     * matches none stored). Locations only grow, so a write decided from
+     * fewer than are stored now is dropped. Does not apply to `raise`.
+     */
+    locationsSize?: number;
+    /**
+     * Sets `implementationStatus` and `updatedAt` only while the stored status
+     * is none of `notIn`; the rest of the write applies either way.
+     */
+    raise?: {
+        status: ImplementationStatus;
+        notIn: ImplementationStatus[];
+        updatedAt: string;
+    };
 };

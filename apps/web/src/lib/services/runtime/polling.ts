@@ -188,18 +188,30 @@ const setupAge = (
 
 /**
  * Environments while a setup is requested or running: 3 s, slower after a
- * failed fetch, once a minute when the setup has not moved for 15 minutes.
+ * failed fetch, once a minute when the setup has not moved for 15 minutes or
+ * is past the in-flight deadline.
  */
 export const environmentsRefetchInterval = (
     envs:
-        | Array<Pick<RuntimeEnvironment, "state" | "setup" | "updatedAt">>
+        | Array<
+              Pick<RuntimeEnvironment, "state" | "setup" | "updatedAt"> &
+                  Partial<Pick<RuntimeEnvironment, "setupRequestedAt">>
+          >
         | null
         | undefined,
     opts: { now: number; failures?: number },
 ): number | false => {
-    const busy = (envs ?? []).filter((e) => isEnvironmentBusy(e));
-    if (busy.length === 0) return false;
-    const moving = busy.some((e) => setupAge(e, opts.now) < STUCK_SETUP_MS);
+    const settingUp = (envs ?? []).filter(
+        (e) => e.state === "setup_requested" || e.state === "setting_up",
+    );
+    if (settingUp.length === 0) return false;
+    // Past SETUP_IN_FLIGHT_MAX_MS a new setup is offered, but the record can still end (its workflow or the worker's
+    // sweep): it is read once a minute until it does.
+    const moving = settingUp.some(
+        (e) =>
+            isEnvironmentBusy(e, opts.now) &&
+            setupAge(e, opts.now) < STUCK_SETUP_MS,
+    );
     return moving ? backoffMs(3 * SECOND, opts.failures ?? 0, MINUTE) : MINUTE;
 };
 

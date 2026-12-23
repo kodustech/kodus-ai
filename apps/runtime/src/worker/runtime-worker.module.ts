@@ -1,3 +1,5 @@
+import { HttpModelTurnClient } from './agent/http-model-turn';
+import { PgLoginScripts } from './run/pg-login-scripts';
 import type { EvidenceUploads } from './run/run-evidence';
 import { LOCK_SCOPED_PG, LockScopedPg } from '../shared/persistence/lock-scoped-pg';
 import { PR_ADMISSION_STORE, PgPrAdmissionStore } from '../shared/admission/pr-admission-store';
@@ -253,6 +255,8 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                             pastPlans: new StepPastPlans(projection, async (id) => (await DBOS.listWorkflowSteps(id))?.map((s) => ({ name: s.name, output: s.output }))),
                             stability: new PgStabilityHistory(pool),
                             keptCheckResults: new PgKeptCheckResults(pool),
+                            loginScripts: new PgLoginScripts(pool),
+                            ...(config.llmGatewayUrl ? { loginModel: new HttpModelTurnClient(config.llmGatewayUrl, { secrets, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)) }) } : {}),
                             templates: new PgEnvTemplates(pool),
                             claims: new PgRunClaims(pool),
                             releaser: new HubClaimReleaser(hub),

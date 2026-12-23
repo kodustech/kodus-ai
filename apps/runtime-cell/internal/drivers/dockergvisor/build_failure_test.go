@@ -225,6 +225,31 @@ func TestCheckBuildOutputRefusesAManyFileOutput(t *testing.T) {
 	}
 }
 
+// 2026-12-21: one pull request build in six lost its cache and the log said
+// only the docker command. A builder that names no failed step says why in
+// its last lines.
+func TestAFallbackWithNoFailedStepSaysWhatTheBuilderPrinted(t *testing.T) {
+	d, docker, build, pr := overlayPR(t)
+	var logs bytes.Buffer
+	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	docker.buildErr = &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: "starting buildkitd\nNPM_TOKEN=canary-5f1c2e\ncould not connect to unix:///run/user/1000/buildkit/buildkitd.sock after 10 trials"}
+	if err := bootErr(d, pr, build); err == nil {
+		t.Fatal("a build that fails both times was taken")
+	}
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, `"msg":"build.state.fallback"`) {
+			if !strings.Contains(l, "after 10 trials") {
+				t.Fatalf("the fallback does not say why: %s", l)
+			}
+			if strings.Contains(l, "canary-5f1c2e") {
+				t.Fatalf("a secret the builder printed is in the log: %s", l)
+			}
+			return
+		}
+	}
+	t.Fatalf("no fallback logged:\n%s", logs.String())
+}
+
 // fillingBuilder is a build that writes past the cell's image bound and then
 // keeps running, as a pull request filling the host's disk does, until it is
 // stopped or a while passes. stopped: its context ended first.

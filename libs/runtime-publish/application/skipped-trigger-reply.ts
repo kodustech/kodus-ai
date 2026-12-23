@@ -20,6 +20,8 @@ export interface SkippedTriggerReplyRequest {
     reason: string;
     /** For `environment_not_ready`: where the setup stands. */
     setup?: SkippedSetupState;
+    /** For `base_predates_recipe`: the branch the PR targets, as the Git API gave it. */
+    baseBranch?: string;
 }
 
 export type SkippedTriggerReplyOutcome =
@@ -65,7 +67,7 @@ export class SkippedTriggerReplyPublisher {
     }
 
     async answer(req: SkippedTriggerReplyRequest): Promise<SkippedTriggerReplyOutcome> {
-        const line = renderSkippedTriggerReply(req.reason, req.setup, this.linksFor(req.repositoryId));
+        const line = renderSkippedTriggerReply(req.reason, req.setup, this.linksFor(req.repositoryId), req.baseBranch ? { baseBranch: req.baseBranch } : {});
         if (!line) return { outcome: 'silent' };
         const headSha = req.headSha ?? NO_HEAD;
         // A setup that moves from "setting up" to "blocked" on the same head is a new answer.

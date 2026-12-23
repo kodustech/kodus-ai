@@ -34,7 +34,7 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
         await pool.query('DELETE FROM runtime.runtime_suite_queue');
     });
 
-    const claim = (shard: number, now = T0, extra: { maxSpecs?: number; targetMs?: number; leaseMs?: number; unknownMs?: number } = {}) => queue.claimNext({ organizationId: ORG, suiteRunId: RUN, shard, now, ...extra });
+    const claim = (shard: number, now = T0, extra: { maxSpecs?: number; targetMs?: number; leaseMs?: number; unknownMs?: number; sharedBy?: number } = {}) => queue.claimNext({ organizationId: ORG, suiteRunId: RUN, shard, now, ...extra });
 
     // Seeding the same run twice (a replayed workflow step) leaves the queue as it was.
     it('seeds a run once: a second seed adds nothing', async () => {
@@ -55,6 +55,17 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
         await queue.seed(ORG, RUN, Array.from({ length: 8 }, (_, i) => entry(`s${i}`, 1_000 + i)));
         const first = await claim(0, T0, { maxSpecs: 3 });
         expect(first).toEqual(['s7', 's6', 's5']);
+    });
+
+    // The end of the queue is shared: no shard takes the last minute of work while its siblings are about to ask.
+    it('takes at most its part of what is left when the queue is shared, never under the floor', async () => {
+        const seed = () => queue.seed(ORG, RUN, Array.from({ length: 8 }, (_, i) => entry(`s${i}`, 10_000)));
+        await seed();
+        expect(await claim(0, T0, { targetMs: 60_000, sharedBy: 2 })).toHaveLength(4); // 80 s left, 40 s each
+        expect(await claim(1, T0, { targetMs: 60_000, sharedBy: 4 })).toHaveLength(2); // 40 s left: the 15 s floor
+        await pool.query('DELETE FROM runtime.runtime_suite_queue');
+        await seed();
+        expect(await claim(0, T0, { targetMs: 60_000, sharedBy: 1 })).toHaveLength(6); // never over the target
     });
 
     // A spec red on the previous push is handed out before a longer one (the risk-first order of the design).

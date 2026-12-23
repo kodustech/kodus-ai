@@ -1,3 +1,4 @@
+import { SessionOpenRequestSchema } from '@libs/runtime/contracts/login-session';
 import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
 import { BrowserExploreRequestSchema } from '@libs/runtime/contracts/browser-exploration';
 import { MemberCleanupPendingError } from '../../shared/errors';
@@ -81,6 +82,8 @@ const AcquireBody = z.strictObject({
     setupBootMs: z.number().int().positive().max(86_400_000).optional(),
     recipe: ClaimRecipeSchema.optional(),
     size: MachineSizeSchema.optional(),
+    // The size the environment chose, before a host of its own turned `size` into its grant: recorded for billing only.
+    contractedSize: MachineSizeSchema.optional(),
     // The least isolation the claim runs under (isolation-architecture.md C1): a cell that does not satisfy it blocks the claim.
     isolation: IsolationMinimumSchema.optional(),
     canaries: z.array(ClaimCanarySchema).max(CANARY_SLOTS.length).optional(),
@@ -279,6 +282,13 @@ export class InternalController {
     async exploreBrowser(@Param('claimId') claimId: string, @Body() body: unknown) {
         const b = parseBody(z.strictObject({ ...Tenant, request: BrowserExploreRequestSchema, stepId: z.uuid() }), body);
         return this.hub.exploreBrowser(ref(claimId, b), b.request, b.stepId).catch(mapped);
+    }
+
+    @Post('claims/:claimId/session-open')
+    @HttpCode(200)
+    async openSession(@Param('claimId') claimId: string, @Body() body: unknown) {
+        const b = parseBody(z.strictObject({ ...Tenant, request: SessionOpenRequestSchema, stepId: z.uuid() }), body);
+        return this.hub.openSession(ref(claimId, b), b.request, b.stepId).catch(mapped);
     }
 
     @Post('claims/:claimId/exec')

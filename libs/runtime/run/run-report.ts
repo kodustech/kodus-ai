@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { BLOCKER_KINDS, BROWSER_REFUSALS, BUDGET_CAUSES, TIMEOUT_CAUSES, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
-import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
+import { CANNOT_PROVE_CAUSES, CHANGE_INTENT_MAX, type CannotProveCause, type DeclinedCause } from '@libs/runtime/contracts/run-plan';
 import { KEPT_CHECK_SOURCE, KeptCheckOutcomeSchema, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { RepositoryAliasSchema } from '@libs/runtime/contracts/workspace';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
@@ -245,7 +245,8 @@ export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
  */
 export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
     plan_failed: 'Kody could not make a test plan for this Run',
-    planner_declined: 'Kody judged that no request can reach it',
+    // The planner's own closed cause says more (DECLINED_CAUSE_WORDS); this is the line of a report that carries none.
+    planner_declined: 'Kody could not test it',
     explored_no_probe: 'Kody explored the app but found no request that reaches it',
     no_probe_submitted: 'the test plan had no test for it',
     validation_only: 'its requests were refused the same way on both sides before the changed code ran',
@@ -254,6 +255,35 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
     // Read only when the entry has no checked service name (the schema allows it); the row with it names the service.
     service_not_booted: 'it belongs to a service this environment does not boot',
 };
+
+/**
+ * Why the planner declined an entry point (reason no_probe, cause planner_declined), in the planner's own closed set
+ * (run-plan.ts CANNOT_PROVE_CAUSES), as a phrase a developer reads after "<entry point>:". Fixed text, never the planner's words.
+ * `other` is also what a report without the field says (an older Run, or a planner that gave no cause).
+ */
+export const DECLINED_CAUSE_WORDS: Record<CannotProveCause, string> = {
+    no_request_reaches: 'Kody judged that no request can reach it',
+    could_not_trace: 'Kody could not find the request that reaches it',
+    needs_login: 'the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
+    port_not_target: "Kody judged it is served on a port the environment's recipe does not expose",
+    job_only: 'only a queue, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so no probe can reach it from outside',
+    other: 'Kody could not test it',
+};
+
+/** The phrase for an entry point with no probe: the planner's closed cause when the report carries it, else the cause's own line. */
+export function noProbeWordsOf(u: { noProbeCause: NoProbeCause; declinedCause?: CannotProveCause }): string {
+    return u.noProbeCause === 'planner_declined' && u.declinedCause ? DECLINED_CAUSE_WORDS[u.declinedCause] : NO_PROBE_CAUSE_WORDS[u.noProbeCause];
+}
+
+/**
+ * The closed cause the plan gave `entryPoint` when it declined it. Several causes for one id (a plan that names it twice;
+ * declinedCausesOf already keeps one): the first that is not `no_request_reaches`, as there, because the planner was not
+ * sure no request reaches it. None: undefined.
+ */
+export function declinedCauseOf(causes: readonly DeclinedCause[] | undefined, entryPoint: string): CannotProveCause | undefined {
+    const mine = (causes ?? []).filter((d) => d.entryPoint === entryPoint);
+    return mine.find((d) => d.cause !== 'no_request_reaches')?.cause ?? mine[0]?.cause;
+}
 
 /**
  * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
@@ -280,6 +310,8 @@ export const UncoveredSchema = z.strictObject({
     reason: z.enum(['no_probe', 'inconclusive', 'blocker', 'unverified', 'not_reached', 'pre_existing']),
     /** For no_probe: why the planner left it without one (NO_PROBE_CAUSES). */
     noProbeCause: z.enum(NO_PROBE_CAUSES).optional(),
+    /** For no_probe with cause planner_declined: the planner's closed cause for declining it (CANNOT_PROVE_CAUSES). Absent: it gave none. */
+    declinedCause: z.enum(CANNOT_PROVE_CAUSES).optional(),
     /** For target_not_exposed: the service and port to add to services.expose. Two checked fields, never the planner's text. */
     unreachableTarget: z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), port: z.number().int().min(1).max(65_535) }).optional(),
     /** For service_not_booted: the compose service the changed file belongs to, which this environment does not boot. A checked name, never a path or file content. */
@@ -388,7 +420,17 @@ export const RuntimeRunReportSchema = z.strictObject({
     /** needsSetup: nothing failed to boot; the cell holds no prepared image of the environment, and the setup has to run again. */
     /** alias: the repository of a multi-repository environment that did not boot, when the blocker names one. */
     /** phases: where the boot was when it stopped, slowest first, the one it was in marked `running` (a timeout has no other trace). */
-    bootFailure: z.strictObject({ failsOnBase: z.boolean(), kind: z.enum(BLOCKER_KINDS), needsSetup: z.boolean().optional(), alias: RepositoryAliasSchema.optional(), phases: BootPhasesSchema.optional() }).optional(),
+    /** cause: what the kind alone does not say (BOOT_BLOCKER_CAUSES: a boot that outlived its wait is kind resources); absent in older reports. */
+    bootFailure: z
+        .strictObject({
+            failsOnBase: z.boolean(),
+            kind: z.enum(BLOCKER_KINDS),
+            needsSetup: z.boolean().optional(),
+            alias: RepositoryAliasSchema.optional(),
+            phases: BootPhasesSchema.optional(),
+            cause: z.enum(BOOT_BLOCKER_CAUSES).optional(),
+        })
+        .optional(),
     /**
      * A side whose builds ran with no cache because the cell had evicted the
      * environment's build state to free disk (when: evictedAt); a new setup

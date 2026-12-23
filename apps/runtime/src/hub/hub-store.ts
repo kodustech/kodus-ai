@@ -6,6 +6,7 @@ import { type FleetRedeemResult, FleetTokenLedger } from '@libs/runtime/contract
 import { KODUS_STATIC_POOL_ID, orgDefaultPoolId } from '@libs/runtime/fleet/pool';
 import { ORG_EGRESS_SCOPE } from '@libs/runtime/contracts/egress';
 import { assertClaimTransition, LIVE_CLAIM_STATES, REBINDABLE_CLAIM_STATES, type ClaimState } from '@libs/runtime/contracts/enums';
+import { isMachineSizePreset, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import type { Consumer } from '@libs/runtime/environment';
 import { type ClaimStart, knownCellFeatures, type SharedImage } from '@libs/runtime/protocol';
 import { SANDBOX_ENVIRONMENT_ID } from '@libs/runtime/protocol/sandbox';
@@ -144,6 +145,8 @@ export interface ClaimMetering {
     /** The vCPUs of the claim's machine size (migration 23); absent on a claim that asks none (the cell's default size). */
     cpus?: number | null;
     workloadMemoryMb?: number;
+    /** The size the environment chose, whatever host served it: what the claim is billed at (migration 89). Absent: the claim asked none. */
+    machineSize?: MachineSizePreset;
 }
 
 export interface StepRow {
@@ -440,8 +443,8 @@ type Queryable = Pick<Pool, 'query'>;
 /** A session with no cell row (the plaintext test mode) is pooled by its owner ($4 owner, $5 org of upsertSession). */
 const SESSION_POOL_BY_OWNER = `CASE WHEN $4 = 'customer' AND $5::text IS NOT NULL THEN 'org:' || $5::text || '/default' ELSE '${KODUS_STATIC_POOL_ID}' END`;
 
-/** The five metering columns of a claim row, null when the round recorded none. */
-const meteringValues = (m: ClaimMetering | null | undefined) => [m?.driver ?? null, m?.bootMb ?? null, m?.readyMb ?? null, m?.allocatableMb ?? null, m?.cpus ?? null, m?.workloadMemoryMb ?? null];
+/** The metering columns of a claim row, null when the round recorded none. */
+const meteringValues = (m: ClaimMetering | null | undefined) => [m?.driver ?? null, m?.bootMb ?? null, m?.readyMb ?? null, m?.allocatableMb ?? null, m?.cpus ?? null, m?.workloadMemoryMb ?? null, m?.machineSize ?? null];
 
 export class PgHubStore implements HubStore {
     constructor(private readonly pool: Queryable & Partial<Pick<Pool, 'connect'>>) {}
@@ -538,8 +541,8 @@ export class PgHubStore implements HubStore {
     async insertClaim(c: ClaimRow & { leaseExpiresAt: string }) {
         const r = await this.pool.query(
             `INSERT INTO runtime.runtime_claims (claim_id, cell_id, org_id, environment_id, run_id, side, state, lease_expires_at, hard_expires_at, consumer, reason, state_changed_at,
-                                                 driver, memory_mb_boot, memory_mb_ready, memory_allocatable_mb, cpus, workload_memory_mb, admitted_at, fork_pull_request)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'acquired', now(), $11, $12, $13, $14, $15, $16, now(), $17) ON CONFLICT (claim_id) DO NOTHING`,
+                                                 driver, memory_mb_boot, memory_mb_ready, memory_allocatable_mb, cpus, workload_memory_mb, machine_size, admitted_at, fork_pull_request)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'acquired', now(), $11, $12, $13, $14, $15, $16, $17, now(), $18) ON CONFLICT (claim_id) DO NOTHING`,
             [
                 c.claimId,
                 c.cellId,
@@ -583,6 +586,7 @@ export class PgHubStore implements HubStore {
                       readyMb: x.memory_mb_ready ?? null,
                       allocatableMb: x.memory_allocatable_mb ?? null,
                       ...(x.workload_memory_mb != null ? { workloadMemoryMb: x.workload_memory_mb } : {}),
+                      ...(isMachineSizePreset(x.machine_size) ? { machineSize: x.machine_size } : {}),
                       ...(x.cpus != null ? { cpus: x.cpus } : {}),
                   }
                 : null,
@@ -622,7 +626,7 @@ export class PgHubStore implements HubStore {
             `UPDATE runtime.runtime_claims
                 SET cell_id = $2, state = 'pending', lease_expires_at = $3, hard_expires_at = $4, released_at = NULL,
                     reason = 'reacquired', reason_detail = NULL, state_changed_at = now(),
-                    driver = $6, memory_mb_boot = $7, memory_mb_ready = $8, memory_allocatable_mb = $9, cpus = $10, workload_memory_mb = $11, admitted_at = now(), ready_at = NULL, start_source = NULL,
+                    driver = $6, memory_mb_boot = $7, memory_mb_ready = $8, memory_allocatable_mb = $9, cpus = $10, workload_memory_mb = $11, machine_size = $12, admitted_at = now(), ready_at = NULL, start_source = NULL,
                     memory_peak_mb = NULL, memory_ready_peak_mb = NULL, memory_oom_kills = NULL
               WHERE claim_id = $1 AND state = ANY($5::text[])`,
             [claimId, n.cellId, n.leaseExpiresAt, n.hardExpiresAt, [...REBINDABLE_CLAIM_STATES], ...meteringValues(n.metering)],

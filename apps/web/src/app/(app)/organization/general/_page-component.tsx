@@ -17,8 +17,15 @@ import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useAsyncAction } from "@hooks/use-async-action";
+import {
+    normalizeOrganizationName,
+    ORGANIZATION_NAME_MAX_LENGTH,
+    ORGANIZATION_NAME_MESSAGES,
+    organizationNameProblem,
+} from "@libs/organization/domain/organization/organization-name";
 import { createOrUpdateOrganizationParameter } from "@services/organizationParameters/fetch";
 import type { FixedEgressIp } from "@services/organizationParameters/fixedEgressIp";
+import { updateOrganizationName } from "@services/organizations/update-name";
 import {
     OrganizationParametersAutoJoinConfig,
     OrganizationParametersConfigKey,
@@ -41,9 +48,15 @@ const timezoneOptions = [
     { value: Timezone.SAO_PAULO, title: "São Paulo" },
 ] satisfies Array<{ value: Timezone; title: string }>;
 
-const createSettingsSchema = (userDomain: string) =>
+/**
+ * `storedName` is undefined when it could not be read. Only a changed name is
+ * checked: setup accepts names this rule refuses, and one already stored
+ * must not block saving the other settings.
+ */
+const createSettingsSchema = (userDomain: string, storedName?: string) =>
     z
         .object({
+            name: z.string(),
             timezone: z.nativeEnum(Timezone),
             autoJoinConfig: z.object({
                 enabled: z.boolean(),
@@ -55,6 +68,19 @@ const createSettingsSchema = (userDomain: string) =>
             }),
         })
         .superRefine((data, ctx) => {
+            const nameProblem =
+                storedName !== undefined &&
+                normalizeOrganizationName(data.name) !== storedName
+                    ? organizationNameProblem(data.name)
+                    : null;
+            if (nameProblem) {
+                ctx.addIssue({
+                    code: "custom",
+                    message: ORGANIZATION_NAME_MESSAGES[nameProblem],
+                    path: ["name"],
+                });
+            }
+
             if (data.autoJoinConfig.enabled) {
                 const { domains } = data.autoJoinConfig;
                 const validDomains = domains.filter((d) => d);
@@ -99,6 +125,8 @@ export const GeneralOrganizationSettingsPage = (props: {
     email: string;
     emailVerified?: boolean;
     emailVerificationRequired?: boolean;
+    /** Undefined when it could not be read: shown unknown, never saved. */
+    organizationName?: string;
     timezone: Timezone;
     autoJoinConfig: OrganizationParametersAutoJoinConfig;
     /** Undefined when they could not be read: shown unknown, never saved. */
@@ -153,8 +181,11 @@ export const GeneralOrganizationSettingsPage = (props: {
 
     const form = useForm<SettingsFormData>({
         mode: "onChange",
-        resolver: zodResolver(createSettingsSchema(userDomain)),
+        resolver: zodResolver(
+            createSettingsSchema(userDomain, props.organizationName),
+        ),
         defaultValues: {
+            name: props.organizationName ?? "",
             timezone: props.timezone,
             autoJoinConfig: props.autoJoinConfig,
             reviewCommandModes: props.reviewCommandModes ?? {
@@ -178,27 +209,44 @@ export const GeneralOrganizationSettingsPage = (props: {
     const [saveSettings, { loading: isLoadingSubmitButton }] = useAsyncAction(
         async (data: SettingsFormData) => {
             try {
-                const promises: Promise<any>[] = [];
+                const name = normalizeOrganizationName(data.name);
+                const saved: SettingsFormData = { ...data, name };
+                const saves: Array<{
+                    field: keyof SettingsFormData;
+                    request: Promise<unknown>;
+                }> = [];
+
+                if (
+                    props.organizationName !== undefined &&
+                    name !== props.organizationName
+                ) {
+                    saves.push({
+                        field: "name",
+                        request: updateOrganizationName(name),
+                    });
+                }
 
                 if (data.timezone !== props.timezone) {
-                    promises.push(
-                        createOrUpdateOrganizationParameter(
+                    saves.push({
+                        field: "timezone",
+                        request: createOrUpdateOrganizationParameter(
                             OrganizationParametersConfigKey.TIMEZONE_CONFIG,
                             data.timezone,
                         ),
-                    );
+                    });
                 }
 
                 if (
                     JSON.stringify(data.autoJoinConfig) !==
                     JSON.stringify(props.autoJoinConfig)
                 ) {
-                    promises.push(
-                        createOrUpdateOrganizationParameter(
+                    saves.push({
+                        field: "autoJoinConfig",
+                        request: createOrUpdateOrganizationParameter(
                             OrganizationParametersConfigKey.AUTO_JOIN_CONFIG,
                             data.autoJoinConfig,
                         ),
-                    );
+                    });
                 }
 
                 if (
@@ -208,19 +256,57 @@ export const GeneralOrganizationSettingsPage = (props: {
                         data.reviewCommandModes.ultraBlocked !==
                             props.reviewCommandModes.ultraBlocked)
                 ) {
-                    promises.push(
-                        createOrUpdateOrganizationParameter(
+                    saves.push({
+                        field: "reviewCommandModes",
+                        request: createOrUpdateOrganizationParameter(
                             OrganizationParametersConfigKey.REVIEW_COMMAND_MODES_CONFIG,
                             data.reviewCommandModes,
                         ),
-                    );
+                    });
                 }
 
-                if (promises.length === 0) return;
+                if (saves.length === 0) return;
 
-                await Promise.all(promises);
-                await revalidateServerSidePath("/organization/general");
+                const results = await Promise.allSettled(
+                    saves.map((save) => save.request),
+                );
+                const savedFields = saves
+                    .filter((_, i) => results[i].status === "fulfilled")
+                    .map((save) => save.field);
+                const failed = results.find(
+                    (result): result is PromiseRejectedResult =>
+                        result.status === "rejected",
+                );
+
+                // Every page's layout reads the name into the organization
+                // context, so a rename refreshes them all, even when another
+                // setting failed to save.
+                const nameSaved = savedFields.includes("name");
+                await revalidateServerSidePath(
+                    nameSaved ? "/" : "/organization/general",
+                    nameSaved ? "layout" : undefined,
+                );
+
+                // Each setting that saved becomes its baseline; a failed one
+                // stays unsaved, and edits made while saving stay in the
+                // fields.
+                const current = form.getValues();
+                form.reset({
+                    ...form.formState.defaultValues,
+                    ...Object.fromEntries(
+                        savedFields.map((field) => [field, saved[field]]),
+                    ),
+                } as SettingsFormData);
+                form.reset(
+                    {
+                        ...current,
+                        name: current.name === data.name ? name : current.name,
+                    },
+                    { keepDefaultValues: true },
+                );
                 router.refresh();
+
+                if (failed) throw failed.reason;
 
                 toast({ description: "Settings saved", variant: "success" });
             } catch (error: any) {
@@ -261,6 +347,41 @@ export const GeneralOrganizationSettingsPage = (props: {
 
                 <Page.Content className="flex max-w-3xl flex-col gap-10">
                     <SettingsGroup title="Organization">
+                        <SettingsRow
+                            title="Name"
+                            description="How this organization is shown across Kodus."
+                            htmlFor="name">
+                            <Controller
+                                name="name"
+                                control={control}
+                                render={({ field, fieldState }) => (
+                                    <FormControl.Root>
+                                        <FormControl.Input>
+                                            <Input
+                                                {...field}
+                                                id="name"
+                                                type="text"
+                                                maxLength={
+                                                    ORGANIZATION_NAME_MAX_LENGTH
+                                                }
+                                                placeholder="Your organization's name"
+                                                error={fieldState.error}
+                                                disabled={
+                                                    props.organizationName ===
+                                                    undefined
+                                                }
+                                            />
+                                        </FormControl.Input>
+                                        <FormControl.Error>
+                                            {props.organizationName ===
+                                            undefined
+                                                ? "The name could not be loaded. Reload the page to try again."
+                                                : errors.name?.message}
+                                        </FormControl.Error>
+                                    </FormControl.Root>
+                                )}
+                            />
+                        </SettingsRow>
                         <SettingsRow
                             title="Timezone"
                             description="Dates and times for this organization follow it."

@@ -569,7 +569,7 @@ describe('renderReportComment (screen 7)', () => {
             report({
                 uncovered: [
                     { entryPoint: 'GET /a', reason: 'no_probe', noProbeCause: 'explored_no_probe' },
-                    { entryPoint: 'GET /b', reason: 'no_probe', noProbeCause: 'planner_declined' },
+                    { entryPoint: 'GET /b', reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'no_request_reaches' },
                     { entryPoint: 'GET /c', reason: 'no_probe', noProbeCause: 'plan_failed' },
                     { entryPoint: 'GET /d', reason: 'no_probe', noProbeCause: 'no_probe_submitted' },
                 ],
@@ -580,6 +580,59 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).toContain('- `GET /b`: Kody judged that no request can reach it');
         expect(body).toContain('- `GET /c`: Kody could not make a test plan for this Run');
         expect(body).toContain('- `GET /d`: the test plan had no test for it');
+    });
+
+    describe('says why the planner declined a change, by its closed cause (never its text)', () => {
+        const declined = (file: string, declinedCause?: 'no_request_reaches' | 'could_not_trace' | 'needs_login' | 'port_not_target' | 'job_only' | 'other') => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, ...(declinedCause ? { declinedCause } : {}) });
+        const bodyOf = (uncovered: RuntimeRunReport['uncovered']) => renderReportComment(report({ uncovered }), links);
+
+        it('Not tested: one fixed sentence per cause, and a fix that fits it', () => {
+            const body = bodyOf([declined('a.ts', 'needs_login'), declined('b.ts', 'could_not_trace'), declined('c.ts', 'port_not_target'), declined('d.ts', 'other'), declined('e.ts')]);
+            expect(body).toContain('- `a.ts`: the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)');
+            expect(body).toContain('Add or check the Header / Token test account for the route, then run again');
+            expect(body).toContain('- `b.ts`: Kody could not find the request that reaches it');
+            expect(body).toContain("- `c.ts`: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again.");
+            expect(body).not.toContain('target');
+            expect(body).toContain('- `d.ts`: Kody could not test it');
+            expect(body).toContain('- `e.ts`: Kody could not test it');
+            expect(body).not.toContain('no request can reach it');
+        });
+
+        it('Not tested: code only a job, queue, webhook or LLM call reaches says so, and never asks for a test account', () => {
+            const body = bodyOf([declined('worker.ts', 'job_only')]);
+            expect(body).toContain('- `worker.ts`: only a queue, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so no probe can reach it from outside. Check it by hand, or through the request that enqueues it.');
+            expect(body).not.toContain('turns those off');
+            expect(body).not.toContain('Test Accounts & Auth');
+            expect(body).not.toContain('a login or a flag');
+        });
+
+        it('Why partly tested: files with one cause share a line with its words, files with different causes do not', () => {
+            const reasonsOf = (uncovered: RuntimeRunReport['uncovered']) => partlyTestedReasons(report({ state: 'partly_tested', uncovered }), links).join('\n');
+            const login = 'the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)';
+            const loginFix = 'Add or check the Header / Token test account for the route, then run again.';
+            const byHand = (many: boolean) => `Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`;
+            // A cause with its own fix says it, never "nothing to do", which would contradict Not tested.
+            expect(reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'needs_login')])).toBe(`\`a.ts\` and \`b.ts\`: ${login}, so their behavior on this pull request is unknown. ${loginFix}`);
+            // Different causes: one sentence each, none hidden behind a generic one.
+            expect(reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'could_not_trace')])).toBe(
+                [`\`a.ts\`: ${login}, so its behavior on this pull request is unknown. ${loginFix}`, `\`b.ts\`: Kody could not find the request that reaches it, so its behavior on this pull request is unknown. ${byHand(false)}`].join('\n'),
+            );
+            expect(reasonsOf([declined('c.ts', 'port_not_target')])).toBe(
+                "`c.ts`: Kody judged it is served on a port the environment's recipe does not expose, so its behavior on this pull request is unknown. Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again.",
+            );
+            expect(reasonsOf([declined('d.ts', 'no_request_reaches')])).toBe(`\`d.ts\`: Kody judged that no request can reach it, so its behavior on this pull request is unknown. ${byHand(false)}`);
+            expect(reasonsOf([declined('a.ts', 'could_not_trace')])).toBe(`\`a.ts\`: Kody could not find the request that reaches it, so its behavior on this pull request is unknown. ${byHand(false)}`);
+        });
+
+        it('the check summary counts routes with no probe without saying a cause the comment contradicts', () => {
+            const declinedRoute = renderCheckOutput(report({ state: 'partly_tested', uncovered: [{ entryPoint: 'GET /orders', reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'needs_login' }] }), links).summary;
+            // Probes were sent here and refused the same way on both sides: the count must not say there was no probe.
+            const refusedRoute = renderCheckOutput(report({ state: 'partly_tested', uncovered: [{ entryPoint: 'POST /orders', reason: 'no_probe', noProbeCause: 'validation_only' }] }), links).summary;
+            for (const summary of [declinedRoute, refusedRoute]) {
+                expect(summary).toContain(': 1 not tested.');
+                expect(summary).not.toMatch(/not reached by any request|with no probe/);
+            }
+        });
     });
 
     it('says a first try set aside as cold was ignored, on the side it happened', () => {
@@ -825,7 +878,15 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             { state: 'could_not_boot', verdictState: 'could_not_boot', paths: [], uncovered: [], bootFailure: { failsOnBase: true, kind: 'recipe_outdated' } },
             'neutral',
             'Could not boot',
-            'Fails on main too: the recipe is outdated. This is not a bug in the pull request. The review is not affected.',
+            "Fails on this pull request's base too: the recipe is outdated. This is not a bug in the pull request. The review is not affected.",
+        ],
+        [
+            // A base boot that outlived its wait is kind resources; its cause says so instead of "the machine ran out of resources".
+            'could not boot: a base boot that timed out names the wait, not the machine',
+            { state: 'could_not_boot', verdictState: 'could_not_boot', paths: [], uncovered: [], bootFailure: { failsOnBase: true, kind: 'resources', cause: 'boot_timeout' } },
+            'neutral',
+            'Could not boot',
+            "Fails on this pull request's base too: the boot did not finish within its wait. This is not a bug in the pull request. The review is not affected.",
         ],
         [
             // kr-shop-billing #3/#4 in QA: a source ticket that expired while the Run waited for a machine read "Fails on main too: the platform failed".
@@ -1582,7 +1643,7 @@ describe('what a partly tested check concludes on the PR (owner decisions of 202
     });
 
     describe('a Run whose only untested changes no request reaches (owner decision of 2026-12-17)', () => {
-        const declined = (file: string) => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const });
+        const declined = (file: string) => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, declinedCause: 'no_request_reaches' as const });
         const files = ['db/migrations/002_roles.sql', 'db/seeds/002_roles.sql', 'scripts/grants.sql', 'db/migrate/003_roles.sql', 'apps/api/scripts/backfill.sql'];
         // Every file unreachable, and the org on the blocking fallback.
         // The worker's decision rides on the report (unreachableOnly); the product reads the report again before it agrees.
@@ -1602,6 +1663,19 @@ describe('what a partly tested check concludes on the PR (owner decisions of 202
             expect(body).toContain('**Review as code**');
             expect(body).toContain('<summary>Not tested (5)</summary>');
             expect(body).toContain('- `scripts/grants.sql`: Kody judged that no request can reach it');
+        });
+
+        it('a flagged report with no planner cause (a runtime-worker older than the publisher) still says no request reaches them', () => {
+            const older = RuntimeRunReportSchema.parse({ ...flagged, uncovered: files.map((f) => ({ entryPoint: `unmapped:${f}`, reason: 'no_probe', noProbeCause: 'planner_declined' })) });
+            const out = renderCheckOutput(older, links);
+            expect(out).toMatchObject({ conclusion: 'neutral', title: 'No request reaches these changes · review them as code' });
+            const body = renderReportComment(older, links);
+            expect(body).toContain('- `scripts/grants.sql`: Kody judged that no request can reach it');
+            expect(body).not.toContain('Kody could not test it');
+            // Without the worker's flag the same entries keep the generic line: the cause is only read from the flag.
+            expect(renderReportComment(RuntimeRunReportSchema.parse({ ...base, uncovered: files.map((f) => ({ entryPoint: `unmapped:${f}`, reason: 'no_probe', noProbeCause: 'planner_declined' })) }), links)).toContain(
+                '- `scripts/grants.sql`: Kody could not test it',
+            );
         });
 
         it('one change no request reaches, with no dependency change, is neutral with the bare title', () => {
@@ -1874,7 +1948,7 @@ describe('what Kody understood and why it did not fully test', () => {
         });
         expect(RuntimeRunReportSchema.safeParse(noHost).success).toBe(true);
         const body = renderReportComment(noHost, links);
-        expect(body).not.toContain('Fails on main too');
+        expect(body).not.toContain('Fails on');
         expect(body).not.toContain('isolation');
         expect(body).toContain('Kody could not start a machine for this Run');
         expect(body).toContain("Kodus's side");
@@ -1892,7 +1966,7 @@ describe('what Kody understood and why it did not fully test', () => {
             diagnosis: { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: words.cause, fix: words.fix, phases: {}, notes: [] },
         });
         const body = renderReportComment(setupFailed, links);
-        expect(body).not.toContain('Fails on main too');
+        expect(body).not.toContain('Fails on');
         expect(body).toContain("The environment's setup failed, so this Run had nothing to start from");
     });
 
@@ -1995,5 +2069,17 @@ describe('the check title of a partly tested Run that compared none of the PR\'s
     it('a regression not proven that compared nothing still says not proven', () => {
         const unproven = report({ paths: [{ ...outside, verdict: 'finding', intent: 'unintended', base: { status: 200 }, pr: { status: 500 }, proof: {} }] });
         expect(checkOf(unproven).title).toBe('Nothing tested - regression not proven');
+    });
+});
+
+describe('a learned login that failed', () => {
+    const words = 'the login of role "admin" failed (not_signed_in at step 3): its probes were not sent on either side';
+    const uncovered = [{ entryPoint: 'GET /me', reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: words }] as Uncovered[];
+    it('reaches the PR comment with the closed code and step, and no value', () => {
+        const body = renderReportComment(report({ uncovered }), links);
+        // The entry point's own line, whole: the closed code and step, and nothing else of the account.
+        expect(body.split('\n').filter((l) => l.includes('GET /me'))).toEqual([
+            "- `GET /me`: the probe was not sent: `the login of role \"admin\" failed (not_signed_in at step 3): its probes were not sent on either side`. Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again.",
+        ]);
     });
 });

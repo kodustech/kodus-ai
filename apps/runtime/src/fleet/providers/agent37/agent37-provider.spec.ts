@@ -237,6 +237,8 @@ describe('the agent37 adapter', () => {
         expect(provider.describe(classOf({ size: '8x64', diskGb: 60 }))).toEqual({ vcpu: 8, memoryMb: 65_536, diskGb: 60, usdPerHour: 0.1827 });
         // performance: 4x the default compute rate, vm's 2.5x, the disk at the same rate.
         expect(provider.describe(classOf({ size: '8x64', diskGb: 60, type: 'performance' }))).toEqual({ vcpu: 8, memoryMb: 65_536, diskGb: 60, usdPerHour: 0.2879 });
+        // Its cores held for it alone cost less than a shared 8x64: the memory is most of the price.
+        expect(provider.describe(classOf({ size: '8x32', diskGb: 100, type: 'performance' }))).toEqual({ vcpu: 8, memoryMb: 32_768, diskGb: 100, usdPerHour: 0.1701 });
         expect(() => provider.describe(parseHostPool({ kind: 'HostPool', name: 'f', scope: 'kodus', provider: 'fake', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'f', provider: 'fake' } }).hostClass)).toThrow(ProviderError);
     });
 

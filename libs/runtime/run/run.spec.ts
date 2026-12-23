@@ -3,6 +3,7 @@ import * as path from 'path';
 import { promises as fs } from 'fs';
 
 import { PARTIAL_BODY_SUCCESS_REASON, STATUS_ONLY_SUCCESS_REASON } from '@libs/runtime/contracts/enums';
+import { CANNOT_PROVE_CAUSES } from '@libs/runtime/contracts/run-plan';
 import { assertTransition, canTransition, checkConclusionFor, isTerminal, onlyUnreachableLeft } from './run-state';
 import { decideProved } from './testing/proved-pair';
 import { InvalidStreamOffsetError } from './run-stream';
@@ -299,6 +300,16 @@ describe('a Run whose only untested changes no request reaches (owner decision o
             conclusion: 'neutral',
             title: 'No request reaches these changes · review them as code',
         });
+    });
+
+    it("the report's declinedCause never changes the outcome: only the plan's cause, read through the callback, decides", () => {
+        const v = decideProved({ entryPoints: files, probes: [] });
+        for (const declinedCause of CANNOT_PROVE_CAUSES) {
+            const worded = declined.map((u) => ({ ...u, declinedCause }));
+            expect(onlyUnreachableLeft(v, worded, reaches)).toBe(true);
+            expect(onlyUnreachableLeft(v, worded, () => false)).toBe(false);
+        }
+        expect(v.verdictState).toBe('partly_tested');
     });
 
     it('is not set when a dependency change (Dockerfile, lockfile, CI workflow, vendored code) rides along untested', () => {

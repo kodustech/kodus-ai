@@ -96,7 +96,13 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 	}
 	log.Info("workload.runtime", "runtime", shown, "gvisor", workload == "", "holder_runtime", "runsc")
 	org, environment := bakeAdoptScope(hostSealUnitFile, st.Cert, st.Owner)
+	// The driver trims as the watchdog does: a build under the disk margin
+	// gets back what was deleted inside the work file before it is stopped.
+	trim := trimmer(diskOptions{trimPaths: []string{st.WorkDir, st.DockerDataRoot}})
+	recorder, stopWarm := warmDisk(log, hostSealUnitFile, st) //nolint:contextcheck // the read outlives this setup: stopWarm ends it
+	closers = append(closers, stopWarm)
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
+		DiskRecorder:    recorder,
 		WorkloadRuntime: workload, HostMemoryMB: hostMB, HostCPUs: runtime.NumCPU(),
 		BakeStateDir: filepath.Join(st.StateDir, "bakes"), IOLimits: st.MicroVM.gvisorIOLimits(),
 		ClaimLimits: limits, ClaimBudgets: budgets, ClaimLimitBackend: st.GVisorClaimLimitBackend, CellID: w.cellID, BakeAdoptOrg: org, BakeAdoptEnvironment: environment, HolderImage: st.GVisorHolderImage, SandboxImage: st.Sandbox.Image, WorkDir: filepath.Join(st.WorkDir, "compose"), EgressContainer: st.GVisorEgressContainer, BuilderImage: st.GVisorBuilderImage, BuilderRuntime: buildSectionRuntime(templateBuildRuntime(st.GVisorTemplateBuildRuntime, hostSealUnitFile, st.Cert, st.Owner), workload), BuilderTrustsCellCA: builderTrustsCellCA(st.GVisorBuilderImage, st.GVisorBuilderTrust), HelperImage: st.GVisorHelperImage, MaxBuilds: st.GVisorMaxBuilds, ClaimBuilds: st.GVisorClaimBuilds, MirrorGoProxy: st.GVisorMirrorGoProxy, MirrorNPM: st.GVisorMirrorNPM, MirrorPyPI: st.GVisorMirrorPyPI, MirrorArtifacts: st.GVisorMirrorArtifacts, MirrorRegistry: st.GVisorMirrorRegistry, BuildViewsVolatile: buildViewsVolatile(hostSealUnitFile, st.Cert, st.Owner), MemLimit: st.GVisorMemLimit,
@@ -104,7 +110,7 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 		PersistBuildState: st.GVisorBuildState, BuildStateKeep: st.GVisorBuildStateKeep, BuildStateViewsDir: st.GVisorBuildStateViewsDir, BuildStateMinFreeBytes: int64(st.GVisorBuildStateMinFreeGB) << 30,
 		BuildCacheRemote: st.GVisorBuildCacheRemote, BuildCacheRemoteAuth: remoteAuth,
 		BakeShare: st.GVisorBakeShare, BakeSharePull: st.GVisorBakeSharePull, BakeShareAuth: shareAuth,
-		MaxImageBytes: int64(st.GVisorMaxImageGB) << 30, ContainerDiskSize: st.GVisorContainerDisk, DiskMinFreeBytes: int64(st.DiskMinFreeGB) << 30, DiskPerRunBytes: int64(st.DiskPerRunFreeGB) << 30, PruneHostBuildCache: st.GVisorPruneHostBuildCache,
+		MaxImageBytes: int64(st.GVisorMaxImageGB) << 30, ContainerDiskSize: st.GVisorContainerDisk, DiskMinFreeBytes: int64(st.DiskMinFreeGB) << 30, DiskPerRunBytes: int64(st.DiskPerRunFreeGB) << 30, DiskTrim: trim, PruneHostBuildCache: st.GVisorPruneHostBuildCache,
 		ServiceLogMaxSize: st.GVisorServiceLogMaxSize, ServiceLogMaxFile: st.GVisorServiceLogMaxFile,
 		ImageTransfer: st.GVisorImageTransfer, RegistryImage: st.GVisorRegistryImage, RegistryKeepBytes: int64(st.GVisorRegistryKeepGB) << 30,
 		ObserverImage: st.GVisorObserverImage, ObserverTLSDir: st.GVisorObserverTLS, CellImages: []string{st.GVisorBrowserImage}, Log: log.With("driver", dockergvisor.Kind),

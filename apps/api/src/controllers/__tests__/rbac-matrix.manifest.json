@@ -1441,6 +1441,17 @@
     }
   },
   {
+    "key": "organization.controller.ts#updateOrganizationName",
+    "httpMethod": "PATCH",
+    "urlPath": "/organization/name",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "organizationParameters.controller.ts#clearModelOverrides",
     "httpMethod": "POST",
     "urlPath": "/organization-parameters/model-overrides/clear",

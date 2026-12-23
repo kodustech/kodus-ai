@@ -2083,6 +2083,18 @@ describe('CellHub', () => {
     });
 });
 
+describe('the login sessions a claim\'s cell can hold', () => {
+    it('tells the worker on the claim, so a Run on a cell without them learns no sign-in', async () => {
+        const t = setup();
+        const withIt = await t.acquireOn(await t.connect('cell-a', 'kodus', { features: ['browserExplore', 'loginSessions'] }), 'cell-a');
+        expect(withIt).toMatchObject({ capabilities: { browserExplore: 'v1', loginSessions: 'v1' } });
+        const t2 = setup();
+        const without = await t2.acquireOn(await t2.connect('cell-a', 'kodus', { features: ['browserExplore'] }), 'cell-a');
+        if ('status' in without) throw new Error('blocked');
+        expect(without.capabilities).toEqual({ browserExplore: 'v1' });
+    });
+});
+
 const exploreRequest = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, timeoutMs: 1000 };
 const exploreResult = { status: 'observed', snapshot: 'button Cart [ref=e1]', candidates: [{ ref: 'e1', selector: '#cart' }], actionsCompleted: 1, durationMs: 2, cliCalls: 3, truncated: false };
 describe('local browser exploration transport', () => {
@@ -2251,5 +2263,36 @@ describe('claim.exercised', () => {
         if ('status' in base) throw new Error('blocked');
         expect(await t2.hub.exercised(ref(base.claimId), randomUUID(), exercisedRequest)).toBeUndefined();
         expect([...c.sock.sent, ...c2.sock.sent].some(m => m.type === 'claim.exercised')).toBe(false);
+    });
+});
+
+const sessionRequest = {
+    role: 'admin',
+    script: {
+        steps: [{ goto: '/login' }, { fill: ['#e', '{{kody:admin.email}}'] }, { fill: ['#p', '{{kody:admin.password}}'] }, { click: 'button' }],
+        signedIn: '#avatar',
+    },
+    viewport: { width: 800, height: 600 },
+    timeoutMs: 20_000,
+};
+describe('login session transport', () => {
+    it('opens a session on a base claim and on a PR claim, answers by step.result session, requires the feature', async () => {
+        for (const side of ['base', 'pr'] as const) {
+            const t = setup(); const c = await t.connect('cell-a', 'kodus', { features: ['loginSessions'] });
+            expect(c.sock.last('ack').body.accepts).toContain('loginSessions');
+            const claim = await t.acquireOn(c, 'cell-a');
+            if ('status' in claim) throw new Error('blocked');
+            t.store.claims.get(claim.claimId)!.side = side;
+            const id = randomUUID(); const out = t.hub.openSession(ref(claim.claimId), sessionRequest as never, id);
+            await tick(); await tick();
+            expect(c.sock.last('session.open')).toMatchObject({ claimId: claim.claimId, body: { stepId: id, request: { role: 'admin' } } });
+            await c.onMessage(frame('cell-a', 'step.result', { stepId: id, executor: 'observer', imageId: 'img-1', vmHealth: 'ok', session: { status: 'open', carries: ['cookies'], durationMs: 4 } }, { claimId: claim.claimId }));
+            expect(await out).toEqual({ status: 'open', carries: ['cookies'], durationMs: 4 });
+        }
+        const t = setup(); const c = await t.connect('cell-a', 'kodus', { features: ['browserExplore'] });
+        const claim = await t.acquireOn(c, 'cell-a');
+        if ('status' in claim) throw new Error('blocked');
+        expect(await t.hub.openSession(ref(claim.claimId), sessionRequest as never, randomUUID())).toMatchObject({ status: 'failed', code: 'unavailable' });
+        expect(c.sock.sent.some(m => m.type === 'session.open')).toBe(false);
     });
 });

@@ -7,6 +7,7 @@ import {
     ServiceUnavailableException,
 } from '@nestjs/common';
 
+import { createLogger } from '@libs/core/log/logger';
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
@@ -33,7 +34,7 @@ import { effectiveRuntimeMode, repositoryModeOf as modeOf } from '../../domain/t
 import { askedRunsReached, askedRunsReachedError } from '../asked-runs';
 import { membersOr, RuntimeEnvironmentMembers, type EnvironmentMembership } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
-import { RuntimeRunRequestBuilder } from '../run-request-builder.service';
+import { BasePredatesRecipeException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
 
 const ID_MAX = 128;
@@ -57,6 +58,8 @@ type PullRequestRunQueued = { runId: string; attempt: number; state: 'queued' };
  */
 @Injectable()
 export class RequestPullRequestRunUseCase {
+    private readonly logger = createLogger(RequestPullRequestRunUseCase.name);
+
     constructor(
         @Inject(AuthorizationService)
         private readonly authorization: RuntimeAuthorization,
@@ -172,11 +175,12 @@ export class RequestPullRequestRunUseCase {
         // environment): each then adds its own id, as the PR trigger does.
         const sharedPrimary = found.filter((f) => f.member.role === 'primary').length > 1;
         const queued: Array<PullRequestRunQueued & { environmentId: string }> = [];
+        let skipped = false;
         for (const { m, fork, attempt, previousRunId } of plans) {
             // Asked again on a head that already ran: the other repositories boot the commits that Run pinned, with fresh tokens.
             const stored = previousRunId ? await this.enqueuer.storedTarget(previousRunId) : null;
             const pinned = stored && stored.organizationId === organizationId && stored.repositoryId === repositoryId ? stored.workspace : undefined;
-            const request = await this.requests.build({
+            const request = await this.buildOrSkip(plans.length > 1, m.env.environmentId, {
                 env: m.env,
                 ...(pinned?.length ? { workspace: pinned } : {}),
                 ...(m.member.role === 'member' ? { repository: { repositoryId, repositoryName: m.member.repositoryName, fullName: m.member.fullName } } : {}),
@@ -189,10 +193,29 @@ export class RequestPullRequestRunUseCase {
                 attempt,
                 ...(fork.fork ? { forkApprovalRequired: fork.approvalRequired } : {}),
             });
+            if (!request) {
+                skipped = true;
+                continue;
+            }
             await this.enqueuer.enqueue(request);
             queued.push({ environmentId: m.env.environmentId, runId: request.runId, attempt, state: 'queued' });
         }
+        if (!queued.length && skipped) throw new BasePredatesRecipeException();
         const [first] = queued;
         return { runId: first.runId, attempt: first.attempt, state: 'queued', ...(queued.length > 1 ? { runs: queued } : {}) };
+    }
+
+    /**
+     * One environment's Run request. With several environments, one whose recipe the PR's base predates is skipped
+     * (undefined) so the others still run and none is enqueued before a later one answers a conflict; alone, it throws.
+     */
+    private async buildOrSkip(several: boolean, environmentId: string, input: Parameters<RuntimeRunRequestBuilder['build']>[0]) {
+        try {
+            return await this.requests.build(input);
+        } catch (error) {
+            if (!several || !(error instanceof BasePredatesRecipeException)) throw error;
+            this.logger.log({ message: 'Runtime: the base predates this environment recipe; its Run is skipped', context: RequestPullRequestRunUseCase.name, metadata: { environmentId } });
+            return undefined;
+        }
     }
 }

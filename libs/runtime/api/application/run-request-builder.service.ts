@@ -11,6 +11,7 @@ import { createLogger } from '@libs/core/log/logger';
 import type { RunTargetWorkspaceRef } from '@libs/runtime-publish/domain/run-target';
 import { DIFF_TRUNCATED_MARKER_PATH, RuntimeRunRequestedSchema, type RuntimeRunRequested } from '@libs/runtime/run';
 import type { RunWorkspaceRepository } from '@libs/runtime/run/run-messages';
+import type { EnvironmentRecipeRecord } from '@libs/runtime/run/environment-setup';
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
 import type { PartlyTestedCheck } from '@libs/runtime/contracts/enums';
 
@@ -29,6 +30,7 @@ import {
     type EnvironmentRepository,
     type KeptCheckStore,
     type LinkedTask,
+    type OrgTeam,
     type ProductEnvironment,
     type PullRequestDiff,
     type PullRequestHead,
@@ -44,6 +46,7 @@ import { sealForRuntime } from './secret-sealer';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { RuntimePullRequestDescriptions } from './pr-author-description.service';
 import { isAgentAuthor } from './agent-author';
+import { parseRecipe } from '@libs/runtime/protocol/recipe';
 
 /** A branch name the request may carry (what the report says a repository ran from), or nothing. */
 const branchOf = (branch: string | undefined) => (branch && branch.length <= 256 ? { branch } : {});
@@ -84,6 +87,22 @@ export const botAuthored = (head: { authorLogin?: string; authorIsBot?: boolean 
 export class EnvironmentNotPreparedException extends ConflictException {
     constructor() {
         super('The environment has no image yet; run its setup first');
+    }
+}
+
+const RECIPE_COMPOSE_MAX_BYTES = 262_144;
+
+/** A recipe path as the repository names it: no leading `./`. */
+const repoPath = (path: string) => path.replace(/^(?:\.\/)+/, '');
+
+/**
+ * The PR's base commit lacks a compose file the environment's recipe names (the recipe comes from the default branch, the
+ * base side boots the PR's base commit): a base from before the recipe cannot boot, and its failure would read as one
+ * on main. The trigger answers it with its own reason (`base_predates_recipe`).
+ */
+export class BasePredatesRecipeException extends ConflictException {
+    constructor() {
+        super("This pull request's base predates the environment's recipe; once its base branch has the recipe's compose files, update the branch");
     }
 }
 
@@ -198,6 +217,10 @@ export class RuntimeRunRequestBuilder {
         if (!environment?.imageId) {
             throw new EnvironmentNotPreparedException();
         }
+        // A simulation runs past PRs, merged or closed, that nobody can update: the check's answer would ask for the impossible.
+        if (input.trigger !== 'simulate' && own.repositoryId === env.repositoryId && (await this.recipeMissingAtBase({ ...orgTeam, ...repo, sha: head.baseSha }, environment.servingRecipe?.recipe))) {
+            throw new BasePredatesRecipeException();
+        }
         const members = await this.membersOf(env, own.repositoryId);
         const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha, baseSha: head.baseSha }));
         const now = this.now();
@@ -226,6 +249,7 @@ export class RuntimeRunRequestBuilder {
         const grants = await this.bindings?.pin(env, runId, !head.fork && !botAuthored(head) && input.trigger !== 'external_finding', environment.configurationRevision);
         return RuntimeRunRequestedSchema.parse({
             ...(grants?.roles ? { configuredRoles: grants.roles } : {}),
+            ...(grants?.logins ? { configuredLogins: grants.logins } : {}),
             ...(grants?.app ? { appCredentials: grants.app } : {}),
             runId,
             attempt,
@@ -489,6 +513,35 @@ export class RuntimeRunRequestBuilder {
     /** A fork's code runs on a smaller LLM budget than the plan's per-Run one (ADR-030). */
     private maxTokensFor(fork: boolean): number {
         return fork ? forkRunMaxTokens(this.config.llmBudget.perRun) : this.config.llmBudget.perRun;
+    }
+
+    /**
+     * Whether a compose file the serving recipe names is absent at the PR's base commit. A file the claim lays itself is
+     * never looked for: Kody's authored `files` and a committed recipe's `.kodus/` `buildFiles` reach both sides from the
+     * setup's record (recipe-for-claim.ts), so a base without them still boots. False whenever it cannot be told (no
+     * recipe, no compose file named, a platform that cannot read it, a Git failure): the Run goes on as before.
+     */
+    private async recipeMissingAtBase(
+        target: OrgTeam & { repositoryId: string; repositoryName: string; sha: string },
+        recipe: Pick<EnvironmentRecipeRecord, 'state' | 'content' | 'files' | 'buildFiles'> | undefined,
+    ): Promise<boolean> {
+        const parsed = recipe?.content ? parseRecipe(recipe.content) : undefined;
+        if (!parsed?.ok) return false;
+        // What recipeForClaimOf lays: Kody's files, else the committed recipe's build files, and only for a recipe found.
+        const laidFiles = recipe?.state === 'found' ? (recipe.files?.length ? recipe.files : (recipe.buildFiles ?? [])) : [];
+        const laid = new Set(laidFiles.map((f) => repoPath(f.path)));
+        try {
+            for (const file of parsed.recipe.composeFiles) {
+                const path = repoPath(file);
+                if (laid.has(path)) continue;
+                const text = await this.git.readFileAtCommit({ ...target, path, maxBytes: RECIPE_COMPOSE_MAX_BYTES });
+                if (text === null) return true;
+            }
+        } catch (error) {
+            this.logger.warn({ message: 'Runtime: the recipe could not be read at the base commit; the Run goes on', context: RuntimeRunRequestBuilder.name, error: error as Error, metadata: { organizationId: target.organizationId, repositoryId: target.repositoryId } });
+            return false;
+        }
+        return false;
     }
 
     private ensureTokenConfig(): void {

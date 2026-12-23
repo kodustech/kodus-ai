@@ -1,4 +1,5 @@
 import { GetRuntimeBillingSummaryUseCase } from '../application/use-cases/runtime-billing.use-case';
+import { MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING } from '../../contracts/machine-size';
 import { currentUsageMonth } from '../domain/usage-report';
 import { runtimeBillingSummary } from '../domain/runtime-billing';
 
@@ -9,8 +10,22 @@ describe('Runtime compute billing', () => {
         expect(runtimeBillingSummary(month, [], { valid: true, planType: String(plan), numberOfLicenses: 3 }, null).includedMinutes).toBe(expected);
     });
     it('weights every VM-minute and prices only the excess', () => {
-        const usage = [8192, 16384, 32768, 65536].map(memoryMb => ({ memoryMb, minutes: 50 }));
-        expect(runtimeBillingSummary(month, usage, null, 5)).toMatchObject({ usedStandardMinutes: 600, remainingIncludedMinutes: 0, overageUsd: 0.1, prepaidBalanceUsd: 5 });
+        const usage = MACHINE_SIZE_PRESETS.map(size => ({ size, memoryMb: null, minutes: 100 }));
+        expect(runtimeBillingSummary(month, usage, null, 5)).toMatchObject({ usedStandardMinutes: 1050, remainingIncludedMinutes: 0, overageUsd: 1.1, prepaidBalanceUsd: 5 });
+    });
+    // Behavior (2026-12-23): a claim on a host of its own records the memory that host granted (29729 MB of a 32 GB VM), which is no
+    // preset's nominal memory, so every L and XL minute was billed at S's price.
+    it('bills the size the environment chose, whatever memory its host granted', () => {
+        const used = (size: 'small' | 'large' | null, memoryMb: number) => runtimeBillingSummary(month, [{ size, memoryMb, minutes: 10 }], null, null).usedStandardMinutes;
+        expect(used('large', 29_729)).toBe(30);
+        // An S environment upsized to an XL host, while no pool of its shape exists, still pays S.
+        expect(used('small', 60_000)).toBe(10);
+        // Claims recorded before the size was kept: the exact catalog memory, else the minimum rate.
+        expect(used(null, 32_768)).toBe(30);
+        expect(used(null, 29_729)).toBe(10);
+    });
+    it('keeps every multiplier at its size price over the S price, so included and paid minutes agree', () => {
+        for (const p of MACHINE_SIZE_PRESETS) expect(MACHINE_SIZE_PRICING[p].multiplier).toBeCloseTo(MACHINE_SIZE_PRICING[p].usdPerVmMinute / MACHINE_SIZE_PRICING.small.usdPerVmMinute, 9);
     });
     it('uses the live organization license and wallet independently', async () => {
         const org = { organizationId: 'org' };

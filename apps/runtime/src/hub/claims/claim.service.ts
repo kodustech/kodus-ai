@@ -1,5 +1,6 @@
 import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, MACHINE_HOLDING_CLAIM_STATES, OPEN_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { type AcquireRequest, type Blocked, buildCacheLogFields, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
+import { type MachineSize, presetOfSize } from '@libs/runtime/contracts/machine-size';
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
 import { LATEST_IMAGE } from '@libs/runtime/gate/gate';
 import { type BootPhases, type ClaimRepo, type ClaimSubmodule, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, recipeContentForCell, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
@@ -74,7 +75,7 @@ export type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource' | 'repoSour
  * the hosts a sandbox claim may reach (sandbox.acquire egressAllow), on top
  * of the hosts approved for sandboxes (never an environment's, G5).
  */
-export type AcquireInput = AcquireRequest & { expose: Claim['manifest']['expose']; repo?: RepoRef; repoToken?: string; sandboxEgress?: string[];
+export type AcquireInput = AcquireRequest & { /** The size the environment chose (`size` may be its host's grant): the claim is billed at it. */ contractedSize?: MachineSize; expose: Claim['manifest']['expose']; repo?: RepoRef; repoToken?: string; sandboxEgress?: string[];
     /** In place of repoToken: the repository's tarball the hub holds for the claim (feature hubSource), or the forge's signed link (feature linkSource). */
     repoSource?: RepoSource;
     /** A sandbox claim that asked for the org's secrets (SandboxOpen.secrets). */
@@ -567,6 +568,14 @@ export class ClaimService {
         const conn = this.connections.require(cellId);
         let at = this.now().getTime();
         const ids = { cellId, claimId, runId: req.runId, orgId: req.organizationId, environmentId: req.environmentId };
+        // A cell that does not name loginSessions cannot hold a login: its bindings are left out of the claim (and of the token),
+        // so the worker withholds just those roles (its sign-in answers unavailable) and the Run goes on, instead of blocking.
+        if (req.environmentBindings?.some((b) => b.consumer === 'login') && !supports(session, 'loginSessions')) {
+            const kept = req.environmentBindings.filter((b) => b.consumer !== 'login');
+            this.log('warn', 'claim.login_bindings_dropped', { ...ids, dropped: req.environmentBindings.length - kept.length });
+            const { environmentBindings: _dropped, ...rest } = req;
+            req = kept.length ? { ...rest, environmentBindings: kept } : rest;
+        }
         const refused = await this.refusalBeforeAdmission(session, ids, req);
         if (refused) return refused;
         // The image store's credential, and for a suite shard the PR image its builder is pushing (waited for here, before any
@@ -740,8 +749,10 @@ export class ClaimService {
         }
         if (req.environmentBindings?.length) {
             const permitted = (req.consumer === 'suite' || req.consumer === 'runtime' || (req.consumer === 'preview' && req.previewSecrets)) && req.ref.side !== 'setup' && !req.forkPullRequest &&
-                req.environmentBindings.every(b => (b.consumer === 'app' && (req.consumer !== 'suite' || !!b.service)) || (req.consumer === 'suite' ? b.consumer === 'suite' : req.consumer === 'runtime' && b.consumer === 'probe'));
-            if (!permitted || !supports(session, 'environmentBindings') || !this.opts.secretTokens)
+                req.environmentBindings.every(b => (b.consumer === 'app' && (req.consumer !== 'suite' || !!b.service)) || (req.consumer === 'suite' ? b.consumer === 'suite' : req.consumer === 'runtime' && (b.consumer === 'probe' || b.consumer === 'login')));
+            // A login binding goes only to a cell that names loginSessions: an older one would refuse the consumer at decode.
+            const loginOk = !req.environmentBindings.some(b => b.consumer === 'login') || supports(session, 'loginSessions');
+            if (!permitted || !loginOk || !supports(session, 'environmentBindings') || !this.opts.secretTokens)
                 return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'environment_binding_unavailable', message: 'The claim cannot receive the configured environment credential.' }] };
         }
         if (req.consumer === 'suite' && !supports(session, 'suite')) {
@@ -828,6 +839,7 @@ export class ClaimService {
         // from a cell that does not.
         const workloadMemoryMb = sizeMb ?? session.defaultClaimSize?.memoryMb;
         const cpus = req.size?.cpus ?? (req.consumer === 'sandbox' ? session.sandboxClaimSize?.cpus : undefined) ?? session.defaultClaimSize?.cpus;
+        const machineSize = req.contractedSize ? presetOfSize(req.contractedSize) : null;
         return {
             metering: {
                 driver: session.driver,
@@ -836,6 +848,7 @@ export class ClaimService {
                 allocatableMb: sizes?.allocatableMb ?? null,
                 ...(cpus ? { cpus } : {}),
                 ...(workloadMemoryMb ? { workloadMemoryMb } : {}),
+                ...(machineSize ? { machineSize } : {}),
             },
         };
     }
@@ -920,7 +933,7 @@ export class ClaimService {
                 throw new CellUnavailableError('the physical admission ticket is no longer valid');
             const bindingToken = req.environmentBindings?.length ? await this.opts.secretTokens!.mint({
                 organizationId: req.organizationId, claimId: ids.claimId, ttlSeconds: claimTokenTtlSeconds(new Date(hardExpiresAt), this.now()),
-                environment: { id: req.environmentId, refs: req.environmentBindings.map(b => b.ref + '-v' + b.version) },
+                environment: { id: req.environmentId, refs: req.environmentBindings.flatMap(b => [b.ref + '-v' + b.version, ...(b.emailRef ? [b.emailRef + '-v1'] : [])]) },
             }) : undefined;
             if (bindingToken || secretsToken) await this.store.markClaimSecrets(ids.claimId);
             // Before the frame: the cell may ask /cells/source on any replica as soon as it reads it.
@@ -1204,7 +1217,7 @@ export class ClaimService {
             claimId,
             cellId,
             cellOwner: session.owner,
-            ...(session.features?.includes('browserExplore') ? { capabilities: { browserExplore: 'v1' as const } } : {}),
+            ...claimCapabilities(session.features),
             ...withRunIdentity(runIdentityFor(session, req)),
             leaseExpiresAt,
             hardExpiresAt,
@@ -1449,3 +1462,12 @@ function runIdentityFor(session: CellSession, req: AcquireInput): ClaimRunIdenti
 }
 
 const withRunIdentity = (identity: ClaimRunIdentity | undefined) => (identity ? { identity } : {});
+
+/** What a claim's cell may be asked beyond the base protocol (Claim.capabilities): none when it names neither. */
+function claimCapabilities(features: readonly string[] | undefined): Pick<Claim, 'capabilities'> {
+    const capabilities = {
+        ...(features?.includes('browserExplore') ? { browserExplore: 'v1' as const } : {}),
+        ...(features?.includes('loginSessions') ? { loginSessions: 'v1' as const } : {}),
+    };
+    return Object.keys(capabilities).length ? { capabilities } : {};
+}

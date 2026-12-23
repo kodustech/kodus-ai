@@ -80,6 +80,9 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 		if err := d.diskShort(ctx); err != nil {
 			return driver.MachineRef{}, err
 		}
+		// Its build starts minutes of downloads from now: what BuildKit reads
+		// as it starts is in memory by then.
+		d.states.Warm(spec.OrgID, spec.EnvironmentID)
 	}
 	tags := spec.AllTags()
 	name := machineName(spec)

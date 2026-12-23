@@ -89,6 +89,9 @@ const UNCHECKED_WITHHOLD_REASONS: ReadonlySet<string> = new Set([
     'evidence_error',
 ]);
 
+/** Files whose searched names the done log lists; the count covers all. */
+const MAX_FILES_IN_SYMBOLS_LOG = 20;
+
 /**
  * Agent that validates code changes against Kody Rules (team-defined rules).
  *
@@ -333,6 +336,10 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         // the hunk names nothing to search for (#2947): not a failure, counted
         // so the case stays visible in the run's log.
         let symbolReferencesUnsearched = 0;
+        // The names each file searched, so a rule's miss can be traced to what
+        // its lookup was asked; bounded, the names are identifiers only.
+        const symbolsSearched: Record<string, string[]> = {};
+        let symbolReferencesOverCap = 0;
         if (judgeRules.length > 0) {
             const { byokConfig, main } = await resolveReviewAgentModel(
                 input,
@@ -767,6 +774,21 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                     contextSlices.set(file.filename, retrieved.slices);
                 }
                 if (retrieved.noSymbolToSearch) symbolReferencesUnsearched++;
+                if (retrieved.symbolsSearched?.length) {
+                    if (
+                        Object.keys(symbolsSearched).length <
+                        MAX_FILES_IN_SYMBOLS_LOG
+                    ) {
+                        symbolsSearched[file.filename] =
+                            retrieved.symbolsSearched;
+                    }
+                    if (
+                        (retrieved.symbolsNamed ?? 0) >
+                        retrieved.symbolsSearched.length
+                    ) {
+                        symbolReferencesOverCap++;
+                    }
+                }
                 const unmetUuids = new Set(
                     retrieved.unmet
                         .map((r) => r.uuid)
@@ -1198,6 +1220,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 lookupExists: ls.exists,
                 lookupFailures: ls.failures,
                 symbolReferencesUnsearched,
+                ...(Object.keys(symbolsSearched).length
+                    ? { symbolsSearched, symbolReferencesOverCap }
+                    : {}),
             },
         });
 

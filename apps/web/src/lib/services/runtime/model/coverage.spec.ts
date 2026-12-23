@@ -4,6 +4,7 @@ import {
     regressionRun,
     regressionView,
 } from "./__fixtures__/run-detail";
+import { UNREACHABLE_ONLY_TITLE } from "../labels";
 import { coverageRows, untestedReason } from "./coverage";
 import { plainText } from "./rich-text";
 import { buildRunPaths } from "./run-paths";
@@ -131,6 +132,19 @@ describe("coverageRows", () => {
         expect(plainText(rows.at(-1)!.detail)).toBe("No check reached it.");
     });
 
+    it("a Review as code Run stored without the planner's cause says no request reaches its files, as its headline does", () => {
+        const uncovered = [{ entryPoint: "pkg/main.go", reason: "no_probe" as const, noProbeCause: "planner_declined" as const }];
+        const reviewAsCode = partlyTestedRun({
+            uncovered,
+            check: { conclusion: "neutral", title: UNREACHABLE_ONLY_TITLE },
+        });
+        const rowOf = (run: ReturnType<typeof partlyTestedRun>) =>
+            plainText(coverageRows(buildRunPaths(run, partlyTestedView().steps), run).at(-1)!.detail);
+        expect(rowOf(reviewAsCode)).toBe("No test for this file: Kody judged that no request can reach it.");
+        // Any other partly tested Run keeps the line of a report with no cause.
+        expect(rowOf(partlyTestedRun({ uncovered }))).toBe("No test for this file: Kody could not test it.");
+    });
+
     it("an undecided probe says why by its verdict", () => {
         const run = partlyTestedRun({
             probes: [
@@ -171,6 +185,26 @@ describe("report facts in plain words", () => {
         expect(plainText(reason.detail)).toBe(
             "No test for this file: Kody explored the app but found no request that reaches it.",
         );
+    });
+
+    it("says why the planner declined a file by its closed cause, and points a login to the environment", () => {
+        const say = (declinedCause?: any) =>
+            untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "planner_declined", ...(declinedCause ? { declinedCause } : {}) }, "env-1");
+        expect(plainText(say("no_request_reaches").detail)).toBe("No test for this file: Kody judged that no request can reach it.");
+        expect(plainText(say("could_not_trace").detail)).toBe("No test for this file: Kody could not find the request that reaches it.");
+        expect(plainText(say("port_not_target").detail)).toBe(
+            "No test for this file: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
+        );
+        expect(plainText(say("job_only").detail)).toBe(
+            "No test for this file: only a queue, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so no probe can reach it from outside. Check it by hand, or through the request that enqueues it.",
+        );
+        expect(plainText(say("other").detail)).toBe("No test for this file: Kody could not test it.");
+        expect(plainText(say().detail)).toBe("No test for this file: Kody could not test it.");
+        const login = say("needs_login");
+        expect(plainText(login.detail)).toBe(
+            "No test for this file: the request that reaches it needs a login and Kody had no Header / Token test account it could use for it. Add or check one under Test Accounts & Auth on the environment page (email and password accounts sign in Flows, not probes).",
+        );
+        expect(login.action?.href).toContain("env-1");
     });
 
     it("says the probe could not authenticate without claiming both versions refused it", () => {

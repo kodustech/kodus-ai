@@ -13,6 +13,8 @@ import { learnFromSetup } from './learn-from-failure';
 import { SetupLearnLoop } from './learn-loop';
 import { refusedBeforeBoot, resolveRef } from './resolve-ref';
 import { resolveRecipe } from './resolve-recipe';
+import { countSetupOutcome } from './setup-journal';
+import { endStrandedSetup, type StrandedSetupCause } from './stranded-setup';
 import { atCommit, envFor, openSetup, settle, type SetupDeps, type SetupEnvFactory, type SetupExecutionOptions, type SetupExpose, type SetupOptions, type SetupRun, type SetupStepRunner } from './setup-scope';
 
 // The setup of an environment (runtime.environment.setup_requested), run as
@@ -39,6 +41,7 @@ export type { EnvironmentSetupStore } from './environment-setup.store';
 export type { SetupEnvFactory, SetupExecutionOptions, SetupExpose, SetupOptions, SetupStepRunner } from './setup-scope';
 export { carriedBuildCell, setupCorrelationId } from './setup-scope';
 export { countSetupOutcome } from './setup-journal';
+export { strandedSetupBlockerOf, type StrandedSetupCause } from './stranded-setup';
 export { BUILD_TIMEOUT_TITLE, lastAuthoredRecipe, recipeFailureOf, repairFailureOf } from './recipe-failure';
 export { BAKED_IMAGE, BOOT_PROGRESS_POLL_MS, cleanBootsOf, READY_CHECK_CEILING_MARGIN_SECONDS, SETUP_CAPACITY_WAIT_MS } from './boot-once';
 export { BLOCKER_MESSAGE_MAX, blockerMessage, causeLine } from './blocker-message';
@@ -91,6 +94,22 @@ export class EnvironmentSetupService {
         const run = atCommit(setup, sha);
         if (!(await resolveRecipe(run))) return settle(run);
         return bootAndRepair(run);
+    }
+
+    /** The environments' setups whose record still says `setting_up`, oldest update first (the engine's setup sweep). */
+    runningSetups(limit: number): Promise<EnvironmentSetupRecord[]> {
+        return this.deps.store.running?.(limit) ?? Promise.resolve([]);
+    }
+
+    /**
+     * Ends, blocked on `cause`, a setup whose workflow will never end it (cancelled, errored, of a release no worker
+     * runs). Written outside any workflow, and only while the row still holds that setup running. True when it wrote.
+     */
+    async endStranded(rec: EnvironmentSetupRecord, cause: StrandedSetupCause, now: Date): Promise<boolean> {
+        const ended = endStrandedSetup(rec, cause, now.toISOString());
+        const wrote = (await this.deps.store.endRunning?.(ended)) ?? false;
+        if (wrote) countSetupOutcome(this.deps.opts.metrics, ended);
+        return wrote;
     }
 }
 

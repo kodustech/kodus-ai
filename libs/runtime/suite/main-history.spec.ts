@@ -71,6 +71,14 @@ describe('baselineDue', () => {
         expect(baselineDue({ ...base, map: { suiteDigest: 'd1', finishedAt: NOW - MAP_MAX_AGE_MS - 1 } })).toEqual({ due: true, reason: 'map_stale' });
     });
 
+    // prod 2026-12-19: a suite whose runs give no coverage dumps never gets a complete map, and every new template ran the
+    // whole suite again for it. Once the newest baseline of this digest tried and got an incomplete map, only the cadence asks.
+    it('does not hold baselines for a map the newest baseline could not produce', () => {
+        expect(baselineDue({ ...base, map: undefined, mapUnavailable: true })).toEqual({ due: false, reason: 'lazy' });
+        expect(baselineDue({ ...base, map: undefined, mapUnavailable: true, suiteDigest: 'd2' })).toEqual({ due: true, reason: 'digest_changed' });
+        expect(baselineDue({ ...base, map: undefined, mapUnavailable: true, cadenceMs: 1_000 })).toEqual({ due: true, reason: 'cadence' });
+    });
+
     // An environment that keeps no map is never asked for a baseline because of one.
     it('ignores the map when none is kept', () => {
         expect(baselineDue({ ...base, keepsMap: false, map: undefined })).toEqual({ due: false, reason: 'lazy' });

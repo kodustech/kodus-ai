@@ -100,6 +100,8 @@ export interface GraphEdgeJson {
     file_path: string;
     line: number;
     confidence?: number;
+    /** Set by kodus-graph on guessed edges (event emitter → listener). */
+    provenance?: 'heuristic';
 }
 
 // ---------------------------------------------------------------------------
@@ -281,11 +283,16 @@ export class AstGraphRepository {
                     params,
                 );
             }
-            for (let i = 0; i < edges.length; i += EDGE_CHUNK_SIZE) {
+            // ast_edges has no provenance column: a stored heuristic edge
+            // would come back as a plain call, so it is not stored.
+            const storedEdges = edges.filter(
+                (e) => e.provenance !== 'heuristic',
+            );
+            for (let i = 0; i < storedEdges.length; i += EDGE_CHUNK_SIZE) {
                 signal?.throwIfAborted();
                 const { sql, params } = this.buildEdgeInsertSQL(
                     repoId,
-                    edges.slice(i, i + EDGE_CHUNK_SIZE),
+                    storedEdges.slice(i, i + EDGE_CHUNK_SIZE),
                     true,
                 );
                 delta.insertedEdges += await this.affectedRows(
@@ -697,6 +704,96 @@ export class AstGraphRepository {
         );
 
         return result[0]?.graph_json || '{"sha":"","nodes":[],"edges":[]}';
+    }
+
+    /**
+     * The nodes (no edges) whose name is in `names`, from any file but
+     * `excludeFiles`, test nodes left out, as a JSON array in the same shape
+     * as the subgraph export. At most `limit` of them, taken round-robin per
+     * name (every name's first definition, then every name's second, ...),
+     * so a name defined in many files cannot use up the others' share.
+     *
+     * The definitions whose parent is in `receiverTypes` (the types of the
+     * objects the added lines call into) are the ones a call resolves to: the
+     * first two of each class come before the round-robin, so no share cuts
+     * them, however many classes the added lines call. The rest are only
+     * likely, and rank within their name in this order: parent in
+     * `signatureTypes` (types the changed functions take or return), file in
+     * `preferFiles` (imported or already called), parent in `preferTypes`
+     * (every name in the changed files), file under `preferDirs` (the
+     * directories of the imported barrels, each ending in `/`), path.
+     * Served by idx_ast_nodes_repo_name.
+     */
+    async exportNamedNodesJsonString(
+        repoId: string,
+        names: string[],
+        excludeFiles: string[],
+        limit: number,
+        preferFiles: string[] = [],
+        preferTypes: string[] = [],
+        preferDirs: string[] = [],
+        receiverTypes: string[] = [],
+        signatureTypes: string[] = [],
+    ): Promise<string> {
+        if (names.length === 0 || limit <= 0) return '[]';
+
+        const result = await this.dataSource.query(
+            `SELECT COALESCE(json_agg(jsonb_strip_nulls(jsonb_build_object(
+                'kind', n.kind,
+                'name', n.name,
+                'qualified_name', n.qualified_name,
+                'file_path', n.file_path,
+                'line_start', COALESCE(n.line_start, 0),
+                'line_end', COALESCE(n.line_end, 0),
+                'language', COALESCE(n.language, ''),
+                'is_test', n.is_test,
+                'parent_name', n.parent_name,
+                'params', n.params,
+                'return_type', n.return_type,
+                'modifiers', n.modifiers
+            ))), '[]'::json)::text AS nodes_json
+            FROM (
+                SELECT *, of_receiver AND row_number() OVER (
+                    PARTITION BY name, parent_name ORDER BY rn
+                ) <= 2 AS resolves
+                FROM (
+                    SELECT *,
+                    -- IS TRUE: a NULL parent_name must not sort first.
+                    (parent_name = ANY($8::text[])) IS TRUE AS of_receiver,
+                    row_number() OVER (
+                        PARTITION BY name
+                        ORDER BY (parent_name = ANY($8::text[])) IS TRUE DESC,
+                                 (parent_name = ANY($9::text[])) IS TRUE DESC,
+                                 file_path = ANY($5::text[]) DESC,
+                                 (parent_name = ANY($6::text[])) IS TRUE DESC,
+                                 EXISTS (SELECT 1 FROM unnest($7::text[]) dir
+                                         WHERE starts_with(file_path, dir)) DESC,
+                                 file_path, line_start
+                    ) AS rn
+                    FROM ast_nodes
+                    WHERE repo_id = $1
+                      AND name = ANY($2::text[])
+                      AND NOT is_test
+                      AND kind <> 'Test'
+                      AND NOT (file_path = ANY($3::text[]))
+                ) ranked
+                ORDER BY resolves DESC, rn, name, file_path, line_start
+                LIMIT $4
+            ) n`,
+            [
+                repoId,
+                names,
+                excludeFiles,
+                limit,
+                preferFiles,
+                preferTypes,
+                preferDirs,
+                receiverTypes,
+                signatureTypes,
+            ],
+        );
+
+        return result[0]?.nodes_json || '[]';
     }
 
     // -----------------------------------------------------------------------

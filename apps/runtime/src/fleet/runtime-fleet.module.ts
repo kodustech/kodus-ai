@@ -196,6 +196,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             spares: { store: spareStore, installation: c.installation, recentEnvironments: (poolId, withinMs) => store.recentEnvironments(poolId, withinMs), templates: warmTemplates, egressHosts, sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)), log } },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
+            () => store.newestOpenDemand(),
         );
         this.reconciler.start();
         this.logger.write('info', 'runtime-fleet started', { installation: c.installation, providers: this.providers.kinds() });

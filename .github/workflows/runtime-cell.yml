@@ -53,6 +53,27 @@ jobs:
             - name: Browser runner Node tests (no browser or install)
               run: node --test --test-timeout=10000 browser-runner/*.test.mjs
 
+            # The privacy mask is proven in a real Chromium: the browser-runner's own lockfile pins playwright-core
+            # (1.64.1, the version of the runner image), and the same version installs the headless shell here. The
+            # step fails if any of those tests skipped or failed: a skip would be a mask nobody checked. `shell: bash` runs
+            # with pipefail, so a failing `node --test` fails the step through the `| tee`; the greps then read the report
+            # (the exit code alone is not what proves it).
+            - name: Browser runner privacy mask tests (real Chromium)
+              working-directory: apps/runtime-cell/browser-runner
+              env:
+                  PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  npm ci --ignore-scripts --no-audit --no-fund
+                  npx playwright-core install --with-deps chromium-headless-shell
+                  KODY_TEST_CHROMIUM="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+                  test -x "$KODY_TEST_CHROMIUM"
+                  export KODY_TEST_CHROMIUM
+                  node --test --test-timeout=60000 --test-reporter=tap privacy-mask.test.mjs | tee "$RUNNER_TEMP/privacy-mask.tap"
+                  grep -q '^# fail 0$' "$RUNNER_TEMP/privacy-mask.tap"
+                  grep -q '^# skipped 0$' "$RUNNER_TEMP/privacy-mask.tap"
+
             - name: Set up Go
               uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
               with:

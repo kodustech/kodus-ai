@@ -136,9 +136,18 @@ type Config struct {
 type Registries struct {
 	cfg Config
 	mu  sync.Mutex
-	// holds counts the builds on each environment's seed storage.
-	holds map[string]int
-	hooks hooks
+	// holds counts the builds on each environment's seed storage (a seeding
+	// build for its whole build, any other while it links the seed), and
+	// claimHolds the seeding builds of each claim (renewSeed tells a
+	// sibling's from another setup's; a pull request linking is neither).
+	holds      map[string]int
+	claimHolds map[string]map[string]int
+	// seededBy is the claim that last renewed an environment's seed storage,
+	// and sharing the claims that found it held by another setup's build
+	// and write on top of it (renewSeed): neither wipes the seed again.
+	seededBy map[string]string
+	sharing  map[string]map[string]bool
+	hooks    hooks
 }
 
 // hooks are the seams only tests set; nil in production.
@@ -152,7 +161,7 @@ type hooks struct {
 
 // New is the registries of a cell on cfg.
 func New(cfg Config) *Registries {
-	return &Registries{cfg: cfg, holds: map[string]int{}}
+	return &Registries{cfg: cfg, holds: map[string]int{}, claimHolds: map[string]map[string]int{}, seededBy: map[string]string{}, sharing: map[string]map[string]bool{}}
 }
 
 func (s *Registries) log() *slog.Logger { return s.cfg.Log() }
@@ -272,7 +281,17 @@ func (s *Registries) Start(ctx context.Context, ref driver.MachineRef, service, 
 		s: s, seed: seeds, envKey: key, repo: Repo(service), tag: registryTag(ref.MachineID),
 		name: "kodus-registry-" + strconv.FormatInt(s.cfg.Now().UnixNano(), 36) + "-" + strconv.FormatInt(registrySeq.Add(1), 36),
 	}
-	r.release = s.hold(key, seedDir)
+	claim := ref.Tags[driver.TagClaim]
+	if !seeds {
+		// A build that does not seed reads the seed only while it links it:
+		// its links are hard links, which outlive the seed. It is no setup's
+		// build, so it never keeps one from renewing the seed.
+		claim = ""
+	}
+	r.release = s.hold(key, seedDir, claim)
+	if seeds {
+		s.renewSeed(key, seedDir, claim)
+	}
 	fail := func(err error) (*Registry, error) {
 		r.Stop(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("%w: image registry: %w", driver.ErrImageLoad, err)
@@ -291,6 +310,7 @@ func (s *Registries) Start(ctx context.Context, ref driver.MachineRef, service, 
 			return fail(err)
 		}
 		n, err := s.linkSeed(seedDir, r.dir, r.repo)
+		r.release()
 		if err != nil {
 			s.log().Warn("build.registry.seed_link_failed", "machine", ref.MachineID, "service", service, "err", err)
 		}
@@ -422,11 +442,18 @@ func (r *Registry) Stop(ctx context.Context) {
 }
 
 // hold counts a build on an environment's seed storage until the returned
-// release. The first holder wipes a seed past its bound.
-func (s *Registries) hold(key, seedDir string) func() {
+// release: a seeding build of claim, or with claim "" a build that only reads
+// the seed. The first holder wipes a seed past its bound.
+func (s *Registries) hold(key, seedDir, claim string) func() {
 	s.mu.Lock()
 	first := s.holds[key] == 0
 	s.holds[key]++
+	if claim != "" {
+		if s.claimHolds[key] == nil {
+			s.claimHolds[key] = map[string]int{}
+		}
+		s.claimHolds[key][claim]++
+	}
 	s.mu.Unlock()
 	if first {
 		if size, err := storageSize(seedDir); err != nil || size > s.cfg.KeepBytes {
@@ -441,9 +468,66 @@ func (s *Registries) hold(key, seedDir string) func() {
 			if s.holds[key]--; s.holds[key] <= 0 {
 				delete(s.holds, key)
 			}
+			if claim != "" {
+				if s.claimHolds[key][claim]--; s.claimHolds[key][claim] <= 0 {
+					delete(s.claimHolds[key], claim)
+				}
+			}
+			if len(s.claimHolds[key]) == 0 {
+				delete(s.claimHolds, key)
+			}
 			s.mu.Unlock()
 		})
 	}
+}
+
+// renewSeed wipes the seed storage before the first seeding build of a claim
+// other than the one that wrote it, so the seed holds the images of one
+// setup: the next pull request builds link that setup's layers, and the
+// layers of the images before it are of no use to them. Before, every
+// incremental setup on a host made from a template added its image's new
+// layers to the seed, which was wiped only past Config.KeepBytes (40 GB): the
+// template grew by a couple of GB a generation until a setup no longer fitted
+// the disk beside the BuildKit state, the images and the disk margin. The
+// seeding builds of one claim (one per service) share the seed. A seed another
+// setup's build holds stays, for the whole claim; a pull request build that
+// links it does not keep it.
+func (s *Registries) renewSeed(key, dir, claim string) {
+	if claim == "" {
+		return
+	}
+	s.mu.Lock()
+	// Only a seeding build of another claim keeps the seed: the services of
+	// one setup build side by side, and each holds the seed before the first
+	// renews it (none serves it before its own renewal, so the first one's
+	// wipe takes nothing a sibling wrote). A pull request build linking it is
+	// not counted: what it linked is its own. The decision and the move are
+	// one step under the lock, so no later claim's seed is taken by this one.
+	others := 0
+	for c, n := range s.claimHolds[key] {
+		if c != claim {
+			others += n
+		}
+	}
+	fresh := s.seededBy[key] != claim && !s.sharing[key][claim] && others == 0
+	var moved string
+	var err error
+	if fresh {
+		// The seed is this claim's: its later services keep what it writes.
+		s.seededBy[key] = claim
+		delete(s.sharing, key)
+		moved, err = s.moveAside(dir)
+	} else if s.seededBy[key] != claim {
+		// A claim that found the seed held by another writes on top of it
+		// without taking it over: its later services do not wipe what its
+		// first one wrote, nor do those of the claim that renewed it.
+		if s.sharing[key] == nil {
+			s.sharing[key] = map[string]bool{}
+		}
+		s.sharing[key][claim] = true
+	}
+	s.mu.Unlock()
+	s.removeMoved(moved, err)
 }
 
 // wipeSeed removes a seed storage no other build holds (the caller holds it).
@@ -459,6 +543,11 @@ func (s *Registries) wipeSeed(key, dir string) {
 		moved, err = s.moveAside(dir)
 	}
 	s.mu.Unlock()
+	s.removeMoved(moved, err)
+}
+
+// removeMoved removes a seed moveAside took out of the tree, outside the lock.
+func (s *Registries) removeMoved(moved string, err error) {
 	if err != nil {
 		s.log().Warn("build.registry.seed_wipe_failed", "err", err)
 		return

@@ -61,10 +61,10 @@ ARG AST_GREP_VERSION=0.45.3
 ARG AST_GREP_SHA256_AMD64=f8ac830881339d1edee6b2652f54798c0f4da5a827f2db38a08ee31117783ce8
 ARG AST_GREP_SHA256_ARM64=b39cfbc58da4b869a88b8a4bc57bd5deb0d24541e704cf7c257da7b53ec81c8f
 # kodus-graph's npm tarball: the registry's dist.integrity
-# (sha512-NBp+BAW0/LIdqqhJezVK6i7L5wECxzifjFlISgBwmxHgJF4pYs0t2gT6qHYneM7qMK8tF3Vuh9DhXh8n66Yf1A==),
+# (sha512-1SaJ5jnOoUc+WhRfH5US/MkedWkIFLDG5ZEvsngSv1FKSCXn3ZhFbafCzY1ihnKgSQCvI0aMZVaYriHeBN0+Jw==),
 # in hex.
-ARG KODUS_GRAPH_VERSION=0.3.0
-ARG KODUS_GRAPH_SHA512=341a7e0405b4fcb21daaa8497b354aea2ecbe70102c7389f8c59484a00709b11e0245e2962cd2dda04faa8762778ceea30af2d17756e87d0e15e1f27eba61fd4
+ARG KODUS_GRAPH_VERSION=0.3.4
+ARG KODUS_GRAPH_SHA512=d52689e639cea1473e5a145f1f9512fcc91e75690814b0c6e5912fb27812bf514a4825e7dd98456da7c2cd8d628672a04900af23468c655698ae21de04dd3e27
 # The licences the image redistributes and that no download carries:
 # each project's own file at the tag of the version above, by sha256 (bump
 # them with the version). betterleaks ships its LICENSE in its tarball;
@@ -125,8 +125,10 @@ USER 1000
 # --ignore-scripts runs no package's lifecycle script (the @ast-grep/lang-*
 # postinstall only places a parser each package already ships as a
 # prebuild, which it loads). To bump kodus-graph: change its version and
-# sha512 above, then run `bun install --lockfile-only --ignore-scripts` in
-# sandbox-image/kodus-graph next to that tarball, with this BUN_VERSION.
+# sha512 above, then delete bun.lock and run
+# `bun install --lockfile-only --ignore-scripts` in sandbox-image/kodus-graph
+# next to that tarball, with this BUN_VERSION (with the old lockfile in place
+# bun keeps the previous version's dependencies).
 COPY --chown=1000:1000 sandbox-image/kodus-graph/package.json sandbox-image/kodus-graph/bun.lock /home/node/kodus-graph/
 RUN --mount=type=bind,from=analyzers,source=/kodus-graph.tgz,target=/home/node/kodus-graph/kodus-graph.tgz \
     cd /home/node/kodus-graph && bun install --frozen-lockfile --production --ignore-scripts

@@ -80,7 +80,7 @@ export interface RunDiagnosisInput {
     bootTiming?: Partial<Record<'base' | 'pr', { buildMs?: number }>>;
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
-    uncovered?: Array<{ reason: string; noProbeCause?: string; notBootedService?: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string; refusedRole?: string }>;
+    uncovered?: Array<{ reason: string; noProbeCause?: string; declinedCause?: string; notBootedService?: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string; refusedRole?: string }>;
     /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
     bootFailure?: { side?: 'base' | 'pr'; signature: string; title: string; errorLine?: string; logTail?: string[] };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
@@ -124,6 +124,9 @@ const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
     if (i.bootMs !== undefined && Number.isFinite(start) && Number.isFinite(end)) out.proofMs = Math.max(0, end - (start + i.bootMs));
     return out;
 };
+
+/** Every entry point the planner declined carries the closed cause needs_login (a mix has more than one fix, so it keeps the generic one). */
+export const allNeedLogin = (declined: ReadonlyArray<{ declinedCause?: string }>): boolean => declined.length > 0 && declined.every((u) => u.declinedCause === 'needs_login');
 
 const sideName = (s: 'base' | 'pr') => (s === 'pr' ? 'PR' : 'base');
 
@@ -192,9 +195,14 @@ const coreOf = (i: RunDiagnosisInput): Core => {
                 return { verdict: partly, cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
             if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
                 return { verdict: partly, cause: 'route_not_served', causeText: 'main and this pull request both answered 404 or 405 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404 or 405, check that the recipe's start command boots this app at its current main." };
+            // A PR that did not boot (its memory, or the egress proxy) never reached the changed code: that cause wins over a login.
             const oomPartly = outOfMemoryOf(i.bootFailure);
             if (oomPartly) return { verdict: partly, ...oomPartly };
             if (i.prEgressDenied) return { verdict: partly, cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
+            // Nothing compared and every untested entry point is one the planner declined for a login: the fix is a test account, not a rerun.
+            const declined = (i.uncovered ?? []).filter((u) => u.reason === 'no_probe' && u.noProbeCause === 'planner_declined');
+            if (nothing && declined.length === (i.uncovered ?? []).length && allNeedLogin(declined))
+                return { verdict: partly, cause: 'not_authenticated', causeText: 'the requests that reach the changed code need a login and Kody had no test account it could use for them, so nothing could be tested', fix: 'Add or check a Header / Token test account under Test Accounts & Auth on the environment page (an email and password account signs in Flows, not probes), or a `roles:` block in the setup file (docs/runtime/probe-roles.md), then run again.' };
             // A service name the report's schema checked: changed files of a compose service the environment does not boot.
             const notBooted = i.uncovered?.find((u) => u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService);
             if (notBooted?.notBootedService)
@@ -246,6 +254,16 @@ const VERDICT_MAX = 200;
 const PHASE_MAX_MS = 86_400_000;
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const phaseMs = (ms: number | undefined) => (ms === undefined || !Number.isFinite(ms) ? undefined : Math.min(PHASE_MAX_MS, Math.max(0, Math.round(ms))));
+
+/**
+ * A PR boot the egress proxy stopped (bootFailure.deniedHosts, written by the worker's prBootDenied): the hosts the
+ * check asks to approve, at most 5, each at most 253 characters. Never on a regression. The report's `prEgressDenied`
+ * and the diagnosis read it from here, so the Run page and the report name the same cause as the check.
+ */
+export function prEgressDeniedOf(state: string, f: { side?: string; deniedHosts?: readonly string[] } | null | undefined): { hosts: string[] } | undefined {
+    if (state === 'regression' || f?.side !== 'pr' || !f.deniedHosts?.length) return undefined;
+    return { hosts: f.deniedHosts.slice(0, 5).map((h) => (h.length > 253 ? h.slice(0, 253) : h)) };
+}
 
 export function diagnoseRun(input: RunDiagnosisInput): RunDiagnosis {
     const core = coreOf(input);

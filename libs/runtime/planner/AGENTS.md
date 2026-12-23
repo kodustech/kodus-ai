@@ -54,6 +54,7 @@ Imported by:
 - [`apps/runtime/src/worker/intent`](../../../apps/runtime/src/worker/intent/AGENTS.md)
 - [`apps/runtime/src/worker/run`](../../../apps/runtime/src/worker/run/AGENTS.md)
 - [`libs/runtime/api/application`](../api/application/AGENTS.md)
+- [`libs/runtime/api/application/e2e-repair`](../api/application/e2e-repair/AGENTS.md)
 - [`libs/runtime/api/application/recipe-author`](../api/application/recipe-author/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](../api/application/use-cases/AGENTS.md)
 - [`libs/runtime/planner/import-graph`](import-graph/AGENTS.md)

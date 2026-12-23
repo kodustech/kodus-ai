@@ -955,3 +955,91 @@ describe('a rule-only intent: a quoted sentence whose request needs data made fi
         });
     });
 });
+
+describe('decideStatedIntent: an HTML page answered where the text names an API route', () => {
+    // A single-page app's static server answers its index.html for any path. A probe of `GET /till/history`
+    // sent to it gets that page, 200 on both sides, main and the PR differing only in the bundle's hash. A sentence
+    // that says the route answers 401 is then neither held nor failed: the request never reached that route.
+    const page = (bundle: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/index.${bundle}.js"></script></head><body><div id="app"></div></body></html>`;
+    const p = probe('intent-1', 'GET', '/till/history');
+    const htmlRound = (side: 'base' | 'pr', r: number, bundle: string): GateStep => {
+        const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 200, headers: { 'content-type': 'text/html' }, body: page(bundle) } } as unknown as ProbeResult;
+        return { stepId: `h${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+    };
+    const steps = [htmlRound('base', 1, 'ad2027a1'), htmlRound('base', 2, 'ad2027a1'), htmlRound('pr', 1, 'ed95d1f4')];
+    const said = check('intent-1', '`GET /till/history` responde 401 e o modal fica no erro.', { kind: 'status', status: 401 });
+    const decision = { verdict: 'not_reproduced' as const, reason: 'same on both sides' };
+
+    it('is no intent mismatch on a request no entry point of the diff backs', () => {
+        const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('not_reproduced');
+        expect(out.statedIntents).toEqual([expect.objectContaining({ assertions: 1, held: 0, inconclusive: 1, failures: [] })]);
+    });
+
+    it('still decides when only the PR answers a page (main answered JSON)', () => {
+        const json = (r: number): GateStep => {
+            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 401, headers: { 'content-type': 'application/json' }, body: '{"error":"unauthorized"}' } } as unknown as ProbeResult;
+            return { stepId: `j${++n}`, probeId: p.id, side: 'base', round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+        };
+        const out = decideStatedIntent(decision, [json(1), json(2), htmlRound('pr', 1, 'ed95d1f4')], [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    it('still decides on a route of the diff that serves the page itself', () => {
+        const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'GET /till/history', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    // Every page below answers a request no entry point of the diff backs, on both sides, through the real gate: the
+    // page server's answer, whatever the PR did to that page, decides no claim about the API route the text names
+    // (review of #3187). Telling a changed view from a changed fallback page would need another signal (the diff
+    // touching a view on that path), which the gate does not have: a server-rendered view the PR changed, reached by
+    // a route the diff does not map, is not decided either.
+    const pageReplay = (base: (r: number) => { status?: number; body: string }, pr: (r: number) => { status?: number; body: string }) => {
+        const at = (side: 'base' | 'pr', r: number, a: { status?: number; body: string }): GateStep => {
+            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: a.status ?? 200, headers: { 'content-type': 'text/html' }, body: a.body } } as unknown as ProbeResult;
+            return { stepId: `pg${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), expectedHolds: expectedHolds(p, result, undefined, [said]), readyStatus: READY };
+        };
+        const steps: GateStep[] = [];
+        let b = 0;
+        let r = 0;
+        const playBase = () => steps.push(at('base', ++b, base(b)));
+        const playPr = () => steps.push(at('pr', ++r, pr(r)));
+        playBase();
+        playBase();
+        playPr();
+        let d: GateDecision = decideProbe(steps, { pinnedImageId: IMAGE });
+        while (d.kind === 'more_rounds') {
+            for (let i = 0; i < d.base; i++) playBase();
+            for (let i = 0; i < d.pr; i++) playPr();
+            d = decideProbe(steps, { pinnedImageId: IMAGE });
+        }
+        const gated = decideNewEndpoint(d, steps, { addedByDiff: false });
+        return { gated, out: decideStatedIntent(gated, steps, [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE }) };
+    };
+    const spa = (head = '<title>Till</title>', extra = '') => `<!doctype html><html><head>${head}<script type="module" crossorigin src="/assets/index.ad2027a1.js"></script>${extra}</head><body><div id="app"></div></body></html>`;
+
+    it.each([
+        ['the PR adds a modulepreload link to the index', () => ({ body: spa() }), () => ({ body: spa(undefined, '<link rel="modulepreload" crossorigin href="/assets/vendor.c0ffee12.js">') }), 'finding'],
+        [
+            "the PR changed an SSR 404 page's layout",
+            () => ({ status: 404, body: '<!doctype html><html><head><title>Not found</title></head><body><main><h1>Not found</h1></main></body></html>' }),
+            () => ({ status: 404, body: '<!doctype html><html><head><title>Not found</title></head><body><div class="shell"><nav><a href="/">Home</a></nav><main><h1>Not found</h1></main></div></body></html>' }),
+            'finding',
+        ],
+        [
+            'the page carries per-request text, the same code on both sides',
+            (r: number) => ({ body: `<!doctype html><html><head><title>Till</title></head><body><main><p>Request ${(r * 7919).toString(36)}</p></main></body></html>` }),
+            (r: number) => ({ body: `<!doctype html><html><head><title>Till</title></head><body><main><p>Request ${(r * 104729).toString(36)}</p></main></body></html>` }),
+            'pre_existing',
+        ],
+        ['the PR edits only the index title', () => ({ body: spa() }), () => ({ body: spa('<title>Till POS</title>') }), 'finding'],
+        ['main and the PR differ only in the bundle hash', () => ({ body: spa() }), () => ({ body: spa().replace('ad2027a1', 'ed95d1f4') }), 'pre_existing'],
+    ] as const)('is no intent mismatch when %s: the gate\'s verdict stands', (_what, base, pr, verdict) => {
+        // The rounds carry the claim's expectation, as an intent probe's do (it fails on both sides: 200, not 401).
+        const { gated, out } = pageReplay(base, pr);
+        expect(gated.verdict).toBe(verdict);
+        expect(out.decision.verdict).toBe(verdict);
+        expect(out.statedIntents.every((s) => s.failures.length === 0)).toBe(true);
+    });
+});

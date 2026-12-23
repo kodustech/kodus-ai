@@ -44,7 +44,8 @@ func (r *Redactor) StepResult(b *protocol.StepResultBody) int {
 		}
 		kept := make([]protocol.BrowserExploreCandidate, 0, len(exploration.Candidates))
 		for _, candidate := range exploration.Candidates {
-			_, count := r.String(candidate.Selector)
+			// The account's local part alone does not drop a candidate (HitsBesideTokens); an email or a secret does.
+			count := r.HitsBesideTokens(candidate.Selector)
 			n += count
 			if count > 0 || len(kept) >= 32 {
 				exploration.Truncated = true

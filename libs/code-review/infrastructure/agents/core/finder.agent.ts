@@ -49,7 +49,10 @@ import {
 } from '@libs/code-review/infrastructure/agents/core/convention-check';
 import { buildToolEvidenceSummary } from '@libs/code-review/infrastructure/agents/core/agent-anomalies';
 import { matchingSpecPattern } from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
-import { supportsStrictToolsForRun } from '@libs/code-review/infrastructure/agents/core/model-strictness';
+import {
+    requiresAppendOnlyHistoryForRun,
+    supportsStrictToolsForRun,
+} from '@libs/code-review/infrastructure/agents/core/model-strictness';
 import type { ToolEvidenceSummary } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import {
@@ -302,6 +305,11 @@ export function buildFinderAgentSpec(params: BuildFinderSpecParams): AgentSpec {
         },
     ]);
 
+    // Preserved thinking: same tools on every step (see AgentSpec).
+    const appendOnly = requiresAppendOnlyHistoryForRun(
+        params.modelId,
+        params.fallbackModelId,
+    );
     const policies = [
         new BudgetPolicy(),
         ...(params.compressor
@@ -317,7 +325,10 @@ export function buildFinderAgentSpec(params: BuildFinderSpecParams): AgentSpec {
         // Ports the legacy "force-text": in the last steps, restrict to the done
         // tool so the agent finalizes instead of running out of steps with
         // nothing submitted (which would lose all findings).
-        new ForceFinalizePolicy({ doneToolName: FINDER_DONE_TOOL }),
+        new ForceFinalizePolicy({
+            doneToolName: FINDER_DONE_TOOL,
+            keepTools: appendOnly,
+        }),
     ];
 
     return {
@@ -331,6 +342,7 @@ export function buildFinderAgentSpec(params: BuildFinderSpecParams): AgentSpec {
         tools,
         policies,
         maxSteps: params.maxSteps ?? 20,
+        appendOnlyHistory: appendOnly,
         // CAPTURE concern: the runner materializes submitResult's payload into
         // RunState.artifacts. Stopping ON submitResult is the CompletionGatePolicy's
         // doneToolName concern — same tool, distinct roles.

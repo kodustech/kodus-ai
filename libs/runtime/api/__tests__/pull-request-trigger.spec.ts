@@ -45,6 +45,8 @@ const rules = (patch: Partial<RuntimeRepositorySettingsRecord> = {}): RuntimeRep
     ...patch,
 });
 
+const RECIPE_WITH_OVERLAY = 'version: 1\nservices:\n  compose:\n    files: [docker-compose.yml, ./.kodus/runtime/compose.yml]\n    public: api\n  expose:\n    - { service: api, port: 3000, kind: http }\n';
+
 async function setup(opts: {
     settings?: RuntimeRepositorySettingsRecord[];
     reviewSettings?: RuntimeReviewSettingsReader;
@@ -69,6 +71,11 @@ async function setup(opts: {
     descriptions?: RuntimePullRequestDescriptions;
     /** The environment's setup is active but names no baked image to pin. */
     noImage?: boolean;
+    /** The recipe the serving setup read from the default branch, and the files the PR's base commit holds. */
+    recipe?: string;
+    baseFiles?: Record<string, string>;
+    /** The files the serving setup recorded with the recipe, which every claim lays itself (Kody's authored files, a committed recipe's build files). */
+    recipeLaid?: { files?: Array<{ path: string; content: string }>; buildFiles?: Array<{ path: string; content: string }> };
     /** No Git connection of the org serves the repository (the platform resolver answers none). */
     noConnection?: boolean;
     /** The connection lookup fails (the database is down), as against no connection serving the repository. */
@@ -89,7 +96,8 @@ async function setup(opts: {
         isOrganizationMember: async () => opts.member,
         repositoryReadAccess: jest.fn(async () => opts.readAccess ?? 'ok'),
         acknowledgeComment: jest.fn(async () => undefined),
-    } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock; acknowledgeComment: jest.Mock };
+        readFileAtCommit: jest.fn(async ({ path, sha }: { path: string; sha: string }) => (sha === BASE_SHA ? (opts.baseFiles?.[path] ?? null) : null)),
+    } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock; acknowledgeComment: jest.Mock; readFileAtCommit: jest.Mock };
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const platform = opts.platform ?? fakePlatform(opts.noConnection);
@@ -104,7 +112,7 @@ async function setup(opts: {
     const builder = new RuntimeRunRequestBuilder(
         git,
         opts.issuer ?? { issue: async () => 'repo-token' },
-        { get: async () => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, ...(opts.noImage ? {} : { imageId: 'img-1' }), expose: [] }) },
+        { get: async () => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, ...(opts.noImage ? {} : { imageId: 'img-1' }), ...(opts.recipe ? { servingRecipe: { sha: 'c'.repeat(40), recipe: { path: '.kodus/workspace.runtime.yaml', sha: 'c'.repeat(40), state: 'found' as const, content: opts.recipe, ...opts.recipeLaid } } } : {}), expose: [] }) },
         config({ runTokenSecret: SECRET }),
         clock,
         undefined,
@@ -598,11 +606,50 @@ describe('Runtime PR trigger (PR 2)', () => {
             ['environment_not_ready', { setupState: null }, 'has not been set up yet'],
             // Not "could not pin every repository" (workspace_unresolved): the environment's own image is what is missing.
             ['environment_not_prepared', { noImage: true }, 'no prepared image yet'],
+            // The recipe (from the default branch) names a compose file the PR's base commit does not have: that base cannot boot.
+            ['base_predates_recipe', { recipe: RECIPE_WITH_OVERLAY, baseFiles: { 'docker-compose.yml': 'services: {}\n' } }, "base commit predates the environment's recipe"],
         ] satisfies Array<[string, Parameters<typeof setup>[0], string]>)('%s: the comment is answered with why and what to do', async (reason, opts, words) => {
             const s = await setup({ canWrite: true, ...opts });
             expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason });
             expect(s.platform.comments).toHaveLength(1);
             expect(s.platform.comments[0].body).toContain(words);
+        });
+
+        it('base_predates_recipe: the answer names the branch the PR targets, which is what has to get the compose files', async () => {
+            const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: { 'docker-compose.yml': 'services: {}\n' }, head: { headSha: SHA, baseSha: BASE_SHA, baseBranch: 'release/1.2', fork: false, state: 'open' } });
+            expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_predates_recipe' });
+            expect(s.platform.comments[0].body).toContain('Once `release/1.2` has the recipe\'s compose files, update this branch with it');
+        });
+
+        it('runs when the base commit has every compose file the recipe names, reading them at the base', async () => {
+            const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: { 'docker-compose.yml': 'services: {}\n', '.kodus/runtime/compose.yml': 'services: {}\n' } });
+            expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+            expect(s.git.readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: BASE_SHA, path: '.kodus/runtime/compose.yml' }));
+        });
+
+        describe('a compose file the claim lays itself is never looked for at the base', () => {
+            const AUTHORED = "version: 1\nservices:\n  compose:\n    files: ['./.kodus/compose.yaml']\n    public: api\n  expose:\n    - { service: api, port: 3000, kind: http }\n";
+            const laid = [{ path: '.kodus/compose.yaml', content: 'services: {}\n' }];
+
+            it.each([
+                ["Kody's authored files", { files: laid }],
+                ["a committed recipe's .kodus/ build files", { buildFiles: laid }],
+            ])('%s: a comment runs on a base that has none of them', async (_, recipeLaid) => {
+                const s = await setup({ canWrite: true, recipe: AUTHORED, recipeLaid, baseFiles: {} });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+                expect(s.git.readFileAtCommit).not.toHaveBeenCalledWith(expect.objectContaining({ path: '.kodus/compose.yaml' }));
+            });
+
+            it("a push in automatic mode runs too, and a compose file in neither list still has to be at the base", async () => {
+                const on = { settings: [rules({ runOnNewPushes: true })], runs: [run({ state: 'no_regressions', headSha: SHA })], head: { headSha: NEW_SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const } };
+                const s = await setup({ ...on, recipe: AUTHORED, recipeLaid: { buildFiles: laid }, baseFiles: {} });
+                expect(await s.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'enqueued' });
+                const other = await setup({ ...on, recipe: AUTHORED, recipeLaid: { buildFiles: [{ path: '.kodus/Dockerfile', content: 'FROM node\n' }] }, baseFiles: {} });
+                expect(await other.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'skipped', reason: 'base_predates_recipe' });
+                // A claim lays Kody's files or, when there are none, the build files: never the build files beside Kody's.
+                const both = await setup({ ...on, recipe: AUTHORED, recipeLaid: { files: [{ path: '.kodus/Dockerfile', content: 'FROM node\n' }], buildFiles: laid }, baseFiles: {} });
+                expect(await both.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'skipped', reason: 'base_predates_recipe' });
+            });
         });
 
         it("a comment past the day's asked Runs answers with the limit every way of asking shares", async () => {

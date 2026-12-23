@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/checkout"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
@@ -102,7 +103,7 @@ func (p *preparation) fetchWorkspace(workDir, url string) error {
 				hub.name = hubsource.PrimaryRepo
 			}
 		}
-		st, err := p.fetchRepo(src, m.Token, hub, m.Dir, workDir)
+		st, err := p.fetchRepo(repoAt{m.Repo, m.SHA}, src, m.Token, hub, m.Dir, workDir)
 		if err != nil {
 			if refusedArchive(err) {
 				return blockerErr(protocol.BlockerKindToolchain, "repo_refused", inRepository(m.Alias, err))
@@ -135,12 +136,18 @@ type hubRepo struct {
 	link bool
 }
 
+// repoAt is the repository and commit a fetch is of.
+type repoAt struct {
+	repo protocol.RepoRef
+	sha  string
+}
+
 // fetchRepo brings one repository into dest: from the hub when hub is set,
 // with no token, accept or revoke, the download checked against hub's digest
 // and tried once more on a transient failure; else from url with token,
 // which is revoked whatever happens. Both write the same temp file and
 // extract with the same extractor and limits.
-func (p *preparation) fetchRepo(url, token string, hub *hubRepo, dest, workDir string) (tarball.Stats, error) {
+func (p *preparation) fetchRepo(at repoAt, url, token string, hub *hubRepo, dest, workDir string) (tarball.Stats, error) {
 	a := p.a
 	if hub != nil && hub.link {
 		return p.fetchLink(hub.name, dest)
@@ -163,7 +170,20 @@ func (p *preparation) fetchRepo(url, token string, hub *hubRepo, dest, workDir s
 		})
 	}
 	p.markFetched(token)
-	return tarball.FetchExtractRevoke(p.ctx, tarball.FetchOptions{URL: url, Token: token, Dest: dest, WorkDir: workDir, Extractor: a.cfg.Extractor, Revoker: a.cfg.Revoker})
+	o := tarball.FetchOptions{URL: url, Token: token, Dest: dest, WorkDir: workDir, Extractor: a.cfg.Extractor, Revoker: a.cfg.Revoker}
+	if a.cfg.RepoCache != nil {
+		o.Cache, o.RepoKey, o.SHA = a.cfg.RepoCache, string(at.repo.Provider)+" "+at.repo.APIBase+" "+at.repo.FullName, at.sha
+		if a.cfg.Delta != nil {
+			o.Delta = a.cfg.Delta(at.repo)
+		}
+		o.Whole = p.acq.Consumer == protocol.ConsumerSetup
+	}
+	began := time.Now()
+	st, err := tarball.FetchExtractRevoke(p.ctx, o)
+	if err == nil && st.Source != "" {
+		p.c.Log.Info("repo.fetched", "source", st.Source, "ms", time.Since(began).Milliseconds(), "deltaBase", short(st.DeltaBase), "deltaFiles", st.DeltaFiles, "fallback", st.Fallback)
+	}
+	return st, err
 }
 
 func (p *preparation) markFetched(token string) {

@@ -49,7 +49,23 @@ import (
 	dockerplacement "github.com/kodustech/kodus-ai/apps/runtime-cell/internal/placement/docker"
 )
 
+// DiskRecorder records which blocks of the disk a setup reads, for the hosts
+// made from the template it becomes (diskwarm.Recorder): its builds' steps
+// (Build; Pause while an image is exported or pulled), its app from Record on,
+// and Save leaves the lists. ReadBuild is the other end: a build on such a host
+// is about to need what the setup's read.
+type DiskRecorder interface {
+	Build()
+	Pause(on bool)
+	Record(ctx context.Context)
+	ReadBuild(ctx context.Context)
+	Save()
+}
+
 type Config struct {
+	// DiskRecorder records what a setup's boot reads of the disk, for the hosts
+	// made from the template it becomes (diskwarm). nil: nothing is recorded.
+	DiskRecorder DiskRecorder
 	// IOLimits are the per-sandbox disk and network rates (the shared
 	// policy, driver.IOLimits): each workload container's writes to the disk
 	// Docker's data root is on get Docker's blkio limits, and its host-side
@@ -107,6 +123,12 @@ type Config struct {
 	// (-disk-per-run-free-gb): under DiskMinFreeBytes+DiskPerRunBytes no
 	// workload is created. Zero: one floor, twice the floor in all.
 	DiskPerRunBytes int64
+	// DiskTrim discards the unused blocks of the cell's disks (fstrim of the
+	// work directory and Docker's data root) and returns the bytes it
+	// discarded; nil: no trim. The work directory is a sparse file on
+	// Docker's disk: what a build deletes inside it reaches Docker's disk
+	// only once trimmed.
+	DiskTrim func(ctx context.Context) (uint64, error)
 	// PruneHostBuildCache lets the disk watchdog prune the host Docker's own
 	// build cache (docker builder prune) after the cell's BuildKit states
 	// (-gvisor-prune-host-build-cache). The cell never builds with the host's
@@ -417,6 +439,9 @@ type testHooks struct {
 	// freeBytes measures the free space evictCaches keeps above the floor;
 	// nil: buildstate.FreeBytes.
 	freeBytes func(path string) (int64, error)
+	// reclaimDisk replaces ReclaimDisk where a build's disk watch starts it
+	// (reclaimFirst); nil: ReclaimDisk.
+	reclaimDisk func() error
 	// buildStallAfter and buildStallEvery replace how long a builder may print
 	// nothing outside the project's steps and how often that is looked at
 	// (watchBuildStall); zero: the defaults.

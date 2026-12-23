@@ -403,7 +403,15 @@ export interface RuntimeGitPort {
      * failure or a file larger than maxBytes.
      */
     readFilesAtCommit?(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+        input: OrgTeam & {
+            repositoryId: string;
+            repositoryName: string;
+            paths: string[];
+            sha: string;
+            maxBytes: number;
+            /** Counts the files read one call each because the batch did not settle them (a platform with no batch read): the caller bounds its reads by it. */
+            singleReads?: { count: number };
+        },
     ): Promise<Map<string, string | null> | 'unsupported_platform'>;
     /**
      * Every file path of the repository at an exact commit, from the
@@ -495,6 +503,8 @@ export interface RuntimeRepoTokenIssuer {
      * never the PAT.
      */
     issue(input: OrgTeam & { repositoryId: string; repositoryName: string; checkout?: RepoCheckout }): Promise<string>;
+    /** `count` tokens of `issue`, each its own, for the claims of one suite: what the commits say of the submodules is read once. */
+    issueMany?(input: OrgTeam & { repositoryId: string; repositoryName: string; checkout?: RepoCheckout }, count: number): Promise<string[]>;
     /**
      * A token for a git submodule's repository, named by owner/name (application/submodule-tokens.ts): GitHub App
      * installations only. Throws naming the repository and the path when the App does not reach it.
@@ -809,6 +819,19 @@ export interface KeptCheckResultsReader {
     failuresOnLaterPrs(organizationId: string, scope: { environmentId: string; repositoryId?: string }): Promise<number>;
 }
 
+/** The learned login's state per role of an environment (runtime_login_scripts, written by the worker; read only). */
+export interface LoginScriptsReader {
+    /**
+     * Per role. `checkedAt`: the last time the row said something about the account (its state changed, or a session opened
+     * with it); a state older than the account's last save is not about the account as it is now.
+     */
+    states(
+        organizationId: string,
+        environmentId: string,
+    ): Promise<Record<string, { state: 'learned' | 'failed'; at?: string; code?: string; step?: number; checkedAt: string }>>;
+}
+export const RUNTIME_LOGIN_SCRIPTS_READER = Symbol.for('RuntimeApi.LoginScriptsReader');
+
 export const RUNTIME_KEPT_CHECK_RESULTS_READER = Symbol.for('RuntimeApi.KeptCheckResultsReader');
 
 /** `runtime_settings` and `runtime_repository_settings`, product Postgres (§8), written by the API. */
@@ -1089,6 +1112,8 @@ export interface EnvironmentSetupStatus {
     state: EnvironmentSetupRecord['state'];
     requestedAt: string;
     updatedAt: string;
+    /** The latest request whose setup ended without a record of its own (the record's yieldedRequestedAt). */
+    yieldedRequestedAt?: string;
     /** The live progress' own time (the worker saves it without touching updatedAt); only while setting up. */
     progressAt?: string;
 }

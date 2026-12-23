@@ -856,6 +856,8 @@ export class AzureReposRequestHelper {
         repositoryId: string;
         prId: number;
         comment: string;
+        /** Open the thread closed: a note that asks nothing of the author. */
+        resolved?: boolean;
     }): Promise<any> {
         const instance = await this.azureRequest(params);
 
@@ -866,7 +868,7 @@ export class AzureReposRequestHelper {
                     commentType: AzureRepoCommentType.TEXT,
                 },
             ],
-            status: 'active',
+            status: params.resolved ? 'closed' : 'active',
         };
 
         const { data } = await instance.post(
