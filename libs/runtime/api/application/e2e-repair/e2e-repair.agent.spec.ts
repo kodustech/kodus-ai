@@ -1,4 +1,5 @@
 import type { AgentRunner, AgentSpec } from '@libs/agent-harness/domain/contracts/agent.contract';
+import type { StepDirectives } from '@libs/agent-harness/domain/contracts/policy.contract';
 
 import { E2E_REPAIR_LIMITS, repairE2eTest, repairPrompt, type RepairSource } from './e2e-repair.agent';
 
@@ -77,6 +78,21 @@ describe('repairE2eTest', () => {
         const s = scripted(Array.from({ length: 9 }, (): Call => ['grep', { pattern: 'end' }]), [], 'completed', { inputTokens: 100_000, outputTokens: 0 });
         expect(await repairE2eTest({ runner: s.runner, source, candidate, runId: 'r', maxTokens: 350_000 })).toMatchObject({ status: 'no_fix', reason: 'the token budget ran out' });
         expect(s.steps).toHaveLength(3);
+    });
+
+    it('stops reading while it can still edit, and only then can do nothing but finish', async () => {
+        const s = scripted([]);
+        await repairE2eTest({ runner: s.runner, source, candidate, runId: 'r', maxTokens: 1_000_000 });
+        const toolsAt = (inputTokens: number, stepNumber = 5) => {
+            const view: any = { steps: [{ usage: { inputTokens: inputTokens - 40_000 } }, { usage: { inputTokens: 40_000 - E2E_REPAIR_LIMITS.outputChars } }], stepNumber, maxSteps: E2E_REPAIR_LIMITS.maxSteps };
+            return s.spec().policies.flatMap((p) => (p.prepareStep?.(view) as StepDirectives | undefined)?.activeTools ?? []);
+        };
+        const closing = ['edit_file', 'undo_edits', 'finish'];
+        expect(toolsAt(700_000)).toEqual([]);
+        expect(toolsAt(760_000)).toEqual(closing);
+        expect(toolsAt(960_000)).toEqual(['finish']);
+        expect(toolsAt(100_000, E2E_REPAIR_LIMITS.maxSteps - 5)).toEqual(closing);
+        expect(toolsAt(100_000, E2E_REPAIR_LIMITS.maxSteps - 1)).toEqual(['finish']);
     });
 
     it('never throws, leaks a secret or leaves the repository, and has no way to run a command', async () => {

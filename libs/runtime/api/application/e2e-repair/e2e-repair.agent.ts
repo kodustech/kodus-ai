@@ -14,6 +14,10 @@ import { checkRepair, type FileChange, REPAIR_LIMITS, type RepairQuote } from '.
 export const E2E_REPAIR_TASK = 'runtime.e2e_repair';
 export const E2E_REPAIR_LIMITS = { maxSteps: 45, maxTokens: 1_200_000, minTokens: 200_000, maxRejected: 5, outputChars: 12_000, fileBytes: 512 * 1024, viewLines: 400 } as const;
 const FINISH = 'finish';
+const EDIT = 'edit_file';
+const UNDO = 'undo_edits';
+/** The steps kept for the change itself: a few edits, one refusal to answer, and the end. */
+const CLOSING_STEPS = 7;
 
 const SYSTEM = `You are Kody, an engineer who keeps a customer's end-to-end suite healthy. Tests are failing on the main branch, every time, with the same error. Find the root cause and fix it. Your fix becomes a pull request that a person reviews.
 
@@ -71,9 +75,18 @@ class RepairStopPolicy implements AgentPolicy {
         const last = view.steps.at(-1)?.usage;
         return last ? (last.inputTokens ?? 0) + (last.outputTokens ?? 0) + E2E_REPAIR_LIMITS.outputChars : 0;
     }
+    /** Near the end it stops reading while it can still edit: a cause found with only `finish` left was lost. */
     prepareStep(view: StepView): StepDirectives {
-        if (usedBy(view) + 3 * this.next(view) <= this.maxTokens) return {};
-        return { activeTools: [FINISH], injectNote: { role: 'user', content: `The token budget is almost spent. Call ${FINISH} now. If you have not proved the cause, finish with "unknown".` } };
+        const next = this.next(view);
+        const left = this.maxTokens - usedBy(view);
+        const steps = view.maxSteps - view.stepNumber;
+        if (left < 2 * next) return { activeTools: [FINISH], injectNote: { role: 'user', content: `The token budget is almost spent. Call ${FINISH} now. If you have not proved the cause, finish with "unknown".` } };
+        // The last two steps are ForceFinalizePolicy's.
+        if ((left >= CLOSING_STEPS * next && steps > CLOSING_STEPS) || steps <= 2) return {};
+        return {
+            activeTools: [EDIT, UNDO, FINISH],
+            injectNote: { role: 'user', content: `Reading is over. If you proved the cause, make the change with ${EDIT} now, then call ${FINISH}. If you did not, call ${FINISH} with "unknown".` },
+        };
     }
     shouldStop(view: StepView): boolean {
         if (this.state.result || this.state.rejected.length >= E2E_REPAIR_LIMITS.maxRejected) return true;
@@ -147,7 +160,7 @@ function repairTools(source: RepairSource, state: State, specs: readonly string[
             },
         },
         {
-            name: 'edit_file',
+            name: EDIT,
             description: 'Replace one exact piece of text of an existing file. old_text must appear exactly once, without the line numbers.',
             inputSchema: { type: 'object', properties: { path: S, old_text: S, new_text: S }, required: ['path', 'old_text', 'new_text'] },
             execute: async (i: { path?: unknown; old_text?: unknown; new_text?: unknown }) => {
@@ -162,7 +175,7 @@ function repairTools(source: RepairSource, state: State, specs: readonly string[
             },
         },
         {
-            name: 'undo_edits',
+            name: UNDO,
             description: 'Put a file back as it was.',
             inputSchema: { type: 'object', properties: { path: S }, required: ['path'] },
             execute: async (i: { path?: unknown }) => ok(state.edits.delete(repoPath(i.path)) ? 'undone' : 'that file had no edits'),
