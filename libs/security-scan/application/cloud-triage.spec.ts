@@ -209,3 +209,23 @@ it('does not call a vulnerable package or a failed control a threat', () => {
         resolveTriage({ priorities: [] }, rows as never).map((p) => p.title),
     ).toEqual(['Finding 2']);
 });
+
+it('names the finding in the text, never the id the reader cannot see', () => {
+    const { rows } = triageInput([account(2)]);
+    const say = (why: string) =>
+        resolveTriage(
+            {
+                priorities: [
+                    { findings: [0], title: 't', why, impact: 'i', fix: 'f' },
+                ],
+            },
+            rows,
+        )[0].why;
+    expect(say('Finding 0 says it is open; findings 0 and 1 agree.')).toBe(
+        '“Bucket is public” says it is open; “Bucket is public” and “Access logging is off ” agree.',
+    );
+    // Not ids: a count, and a number no finding has.
+    expect(say('There are 2 findings. See finding 99.')).toBe(
+        'There are 2 findings. See finding 99.',
+    );
+});
