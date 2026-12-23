@@ -160,6 +160,28 @@ it("tells the reader what was not checked, not what the team should do", () => {
     });
 });
 
+it("never calls an account read in part, or packages left out, checked", () => {
+    const [, supply, , cloud] = make({
+        scans: [
+            scan({ hasReport: true, analyses: ["code", "supply", "cloud"] }),
+        ],
+        accounts: [
+            { status: "read", coverage: { buckets: { read: 3, total: 9 } } },
+        ],
+        supply: [
+            { packages: [], uncheckedDeps: 2, uncheckedActions: 1 },
+        ] as never,
+    }).checked;
+    expect(supply).toMatchObject({
+        status: "Partly checked",
+        detail: "2 packages and 1 GitHub Action could not be checked for known vulnerabilities: private, or with no exact version.",
+    });
+    expect(cloud).toMatchObject({
+        status: "Partly checked",
+        detail: "A cloud account was not fully read.",
+    });
+});
+
 it("calls fixed only what a checked pull request fixed", () => {
     const issue = (over: object) =>
         ({ status: "resolved", ...over }) as unknown as IssueListItem;

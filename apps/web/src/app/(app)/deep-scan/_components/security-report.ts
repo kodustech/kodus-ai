@@ -47,9 +47,27 @@ const sentence = (text: string) =>
         ? `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`
         : "";
 
+type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
+
+/** Packages and actions the lookup leaves out: private, or with no version. */
+function notLookedUp(sources: Sources | undefined) {
+    const sum = (pick: (s: Sources[number]) => number | undefined) =>
+        (sources ?? []).reduce((n, s) => n + (pick(s) ?? 0), 0);
+    const packages = sum((s) => s.uncheckedDeps);
+    const actions = sum((s) => s.uncheckedActions);
+    const left = [
+        packages && plural(packages, "package"),
+        actions && plural(actions, "GitHub Action"),
+    ].filter(Boolean);
+    return left.length
+        ? `${left.join(" and ")} could not be checked for known vulnerabilities: private, or with no exact version`
+        : undefined;
+}
+
 function checkedAreas(
     scans: SecurityScan[],
     accounts?: Parameters<typeof cloudAreaState>[0],
+    supply?: Sources,
 ) {
     const ended = scans.filter((s) => ENDED.includes(s.status));
     return AREAS.flatMap(([area, label]) => {
@@ -75,7 +93,17 @@ function checkedAreas(
                           ? "packages were not checked for known vulnerabilities"
                           : gap,
                   );
-        const told = state?.split(":")[0] ?? statusFor(scan, area);
+        // A lookup that never ran already says none was checked.
+        const left =
+            area === "supply" && statusFor(scan, area) !== "Not checked"
+                ? notLookedUp(supply)
+                : undefined;
+        if (left) gaps.push(left);
+        // An account read in part is a gap, on a scan stored before it was one.
+        if (state === "Partly checked" && !gaps.length)
+            gaps.push("a cloud account was not fully read");
+        const own = state?.split(":")[0] ?? statusFor(scan, area);
+        const told = left && own === "Checked" ? "Partly checked" : own;
         // Why a scan ended early is the team's business, not the reader's.
         const status = told.startsWith("Stopped") ? "Partly checked" : told;
         const code =
@@ -115,6 +143,8 @@ export function securityReport(input: {
     rows: SecurityRow[];
     findings: IssueListItem[];
     accounts?: Parameters<typeof cloudAreaState>[0];
+    /** What the last Dependencies scan listed. */
+    supply?: Sources;
     /** Part of a report could not be loaded, or its list was cut. */
     incomplete?: boolean;
     /** The last scan could not read an account: since when its issues are. */
@@ -134,7 +164,7 @@ export function securityReport(input: {
             unconfirmed: left,
         };
     });
-    const checked = checkedAreas(input.scans, input.accounts);
+    const checked = checkedAreas(input.scans, input.accounts, input.supply);
     const partial = checked.some((c) => c.status !== "Checked");
 
     const own = input.findings.filter((f) => !f.duplicateOf);

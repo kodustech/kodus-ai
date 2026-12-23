@@ -23,7 +23,7 @@ import { formatDistanceToNow } from "date-fns";
 import { Boxes, ChevronRight, Cloud, Layers3, ShieldCheck } from "lucide-react";
 
 import { SCAN_STATUS_LABEL } from "../../issues/_components/security-scan/format";
-import { accountCut, CloudAccountRows } from "./cloud-account-rows";
+import { CloudAccountRows } from "./cloud-account-rows";
 import { CONTAINER_FILE } from "./infrastructure-lines";
 import { repositoryKey } from "./repository-filter";
 
@@ -346,10 +346,7 @@ function AreaRowView({
     // never "Partly checked".
     const cloudState =
         area === "cloud" && manage && ended
-            ? (cloudAreaState(report?.accounts) ??
-              (scan.status === "completed" && report?.accounts?.some(accountCut)
-                  ? "Partly checked"
-                  : undefined))
+            ? cloudAreaState(report?.accounts)
             : undefined;
     const status = scan
         ? (cloudState ?? statusFor(scan, area))

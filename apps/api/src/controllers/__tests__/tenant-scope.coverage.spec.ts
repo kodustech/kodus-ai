@@ -22,6 +22,8 @@ const OWN_TENANT_CHECK: Record<string, string> = {
     'cli/cli-kody-rules.controller.ts': 'team comes from the team key',
     'cli/cli-review.controller.ts':
         'team comes from the team key, or is checked against the session in the handler',
+    'cli/cli-security-gate.controller.ts':
+        'team and organization come from the team key',
     'workflow-queue.controller.ts': 'in no module: not routed',
 };
 
@@ -145,6 +147,12 @@ const FREE_FORM_INPUTS: Record<string, string> = {
         'schema without a tenant key',
     'parameters.controller.ts#updateOrCreateCodeReviewParameter body configValue.riskReviewRouting: z.infer<typeof riskReviewRoutingSchema>':
         'schema without a tenant key',
+    'securityScans.controller.ts#acceptedRisks body config: Record<string, unknown>':
+        'schema without a tenant key (accepted-risks.ts), for the session organization',
+    'securityScans.controller.ts#cloudPlugins body config: Record<string, unknown>':
+        'schema without a tenant key (cloud-connection.ts), for the session organization and the team the guard checked',
+    'securityScans.controller.ts#threatModel body config: Record<string, unknown>':
+        'schema without a tenant key (threat-models.ts), for the session organization',
     'spendLimit.controller.ts#update body modelPricing: Record<string, ManualModelPricing>':
         'model name to price',
 };

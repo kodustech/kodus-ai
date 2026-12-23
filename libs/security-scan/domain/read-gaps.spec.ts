@@ -45,6 +45,28 @@ it('says what the report could not read, so no list shows it as clean', () => {
         'code',
     ]);
 });
+it('counts an account opened but read in part as a gap', () => {
+    const cut = {
+        status: 'read',
+        coverage: { buckets: { read: 3, total: 9 } },
+    };
+    const whole = {
+        status: 'read',
+        coverage: { buckets: { read: 9, total: 9 } },
+    };
+    const gaps = (account: typeof cut) =>
+        readGaps({
+            partial: false,
+            catalog: true,
+            sources: [],
+            accounts: [account],
+        });
+    expect(gaps(cut)).toEqual(['cloud']);
+    expect(gaps(whole)).toEqual([]);
+    expect(cloudAreaState([cut])).toBe('Partly checked');
+    expect(cloudAreaState([whole])).toBeUndefined();
+});
+
 it('counts packages looked up on OSV during the scan as checked', () => {
     expect(
         readGaps({

@@ -117,7 +117,24 @@ export type AccountStateInput = {
     status: string;
     cause?: string;
     signIn?: string;
+    coverage?: {
+        buckets?: { read: number; total: number };
+        threats?: { source?: string; capped?: boolean; incomplete?: boolean };
+    };
 };
+
+/** The account was opened, and holds more than the scan read of it. */
+export function accountCut({
+    coverage,
+}: Pick<AccountStateInput, 'coverage'>): boolean {
+    const { buckets, threats } = coverage ?? {};
+    return (
+        !!threats?.capped ||
+        !!threats?.incomplete ||
+        threats?.source === 'none' ||
+        (!!buckets && buckets.read < buckets.total)
+    );
+}
 
 /** The causes of a refused sign-in: the account was never opened. */
 const SIGN_IN_CAUSES = new Set([
@@ -153,15 +170,17 @@ export function accountState(
 
 /**
  * The cloud row of the overview, from the accounts: all not read is 'Not
- * checked', some is 'Partly checked: 1 of 2 accounts not read'. Undefined when every
- * account was opened: the stored gaps decide then.
+ * checked', some is 'Partly checked: 1 of 2 accounts not read', and one read
+ * only in part is 'Partly checked'. Undefined when every account was opened
+ * and not cut: the stored gaps decide then.
  */
 export function cloudAreaState(
     accounts: AccountStateInput[] | undefined,
 ): string | undefined {
     if (!accounts?.length) return undefined;
     const failed = accounts.filter((a) => accountState(a) === 'failed').length;
-    if (!failed) return undefined;
+    if (!failed)
+        return accounts.some(accountCut) ? 'Partly checked' : undefined;
     if (failed === accounts.length) return 'Not checked';
     return `Partly checked: ${failed} of ${accounts.length} accounts not read`;
 }
@@ -255,10 +274,11 @@ export function readGaps(report: {
         agentsIncomplete?: boolean;
         agentCoverage?: Record<string, { found: number; read: number }>;
     }[];
-    accounts?: { status: string }[];
+    accounts?: Pick<AccountStateInput, 'status' | 'coverage'>[];
 }): ReadGap[] {
     const gaps: ReadGap[] = [];
-    if (report.accounts?.some((a) => a.status !== 'read')) gaps.push('cloud');
+    if (report.accounts?.some((a) => a.status !== 'read' || accountCut(a)))
+        gaps.push('cloud');
     const unchecked = report.catalog
         ? []
         : report.sources.filter(

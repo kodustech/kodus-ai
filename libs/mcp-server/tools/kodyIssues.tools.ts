@@ -33,6 +33,13 @@ import { McpRepositoryReach } from '../auth/mcp-repository-scope';
 const storedIds = (ids: readonly string[]): Array<string | number> =>
     ids.flatMap((id) => (/^\d{1,15}$/.test(id) ? [id, Number(id)] : [id]));
 
+/**
+ * A deep scan finding is dismissed in the app, with a category, a reason
+ * and an entry in the decision log: this tool leaves none of those.
+ */
+const isScanIssue = (issue: IIssue) =>
+    issue.source === IssueSource.SECURITY_SCAN;
+
 @Injectable()
 export class KodyIssuesTools {
     private readonly logger = createLogger(KodyIssuesTools.name);
@@ -372,19 +379,17 @@ export class KodyIssuesTools {
                 data: z.looseObject({}).nullable(),
             }),
             execute: wrapToolHandler(async (args: InputType, extra) => {
-                if (
-                    !args.organizationId ||
-                    !(await this.ownsIssue(
+                const issue =
+                    args.organizationId &&
+                    (await this.findOwnIssue(
                         args.issueId,
                         args.organizationId,
                         await repositoryReach(args, extra),
-                    ))
-                ) {
-                    return { success: false, data: null };
-                }
+                    ));
+                if (!issue) return { success: false, data: null };
                 if (
                     args.status === IssueStatus.DISMISSED &&
-                    (await this.isScanIssue(args.issueId, args.organizationId))
+                    isScanIssue(issue)
                 ) {
                     return { success: false, data: null };
                 }
@@ -467,17 +472,14 @@ export class KodyIssuesTools {
                 data: z.looseObject({}).nullable(),
             }),
             execute: wrapToolHandler(async (args: InputType, extra) => {
-                if (
-                    !args.organizationId ||
-                    !(await this.ownsIssue(
+                const issue =
+                    args.organizationId &&
+                    (await this.findOwnIssue(
                         args.issueId,
                         args.organizationId,
                         await repositoryReach(args, extra),
-                    ))
-                ) {
-                    return { success: false, data: null };
-                }
-                if (await this.isScanIssue(args.issueId, args.organizationId)) {
+                    ));
+                if (!issue || isScanIssue(issue)) {
                     return { success: false, data: null };
                 }
                 const updated = await this.issuesService.updateStatus(
@@ -515,18 +517,6 @@ export class KodyIssuesTools {
             reach.holds(issue.repository?.id)
             ? issue
             : null;
-    }
-
-    /**
-     * A deep scan finding is dismissed in the app, with a category, a reason
-     * and an entry in the decision log: this tool leaves none of those.
-     */
-    private async isScanIssue(
-        issueId: string,
-        organizationId: string,
-    ): Promise<boolean> {
-        const issue = await this.findOwnIssue(issueId, organizationId);
-        return issue?.source === IssueSource.SECURITY_SCAN;
     }
 
     private async ownsIssue(

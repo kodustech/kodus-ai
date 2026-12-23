@@ -90,18 +90,25 @@ function Report({ scans, findings }: Props) {
     const cloudScan = scans.find(
         (s) => ENDED.includes(s.status) && includesArea(s, "cloud"),
     );
+    const supplyScan = scans.find(
+        (s) => ENDED.includes(s.status) && includesArea(s, "supply"),
+    );
+    const supply = useQuery({
+        ...securityScanReportQuery(supplyScan?.uuid ?? ""),
+        enabled: !!supplyScan && reportPresent(supplyScan),
+    });
     const cloud = useQuery({
         ...securityScanReportQuery(cloudScan?.uuid ?? ""),
         enabled: manage && !!cloudScan && reportPresent(cloudScan),
     });
-    if (loading || cloud.isLoading)
+    if (loading || cloud.isLoading || supply.isLoading)
         return (
             <div role="status" aria-label="Loading">
                 <Skeleton className="h-40 rounded-xl" />
             </div>
         );
     // Counts without a part of the results would read as fewer issues.
-    if (unreadable.length > 0)
+    if (unreadable.length > 0 || cloud.isError || supply.isError)
         return (
             <ErrorCard
                 role="alert"
@@ -114,6 +121,7 @@ function Report({ scans, findings }: Props) {
         rows,
         findings,
         accounts: cloud.data?.applicationReport?.accounts,
+        supply: supply.data?.applicationReport?.sources,
         incomplete: cut.length > 0,
         earlierCloud: notRead.map((a) => a.at).sort()[0],
     });

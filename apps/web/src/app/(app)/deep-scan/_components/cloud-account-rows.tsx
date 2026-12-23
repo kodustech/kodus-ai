@@ -5,7 +5,7 @@ import {
     isTransient,
     signInReport,
 } from "@services/security-scans/cloud-sign-in";
-import { accountState } from "@services/security-scans/read-gaps";
+import { accountCut, accountState } from "@services/security-scans/read-gaps";
 import type { SecurityScan } from "@services/security-scans/types";
 
 import { moduleNames } from "../../settings/plugins/_components/cloud-account-check";
@@ -27,17 +27,6 @@ const TONE = {
 
 const names = (modules: string[]) =>
     modules.map((m) => moduleNames[m as keyof typeof moduleNames] ?? m);
-
-/** The account was opened, and holds more than the scan read of it. */
-export function accountCut({ coverage }: Account) {
-    const { buckets, threats } = coverage ?? {};
-    return (
-        !!threats?.capped ||
-        !!threats?.incomplete ||
-        threats?.source === "none" ||
-        (!!buckets && buckets.read < buckets.total)
-    );
-}
 
 /** What was read and what was not, by module name, then the bucket count. */
 export function readText(account: Account) {
