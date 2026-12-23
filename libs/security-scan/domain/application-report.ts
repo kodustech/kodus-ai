@@ -87,6 +87,8 @@ export type Source = {
     terraformIncomplete?: boolean;
     /** Lockfiles the read did not open (up to 20); absent on scans before it. */
     lockfilesNotRead?: string[];
+    /** package.json, pyproject.toml and the like with no lockfile, so none of their packages is listed (up to 20). */
+    manifestsWithoutLock?: string[];
     /** Terraform files read and parsed; absent on scans before it. */
     terraformFiles?: number;
     /** Dockerfiles and compose files read; absent on scans before it. */

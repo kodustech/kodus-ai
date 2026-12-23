@@ -61,7 +61,12 @@ export function packageMatches(
 
 /** The gap line for lockfiles the read did not open. */
 export const unreadLockfilesText = (paths: string[]) =>
-    "These lockfiles were not read: " + paths.join(", ") + ".";
+    "These package files were not read: " + paths.join(", ") + ".";
+
+export const withoutLockText = (paths: string[]) =>
+    "No lockfile pins the packages of " +
+    paths.join(", ") +
+    ", so they were not listed or checked. Commit the lockfile and scan again.";
 
 const count = (n: number) => n.toLocaleString("en-US");
 const packages = (n: number) => count(n) + (n === 1 ? " package" : " packages");

@@ -440,3 +440,15 @@ describe('stale-scan', () => {
         );
     });
 });
+
+it('warns when packages have no lockfile, once, with what to do', () => {
+    const concerns = gateConcerns({
+        liveKeys: 0,
+        agentHigh: 0,
+        failedAccounts: 0,
+        readGaps: ['no-lockfile'],
+    });
+    expect(concerns).toHaveLength(1);
+    expect(concerns[0].code).toBe('dependencies-unchecked');
+    expect(concerns[0].note).toContain('Commit the lockfile');
+});

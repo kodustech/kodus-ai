@@ -2,7 +2,7 @@
 import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import { SecurityOverview } from "./security-overview";
+import { SecurityOverview, statusFor } from "./security-overview";
 
 const mockManage = jest.fn(() => false);
 jest.mock("@services/permissions/hooks", () => ({
@@ -381,4 +381,14 @@ it("leaves Cloud out for a repository whose scans never read the accounts", () =
     expect(screen.queryByRole("button", { name: /Cloud/ })).toBeNull();
     rerender(<SecurityOverview scans={[scan]} navigate={jest.fn()} />);
     screen.getByRole("button", { name: /Cloud.*No recent scan/ });
+});
+
+it("never calls dependencies checked, in whole or in part, when no lockfile lists them", () => {
+    const scan = {
+        status: "completed",
+        hasReport: true,
+        readGaps: ["no-lockfile"],
+    } as unknown as SecurityScan;
+    expect(statusFor(scan, "supply")).toBe("Not checked");
+    expect(statusFor(scan, "infrastructure")).toBe("Checked");
 });

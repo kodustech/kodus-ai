@@ -60,7 +60,11 @@ function closedNote(scan: SecurityScan, view: RepositoryArea) {
         return gaps.some((g) => READ_GAP_AREAS[g]?.includes(view))
             ? "Partly checked"
             : undefined;
-    if (gaps.includes("alerts-off") || gaps.includes("advisories"))
+    if (
+        gaps.includes("alerts-off") ||
+        gaps.includes("advisories") ||
+        gaps.includes("no-lockfile")
+    )
         return "Not checked for vulnerabilities";
     if (gaps.includes("packages") || gaps.includes("files"))
         return "Partly checked";

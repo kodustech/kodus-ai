@@ -340,6 +340,8 @@ export type SecurityScan = {
             advisoriesFailed?: boolean;
             /** Lockfiles the read did not open; absent on older scans. */
             lockfilesNotRead?: string[];
+            /** package.json, pyproject.toml and the like with no lockfile, so none of their packages is listed (up to 20). */
+            manifestsWithoutLock?: string[];
             /** .github/dependabot.yml lists github-actions. */
             githubActionsUpdates?: true;
             packages: {

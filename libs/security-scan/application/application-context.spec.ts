@@ -1059,3 +1059,64 @@ describe('a scan of Cloud alone on a connection that names no buckets', () => {
         expect(report.accounts![0].status).toBe('read');
     });
 });
+
+describe('a repository whose packages no lockfile pins', () => {
+    const read = (entries: Record<string, string>) => {
+        const hashes = new Map(
+            Object.keys(entries).map((path, i) => [
+                String(i + 1).padStart(40, '0'),
+                path,
+            ]),
+        );
+        const run = jest.fn(async (command: string) => {
+            if (command.includes('rev-parse'))
+                return { exitCode: 0, stdout: 'a'.repeat(40) };
+            if (command.includes('ls-tree'))
+                return {
+                    exitCode: 0,
+                    stdout: [...hashes]
+                        .map(
+                            ([hash, path]) =>
+                                `100644 blob ${hash}  ${entries[path].length}\t${path}\0`,
+                        )
+                        .join(''),
+                };
+            const frames = (command.match(/[0-9]{40}/g) ?? []).map((hash) => {
+                const body = entries[hashes.get(hash)!];
+                return `${hash} blob ${body.length}\n${body}\n`;
+            });
+            return {
+                exitCode: 0,
+                stdout: Buffer.from(frames.join('')).toString('base64'),
+            };
+        });
+        return readContext(
+            { repoDir: '/repo', run } as unknown as SandboxInstance,
+            repository,
+            undefined,
+            ['supply'],
+        );
+    };
+
+    it('names the manifest that declares packages and not the one that does not', async () => {
+        const source = await read({
+            'package.json': '{"dependencies":{"express":"^4"}}',
+            'tools/package.json': '{"type":"module"}',
+        });
+        expect(source.packages).toEqual([]);
+        expect(source.manifestsWithoutLock).toEqual(['package.json']);
+    });
+
+    it('says a Gradle or .NET project was not read, never that a lockfile fixes it', async () => {
+        const source = await read({
+            'build.gradle.kts': 'dependencies {}',
+            'api/Api.csproj': '<Project/>',
+        });
+        expect(source.lockfilesNotRead).toEqual([
+            'build.gradle.kts',
+            'api/Api.csproj',
+        ]);
+        expect(source.partialCauses?.packages).toBe(true);
+        expect(source.manifestsWithoutLock).toBeUndefined();
+    });
+});

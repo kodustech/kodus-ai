@@ -204,6 +204,11 @@ export function gateConcerns(
             code: 'dependencies-unchecked',
             note: CONCERN_NOTES['dependencies-unchecked'],
         });
+    else if (evidence.readGaps.includes('no-lockfile'))
+        out.push({
+            code: 'dependencies-unchecked',
+            note: 'The repository declares packages but has no lockfile, so none was checked for known vulnerabilities. Commit the lockfile and scan again.',
+        });
     return out;
 }
 

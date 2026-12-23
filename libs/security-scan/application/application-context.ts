@@ -40,6 +40,8 @@ import {
     storageName,
 } from '../domain/cloud-connection';
 import { keepFindings } from '../domain/cloud-groups';
+import { declaresPackages, manifestsWithoutLock } from '../domain/lockfiles';
+import { isNonProductionPath } from '../domain/scan-units';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import {
     groupBucketFindings,
@@ -74,7 +76,7 @@ function catalog(): Catalog {
 const SUPPLY_FILE =
     /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[\w.-]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|go\.mod|Cargo\.lock|Gemfile\.lock|composer\.lock|\.nvmrc|\.node-version|\.tool-versions)$/;
 const LOCKFILE =
-    /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|packages\.lock\.json|gradle\.lockfile)$/;
+    /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|packages\.lock\.json|gradle\.lockfile|pom\.xml|build\.gradle(\.kts)?|[^/]+\.csproj)$/;
 function priority(path: string) {
     if (SUPPLY_FILE.test(path) && !path.includes('/')) return 0;
     if (SUPPLY_FILE.test(path)) return 1;
@@ -155,6 +157,9 @@ export async function readContext(
     // Lockfiles the read did not open (cap, size, unsupported, failed), so
     // the gap names them instead of saying only "partial".
     const lockfilesNotRead: string[] = [];
+    // Manifests with no lockfile: read only to tell which declare packages.
+    let withoutLock: BlobEntry[] = [];
+    const declared: string[] = [];
     // What each unread file belongs to, so the packages list and the
     // container read are not blamed for each other's gaps.
     const causes: NonNullable<Source['partialCauses']> = {};
@@ -231,6 +236,7 @@ export async function readContext(
             rank: number;
         }[] = [];
         const found = agentFound;
+        const listed = new Map<string, BlobEntry>();
         for (const line of entries) {
             const match =
                 /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
@@ -241,6 +247,7 @@ export async function readContext(
                 continue;
             }
             const [, hash, size, path] = match;
+            listed.set(path, { hash, size: Number(size), path });
             if (agentsInScope) {
                 const kind = sensitiveFileKind(path);
                 if (kind) {
@@ -291,9 +298,9 @@ export async function readContext(
             }
             if (
                 (!analyses || analyses.includes('supply')) &&
-                /(^|\/)(bun\.lockb?|npm-shrinkwrap\.json|packages\.lock\.json|gradle\.lockfile|pom\.xml)$/.test(
-                    path,
-                )
+                LOCKFILE.test(path) &&
+                !SUPPLY_FILE.test(path) &&
+                !isNonProductionPath(path)
             ) {
                 mark(path);
                 unread(path);
@@ -329,6 +336,10 @@ export async function readContext(
                 rank: priority(path),
             });
         }
+        if (!analyses || analyses.includes('supply'))
+            withoutLock = manifestsWithoutLock([...listed.keys()])
+                .slice(0, 60)
+                .map((path) => listed.get(path)!);
         candidates.sort((a, b) => a.rank - b.rank);
         const selected: typeof candidates = [];
         for (const candidate of candidates) {
@@ -461,6 +472,26 @@ export async function readContext(
                 }
             }
         }
+        for (const file of withoutLock) {
+            let body: string | undefined;
+            // One that cannot be read counts as declaring packages.
+            if (file.size <= 256 * 1024 && !isDeepScanDeniedPath(file.path))
+                try {
+                    const read = await readBlobs(
+                        sandbox,
+                        dir,
+                        [file],
+                        readSignal,
+                    );
+                    body = read.get(file.path);
+                    recorder?.record(file.path, 0, 'derived', repoTag);
+                } catch {
+                    readSignal.throwIfAborted();
+                }
+            if (body === undefined || declaresPackages(file.path, body))
+                declared.push(file.path);
+            if (declared.length >= 20) break;
+        }
     } catch {
         signal?.throwIfAborted();
         terraformIncomplete = true;
@@ -526,6 +557,7 @@ export async function readContext(
     }
     if (terraformIncomplete) source.terraformIncomplete = true;
     if (lockfilesNotRead.length) source.lockfilesNotRead = lockfilesNotRead;
+    if (declared.length) source.manifestsWithoutLock = declared;
     source.partial ||= partial;
     if (Object.keys(causes).length)
         source.partialCauses = { ...source.partialCauses, ...causes };

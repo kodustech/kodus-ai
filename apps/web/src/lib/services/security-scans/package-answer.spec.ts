@@ -62,7 +62,7 @@ describe("packageMatches", () => {
 
 it("names the lockfiles that were not read", () => {
     expect(unreadLockfilesText(["apps/mcp-manager/pnpm-lock.yaml"])).toBe(
-        "These lockfiles were not read: apps/mcp-manager/pnpm-lock.yaml.",
+        "These package files were not read: apps/mcp-manager/pnpm-lock.yaml.",
     );
 });
 

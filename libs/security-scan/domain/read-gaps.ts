@@ -10,6 +10,7 @@ export type ReadGap =
     | 'advisories'
     | 'alerts-off'
     | 'packages'
+    | 'no-lockfile'
     | 'containers'
     | 'files'
     | 'agents'
@@ -280,6 +281,7 @@ export function readGaps(report: {
         agentsMore?: boolean;
         agentsIncomplete?: boolean;
         agentCoverage?: Record<string, { found: number; read: number }>;
+        manifestsWithoutLock?: string[];
     }[];
     accounts?: Pick<AccountStateInput, 'status' | 'coverage'>[];
 }): ReadGap[] {
@@ -296,7 +298,22 @@ export function readGaps(report: {
     if (unchecked.some((s) => s.advisoriesFailed)) gaps.push('advisories');
     else if (unchecked.length) gaps.push('alerts-off');
     const areas = report.sources.map(partialAreas);
-    if (areas.some((a) => a.packages && !a.unknown)) gaps.push('packages');
+    const unlocked = report.sources.filter(
+        (s) => s.manifestsWithoutLock?.length,
+    );
+    // Nothing listed is a check that did not happen; some listed, a part of
+    // it. An action a workflow uses is not one of the packages declared.
+    const listed = report.sources.some((s) =>
+        ((s.packages ?? []) as ({ ecosystem?: string } | undefined)[]).some(
+            (p) => p?.ecosystem !== 'GitHub Actions',
+        ),
+    );
+    if (unlocked.length && !listed) gaps.push('no-lockfile');
+    if (
+        areas.some((a) => a.packages && !a.unknown) ||
+        (unlocked.length && listed)
+    )
+        gaps.push('packages');
     if (areas.some((a) => (a.containers || a.terraform) && !a.unknown))
         gaps.push('containers');
     // The cause is unknown (an older scan), unlisted, or only the report is
@@ -331,6 +348,8 @@ export const READ_GAP_TEXT: Record<ViewGap, string> = {
         'packages were not checked for vulnerabilities: use Check now in Coverage, Dependencies',
     'packages':
         'the package list is incomplete: some packages or lockfiles were not listed or read',
+    'no-lockfile':
+        'the repository declares packages but has no lockfile, so none was checked for vulnerabilities: commit the lockfile and scan again',
     'containers':
         'some Dockerfiles, Compose, Kubernetes or Terraform files were not read',
     'files': 'some files were not read',
@@ -398,6 +417,7 @@ export const READ_GAP_AREAS: Record<
     'cloud': ['cloud'],
     'advisories': ['supply'],
     'alerts-off': ['supply'],
+    'no-lockfile': ['supply'],
     'packages': ['supply'],
     'containers': ['infrastructure'],
     'files': ['supply', 'infrastructure'],

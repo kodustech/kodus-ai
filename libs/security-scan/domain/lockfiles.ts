@@ -1,3 +1,5 @@
+import { isNonProductionPath } from './scan-units';
+
 /**
  * Pinned dependencies of the ecosystems besides npm's package-lock.json and
  * pnpm-lock.yaml, under the names OSV uses. Only exact versions that a
@@ -335,4 +337,86 @@ export function imageRuntime(
         path,
         ...(line ? { line } : {}),
     };
+}
+
+/** A file that declares packages, and the files that pin their versions. */
+const MANIFESTS: { manifest: RegExp; lock: RegExp }[] = [
+    {
+        manifest: /^package\.json$/,
+        lock: /^(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/,
+    },
+    {
+        manifest: /^(pyproject\.toml|Pipfile|setup\.py)$/,
+        lock: /^(poetry\.lock|uv\.lock|Pipfile\.lock|requirements[\w.-]*\.txt)$/,
+    },
+    { manifest: /^Cargo\.toml$/, lock: /^Cargo\.lock$/ },
+    { manifest: /^Gemfile$/, lock: /^Gemfile\.lock$/ },
+    { manifest: /^composer\.json$/, lock: /^composer\.lock$/ },
+];
+
+/**
+ * Manifests whose packages no lockfile pins, in their own folder or one above
+ * (a workspace keeps one at its root): nothing of them can be listed or
+ * checked. Tests and examples do not count. Shortest path first.
+ */
+export function manifestsWithoutLock(paths: string[]): string[] {
+    const split = (path: string) => {
+        const at = path.lastIndexOf('/') + 1;
+        return { dir: path.slice(0, at), name: path.slice(at) };
+    };
+    const files = paths.map((path) => ({ path, ...split(path) }));
+    return MANIFESTS.flatMap(({ manifest, lock }) => {
+        const locked = new Set(
+            files.filter((f) => lock.test(f.name)).map((f) => f.dir),
+        );
+        return files.filter(({ dir, name, path }) => {
+            if (!manifest.test(name) || isNonProductionPath(path)) return false;
+            for (let d = dir; ; d = split(d.slice(0, -1)).dir) {
+                if (locked.has(d)) return false;
+                if (!d) return true;
+            }
+        });
+    })
+        .map((f) => f.path)
+        .sort((a, b) => a.length - b.length || a.localeCompare(b));
+}
+
+/**
+ * Whether a manifest declares a package: a package.json with only scripts, or
+ * a pyproject.toml with only linter settings, needs no lockfile. One that
+ * cannot be parsed counts, so it is never passed over in silence.
+ */
+export function declaresPackages(path: string, body: string): boolean {
+    const file = path.split('/').pop() ?? '';
+    if (file === 'package.json' || file === 'composer.json') {
+        try {
+            const json = JSON.parse(body);
+            return [
+                'dependencies',
+                'devDependencies',
+                'optionalDependencies',
+                'require',
+                'require-dev',
+            ].some((key) =>
+                Object.keys(json[key] ?? {}).some(
+                    // PHP itself and its extensions are not packages.
+                    (name) =>
+                        file === 'package.json' || !/^(php$|ext-)/.test(name),
+                ),
+            );
+        } catch {
+            return true;
+        }
+    }
+    if (file === 'pyproject.toml')
+        return /^\s*dependencies\s*=\s*\[(?!\s*\])|^\[(tool\.poetry\.(.+\.)?dependencies|project\.optional-dependencies|dependency-groups)\]/m.test(
+            body,
+        );
+    if (file === 'setup.py')
+        return /\b(install_requires|extras_require)\b/.test(body);
+    if (file === 'Pipfile') return /^\[(dev-)?packages\]/m.test(body);
+    if (file === 'Cargo.toml')
+        return /^\[(.+\.)?(dev-|build-)?dependencies(\..+)?\]/m.test(body);
+    if (file === 'Gemfile') return /^\s*(gem|gemspec)\b/m.test(body);
+    return true;
 }

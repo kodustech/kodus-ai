@@ -38,6 +38,7 @@ it('says what the report could not read, so no list shows it as clean', () => {
         'advisories',
         'alerts-off',
         'packages',
+        'no-lockfile',
         'containers',
         'files',
         'agents',
@@ -443,4 +444,25 @@ describe('agentGapText', () => {
             }),
         ).toBe(READ_GAP_TEXT.agents);
     });
+});
+
+it('never calls packages checked when no lockfile lists them', () => {
+    const gaps = (packages: object[]) =>
+        readGaps({
+            partial: false,
+            catalog: false,
+            sources: [
+                {
+                    packages,
+                    partial: false,
+                    advisoriesChecked: true,
+                    manifestsWithoutLock: ['package.json'],
+                },
+            ],
+        });
+    expect(gaps([])).toEqual(['no-lockfile']);
+    // Only the actions of a workflow were listed: still none of its packages.
+    expect(gaps([{ ecosystem: 'GitHub Actions' }])).toEqual(['no-lockfile']);
+    expect(gaps([{}])).toEqual(['packages']);
+    expect(READ_GAP_AREAS['no-lockfile']).toEqual(['supply']);
 });

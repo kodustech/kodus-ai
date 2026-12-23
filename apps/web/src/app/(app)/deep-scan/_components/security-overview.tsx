@@ -77,12 +77,14 @@ export function gapsFor(scan: SecurityScan, area: Analysis) {
 }
 
 /**
- * The packages were listed and none was looked up: the one thing the area is
- * for did not happen, so it is not partly checked.
+ * None of the packages was looked up, or none could be listed: the one thing
+ * the area is for did not happen, so it is not partly checked.
  */
 const notLookedUp = (scan: SecurityScan, area: Analysis) =>
     area === "supply" &&
-    !!scan.readGaps?.some((g) => g === "alerts-off" || g === "advisories");
+    !!scan.readGaps?.some((g) =>
+        ["alerts-off", "advisories", "no-lockfile"].includes(g),
+    );
 
 export function statusFor(scan: SecurityScan, area: Analysis) {
     if (scan.status === "stopped_by_budget" || scan.status === "failed") {

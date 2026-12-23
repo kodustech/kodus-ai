@@ -121,7 +121,7 @@ it("says partly when the newest check failed, a private package was left out, or
         lockfilesNotRead: ["web/yarn.lock"],
     });
     expect(lines()).toEqual([
-        "Package listPartly checked1 package. These lockfiles were not read: web/yarn.lock.",
+        "Package listPartly checked1 package. These package files were not read: web/yarn.lock.",
         "Known vulnerabilitiesPartly checkedCompared with OSV.dev during the scan. 2 private or unpinned packages could not be checked.",
     ]);
 });
@@ -132,4 +132,11 @@ it("does not call the list whole when the scan ended early or read no package fi
     first.unmount();
     show({}, { sources: [] });
     expect(lines()[0]).toBe("Package listNot checkedNo package file was read.");
+});
+
+it("never says checked when no lockfile lists the packages, and names the file", () => {
+    show({ packages: [], manifestsWithoutLock: ["package.json"] });
+    expect(lines()[0]).toBe(
+        "Package listNot checkedNo packages found. No lockfile pins the packages of package.json, so they were not listed or checked. Commit the lockfile and scan again.",
+    );
 });

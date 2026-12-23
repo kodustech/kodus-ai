@@ -1,4 +1,6 @@
 import {
+    declaresPackages,
+    manifestsWithoutLock,
     isLockfile,
     imageRuntime,
     lockfileEcosystem,
@@ -307,4 +309,54 @@ it('reads a yarn.lock written to slow it down in no time', () => {
         // Not a readable lockfile: that is fine, taking forever is not.
     }
     expect(Date.now() - start).toBeLessThan(1000);
+});
+
+describe('manifests with no lockfile', () => {
+    it('names a manifest no lockfile pins, in its folder or one above', () => {
+        expect(
+            manifestsWithoutLock([
+                'package.json',
+                'api/pyproject.toml',
+                'api/requirements.txt',
+                'web/package.json',
+                'web/yarn.lock',
+                'web/packages/ui/package.json',
+                'rust/Cargo.toml',
+                'examples/demo/package.json',
+            ]),
+        ).toEqual(['package.json', 'rust/Cargo.toml']);
+        // A lockfile of another ecosystem pins nothing here.
+        expect(manifestsWithoutLock(['package.json', 'Cargo.lock'])).toEqual([
+            'package.json',
+        ]);
+    });
+
+    it('counts only a manifest that declares packages, and one it cannot parse', () => {
+        for (const [path, body] of [
+            ['package.json', '{"dependencies":{"express":"^4"}}'],
+            ['package.json', '{broken'],
+            ['composer.json', '{"require":{"php":">=8","acme/x":"1"}}'],
+            ['pyproject.toml', '[project]\ndependencies = [\n  "flask",\n]'],
+            ['pyproject.toml', '[tool.poetry.dependencies]\nflask = "*"'],
+            ['Cargo.toml', '[dependencies]\nserde = "1"'],
+            ['Gemfile', "gem 'rails'"],
+        ])
+            expect([path, body, declaresPackages(path, body)]).toEqual([
+                path,
+                body,
+                true,
+            ]);
+        for (const [path, body] of [
+            ['package.json', '{"type":"module","dependencies":{}}'],
+            ['composer.json', '{"require":{"php":">=8","ext-json":"*"}}'],
+            ['pyproject.toml', '[tool.ruff]\nline-length = 100'],
+            ['pyproject.toml', '[project]\ndependencies = []'],
+            ['setup.py', 'setup(name="x")'],
+        ])
+            expect([path, body, declaresPackages(path, body)]).toEqual([
+                path,
+                body,
+                false,
+            ]);
+    });
 });

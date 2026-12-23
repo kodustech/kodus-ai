@@ -12,6 +12,7 @@ import {
     packagesCutText,
     reachText,
     unreadLockfilesText,
+    withoutLockText,
 } from "@services/security-scans/package-answer";
 import {
     READ_GAP_AREAS,
@@ -92,6 +93,9 @@ function listLine(scan: SecurityScan, report: Report, total: number): Line {
         ...(unreadLockfiles(s).length
             ? [unreadLockfilesText(unreadLockfiles(s))]
             : []),
+        ...(s.manifestsWithoutLock?.length
+            ? [withoutLockText(s.manifestsWithoutLock)]
+            : []),
         ...(s.packagesCut?.notListed
             ? [
                   packagesCutText({
@@ -108,15 +112,22 @@ function listLine(scan: SecurityScan, report: Report, total: number): Line {
         (g) =>
             READ_GAP_AREAS[g]?.includes("supply") &&
             g !== "advisories" &&
-            g !== "alerts-off" &&
-            !(g === "packages" && notes.length),
+            g !== "alerts-off",
     );
-    const text = [...notes, ...gaps.map((g) => sentence(READ_GAP_TEXT[g]))];
+    const unnamed = gaps.filter(
+        (g) => !((g === "packages" || g === "no-lockfile") && notes.length),
+    );
+    const text = [...notes, ...unnamed.map((g) => sentence(READ_GAP_TEXT[g]))];
     const ended = scan.status === "completed";
     if (!report.sources.length)
         return { status: "Not checked", text: "No package file was read." };
     return {
-        status: text.length || !ended ? "Partly checked" : "Checked",
+        status:
+            !total && gaps.includes("no-lockfile")
+                ? "Not checked"
+                : text.length || !ended
+                  ? "Partly checked"
+                  : "Checked",
         text: [
             total ? `${plural(total, "package")}.` : "No packages found.",
             ...text,
