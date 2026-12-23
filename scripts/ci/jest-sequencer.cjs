@@ -5,7 +5,13 @@ const path = require('node:path');
 const timings = require('./jest-timings.json');
 
 module.exports = class BalancedSequencer extends Sequencer {
-    shard(tests, { shardIndex, shardCount }) {
+    shard(
+        tests,
+        { shardIndex, shardCount },
+        group = process.env.CI_JEST_GROUP,
+    ) {
+        if (group && !['unit', 'integration'].includes(group))
+            throw new Error('Unknown CI_JEST_GROUP');
         const shards = Array.from({ length: shardCount }, () => ({
             ms: 0,
             tests: [],
@@ -21,7 +27,12 @@ module.exports = class BalancedSequencer extends Sequencer {
             (a, b) =>
                 b.ms - a.ms || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
         );
-        for (const { test, ms } of ranked) {
+        for (const { test, ms, file } of ranked) {
+            const integration =
+                file.startsWith('test/integration/') ||
+                /\.(integration\.spec|e2e-spec)\.tsx?$/.test(file);
+            if (group && group !== (integration ? 'integration' : 'unit'))
+                continue;
             const target = shards.reduce((best, next) =>
                 next.ms < best.ms ? next : best,
             );

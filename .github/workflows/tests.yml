@@ -1,15 +1,23 @@
 name: "Backend: PR Tests"
 
 on:
-    pull_request:
-        branches:
-            - main
-        paths:
+    workflow_dispatch:
+    schedule:
+        - cron: "43 4 * * 0"
+    push:
+        branches: [main]
+        paths: &backend_paths
             - "apps/api/**"
             - "apps/web/**"
             - "apps/worker/**"
             - "apps/webhooks/**"
             - "apps/runtime/**"
+            - "apps/runtime-cell/**"
+            - "evals/runtime-*/**"
+            - "jest.integration.config.ts"
+            - "jest-resolver.cjs"
+            - "pnpm-workspace.yaml"
+            - ".github/workflows/runtime-validation.yml"
             - "libs/**"
             - "packages/**"
             - "test/**"
@@ -27,6 +35,9 @@ on:
             - "tsconfig*.json"
             - "package.json"
             - "pnpm-lock.yaml"
+    pull_request:
+        branches: [main]
+        paths: *backend_paths
 
 concurrency:
     # A new push to the PR cancels this workflow's run on the older commit. Runs from
@@ -40,17 +51,10 @@ permissions:
     contents: read
 
 jobs:
-    # The suite runs one test file at a time per shard (`--maxWorkers=1`, which
-    # the integration specs on the shared databases need), in a jest worker
-    # that is replaced once it holds more than `workerIdleMemoryLimit` between
-    # files. Do not go back to `--runInBand` or `--detectOpenHandles` (which
-    # forces in-band): in-band, one process keeps what every file loaded until
-    # it exits, and since the NestJS 12 upgrade a shard runs out of its 4 GB
-    # heap partway through. `jest --shard` splits the files across these jobs,
-    # each with its own databases; add a shard for time, never raise the heap
-    # limit.
+    # Only integration shards share a database between files. Keep them serial.
+    # Jest recycles workers via workerIdleMemoryLimit in both groups.
     test-shard:
-        name: Backend tests (shard ${{ matrix.shard }}/8)
+        name: Backend ${{ matrix.kind }} (${{ matrix.shard }}/${{ matrix.total }})
         runs-on: ubuntu-latest
         environment: ci
         permissions:
@@ -58,14 +62,22 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, 6, 7, 8]
+                include:
+                    - { kind: unit, shard: 1, total: 4 }
+                    - { kind: unit, shard: 2, total: 4 }
+                    - { kind: unit, shard: 3, total: 4 }
+                    - { kind: unit, shard: 4, total: 4 }
+                    - { kind: integration, shard: 1, total: 2 }
+                    - { kind: integration, shard: 2, total: 2 }
+        env:
+            CI_JEST_GROUP: ${{ matrix.kind }}
 
         steps:
             - name: Checkout code
               uses: actions/checkout@v4.1.7
 
             - name: Create .env from secrets
-              if: github.event.pull_request.head.repo.fork == false
+              if: matrix.kind == 'integration' && github.event.pull_request.head.repo.fork != true
               run: |
                   cat <<'EOF' > .env
                   API_NODE_ENV=test
@@ -84,7 +96,7 @@ jobs:
                   EOF
 
             - name: Create .env for forks
-              if: github.event.pull_request.head.repo.fork == true
+              if: matrix.kind == 'integration' && github.event.pull_request.head.repo.fork == true
               run: |
                   cat <<'EOF' > .env
                   API_NODE_ENV=test
@@ -103,9 +115,11 @@ jobs:
                   EOF
 
             - name: Create network
+              if: matrix.kind == 'integration'
               run: docker network create kodus-backend-services-test || true
 
             - name: Docker Compose Action UP
+              if: matrix.kind == 'integration'
               uses: hoverkraft-tech/compose-action@v2.6.0
               with:
                   compose-file: ./docker-compose.test.yml
@@ -146,7 +160,7 @@ jobs:
                   EOF
 
             - name: Enable pgvector extension
-              if: github.event.pull_request.head.repo.fork == false
+              if: matrix.kind == 'integration' && github.event.pull_request.head.repo.fork != true
               run: |
                   source .env
                   docker exec -e PGPASSWORD="$API_PG_DB_PASSWORD" postgres \
@@ -154,7 +168,7 @@ jobs:
                     -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
             - name: Run migrations
-              if: github.event.pull_request.head.repo.fork == false
+              if: matrix.kind == 'integration' && github.event.pull_request.head.repo.fork != true
               # Mongo lives on the docker network (db_mongodb), unreachable from
               # this host step — skip the Mongo migrations here (their modules are
               # covered by mongo-migrations.integration.spec). Postgres migrations
@@ -168,10 +182,27 @@ jobs:
             # and a runner without rg fails it with `spawn rg ENOENT`, which says
             # nothing about the contract under test.
             - name: Install ripgrep (the local sandbox shells out to it)
-              if: always()
-              run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+              run: command -v rg || (sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep)
 
-            - name: Run tests
+            - name: List all expected suites before partitioning
+              if: matrix.kind == 'unit' && matrix.shard == 1
+              run: pnpm exec jest --config jest.config.ts --maxWorkers=1 --listTests --json > /tmp/jest-inventory.json
+
+            - name: Run unit tests
+              if: matrix.kind == 'unit'
+              env:
+                  API_NODE_ENV: test
+                  NODE_OPTIONS: --experimental-vm-modules --max-old-space-size=4096
+                  SKIP_INTEGRATION: "true"
+                  DOTENV_CONFIG_PATH: /dev/null
+                  DBOS__CLOUD: "false"
+              run: >-
+                  pnpm exec jest --config jest.config.ts --forceExit --maxWorkers=2
+                  --testSequencer=./scripts/ci/jest-sequencer.cjs --shard=${{ matrix.shard }}/${{ matrix.total }}
+                  --json --outputFile=/tmp/jest-results.json
+
+            - name: Run integration tests
+              if: matrix.kind == 'integration'
               # TEST_MONGODB_URI un-skips test/integration/platformData/* —
               # those suites gate themselves on it and were silently skipped in
               # every CI run (nothing loads .env into the jest process, so their
@@ -196,19 +227,21 @@ jobs:
                   API_NODE_ENV=test \
                   TEST_PGBOUNCER_PORT=6432 \
                   TEST_MONGODB_URI="mongodb://$(enc "$MG_USER"):$(enc "$MG_PASS")@localhost:27017/kodus_test_integration?authSource=admin" \
-                  pnpm run test --testSequencer=./scripts/ci/jest-sequencer.cjs --shard=${{ matrix.shard }}/8 --json --outputFile=/tmp/jest-results.json
+                  pnpm run test --testSequencer=./scripts/ci/jest-sequencer.cjs --shard=${{ matrix.shard }}/${{ matrix.total }} --json --outputFile=/tmp/jest-results.json
 
             - name: Upload jest results
               if: always()
               uses: actions/upload-artifact@v4.6.2
               with:
-                  name: jest-results-${{ matrix.shard }}
-                  path: /tmp/jest-results.json
+                  name: jest-results-${{ matrix.kind }}-${{ matrix.shard }}
+                  path: |
+                      /tmp/jest-results.json
+                      /tmp/jest-inventory.json
                   if-no-files-found: ignore
                   retention-days: 3
 
             - name: Docker Compose Action Cleanup
-              if: always()
+              if: always() && matrix.kind == 'integration'
               uses: hoverkraft-tech/compose-action@v2.6.0
               with:
                   compose-file: ./docker-compose.test.yml
@@ -247,7 +280,7 @@ jobs:
                     const fs = require(\"fs\"); const path = require(\"path\"); const dir = \"/tmp/jest-results\";
                     const out = (k, v) => fs.appendFileSync(process.env.GITHUB_OUTPUT, k + \"=\" + v + \"\\n\");
                     const files = fs.existsSync(dir) ? fs.readdirSync(dir).map((d) => path.join(dir, d, \"jest-results.json\")).filter((p) => fs.existsSync(p)) : [];
-                    if (files.length !== 8) { out(\"failed\", \"\"); out(\"meta\", JSON.stringify({ note: \"jest wrote \" + files.length + \" of 8 shard results\" })); process.exit(0); }
+                    if (files.length !== 6) { out(\"failed\", \"\"); out(\"meta\", JSON.stringify({ note: \"jest wrote \" + files.length + \" of 6 shard results\" })); process.exit(0); }
                     const rs = files.map((p) => JSON.parse(fs.readFileSync(p, \"utf8\")));
                     const sum = (k) => rs.reduce((n, r) => n + (r[k] || 0), 0);
                     const r = { numFailedTests: sum(\"numFailedTests\"), numTotalTests: sum(\"numTotalTests\"), numFailedTestSuites: sum(\"numFailedTestSuites\"), numTotalTestSuites: sum(\"numTotalTestSuites\"), testResults: rs.flatMap((x) => x.testResults || []) };
@@ -260,12 +293,22 @@ jobs:
                     out(\"failed\", String(r.numFailedTests)); out(\"meta\", JSON.stringify({ total: r.numTotalTests, suites_failed: r.numFailedTestSuites, suites_total: r.numTotalTestSuites, failed_tests: failedTests.slice(0, 20), failed_suites: failedSuites.slice(0, 10) }));
                   "
 
+            - name: Verify exact suite coverage and Runtime inventory
+              id: coverage
+              run: node scripts/ci/verify-jest.mjs /tmp/jest-results > /tmp/runtime-jest.json
+
+            - uses: actions/upload-artifact@v4.6.2
+              with:
+                  name: runtime-jest
+                  path: /tmp/runtime-jest.json
+                  retention-days: 3
+
             - name: Report quality signal
               if: always()
               uses: ./.github/actions/report-signal
               with:
                   name: unit.jest
-                  status: ${{ needs.test-shard.result == 'success' && 'success' || 'failure' }}
+                  status: ${{ needs.test-shard.result == 'success' && steps.coverage.outcome == 'success' && 'success' || 'failure' }}
                   value: ${{ steps.jest.outputs.failed }}
                   unit: count
                   meta: ${{ steps.jest.outputs.meta }}

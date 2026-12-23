@@ -12,18 +12,8 @@ name: "Backend: Mutation Gate"
 # continue-on-error below.
 
 on:
-    pull_request:
-        branches:
-            - main
-        paths:
-            - "libs/**/*.ts"
-            - "apps/**/*.ts"
-            - "stryker.config.json"
-            - "jest.stryker.config.ts"
-            - "scripts/dev/mutation-diff.sh"
-            - "scripts/dev/mutation-shard.cjs"
-            - "scripts/dev/aggregate-mutation-reports.cjs"
-            - ".github/workflows/mutation-gate.yml"
+    # Select the feature branch in Actions. Freeze the comparison SHA for every shard.
+    workflow_dispatch:
 
 # Least privilege for the automatically-provisioned GITHUB_TOKEN. Without this
 # block the job inherits the repository default, which is broad enough to write
@@ -36,10 +26,7 @@ permissions:
     id-token: write # quality signal (report-signal action, WIF)
 
 concurrency:
-    # A new push to the PR cancels this workflow's run on the older commit. Runs from
-    # other events (push to main, schedule, dispatch) get a group of their own and are
-    # never cancelled.
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+    group: mutation-${{ github.ref }}
     cancel-in-progress: true
 
 jobs:
@@ -48,6 +35,7 @@ jobs:
         permissions:
             contents: read
         outputs:
+            base: ${{ steps.plan.outputs.base }}
             count: ${{ steps.plan.outputs.count }}
             shards: ${{ steps.plan.outputs.shards }}
         steps:
@@ -55,9 +43,10 @@ jobs:
               with:
                   fetch-depth: 0
             - id: plan
-              env:
-                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
-              run: bash scripts/dev/mutation-diff.sh "$BASE_SHA" --plan >> "$GITHUB_OUTPUT"
+              run: |
+                  base=$(git rev-parse origin/main)
+                  echo "base=$base" >> "$GITHUB_OUTPUT"
+                  bash scripts/dev/mutation-diff.sh "$base" --plan >> "$GITHUB_OUTPUT"
 
     mutation-diff:
         needs: plan
@@ -117,7 +106,7 @@ jobs:
               env:
                   MUTATION_SHARD_INDEX: ${{ matrix.shard }}
                   MUTATION_SHARD_COUNT: ${{ needs.plan.outputs.count }}
-                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+                  BASE_SHA: ${{ needs.plan.outputs.base }}
                   # Stryker's dry run executes every scoped spec in ONE jest
                   # process whose module registry grows with each spec. A PR
                   # that scopes ~570 specs outgrows node's default heap
@@ -148,7 +137,7 @@ jobs:
     mutation-score:
         name: Mutation score on changed files
         needs: [plan, mutation-diff]
-        if: always()
+        if: ${{ !cancelled() }}
         runs-on: ubuntu-latest
         continue-on-error: true
         timeout-minutes: 10

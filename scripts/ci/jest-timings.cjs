@@ -27,7 +27,7 @@ const slow = {};
 const rest = [];
 for (const file of [...history.keys()].sort()) {
     const ms = median(history.get(file));
-    if (ms >= 3000) slow[file] = ms;
+    if (ms >= 1000) slow[file] = ms;
     else rest.push(ms);
 }
 // Account for the aggregate work of the many short suites with one weight.

@@ -30,7 +30,7 @@ describe('CI shard planning', () => {
             }));
             return Array.from({ length: 8 }, (_, i) =>
                 sequencer
-                    .shard(tests, { shardCount: 8, shardIndex: i + 1 })
+                    .shard(tests, { shardCount: 8, shardIndex: i + 1 }, '')
                     .map((test: { file: string }) => test.file),
             );
         };
@@ -38,6 +38,50 @@ describe('CI shard planning', () => {
         expect(split('/two', [...files].reverse())).toEqual(shards);
         expect(shards.flat().sort()).toEqual([...files].sort());
         expect(shards.map((shard) => shard[0])).toEqual(slow.slice(0, 8));
+    });
+
+    it('keeps database and e2e suites out of the unit workers', () => {
+        const files = [
+            'libs/a.spec.ts',
+            'test/integration/b.spec.ts',
+            'libs/c.integration.spec.ts',
+            'apps/d.e2e-spec.ts',
+        ];
+        const tests = files.map((file) => ({
+            path: join('/root', file),
+            context: { config: { rootDir: '/root' } },
+            file,
+        }));
+        const split = (kind: string) =>
+            new Sequencer()
+                .shard(tests, { shardCount: 1, shardIndex: 1 }, kind)
+                .map((t: { file: string }) => t.file)
+                .sort();
+        expect(split('unit')).toEqual(files.slice(0, 1));
+        expect(split('integration')).toEqual(files.slice(1).sort());
+        expect(() => split('typo')).toThrow('CI_JEST_GROUP');
+    });
+
+    it('selects CodeQL languages across mixed diffs and falls back to all', () => {
+        const languages = require('../../scripts/ci/codeql-languages.cjs');
+        expect(languages(['apps/web/page.tsx'])).toEqual([
+            'javascript-typescript',
+        ]);
+        expect(languages(['.github/workflows/tests.yml', 'a.py'])).toEqual([
+            'actions',
+            'python',
+        ]);
+        expect(languages(['action.yaml', 'pnpm-lock.yaml'])).toEqual([
+            'actions',
+            'javascript-typescript',
+        ]);
+        for (const files of [
+            [],
+            ['unknown'],
+            ['.github/workflows/codeql.yml'],
+            ['scripts/ci/codeql-languages.cjs'],
+        ])
+            expect(languages(files)).toHaveLength(3);
     });
 
     it('plans no mutation jobs without selectors and caps large diffs', () => {
