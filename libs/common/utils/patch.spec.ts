@@ -85,9 +85,20 @@ describe('patch utils (mutation-killing)', () => {
 
             it('keeps both hunks in source order when the addition comes first', () => {
                 const out = numbered([...addHunk, ...delHunk].join('\n'));
-                expect(out).toContain('-        raise');
-                expect(out.indexOf('+import os')).toBeLessThan(
-                    out.indexOf('-        raise'),
+                expect(out).toBe(
+                    [
+                        "## file: 'pay.py'",
+                        '@@ -1,3 +1,4 @@',
+                        '     1  import logging',
+                        '     2 +import os',
+                        '     3  logger = logging.getLogger(__name__)',
+                        '     4  ',
+                        '@@ -40,4 +41,3 @@ def charge(order):',
+                        '    41      except PaymentFailed:',
+                        '    42          logger.exception("Payment failed")',
+                        '       -        raise',
+                        '    43  ',
+                    ].join('\n'),
                 );
                 expect(extractLinesFromUnifiedDiff(out)).toEqual([
                     { start: 2, end: 2 },
@@ -96,15 +107,35 @@ describe('patch utils (mutation-killing)', () => {
 
             it('keeps both hunks when the deletion comes first', () => {
                 const out = numbered([...delHunkFirst, ...addHunk].join('\n'));
-                expect(out.indexOf('-        raise')).toBeGreaterThan(-1);
-                expect(out.indexOf('-        raise')).toBeLessThan(
-                    out.indexOf('+import os'),
+                expect(out).toBe(
+                    [
+                        "## file: 'pay.py'",
+                        '@@ -40,4 +40,3 @@ def charge(order):',
+                        '    40      except PaymentFailed:',
+                        '    41          logger.exception("Payment failed")',
+                        '       -        raise',
+                        '    42  ',
+                        '@@ -1,3 +1,4 @@',
+                        '     1  import logging',
+                        '     2 +import os',
+                        '     3  logger = logging.getLogger(__name__)',
+                        '     4  ',
+                    ].join('\n'),
                 );
             });
 
             it('numbers a file whose only change is the removal, with no added line', () => {
                 const out = numbered(delHunkFirst.join('\n'));
-                expect(out).toContain('-        raise');
+                expect(out).toBe(
+                    [
+                        "## file: 'pay.py'",
+                        '@@ -40,4 +40,3 @@ def charge(order):',
+                        '    40      except PaymentFailed:',
+                        '    41          logger.exception("Payment failed")',
+                        '       -        raise',
+                        '    42  ',
+                    ].join('\n'),
+                );
                 expect(extractLinesFromUnifiedDiff(out)).toEqual([]);
             });
         });

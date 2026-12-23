@@ -544,7 +544,19 @@ describe('FetchChangedFilesStage', () => {
             expect(delFirst.indexOf('+import os')).toBeGreaterThan(
                 delFirst.indexOf('-        raise'),
             );
-            expect(section('del_only.py')).toContain('-        raise');
+            expect(result.changedFiles[2].patchWithLinesStr).toBe(
+                [
+                    "## file: 'del_only.py'",
+                    '@@ -40,4 +41,3 @@ def charge(order):',
+                    '    41      except PaymentFailed:',
+                    '    42          logger.exception("Payment failed")',
+                    '       -        raise',
+                    '    43  ',
+                ].join('\n'),
+            );
+            expect(section('del_only.py')).toContain(
+                result.changedFiles[2].patchWithLinesStr,
+            );
         });
     });
 
