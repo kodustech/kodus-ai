@@ -28,6 +28,7 @@ const SIZES: Record<string, { cpu: number; memoryGb: number; usdPerHour: number 
     '4x8': { cpu: 4, memoryGb: 8, usdPerHour: 0.0301 },
     '4x16': { cpu: 4, memoryGb: 16, usdPerHour: 0.0493 },
     '4x32': { cpu: 4, memoryGb: 32, usdPerHour: 0.0877 },
+    '8x32': { cpu: 8, memoryGb: 32, usdPerHour: 0.0986 },
     '8x64': { cpu: 8, memoryGb: 64, usdPerHour: 0.1753 },
 };
 /** https://www.agent37.com/pricing lists compute separately from disk: performance is 4x the default rate, vm 2.5x. */

@@ -46,14 +46,15 @@ const CellBase = z
 /** An agent37 allow entry: a domain or `*.domain` (lowercase), an IPv4 address or an IPv4 CIDR range (agent37 takes no IPv6). */
 export const AGENT37_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)$/;
 
-/** agent37 VM shapes (vCPU x GB of memory), www.agent37.com/docs/agents-api/vm-instances (read 2026-12-03). */
-export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x64'] as const;
+/** agent37 VM shapes (vCPU x GB of memory), www.agent37.com/docs/agents-api/vm-instances (read 2026-12-22). */
+export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x32', '8x64'] as const;
 
 /**
  * The machine size preset each agent37 VM shape is (contracts/machine-size.ts): the environment's size IS the VM, so a perRun
- * pool of class 4x32 serves the large environments and only them (placement, `PoolView.serves`).
+ * pool of class 4x32 serves the large environments and only them (placement, `PoolView.serves`). 8x32 is a large one with twice
+ * the cores: it holds all a large environment asks, and not the memory an xlarge one does.
  */
-export const PRESET_OF_AGENT37_SIZE: Readonly<Record<(typeof AGENT37_SIZES)[number], MachineSizePreset>> = { '4x8': 'small', '4x16': 'medium', '4x32': 'large', '8x64': 'xlarge' };
+export const PRESET_OF_AGENT37_SIZE: Readonly<Record<(typeof AGENT37_SIZES)[number], MachineSizePreset>> = { '4x8': 'small', '4x16': 'medium', '4x32': 'large', '8x32': 'large', '8x64': 'xlarge' };
 
 /** The preset a stored pool's hosts are, from its class (the raw spec JSON, as placement and the API read it); undefined: not an agent37 shape. */
 export function presetOfPoolClass(hostClass: unknown): MachineSizePreset | undefined {
