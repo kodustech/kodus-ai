@@ -614,7 +614,9 @@ export function AccountCheckPanel({
 
 function Notice({ children }: { children: React.ReactNode }) {
     return (
-        <div role="alert" className="text-warning flex items-start gap-2 text-xs">
+        <div
+            role="alert"
+            className="text-warning flex items-start gap-2 text-xs">
             <CircleAlert className="mt-0.5 size-4 shrink-0" />
             <div className="min-w-0">{children}</div>
         </div>

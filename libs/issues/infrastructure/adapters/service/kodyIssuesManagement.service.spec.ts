@@ -183,7 +183,11 @@ describe('KodyIssuesManagementService', () => {
     // #2097: a finding the repeat check kept off the PR is stored not sent,
     // with the schema's default implementationStatus; the earlier comment
     // already tracks it, so it never becomes an issue.
-    it.each([PriorityStatus.DISCARDED_BY_REPEAT, PriorityStatus.DISCARDED_BY_REVERSAL, PriorityStatus.WITHHELD_BY_REPEAT_CHECK])('leaves a %s suggestion out of the issues', async (priorityStatus) => {
+    it.each([
+        PriorityStatus.DISCARDED_BY_REPEAT,
+        PriorityStatus.DISCARDED_BY_REVERSAL,
+        PriorityStatus.WITHHELD_BY_REPEAT_CHECK,
+    ])('leaves a %s suggestion out of the issues', async (priorityStatus) => {
         const valid = await (
             service as any
         ).filterValidSuggestionsFromPrByStatus([
@@ -330,26 +334,38 @@ describe('KodyIssuesManagementService', () => {
             ]);
         });
 
-        it('shows no security-scan issue when the PR\'s instance is unknown', async () => {
-            issuesServiceMock.findByFileAndStatus = jest.fn().mockResolvedValue([
-                {
-                    uuid: 'scan-issue',
-                    title: 'IDOR on order lookup',
-                    description: 'Any user can read any order.',
-                    filePath: 'src/main.ts',
-                    language: 'typescript',
-                    contributingSuggestions: [],
-                    source: IssueSource.SECURITY_SCAN,
-                    repository: { ...mockRepository, host: 'gitlab-a.example' },
-                },
-            ]);
+        it("shows no security-scan issue when the PR's instance is unknown", async () => {
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([
+                    {
+                        uuid: 'scan-issue',
+                        title: 'IDOR on order lookup',
+                        description: 'Any user can read any order.',
+                        filePath: 'src/main.ts',
+                        language: 'typescript',
+                        contributingSuggestions: [],
+                        source: IssueSource.SECURITY_SCAN,
+                        repository: {
+                            ...mockRepository,
+                            host: 'gitlab-a.example',
+                        },
+                    },
+                ]);
             const createNewIssues = jest
                 .spyOn(service as any, 'createNewIssues')
                 .mockResolvedValue(undefined);
 
-            await service.mergeSuggestionsIntoIssues(baseParams, 'src/main.ts', [mockSuggestion], undefined);
+            await service.mergeSuggestionsIntoIssues(
+                baseParams,
+                'src/main.ts',
+                [mockSuggestion],
+                undefined,
+            );
 
-            expect(kodyIssuesAnalysisServiceMock.mergeSuggestionsIntoIssues).not.toHaveBeenCalled();
+            expect(
+                kodyIssuesAnalysisServiceMock.mergeSuggestionsIntoIssues,
+            ).not.toHaveBeenCalled();
             expect(createNewIssues).toHaveBeenCalled();
         });
 
@@ -365,7 +381,10 @@ describe('KodyIssuesManagementService', () => {
                         language: 'typescript',
                         contributingSuggestions: [],
                         source: IssueSource.SECURITY_SCAN,
-                        repository: { ...mockRepository, host: 'gitlab-a.example' },
+                        repository: {
+                            ...mockRepository,
+                            host: 'gitlab-a.example',
+                        },
                     },
                     // The same id and file on another server of the platform.
                     {
@@ -376,7 +395,10 @@ describe('KodyIssuesManagementService', () => {
                         language: 'typescript',
                         contributingSuggestions: [],
                         source: IssueSource.SECURITY_SCAN,
-                        repository: { ...mockRepository, host: 'gitlab-b.example' },
+                        repository: {
+                            ...mockRepository,
+                            host: 'gitlab-b.example',
+                        },
                     },
                     // The same id and file on another platform: another repository.
                     {
@@ -387,7 +409,10 @@ describe('KodyIssuesManagementService', () => {
                         language: 'typescript',
                         contributingSuggestions: [],
                         source: IssueSource.SECURITY_SCAN,
-                        repository: { ...mockRepository, platform: 'other-platform' },
+                        repository: {
+                            ...mockRepository,
+                            platform: 'other-platform',
+                        },
                     },
                 ]);
             kodyIssuesAnalysisServiceMock.mergeSuggestionsIntoIssues.mockResolvedValue(
@@ -395,7 +420,10 @@ describe('KodyIssuesManagementService', () => {
             );
 
             await service.mergeSuggestionsIntoIssues(
-                { ...baseParams, repository: { ...mockRepository, host: 'gitlab-a.example' } } as any,
+                {
+                    ...baseParams,
+                    repository: { ...mockRepository, host: 'gitlab-a.example' },
+                } as any,
                 'src/main.ts',
                 [mockSuggestion],
                 undefined,
@@ -756,5 +784,15 @@ describe('KodyIssuesManagementService', () => {
                 pullRequestsServiceMock.updateSyncedWithIssuesFlag,
             ).not.toHaveBeenCalled();
         });
+    });
+
+    it.each([
+        [20 * 60_000, 'today'],
+        [23 * 3_600_000, 'today'],
+        [25 * 3_600_000, '1 day ago'],
+        [71 * 3_600_000, '2 days ago'],
+    ])('says an issue made %i ms ago is from %s', async (ms, age) => {
+        const createdAt = new Date(Date.now() - ms).toISOString();
+        expect(await service.ageCalculation({ createdAt } as never)).toBe(age);
     });
 });

@@ -733,15 +733,12 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
 
     //#region Auxiliary Functions
     public async ageCalculation(issue: IssuesEntity): Promise<string> {
-        const now = new Date();
-        const createdAt = new Date(issue.createdAt);
-
-        const diffTime = Math.abs(now.getTime() - createdAt.getTime());
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-        const daysText = diffDays === 1 ? 'day' : 'days';
-
-        return `${diffDays} ${daysText} ago`;
+        const days = Math.floor(
+            Math.abs(Date.now() - new Date(issue.createdAt).getTime()) /
+                86_400_000,
+        );
+        if (days < 1) return 'today';
+        return `${days} ${days === 1 ? 'day' : 'days'} ago`;
     }
 
     public async buildFilter(
