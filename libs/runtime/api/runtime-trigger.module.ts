@@ -1,5 +1,6 @@
 import { forwardRef, Module } from '@nestjs/common';
 
+import { createLogger } from '@libs/core/log/logger';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { PlatformModule } from '@libs/platform/modules/platform.module';
 import { IntegrationConfigRepositoryResolver } from '@libs/runtime-publish/infrastructure/integration-config-repository.resolver';
@@ -32,7 +33,7 @@ import { RuntimeApiModule } from './runtime-api.module';
         RuntimeTriggerConsumer,
         RuntimeWebhookReconcilerCron,
         RuntimePushSetupCron,
-        { provide: RUNTIME_E2E_REPAIR_CONFIG, useFactory: () => loadE2eRepairConfig() },
+        { provide: RUNTIME_E2E_REPAIR_CONFIG, useFactory: () => loadE2eRepairConfig(process.env, (message) => createLogger('RuntimeE2eRepair').error({ message, context: 'RuntimeE2eRepair' })) },
         { provide: RUNTIME_E2E_REPAIR_READER, inject: [RuntimeReadDb], useFactory: (db: RuntimeReadDb) => new PgE2eRepairReader(db) },
         {
             provide: RUNTIME_REPAIR_WORKSPACES,

@@ -3,13 +3,18 @@ import { loadE2eRepairConfig } from '../infrastructure/runtime-api.config';
 import { RuntimeE2eRepairCron } from '../infrastructure/runtime-e2e-repair.cron';
 
 describe('the e2e repair config', () => {
-    it('is off until an environment is named, and refuses an entry that names none', () => {
+    it('is off until an environment is named, and leaves out an entry that names none without stopping the boot', () => {
         expect(loadE2eRepairConfig({})).toEqual({ environments: [], perEnvironmentPerDay: 2 });
         expect(loadE2eRepairConfig({ API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: ' o1/e1, o2/e2 ,', API_RUNTIME_E2E_REPAIRS_PER_DAY: '99' })).toEqual({
             environments: [{ organizationId: 'o1', environmentId: 'e1' }, { organizationId: 'o2', environmentId: 'e2' }],
             perEnvironmentPerDay: 20,
         });
-        for (const bad of ['true', 'e1', 'o/', 'o/e/x']) expect(() => loadE2eRepairConfig({ API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: bad })).toThrow('<organizationId>/<environmentId>');
+        for (const bad of ['true', 'e1', 'o/', 'o/e/x']) {
+            const told = jest.fn();
+            expect(loadE2eRepairConfig({ API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: `${bad},o1/e1` }, told).environments).toEqual([{ organizationId: 'o1', environmentId: 'e1' }]);
+            expect(told).toHaveBeenCalledTimes(1);
+            expect(told).toHaveBeenCalledWith(expect.stringContaining(`"${bad}" is not <organizationId>/<environmentId>`));
+        }
     });
 });
 

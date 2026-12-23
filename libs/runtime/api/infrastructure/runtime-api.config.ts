@@ -36,17 +36,19 @@ export function loadPushSetupConfig(env: NodeJS.ProcessEnv = process.env): PushS
 
 /**
  * Kody's repair of e2e tests that fail on main: API_RUNTIME_E2E_REPAIR_ENVIRONMENTS, `<organizationId>/<environmentId>` separated
- * by commas. Unset, no environment is repaired. An entry that is not that pair stops the boot: read as "off" it would hide a typo.
+ * by commas. Unset, no environment is repaired. An entry that is not that pair is left out and told to `onBadEntry`, never thrown:
+ * the worker that loads this also runs the code reviews.
  */
-export function loadE2eRepairConfig(env: NodeJS.ProcessEnv = process.env): E2eRepairConfig {
+export function loadE2eRepairConfig(env: NodeJS.ProcessEnv = process.env, onBadEntry: (problem: string) => void = () => undefined): E2eRepairConfig {
     const environments = (env.API_RUNTIME_E2E_REPAIR_ENVIRONMENTS ?? '')
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-        .map((entry) => {
+        .flatMap((entry) => {
             const [organizationId, environmentId, ...rest] = entry.split('/').map((s) => s.trim());
-            if (!organizationId || !environmentId || rest.length) throw new Error('API_RUNTIME_E2E_REPAIR_ENVIRONMENTS must be <organizationId>/<environmentId>, separated by commas');
-            return { organizationId, environmentId };
+            if (organizationId && environmentId && !rest.length) return [{ organizationId, environmentId }];
+            onBadEntry(`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: "${entry}" is not <organizationId>/<environmentId>, so nothing is repaired for it`);
+            return [];
         });
     return { environments, perEnvironmentPerDay: Math.min(envIntOr(env.API_RUNTIME_E2E_REPAIRS_PER_DAY, DEFAULT_E2E_REPAIRS_PER_DAY, 1), 20) };
 }
