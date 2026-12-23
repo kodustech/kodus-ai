@@ -357,7 +357,7 @@ func TestADeltaCarriesSymlinks(t *testing.T) {
 	}
 	want, _ := f.fetch(nil, head)
 	sameTree(t, got, want)
-	if to, err := os.Readlink(filepath.Join(got, "deep/skills")); err != nil || to != "../dir" {
+	if to, err := os.Readlink(filepath.Join(got, "deep", "skills")); err != nil || to != "../dir" {
 		t.Fatalf("deep/skills leads to %q (%v)", to, err)
 	}
 }

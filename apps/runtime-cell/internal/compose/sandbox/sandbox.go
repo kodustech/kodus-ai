@@ -584,7 +584,7 @@ func (c *checker) envFile(p, path string) {
 		c.add(path, "env file is not a regular file")
 		return
 	}
-	f, err := os.Open(abs)
+	f, err := os.Open(abs) //nolint:gosec // G304: resolve keeps it inside the checkout, and it is a regular file
 	if err != nil {
 		c.add(path, "env file cannot be read")
 		return

@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
@@ -52,11 +53,10 @@ func randomHost(rng *rand.Rand, alphabet []string) string {
 	return b.String()
 }
 
-var asciiAlphabet = strings.Split("a b c Z A 0 9 - _ . . . * ! / : @ \x00 \t", " ")
 var asciiAlphabetNoSpace = []string{"a", "b", "c", "Z", "A", "0", "9", "-", "_", ".", ".", ".", "*", "!", "/", ":", "@", "\x00", "\t", " "}
 
 func TestNormalizeHostEqualsTheASCIIReference(t *testing.T) {
-	rng := rand.New(rand.NewSource(1))
+	rng := rand.New(rand.NewSource(1)) //nolint:gosec // G404: a fixed seed, so a failure repeats
 	accepted := 0
 	for i := 0; i < 60000; i++ {
 		h := randomHost(rng, asciiAlphabetNoSpace)
@@ -87,7 +87,7 @@ func TestNormalizeHostRefusesWhatIsNotPlainASCII(t *testing.T) {
 }
 
 func TestMergeAllowEqualsAReferenceAndIgnoresOrder(t *testing.T) {
-	rng := rand.New(rand.NewSource(2))
+	rng := rand.New(rand.NewSource(2)) //nolint:gosec // G404: a fixed seed, so a failure repeats
 	words := []string{"a.test", "B.TEST", "c.test.", "d_e.test", "*.test", "a.test", "bad host", "x..y", "", "e.test", "A.test.", "-f.test", "1.2.3.4", "G.test"}
 	var ok, bad int
 	for i := 0; i < 20000; i++ {
@@ -160,7 +160,7 @@ func pathReference(p, prefix string) bool {
 }
 
 func TestPathUnderEqualsARegexpReference(t *testing.T) {
-	rng := rand.New(rand.NewSource(3))
+	rng := rand.New(rand.NewSource(3)) //nolint:gosec // G404: a fixed seed, so a failure repeats
 	segs := []string{"a", "b", "ab", "*", "", "x-1", "releases", "download"}
 	gen := func(star bool) string {
 		var parts []string
@@ -281,7 +281,7 @@ func FuzzPermitsLetsOutOnlyCleanReads(f *testing.F) {
 		if method != http.MethodGet && method != http.MethodHead || length != 0 {
 			t.Fatalf("%q allowed as %s with length %d", raw, method, length)
 		}
-		if pathReference(p, "/a/b") || !(pathReference(p, "/a") || pathReference(p, "/*/*/x")) {
+		if pathReference(p, "/a/b") || (!pathReference(p, "/a") && !pathReference(p, "/*/*/x")) {
 			t.Fatalf("%q allowed on the wrong side of the paths", raw)
 		}
 	})
@@ -398,7 +398,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 					}
 				}
 				slices.Sort(want)
-				if !slices.Equal(got, want) && !(len(got) == 0 && len(want) == 0) {
+				if !slices.Equal(got, want) && (len(got) != 0 || len(want) != 0) {
 					t.Fatalf("seed %d step %d: Sweep %v, model %v", seed, step, got, want)
 				}
 			}
@@ -419,7 +419,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 						owner = id
 					}
 				}
-				p, got := store.ForSource(net_ip(s))
+				p, got := store.ForSource(netIP(s))
 				if got != (owner != "") || got && p.ClaimID != owner {
 					t.Fatalf("seed %d step %d: ForSource(%s) = %q %v, model %q", seed, step, s, p.ClaimID, got, owner)
 				}
@@ -525,7 +525,7 @@ func TestBuildNeverSignsADeniedHostAndNoEditVerifies(t *testing.T) {
 		}
 		a, _ := json.Marshal(p)
 		b, _ := json.Marshal(back)
-		if string(a) != string(b) {
+		if !bytes.Equal(a, b) {
 			t.Fatalf("round trip changed the policy:\n%s\n%s", a, b)
 		}
 		if i%10 != 0 {
@@ -559,4 +559,4 @@ func TestBuildNeverSignsADeniedHostAndNoEditVerifies(t *testing.T) {
 	}
 }
 
-func net_ip(s string) net.IP { return net.ParseIP(s) }
+func netIP(s string) net.IP { return net.ParseIP(s) }
