@@ -178,19 +178,23 @@ function CloudAccountsRow() {
     const manage = usePermission(Action.Update, ResourceType.PluginSettings);
     const { data } = useCloudConnections(manage ? teamId : undefined);
     const connected = (data ?? []).filter((c) => c.verified);
+    const working = connected.filter((c) => !c.signInFailedAt);
+    const failing = connected.filter((c) => c.signInFailedAt);
+    const named = (list: typeof connected) =>
+        list.map((c) => `${c.name} (${providers[c.provider]})`).join(", ");
     return (
         <SettingsRow
             title="Cloud accounts"
             description={
                 connected.length
-                    ? `${connected
-                          .map(
-                              (c) =>
-                                  `${c.name} (${providers[c.provider]}${c.signInFailedAt ? ", sign-in failing" : ""})`,
-                          )
-                          .join(
-                              ", ",
-                          )} connected. Shared by every repository of the team.`
+                    ? [
+                          working.length &&
+                              `${named(working)} connected. Shared by every repository of the team.`,
+                          failing.length &&
+                              `${named(failing)} not read: the sign-in is failing.`,
+                      ]
+                          .filter(Boolean)
+                          .join(" ")
                     : data?.length
                       ? "A connection is waiting to be finished."
                       : data

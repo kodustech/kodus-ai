@@ -1,14 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import {
-    isTransient,
-    signInReport,
-} from "@services/security-scans/cloud-sign-in";
+import { isTransient } from "@services/security-scans/cloud-sign-in";
 import { accountCut, accountState } from "@services/security-scans/read-gaps";
 import type { SecurityScan } from "@services/security-scans/types";
 
 import { moduleNames } from "../../settings/plugins/_components/cloud-account-check";
+import { SignInFailure } from "../../settings/plugins/_components/sign-in-failure";
 
 type Account = NonNullable<
     NonNullable<SecurityScan["applicationReport"]>["accounts"]
@@ -106,13 +104,15 @@ export function readText(account: Account) {
 /** One cause and one action; a scan stored before causes were kept says so. */
 export function causeText(account: Account) {
     if (account.cause) {
-        return signInReport({
-            cause: account.cause,
-            error: account.error,
-            stage: account.stage,
-            detail: account.detail,
-            signedWith: account.signedWith,
-        });
+        return (
+            <SignInFailure
+                cause={account.cause}
+                error={account.error}
+                stage={account.stage}
+                detail={account.detail}
+                signedWith={account.signedWith}
+            />
+        );
     }
     if (accountState(account) === "failed")
         return "The scan did not record why. Use Test connection to see why.";
@@ -167,9 +167,9 @@ export function CloudAccountRows({ accounts }: { accounts?: Account[] }) {
                             />
                             {status.label}
                         </span>
-                        <span className="text-text-secondary space-y-1 text-xs">
+                        <div className="text-text-secondary space-y-1 text-xs">
                             <span className="block">{readText(a)}</span>
-                            {cause && <span className="block">{cause}</span>}
+                            {cause && <div>{cause}</div>}
                             {state !== "read" && !retry && (
                                 <Link
                                     href="/settings/plugins#cloud"
@@ -177,7 +177,7 @@ export function CloudAccountRows({ accounts }: { accounts?: Account[] }) {
                                     Open the connection
                                 </Link>
                             )}
-                        </span>
+                        </div>
                     </li>
                 );
             })}

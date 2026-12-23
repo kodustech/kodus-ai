@@ -86,7 +86,7 @@ it("shows a repository's settings only when the cloud accounts are not picked", 
 
 it("says which cloud accounts are connected, and offers to connect when none is", () => {
     const aws = { name: "prod", provider: "aws" };
-    const row = () => screen.getByText(/repository of the team/).textContent;
+    const row = () => screen.getByText(/\(AWS\)/).textContent;
     const at = (connections: object[]) => {
         mockConnections = connections;
         return setup();
@@ -98,7 +98,7 @@ it("says which cloud accounts are connected, and offers to connect when none is"
     expect(row()).toMatch(/^prod \(AWS\) connected\./);
     view.unmount();
     view = at([{ ...aws, verified: true, signInFailedAt: "2026-01-01" }]);
-    expect(row()).toContain("sign-in failing");
+    expect(row()).toBe("prod (AWS) not read: the sign-in is failing.");
     view.unmount();
     view = at([aws]);
     screen.getByText("A connection is waiting to be finished.");

@@ -199,7 +199,9 @@ function Part({
                 <TableHeader>
                     <TableRow>
                         {head.map((h) => (
-                            <TableHead key={h}>{h}</TableHead>
+                            <TableHead key={h} className="max-sm:px-2">
+                                {h}
+                            </TableHead>
                         ))}
                     </TableRow>
                 </TableHeader>
@@ -207,7 +209,11 @@ function Part({
                     {rows.map((r) => (
                         <TableRow key={String(r[0])}>
                             {r.map((c, i) => (
-                                <TableCell key={head[i]}>{c}</TableCell>
+                                <TableCell
+                                    key={head[i]}
+                                    className="[overflow-wrap:anywhere] max-sm:px-2">
+                                    {c}
+                                </TableCell>
                             ))}
                         </TableRow>
                     ))}

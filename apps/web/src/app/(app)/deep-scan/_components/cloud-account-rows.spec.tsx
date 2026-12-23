@@ -82,6 +82,33 @@ it("does not call an account Checked when a list was too large to read", () => {
     expect(screen.getByText("Partly checked")).toBeTruthy();
 });
 
+it("says a changed address in two sentences, with the checks behind Details", () => {
+    const issuer = (host: string) => `https://${host}/api/cloud-identity/c_1`;
+    const { container } = render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    ...failed,
+                    cause: "token-rejected",
+                    detail: "other",
+                    signedWith: {
+                        issuer: issuer("new.example.com"),
+                        stackIssuer: issuer("old.example.com"),
+                    } as never,
+                },
+            ]}
+        />,
+    );
+    const details = container.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("old.example.com");
+    details.remove();
+    expect(container.textContent).toContain(
+        "The address of your Kodus changed, and AWS still trusts the old one.",
+    );
+    expect(container.textContent).not.toContain("example.com");
+});
+
 it("says run the scan again only for a transient cause", () => {
     const { rerender, container } = render(
         <CloudAccountRows accounts={[{ ...failed, cause: "timeout" }]} />,

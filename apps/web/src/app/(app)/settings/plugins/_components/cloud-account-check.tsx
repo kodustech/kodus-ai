@@ -28,7 +28,6 @@ import {
 } from "@services/security-scans/cloud-issues";
 import {
     signInLead,
-    signInReport,
     type AccountCause,
 } from "@services/security-scans/cloud-sign-in";
 import type { DecisionEntry } from "@services/security-scans/decisions";
@@ -47,6 +46,8 @@ import {
 import { IssueSeverityLevelBadge } from "src/core/components/system/issue-severity-level-badge";
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
+
+import { SignInFailure } from "./sign-in-failure";
 
 /** The modules whose read can fill each section. */
 const moduleOf: Record<Kind, CloudModule[]> = {
@@ -468,28 +469,32 @@ export function AccountCheckPanel({
                         : "Run a deep scan with Cloud to read this account. It only reads, and never changes anything."}
             </p>
             {(error || check?.status === "failed") && (
-                <p role="alert" className="text-danger text-xs">
+                <div role="alert" className="text-danger text-xs">
                     {error ||
-                        (check?.status === "failed" && check.failure
-                            ? `Failed ${check.finishedAt ? ago(check.finishedAt, now) : "in the last deep scan"}: ` +
-                              signInReport({
-                                  cause: check.failure.cause,
-                                  error: check.failure.error,
-                                  stage: check.failure.stage,
-                                  signedWith: check.failure.signedWith,
-                              })
-                            : "The last read of this account failed. Use Test connection to see why.")}
-                </p>
+                        (check?.status === "failed" && check.failure ? (
+                            <>
+                                {`Failed ${check.finishedAt ? ago(check.finishedAt, now) : "in the last deep scan"}: `}
+                                <SignInFailure
+                                    cause={check.failure.cause}
+                                    error={check.failure.error}
+                                    stage={check.failure.stage}
+                                    signedWith={check.failure.signedWith}
+                                />
+                            </>
+                        ) : (
+                            "The last read of this account failed. Use Test connection to see why."
+                        ))}
+                </div>
             )}
             {report?.signIn && !failedRead && (
                 <Notice>
                     Nothing was read:{" "}
-                    {signInReport({
-                        cause: report.signIn.cause ?? "unknown",
-                        error: report.signIn.error,
-                        stage: report.signIn.stage,
-                        signedWith: report.signedWith,
-                    })}
+                    <SignInFailure
+                        cause={report.signIn.cause ?? "unknown"}
+                        error={report.signIn.error}
+                        stage={report.signIn.stage}
+                        signedWith={report.signedWith}
+                    />
                 </Notice>
             )}
             {denied.length > 0 && (
@@ -609,10 +614,10 @@ export function AccountCheckPanel({
 
 function Notice({ children }: { children: React.ReactNode }) {
     return (
-        <p role="alert" className="text-warning flex items-start gap-2 text-xs">
+        <div role="alert" className="text-warning flex items-start gap-2 text-xs">
             <CircleAlert className="mt-0.5 size-4 shrink-0" />
-            <span>{children}</span>
-        </p>
+            <div className="min-w-0">{children}</div>
+        </div>
     );
 }
 

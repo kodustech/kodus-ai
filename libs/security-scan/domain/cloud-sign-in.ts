@@ -410,6 +410,23 @@ export type SignInReportInput = {
 };
 
 /**
+ * The cause and the one action, for a token AWS refused over the address. The
+ * full text repeats a long address for each check: screens keep it behind
+ * "Details". Undefined when the full text is all there is to say.
+ */
+export function signInShort(input: SignInReportInput): string | undefined {
+    const { cause, signedWith: w } = input;
+    const detail = input.detail ?? w?.detail;
+    if (cause !== 'token-rejected' || (detail && detail !== 'other') || !w)
+        return undefined;
+    const update =
+        'Edit the connection, deploy the stack as an update, then use Test connection.';
+    return w.stackIssuer && w.issuer && w.stackIssuer !== w.issuer
+        ? `The address of your Kodus changed, and AWS still trusts the old one. ${update}`
+        : `AWS refused the sign-in. Most likely the stack still trusts an older address of your Kodus. ${update}`;
+}
+
+/**
  * The whole text of a failed account, one order for the row, the report and
  * the screens: the lead, the cause and the one action, the diagnostics, the
  * address note, then the error name.
