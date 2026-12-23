@@ -1,5 +1,6 @@
 import type { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { withConnectionOf } from '@libs/runtime-publish/application/connection-of';
+import { hasCommentMarker, withCommentMarker } from '@libs/runtime-publish/domain/render-runtime-comment';
 import type { RepositoryResolver } from '@libs/runtime-publish/domain/runtime-publish.ports';
 import type { ISandboxProvider } from '@libs/sandbox/domain/contracts/sandbox.provider';
 
@@ -50,7 +51,7 @@ export class SandboxRepairWorkspaces implements RepairWorkspaces {
 
 export class CodeManagementRepairComments implements RepairPullRequestComments {
     constructor(
-        private readonly codeManagement: Pick<CodeManagementService, 'createIssueComment' | 'connectionIdFor'>,
+        private readonly codeManagement: Pick<CodeManagementService, 'createIssueComment' | 'getAllCommentsInPullRequest' | 'connectionIdFor'>,
         private readonly repositories: RepositoryResolver,
     ) {}
 
@@ -58,12 +59,12 @@ export class CodeManagementRepairComments implements RepairPullRequestComments {
         const team = { organizationId: input.organizationId, teamId: input.teamId };
         const repository = await this.repositories.resolve(team, input.repositoryId);
         if (!repository) return false;
-        const comment = await this.codeManagement.createIssueComment({
-            organizationAndTeamData: await withConnectionOf(this.codeManagement, team, repository),
-            repository: { id: repository.id, name: repository.name },
-            prNumber: input.prNumber,
-            body: input.body,
-        });
+        const target = { organizationAndTeamData: await withConnectionOf(this.codeManagement, team, repository), repository: { id: repository.id, name: repository.name }, prNumber: input.prNumber };
+        if (input.mayBePosted) {
+            const comments: Array<{ body?: unknown }> = (await this.codeManagement.getAllCommentsInPullRequest({ ...target, failOnError: true })) ?? [];
+            if (comments.some((c) => hasCommentMarker(c?.body, input.marker))) return true;
+        }
+        const comment = await this.codeManagement.createIssueComment({ ...target, body: withCommentMarker(input.body, input.marker) });
         return !!comment;
     }
 }

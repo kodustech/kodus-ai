@@ -1,4 +1,5 @@
 // What a repair says on the customer's pull request. Text a model wrote is cleaned: no secret, no mention, no markup of its own.
+import { truncateKeepingSurrogatePairs } from '@libs/common/utils/truncate-text';
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import type { E2eRepairCandidate, E2eRepairProof, E2eRepairTest } from '../../domain/e2e-repair';
@@ -6,7 +7,7 @@ import type { E2eRepairDraft } from './e2e-repair.agent';
 
 const said = (text: string, max: number) => {
     const line = redactPatterns(text).text.replace(/\s+/g, ' ').replace(/[<>]/g, '').replace(/@/g, '@\u200b').trim();
-    return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+    return line.length > max ? `${truncateKeepingSurrogatePairs(line, max - 1)}…` : line;
 };
 const code = (text: string, max: number) => `\`${said(text, max).replace(/`/g, "'")}\``;
 const listed = (tests: readonly E2eRepairTest[]) => {

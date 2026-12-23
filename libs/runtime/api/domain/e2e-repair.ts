@@ -58,8 +58,8 @@ export function proofOf(run: Pick<RepairSuiteResult, 'results'>, tests: readonly
     for (const { spec, title } of tests) {
         const found = run.results.filter((r) => r.spec === spec).flatMap((r) => r.tests.filter((t) => t.title === title));
         if (found.some((t) => t.status === 'failed')) return 'failed';
-        // One clean attempt: a pass after a retry proves nothing about a test that always failed.
-        if (!found.length || !found.every((t) => t.status === 'passed' && (t.attempts?.length ?? 1) === 1)) missing = true;
+        // One clean attempt: a pass after a retry, or one that does not say its attempts, proves nothing about a test that always failed.
+        if (!found.length || !found.every((t) => t.status === 'passed' && t.attempts?.length === 1)) missing = true;
     }
     return missing ? 'not_run' : 'passed';
 }
@@ -94,8 +94,11 @@ export interface RepairWorkspaces {
 export const RUNTIME_REPAIR_WORKSPACES = Symbol.for('RuntimeApi.RepairWorkspaces');
 
 export interface RepairPullRequestComments {
-    /** False when the platform did not create it. */
-    post(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; body: string }): Promise<boolean>;
+    /**
+     * False when the platform did not create it; a throw leaves that unknown. `mayBePosted`: an earlier call may have created
+     * it, so the pull request is searched for `marker`, a hidden line of the body, first.
+     */
+    post(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; body: string; marker: string; mayBePosted: boolean }): Promise<boolean>;
 }
 export const RUNTIME_REPAIR_COMMENTS = Symbol.for('RuntimeApi.RepairPullRequestComments');
 export const RUNTIME_E2E_REPAIR_CONFIG = Symbol.for('RuntimeApi.E2eRepairConfig');

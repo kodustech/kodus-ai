@@ -13,7 +13,7 @@ describe('the e2e repair config', () => {
             const told = jest.fn();
             expect(loadE2eRepairConfig(told, { API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: `${bad},o1/e1` }).environments).toEqual([{ organizationId: 'o1', environmentId: 'e1' }]);
             expect(told).toHaveBeenCalledTimes(1);
-            expect(told).toHaveBeenCalledWith(expect.stringContaining(`"${bad}" is not <organizationId>/<environmentId>`));
+            expect(told).toHaveBeenCalledWith('API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: entry 1 is not <organizationId>/<environmentId>, so nothing is repaired for it');
         }
     });
 });
@@ -46,6 +46,7 @@ describe('the e2e repair adapters', () => {
         connectionIdFor: jest.fn(async () => 'conn'),
         getCloneParams: jest.fn(async () => ({ url: 'https://git/acme/shop', provider: 'GITHUB', auth: { token: 't' } })),
         createIssueComment: jest.fn(async (): Promise<unknown> => ({ id: 1 })),
+        getAllCommentsInPullRequest: jest.fn(async (): Promise<any> => []),
     };
     const resolver = { resolve: jest.fn(async (): Promise<any> => repository) };
     const input = { organizationId: 'o', teamId: 't', repositoryId: 'r', repositoryName: 'acme/shop', branch: 'main', sha: 'abc' };
@@ -59,8 +60,8 @@ describe('the e2e repair adapters', () => {
         const s = sandbox('e2b');
         const { provider, port } = workspaces(s);
         const w = (await port.open(input))!;
-        expect(provider.createSandboxWithRepo).toHaveBeenCalledWith(expect.objectContaining({ cloneUrl: 'https://git/acme/shop', authToken: 't', branch: 'main', checkoutSha: 'abc', organizationId: 'o' }));
-        expect(codeManagement.getCloneParams).toHaveBeenCalledWith(expect.objectContaining({ organizationAndTeamData: expect.objectContaining({ integrationId: 'conn' }) }));
+        expect(provider.createSandboxWithRepo).toHaveBeenCalledWith({ cloneUrl: 'https://git/acme/shop', authToken: 't', platform: 'GITHUB', branch: 'main', checkoutSha: 'abc', organizationId: 'o', teamId: 't', sandboxMetadata: { purpose: 'runtime-e2e-repair' } });
+        expect(codeManagement.getCloneParams).toHaveBeenCalledWith({ organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'conn' }, repository: { ...repository, defaultBranch: 'main' } });
         expect(Object.keys(w).sort()).toEqual(['close', 'grep', 'listDir']);
         expect(await w.grep('x', '.')).toBe('hit');
         await w.close();
@@ -78,8 +79,17 @@ describe('the e2e repair adapters', () => {
 
     it('says whether the platform took the comment', async () => {
         const comments = new CodeManagementRepairComments(codeManagement as any, resolver as any);
-        expect(await comments.post({ ...input, prNumber: 7, body: 'b' })).toBe(true);
+        const post = { ...input, prNumber: 7, body: 'b', marker: '<!-- m -->', mayBePosted: false };
+        expect(await comments.post(post)).toBe(true);
+        expect(codeManagement.createIssueComment).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 7, body: 'b\n\n<!-- m -->' }));
         codeManagement.createIssueComment.mockResolvedValueOnce(null);
-        expect(await comments.post({ ...input, prNumber: 7, body: 'b' })).toBe(false);
+        expect(await comments.post(post)).toBe(false);
+        expect(codeManagement.getAllCommentsInPullRequest).not.toHaveBeenCalled();
+        codeManagement.createIssueComment.mockClear();
+        codeManagement.getAllCommentsInPullRequest.mockResolvedValueOnce([{ body: 'b\n\n<!-- m -->' }]);
+        expect(await comments.post({ ...post, mayBePosted: true })).toBe(true);
+        expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
+        expect(await comments.post({ ...post, mayBePosted: true })).toBe(true);
+        expect(codeManagement.createIssueComment).toHaveBeenCalledTimes(1);
     });
 });

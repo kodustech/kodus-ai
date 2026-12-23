@@ -18,7 +18,7 @@ const draft = {
 };
 const fixed = { status: 'fixed', draft, usage: { inputTokens: 100, outputTokens: 20 }, steps: 4 };
 
-function setup(over: { rows?: FailingMainTest[]; env?: Partial<typeof env> | null; released?: boolean; perDay?: number; git?: Record<string, unknown>; workspace?: null; suite?: any; reserve?: unknown; postFails?: boolean } = {}) {
+function setup(over: { rows?: FailingMainTest[]; env?: Partial<typeof env> | null; released?: boolean; perDay?: number; git?: Record<string, unknown>; workspace?: null; suite?: any; reserve?: unknown; postFails?: boolean; open?: () => Promise<any> } = {}) {
     const store = new Map<string, any>();
     const counts = new Map<string, number>();
     const state = { suite: over.suite ?? null, posted: [] as any[], prs: [] as any[] };
@@ -35,12 +35,13 @@ function setup(over: { rows?: FailingMainTest[]; env?: Partial<typeof env> | nul
     const receipts = {
         claim: jest.fn(async ({ key }: any) => {
             const held = store.get(key);
-            if (held) return held.outcome ? { state: 'done', outcome: held.outcome } : { state: 'running' };
+            if (held) return held.outcome ? { state: 'done', outcome: held.outcome } : { state: held.lapsed ? 'taken_over' : 'running' };
             store.set(key, {});
             return { state: 'fresh' };
         }),
         complete: jest.fn(async (key: string, _o: string, outcome: any) => void store.set(key, { outcome })),
         release: jest.fn(async (key: string) => void store.delete(key)),
+        answered: jest.fn(async (prefix: string) => [...store].filter(([key, v]) => key.startsWith(prefix) && v.outcome).map(([key, v]) => ({ key, outcome: v.outcome }))),
     };
     const counter = { take: jest.fn(async (key: string, max: number) => { const n = counts.get(key) ?? 0; if (n >= max) return false; counts.set(key, n + 1); return true; }) };
     const reader = { failingOnMain: jest.fn(async () => over.rows ?? [failing]), latestOnPullRequest: jest.fn(async () => state.suite) };
@@ -48,7 +49,7 @@ function setup(over: { rows?: FailingMainTest[]; env?: Partial<typeof env> | nul
         { environments: [{ organizationId: 'org', environmentId: 'env' }], perEnvironmentPerDay: over.perDay ?? 2 },
         { suiteCi: false, llmBudget: { perRun: 1e6, perPullRequest: 1e6, perOrgPerDay: 5e6, perSetup: 1_600_000 } } as any,
         reader as any,
-        { open: jest.fn(async () => (over.workspace === null ? null : workspace)) },
+        { open: jest.fn(over.open ?? (async () => (over.workspace === null ? null : workspace))) },
         comments,
         { get: jest.fn(async () => (over.env === null ? null : { ...env, ...over.env })) } as any,
         git as any,
@@ -110,6 +111,49 @@ describe('RuntimeE2eRepair', () => {
         const t = setup({ postFails: true, suite: { suiteRunId: 's', headSha: 'c1', results: [] } });
         for (let i = 0; i < 3; i++) await t.service.tick();
         expect(t.comments.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a comment that may have been posted, and looks for it before posting again', async () => {
+        const t = setup({ suite: { suiteRunId: 's', headSha: 'c1', results: [] } });
+        t.comments.post.mockRejectedValueOnce(new Error('timeout'));
+        for (let i = 0; i < 3; i++) await t.service.tick();
+        expect(t.comments.post).toHaveBeenCalledTimes(1);
+        for (const v of t.store.values()) if (!v.outcome) v.lapsed = true;
+        await t.service.tick();
+        const [first, second] = t.comments.post.mock.calls.map(([i]: any) => i);
+        expect(first.mayBePosted).toBe(false);
+        expect(second).toMatchObject({ mayBePosted: true, marker: first.marker });
+    });
+
+    it('says the proof of a repair whose test no longer fails on main', async () => {
+        const t = setup();
+        await t.service.tick();
+        t.reader.failingOnMain.mockResolvedValue([]);
+        t.state.suite = { suiteRunId: 's', headSha: 'c1', results: [] };
+        await t.service.tick();
+        expect(t.state.posted).toHaveLength(1);
+    });
+
+    it('ends an attempt whose clone outlives it, and closes the sandbox when it comes', async () => {
+        const ended = new AbortController();
+        const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(ended.signal);
+        const late = { close: jest.fn(async () => undefined) };
+        let opened: (w: unknown) => void = () => undefined;
+        const t = setup({ open: () => (setImmediate(() => ended.abort()), new Promise((r) => (opened = r))) });
+        await t.service.tick();
+        timeout.mockRestore();
+        expect(agentRun).not.toHaveBeenCalled();
+        expect(t.usage.cancel).toHaveBeenCalledWith('res');
+        opened(late);
+        await new Promise(setImmediate);
+        expect(late.close).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the whole reservation counted when the provider reports no usage', async () => {
+        agentRun.mockResolvedValue({ ...fixed, usage: {} });
+        const t = setup();
+        await t.service.tick();
+        expect(t.usage.settle).toHaveBeenCalledWith('res', { inputTokens: 1_200_000, outputTokens: 0, model: 'm' });
     });
 
     it('remembers a failure it could not explain, and opens nothing', async () => {

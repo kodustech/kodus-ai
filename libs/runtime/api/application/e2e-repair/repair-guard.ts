@@ -28,25 +28,79 @@ const MASKS: ReadonlyArray<[RegExp, string]> = [
     [/\btimeout\w*\b|\w+Timeout\b|\.wait\s*\(\s*[\d_]|\bsleep\s*\(|setTimeout\s*\(/i, 'adds a wait or a timeout'],
     [/\.(intercept|route|stub|mock\w*|fulfill|spyOn)\s*\(|\b(jest|vi)\.\w*mock/i, 'mocks a call'],
     [/uncaught:exception|\bcatch\b|failOnStatusCode|\bforce\s*:\s*true/, 'hides an error'],
-    [/\bif\s*\(|\?\?|\|\||^\s*return\b/, 'makes the test conditional'],
+    [/\bif\s*\(|\?\?|\|\||&&|\s\?\s|^\s*return\b/, 'makes the test conditional'],
 ];
 const TEST_DECLARATION = /\b(it|test|describe|context|specify)(\.\w+)*\s*\(/;
 /** An assertion's kind, without the value it expects: `should('have.text'`, `.toBe(`, `contains(`. */
 const ASSERTION = /\.(?:should|and)\s*\(\s*(['"`])[^'"`]*\1|\.(?:should|and)\s*\(|\.(?:not\.)?to[A-Z]\w*\s*\(|\.to(?:\.\w+)+|\bexpect\s*\(|\bassert(?:\.\w+)?\s*\(|\.contains\s*\(|\b(?:find|get)By\w+\s*\(/g;
 
-const isComment = (line: string) => /^\s*(\/\/|\/\*|\*|#|<!--)/.test(line);
-const codeLines = (text: string) => text.split('\n').filter((l) => l.trim() && !isComment(l));
+const FUNCTION = /=>|\bfunction\b/;
 
-function minus(a: readonly string[], b: readonly string[]): string[] {
-    const left = new Map<string, number>();
-    for (const x of b) left.set(x, (left.get(x) ?? 0) + 1);
+/** One line that holds code. */
+interface CodeLine {
+    raw: string;
+    /** Without comments. */
+    text: string;
+    /** Without comments, and with every string emptied but the kind a `should('…')` names: what is only quoted asserts nothing. */
+    code: string;
+    /** How many blocks are open where it starts. */
+    depth: number;
+}
+
+/** The lines of a JavaScript file that hold code. A scan, not a parser: read wrong (a quote in a regular expression), it ends at the line. */
+function codeLines(source: string): CodeLine[] {
+    const out: CodeLine[] = [];
+    let block = false;
+    let template = false;
+    let depth = 0;
+    for (const raw of source.split('\n')) {
+        let [text, code] = ['', ''];
+        const from = depth;
+        for (let i = 0; i < raw.length; i++) {
+            const two = raw.slice(i, i + 2);
+            if (block) {
+                if (two !== '*/') continue;
+                block = false;
+                i++;
+            } else if (template || /["'`]/.test(raw[i])) {
+                const quote = template ? '`' : raw[i];
+                let end = template ? i : i + 1;
+                while (end < raw.length && raw[end] !== quote) end += raw[end] === '\\' ? 2 : 1;
+                const string = raw.slice(i, end + 1);
+                code += /\.(should|and)\s*\(\s*$/.test(code) ? string : quote + quote;
+                text += string;
+                template = quote === '`' && end >= raw.length;
+                i = end;
+            } else if (two === '//') break;
+            else if (two === '/*') {
+                block = true;
+                i++;
+            } else {
+                if (raw[i] === '{') depth++;
+                if (raw[i] === '}') depth--;
+                text += raw[i];
+                code += raw[i];
+            }
+        }
+        if (text.trim()) out.push({ raw, text, code, depth: from });
+    }
+    return out;
+}
+
+/** What `a` holds and `b` does not, counting repeats. */
+function minus<T>(a: readonly T[], b: readonly T[], id: (x: T) => unknown = (x) => x): T[] {
+    const left = new Map<unknown, number>();
+    for (const x of b) left.set(id(x), (left.get(id(x)) ?? 0) + 1);
     return a.filter((x) => {
-        const n = left.get(x) ?? 0;
-        if (n) left.set(x, n - 1);
+        const n = left.get(id(x)) ?? 0;
+        if (n) left.set(id(x), n - 1);
         return !n;
     });
 }
-const assertionsOf = (lines: readonly string[]) => lines.flatMap((l) => [...l.matchAll(ASSERTION)].map((m) => m[0].replace(/\s+/g, '')));
+const asserts = (l: CodeLine) => l.code.search(ASSERTION) >= 0;
+const assertionsOf = (lines: readonly CodeLine[]) => lines.flatMap((l) => [...l.code.matchAll(ASSERTION)].map((m) => m[0].replace(/\s+/g, '')));
+/** Where the assertions a change kept as they were stand: among which tests and functions, in what order, how deep. */
+const placesOf = (kept: readonly CodeLine[]) => kept.filter((l) => asserts(l) || TEST_DECLARATION.test(l.code) || FUNCTION.test(l.code)).map((l) => `${l.depth} ${l.raw.trim()}`).join('\n');
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 export function isTestFile(path: string, specs: readonly string[] = []): boolean {
@@ -88,11 +142,16 @@ export function checkRepair(input: {
         if (!isTest && !RUNNER_CONFIG.test(c.path)) continue;
 
         const [before, after] = [codeLines(c.before), codeLines(c.after)];
-        const [added, removed] = [minus(after, before), minus(before, after)];
-        for (const [pattern, what] of MASKS) if (added.some((l) => pattern.test(l))) refused.push(`${c.path}: the change ${what}`);
-        if ([...added, ...removed].some((l) => TEST_DECLARATION.test(l))) refused.push(`${c.path}: the change adds, removes or renames a test`);
+        const raw = (l: CodeLine) => l.raw;
+        const [added, removed] = [minus(after, before, raw), minus(before, after, raw)];
+        for (const [pattern, what] of MASKS) if (added.some((l) => pattern.test(l.text))) refused.push(`${c.path}: the change ${what}`);
+        if ([...added, ...removed].some((l) => TEST_DECLARATION.test(l.code))) refused.push(`${c.path}: the change adds, removes or renames a test`);
         const lost = minus(assertionsOf(before), assertionsOf(after));
         if (lost.length) refused.push(`${c.path}: the change removes or weakens an assertion (${lost.slice(0, 3).join(', ')})`);
+        const inFunction = (lines: readonly CodeLine[]) => lines.filter((l) => asserts(l) && FUNCTION.test(l.code)).length;
+        const [gone, came] = [new Set(removed), new Set(added)];
+        if (inFunction(added) > inFunction(removed) || placesOf(before.filter((l) => !gone.has(l))) !== placesOf(after.filter((l) => !came.has(l))))
+            refused.push(`${c.path}: the change moves an assertion, or puts it in a function that may never run`);
         // Only a test the product outgrew may expect something else.
         if (cause !== 'outdated_test' && assertionsOf(removed).length) refused.push(`${c.path}: the change alters what the test asserts, which only an outdated test may`);
     }

@@ -44,10 +44,11 @@ export function loadE2eRepairConfig(onBadEntry: (problem: string) => void, env: 
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-        .flatMap((entry) => {
+        .flatMap((entry, i) => {
             const [organizationId, environmentId, ...rest] = entry.split('/').map((s) => s.trim());
             if (organizationId && environmentId && !rest.length) return [{ organizationId, environmentId }];
-            onBadEntry(`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: "${entry}" is not <organizationId>/<environmentId>, so nothing is repaired for it`);
+            // Its place, never its text: a value pasted in the wrong variable would reach the log.
+            onBadEntry(`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: entry ${i + 1} is not <organizationId>/<environmentId>, so nothing is repaired for it`);
             return [];
         });
     return { environments, perEnvironmentPerDay: Math.min(envIntOr(env.API_RUNTIME_E2E_REPAIRS_PER_DAY, DEFAULT_E2E_REPAIRS_PER_DAY, 1), 20) };

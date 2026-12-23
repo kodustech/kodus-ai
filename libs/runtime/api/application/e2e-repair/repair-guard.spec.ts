@@ -40,8 +40,20 @@ describe('checkRepair', () => {
         ['condition', '        expect(total)', '        if (total) expect(total)'],
         ['early return', "        cy.contains('Pay now')", "        return;\n        cy.contains('Pay now')"],
         ['renamed test', 'shows the total', 'shows a total'],
+        ['short circuit', '        expect(total)', '        total && expect(total)'],
+        ['removed assertion kept in a comment', "cy.get('#total').should('have.text', '10');", "cy.get('#total'); // .should('have.text', '10')"],
+        ['removed assertion kept in a string', '        expect(total).to.equal(10);', "        cy.log('expect(total).to.equal(10)');"],
+        ['removed assertion kept in a block comment', '        expect(total).to.equal(10);', '        /*\n        expect(total).to.equal(10);\n        */'],
+        ['assertion moved out of its test', '        expect(total).to.equal(10);\n    });\n', '    });\n        expect(total).to.equal(10);\n'],
+        ['assertion wrapped in a function nobody calls', '        expect(total).to.equal(10);\n', '        const later = () => {\n        expect(total).to.equal(10);\n        };\n'],
+        ['assertion turned into a function nobody calls', '        expect(total)', '        const later = () => expect(total)'],
     ])('refuses to turn a test green by a %s, whatever the cause', (_name, from, to) => {
         for (const cause of ['product_bug', 'outdated_test', 'test_environment'] as const) expect(check(cause, [edit(SPEC, from, to)])).not.toEqual([]);
+    });
+
+    it('reads what is quoted or commented as no assertion of its own', () => {
+        const [before, after] = ["cy.log('expect(a)'); // expect(b)\n", "cy.log('done'); // nothing\n"];
+        expect(check('test_environment', [{ path: SPEC, before: TEST + before, after: TEST + after }])).toEqual([]);
     });
 
     it('refuses a retry in the runner config', () => {
@@ -82,6 +94,7 @@ describe('proofOf', () => {
     it('is proven only by the test itself passing at the first try', () => {
         expect(proofOf(run({ status: 'passed', attempts: [{}] }), tests)).toBe('passed');
         expect(proofOf(run({ status: 'passed', attempts: [{}, {}] }), tests)).toBe('not_run');
+        expect(proofOf(run({ status: 'passed' }), tests)).toBe('not_run');
         expect(proofOf(run({ status: 'failed' }), tests)).toBe('failed');
     });
 

@@ -14,6 +14,7 @@ import {
     groupByError,
     proofOf,
     type RepairPullRequestComments,
+    type RepairWorkspace,
     type RepairWorkspaces,
     RUNTIME_E2E_REPAIR_CONFIG,
     RUNTIME_E2E_REPAIR_READER,
@@ -51,6 +52,8 @@ const LEASE_MS = E2E_REPAIR_TIMEOUT_MS + 10 * MINUTE;
 /** The same failure is not tried again before this: a person who closed the pull request is not asked twice. */
 const REMEMBERED_MS = 30 * DAY;
 const MAX_TESTS_READ = 200;
+const MAX_REPAIRS_READ = 100;
+const keysOf = (environment: Pick<ProductEnvironment, 'environmentId'>) => `e2e-repair:${environment.environmentId}:`;
 
 export type E2eRepairAttempt =
     | { outcome: 'pull_request'; prNumber: number; cause: string }
@@ -83,7 +86,7 @@ export class RuntimeE2eRepair {
         @Inject(RUNTIME_AGENT_RUNNER_FACTORY) private readonly runners: RuntimeAgentRunnerFactory,
         @Inject(RUNTIME_LLM_USAGE_STORE) private readonly usage: Pick<RuntimeLlmUsageStore, 'reserve' | 'settle' | 'cancel'>,
         @Inject(RUNTIME_SETTINGS_STORE) private readonly settings: Pick<RuntimeSettingsStore, 'getOrganization'>,
-        @Inject(RUNTIME_RECIPE_AUTHOR_RECEIPTS) private readonly receipts: Pick<RecipeAuthorReceipts, 'claim' | 'complete' | 'release'>,
+        @Inject(RUNTIME_RECIPE_AUTHOR_RECEIPTS) private readonly receipts: Pick<RecipeAuthorReceipts, 'claim' | 'complete' | 'release' | 'answered'>,
         @Inject(RUNTIME_SETUP_CALL_COUNTER) private readonly counter: SetupCallCounter,
         @Inject(RUNTIME_RELEASE_GATE) private readonly release: RuntimeReleaseGate,
         @Inject(RUNTIME_CLOCK) private readonly now: Clock,
@@ -103,6 +106,7 @@ export class RuntimeE2eRepair {
                 const environment = await this.environments.get(organizationId, environmentId);
                 // Without the suite on pull requests nothing would ever prove a repair.
                 if (!environment || !(environment.suiteCi ?? this.api.suiteCi)) continue;
+                await this.sayProofs(environment);
                 const rows = await this.reader.failingOnMain(organizationId, environmentId, environment.repositoryId, MAX_TESTS_READ);
                 for (const candidate of groupByError(rows)) open.push({ environment, candidate });
             } catch (error) {
@@ -115,14 +119,10 @@ export class RuntimeE2eRepair {
     /** True when it spent this tick's attempt. */
     private async advance(environment: ProductEnvironment, candidate: E2eRepairCandidate): Promise<boolean> {
         const ids = { organizationId: environment.organizationId, environmentId: environment.environmentId };
-        const key = `e2e-repair:${nulJoinedHex([ids.organizationId, ids.environmentId, environment.repositoryId, candidate.signature])}`;
+        const key = `${keysOf(environment)}${nulJoinedHex([ids.organizationId, ids.environmentId, environment.repositoryId, candidate.signature])}`;
         const owner = randomUUID();
         try {
             const claim = await this.claim(key, owner, LEASE_MS);
-            if (claim.state === 'done') {
-                await this.sayProof(environment, key, (claim.outcome.body ?? {}) as RememberedRepair);
-                return false;
-            }
             if (claim.state !== 'fresh' && claim.state !== 'taken_over') return false;
         } catch (error) {
             this.failed('a repair could not be read', ids, error);
@@ -170,10 +170,11 @@ export class RuntimeE2eRepair {
         const reservation = await this.reserve(environment, key);
         if (!reservation) return { outcome: 'skipped', reason: 'token_budget' };
 
+        const signal = AbortSignal.timeout(E2E_REPAIR_TIMEOUT_MS);
         let result: E2eRepairAgentResult | undefined;
         let asked = false;
         try {
-            const workspace = await this.workspaces.open({ ...repo, branch: head.branch, sha: head.sha });
+            const workspace = await this.openWithin(signal, { ...repo, branch: head.branch, sha: head.sha });
             if (!workspace) return { outcome: 'skipped', reason: 'no_sandbox' };
             try {
                 asked = true;
@@ -183,7 +184,7 @@ export class RuntimeE2eRepair {
                     candidate,
                     runId: key,
                     maxTokens: reservation.tokens,
-                    signal: AbortSignal.timeout(E2E_REPAIR_TIMEOUT_MS),
+                    signal,
                 });
             } finally {
                 await workspace.close().catch((error: unknown) => this.failed('the sandbox was not closed', { environmentId: environment.environmentId }, error));
@@ -192,8 +193,8 @@ export class RuntimeE2eRepair {
             await (
                 asked
                     ? this.usage.settle(reservation.reservationId, {
-                          // A run that threw reported nothing: what it reserved stays counted.
-                          inputTokens: result ? (result.usage.inputTokens ?? 0) : reservation.tokens,
+                          // A run that threw, or a provider that reports no usage: what it reserved stays counted.
+                          inputTokens: result?.usage.inputTokens ?? reservation.tokens,
                           outputTokens: result?.usage.outputTokens ?? 0,
                           ...(agent.model ? { model: agent.model } : {}),
                       })
@@ -220,6 +221,21 @@ export class RuntimeE2eRepair {
         return pr ? { outcome: 'pull_request', prNumber: pr.number, cause: result.draft.cause } : { outcome: 'no_fix', reason: 'the platform refused the pull request' };
     }
 
+    /** The clone counts in the attempt's time. One that ends after it is closed, never left behind. */
+    private async openWithin(signal: AbortSignal, input: Parameters<RepairWorkspaces['open']>[0]): Promise<RepairWorkspace | null> {
+        const opening = this.workspaces.open(input);
+        let late: () => void = () => undefined;
+        const ended = new Promise<never>((_, reject) => signal.addEventListener('abort', (late = () => reject(new Error('the clone took the whole attempt'))), { once: true }));
+        try {
+            return await Promise.race([opening, ended]);
+        } catch (error) {
+            if (signal.aborted) void opening.then((w) => w?.close()).catch((e: unknown) => this.failed('a sandbox opened too late was not closed', {}, e));
+            throw error;
+        } finally {
+            signal.removeEventListener('abort', late);
+        }
+    }
+
     /** The organization's own token budget, as a setup's: one attempt, within the day. */
     private async reserve(environment: ProductEnvironment, runId: string) {
         const at = this.now();
@@ -236,20 +252,30 @@ export class RuntimeE2eRepair {
         });
     }
 
+    /** From what is remembered, not from what fails on main now: a test main stopped failing still gets its answer. */
+    private async sayProofs(environment: ProductEnvironment): Promise<void> {
+        const ids = { organizationId: environment.organizationId, environmentId: environment.environmentId };
+        try {
+            for (const { key, outcome } of await this.receipts.answered(keysOf(environment), this.now(), MAX_REPAIRS_READ))
+                await this.sayProof(environment, key, (outcome.body ?? {}) as RememberedRepair).catch((error: unknown) => this.failed('a proof was not said', ids, error));
+        } catch (error) {
+            this.failed('the repairs could not be read', ids, error);
+        }
+    }
+
     /** Once per commit of the pull request: whether the repaired tests passed on it. */
     private async sayProof(environment: ProductEnvironment, key: string, repair: RememberedRepair): Promise<void> {
         const { prNumber, tests } = repair;
         if (!prNumber || !tests?.length) return;
         const run = await this.reader.latestOnPullRequest(environment.organizationId, environment.environmentId, environment.repositoryId, prNumber, [...new Set(tests.map((t) => t.spec))]);
         if (!run) return;
-        const said = `${key}:proof:${run.headSha}`;
+        const said = `e2e-repair-proof:${key}:${run.headSha}`;
         const owner = randomUUID();
         const claim = await this.claim(said, owner, 5 * MINUTE);
         if (claim.state !== 'fresh' && claim.state !== 'taken_over') return;
         const proof = proofOf(run, tests);
-        const posted = await this.comments
-            .post({ organizationId: environment.organizationId, teamId: environment.teamId, repositoryId: environment.repositoryId, repositoryName: environment.repositoryName, prNumber, body: proofComment(proof, tests, run.headSha) })
-            .catch((error: unknown) => (this.failed('the comment was not posted', { environmentId: environment.environmentId, prNumber }, error), false));
+        // A post that threw may have been created: its claim is kept, and the call that takes it over looks for it first.
+        const posted = await this.comments.post({ organizationId: environment.organizationId, teamId: environment.teamId, repositoryId: environment.repositoryId, repositoryName: environment.repositoryName, prNumber, body: proofComment(proof, tests, run.headSha), marker: `<!-- kody-e2e-repair:${nulJoinedHex([said])} -->`, mayBePosted: claim.state === 'taken_over' });
         if (posted) await this.receipts.complete(said, owner, { status: 200, body: { proof } });
         else await this.receipts.release(said, owner);
         this.logger.log({ message: 'Runtime e2e repair: proof', context: RuntimeE2eRepair.name, metadata: { environmentId: environment.environmentId, prNumber, proof, posted } });
