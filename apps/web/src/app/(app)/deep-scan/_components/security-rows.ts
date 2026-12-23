@@ -111,6 +111,17 @@ const reasonKey: Record<string, ChangeArea> = {
     "sensitive-files": "sensitive-files",
 };
 
+/** The analyses that read each area; either one is enough. */
+const areaAnalyses: Record<string, string[]> = {
+    "secrets": ["supply", "infrastructure"],
+    "agents": ["supply", "infrastructure"],
+    "vulnerable-packages": ["supply"],
+    "container-risks": ["infrastructure"],
+    "sensitive-files": ["infrastructure"],
+    "cloud": ["cloud"],
+};
+const ONE_SCAN_ONLY = "only one of the two scans covered it";
+
 type Scanned = { report: Report; analyses?: string[] };
 
 /**
@@ -186,6 +197,13 @@ export function compareQueues(
     const was = queueOf(earlier.report);
     const now = queueOf(latest.report);
     const diff = diffQueues(was, now, comparable, (id) => nowIds.has(id));
+    // An area nobody asked one of the scans to read is not one it left unread.
+    const covered = (area: string) =>
+        [earlier, latest].every(
+            ({ analyses }) =>
+                !analyses ||
+                areaAnalyses[area].some((a) => analyses.includes(a)),
+        );
     const notCompared = new Set<string>();
     for (const item of [...was, ...now]) {
         if (comparable(item)) continue;
@@ -193,14 +211,16 @@ export function compareQueues(
             for (const m of item.members ?? []) {
                 const name = accountOf(m);
                 if (name && !cloudOk(name))
-                    notCompared.add(`cloud account ${name} (not read in full)`);
+                    notCompared.add(
+                        `cloud account ${name} (${covered("cloud") ? "not read in full" : ONE_SCAN_ONLY})`,
+                    );
             }
             continue;
         }
         const area = countArea(item);
         if (area)
             notCompared.add(
-                `${areaName[area]} (${NOT_COMPARED_REASON[reasonKey[area]]})`,
+                `${areaName[area]} (${covered(area) ? NOT_COMPARED_REASON[reasonKey[area]] : ONE_SCAN_ONLY})`,
             );
     }
     return { ...diff, notCompared: [...notCompared] };

@@ -78,6 +78,14 @@ export function cyclone(
                           },
                       ]
                     : []),
+                ...(source.manifestsWithoutLock?.length
+                    ? [
+                          {
+                              name: "kodus:manifestsWithoutLockfile",
+                              value: source.manifestsWithoutLock.join(";"),
+                          },
+                      ]
+                    : []),
             ],
         },
         components: [...components.values()],

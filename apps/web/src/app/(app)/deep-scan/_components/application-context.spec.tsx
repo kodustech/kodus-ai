@@ -477,6 +477,7 @@ it("puts what the export did not check into its metadata", () => {
         resources: [],
         packages: [],
         lockfilesNotRead: ["a/bun.lockb"],
+        manifestsWithoutLock: ["package.json"],
         packagesCut: {
             listed: 1500,
             notListed: 214,
@@ -493,6 +494,7 @@ it("puts what the export did not check into its metadata", () => {
         "kodus:advisoriesChecked": "false",
         "kodus:packagesNotListed": "214",
         "kodus:lockfilesNotRead": "a/bun.lockb;b/package-lock.json",
+        "kodus:manifestsWithoutLockfile": "package.json",
     });
     expect(
         props(cyclone({ ...source, advisoriesChecked: true }))[
@@ -505,6 +507,7 @@ it("puts what the export did not check into its metadata", () => {
                 ...source,
                 packagesCut: undefined,
                 lockfilesNotRead: [],
+                manifestsWithoutLock: undefined,
             }),
         ),
     ).toEqual({ "kodus:advisoriesChecked": "false" });

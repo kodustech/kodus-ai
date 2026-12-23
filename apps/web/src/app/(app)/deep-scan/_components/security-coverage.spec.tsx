@@ -101,6 +101,38 @@ it("does not call credentials fixed when the latest search was cut", async () =>
     expect(screen.queryByRole("list", { name: "Fixed" })).toBeNull();
 });
 
+it("does not say files went unread when the latest scan was not asked to read the area", async () => {
+    const [latest, earlier] = two;
+    const container = report(false, {
+        containerRisks: [
+            {
+                rule: "container-ai-server-open",
+                severity: "medium",
+                path: "Dockerfile",
+                line: 1,
+            },
+        ],
+    });
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValueOnce(report(false) as never)
+        .mockResolvedValueOnce(container as never);
+    render(
+        <Coverage
+            scans={[
+                { ...latest, analyses: ["supply"] },
+                { ...earlier, analyses: ["supply", "infrastructure"] },
+            ]}
+            findings={[]}
+        />,
+    );
+    expect(
+        await screen.findByText(
+            /container setup \(only one of the two scans covered it\)/,
+        ),
+    ).toBeTruthy();
+});
+
 it("tells what a full read of both scans no longer lists", async () => {
     jest.mocked(getSecurityScan)
         .mockReset()

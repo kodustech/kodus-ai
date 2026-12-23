@@ -185,7 +185,13 @@ function vulnerabilityLine(
             status: left ? "Partly checked" : "Checked",
             text: `Compared with OSV.dev during the scan.${notSent}`,
         };
-    if (!total) return { status: "Not checked", text: "Nothing to check." };
+    if (!total)
+        return {
+            status: "Not checked",
+            text: report.sources.some((s) => s.manifestsWithoutLock?.length)
+                ? "There is no package list to check yet."
+                : "Nothing to check.",
+        };
     const why = monitoring?.enabled
         ? monitoring.failed || listed.some((s) => s.advisoriesFailed)
             ? `OSV.dev did not answer. ${monitoring.alerts ? "Kodus tries again in a few minutes." : "Check again in a moment."}`

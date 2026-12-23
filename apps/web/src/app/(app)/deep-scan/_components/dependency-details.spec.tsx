@@ -139,4 +139,5 @@ it("never says checked when no lockfile lists the packages, and names the file",
     expect(lines()[0]).toBe(
         "Package listNot checkedNo packages found. No lockfile pins the packages of package.json, so they were not listed or checked. Commit the lockfile and scan again.",
     );
+    expect(lines()[1]).toContain("There is no package list to check yet.");
 });
