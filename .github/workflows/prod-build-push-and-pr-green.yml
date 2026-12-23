@@ -28,11 +28,7 @@ env:
         github.sha }}
     BUILDX_PLATFORMS: linux/arm64
     BUILDX_CACHE_SCOPE: kodus-ai-arm64
-    # The runner is linux/amd64 but our images are pushed arm64-only.
-    # Without this, Trivy tries to resolve a child manifest for its own
-    # platform inside the manifest list and fails with "no child with
-    # platform linux/amd64". Trivy CLI picks up `TRIVY_PLATFORM` env to
-    # mean `--platform`, so all three scan steps inherit it.
+    # Scan the published architecture even when using the x64 fallback.
     TRIVY_PLATFORM: linux/arm64
 
     # ECR repositories (required)
@@ -56,7 +52,7 @@ env:
 jobs:
     build_push_and_deploy:
         name: Build/push backend images and open deploy PR
-        runs-on: ubuntu-latest
+        runs-on: ${{ vars.PROD_ARM64_RUNNER == 'true' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
         environment: production
         if: |
             github.event_name == 'workflow_dispatch' ||
@@ -162,6 +158,7 @@ jobs:
               run: echo "::add-mask::$ECR_REGISTRY"
 
             - name: Set up QEMU
+              if: runner.arch != 'ARM64'
               uses: docker/setup-qemu-action@v4.0.0
               with:
                   platforms: arm64
@@ -198,10 +195,13 @@ jobs:
               run: |
                   set -euo pipefail
 
+                  # Worker includes runtime-common plus the analyzers. Export once.
                   docker buildx bake -f docker-bake.hcl \
                     --set base.args.RELEASE_VERSION=${{ env.IMAGE_TAG }} \
                     --set base.args.API_CLOUD_MODE=true \
-                    --set *.platform=${{ env.BUILDX_PLATFORMS }} \
+                    --set "*.platform=${{ env.BUILDX_PLATFORMS }}" \
+                    --set api.cache-to= \
+                    --set webhooks.cache-to= \
                     --push \
                     api webhooks worker
 
@@ -511,7 +511,9 @@ jobs:
                   docker buildx bake -f docker-bake.hcl \
                     --set base.args.RELEASE_VERSION=${{ env.IMAGE_TAG }} \
                     --set base.args.API_CLOUD_MODE=true \
-                    --set *.platform=${{ env.BUILDX_PLATFORMS }} \
+                    --set "*.platform=${{ env.BUILDX_PLATFORMS }}" \
+                    --set runtime-hub.cache-to= \
+                    --set runtime-worker.cache-to= \
                     --push \
                     runtime-hub runtime-worker runtime-fleet
 

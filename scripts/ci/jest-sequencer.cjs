@@ -1,0 +1,33 @@
+// All shards must read the same snapshot, independent of local Jest caches,
+// absolute checkout paths, file discovery order and runner locale.
+const { default: Sequencer } = require('@jest/test-sequencer');
+const path = require('node:path');
+const timings = require('./jest-timings.json');
+
+module.exports = class BalancedSequencer extends Sequencer {
+    shard(tests, { shardIndex, shardCount }) {
+        const shards = Array.from({ length: shardCount }, () => ({
+            ms: 0,
+            tests: [],
+        }));
+        const ranked = tests.map((test) => {
+            const file = path
+                .relative(test.context.config.rootDir, test.path)
+                .split(path.sep)
+                .join('/');
+            return { test, file, ms: timings.slow[file] ?? timings.defaultMs };
+        });
+        ranked.sort(
+            (a, b) =>
+                b.ms - a.ms || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
+        );
+        for (const { test, ms } of ranked) {
+            const target = shards.reduce((best, next) =>
+                next.ms < best.ms ? next : best,
+            );
+            target.tests.push(test);
+            target.ms += ms;
+        }
+        return shards[shardIndex - 1].tests;
+    }
+};
