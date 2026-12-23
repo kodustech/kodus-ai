@@ -35,12 +35,19 @@ describe('patch utils (mutation-killing)', () => {
             expect(handlePatchDeletions('', 'file.ts', 'added')).toBe('');
         });
 
-        it('strips a hunk that contains only deletions', () => {
+        it('keeps a hunk that contains only deletions (#3176)', () => {
             const patch = ['@@ -1,3 +1,2 @@', ' context', '-removed line'].join(
                 '\n',
             );
-            // no additions -> nothing kept -> empty string
-            expect(handlePatchDeletions(patch, 'file.ts', 'deleted')).toBe('');
+            expect(handlePatchDeletions(patch, 'file.ts', 'modified')).toBe(
+                patch,
+            );
+        });
+
+        it('returns an empty string for text with no hunk header', () => {
+            expect(
+                handlePatchDeletions('not a patch', 'file.ts', 'modified'),
+            ).toBe('');
         });
 
         it('keeps a hunk with additions unchanged (returns the original patch)', () => {
@@ -50,19 +57,56 @@ describe('patch utils (mutation-killing)', () => {
             );
         });
 
-        it('drops a trailing deletion-only hunk while keeping a preceding addition hunk (exercises the flush/clear branch)', () => {
-            const patch = [
-                '@@ -1,1 +1,2 @@',
-                ' ctx1',
-                '+add1',
-                '@@ -10,2 +10,1 @@',
-                ' ctx2',
-                '-del1',
-            ].join('\n');
-            const expected = ['@@ -1,1 +1,2 @@', ' ctx1', '+add1'].join('\n');
-            expect(handlePatchDeletions(patch, 'file.ts', 'modified')).toBe(
-                expected,
-            );
+        describe('the issue #3176 patch: +import os, then -raise', () => {
+            const addHunk = [
+                '@@ -1,3 +1,4 @@',
+                ' import logging',
+                '+import os',
+                ' logger = logging.getLogger(__name__)',
+                ' ',
+            ];
+            const delHunk = [
+                '@@ -40,4 +41,3 @@ def charge(order):',
+                '     except PaymentFailed:',
+                '         logger.exception("Payment failed")',
+                '-        raise',
+                ' ',
+            ];
+            const delHunkFirst = [
+                '@@ -40,4 +40,3 @@ def charge(order):',
+                ...delHunk.slice(1),
+            ];
+
+            const numbered = (patch: string) =>
+                convertToUnifiedDiffWithLineNumbers(
+                    handlePatchDeletions(patch, 'pay.py', 'modified'),
+                    { filename: 'pay.py' },
+                );
+
+            it('keeps both hunks in source order when the addition comes first', () => {
+                const out = numbered([...addHunk, ...delHunk].join('\n'));
+                expect(out).toContain('-        raise');
+                expect(out.indexOf('+import os')).toBeLessThan(
+                    out.indexOf('-        raise'),
+                );
+                expect(extractLinesFromUnifiedDiff(out)).toEqual([
+                    { start: 2, end: 2 },
+                ]);
+            });
+
+            it('keeps both hunks when the deletion comes first', () => {
+                const out = numbered([...delHunkFirst, ...addHunk].join('\n'));
+                expect(out.indexOf('-        raise')).toBeGreaterThan(-1);
+                expect(out.indexOf('-        raise')).toBeLessThan(
+                    out.indexOf('+import os'),
+                );
+            });
+
+            it('numbers a file whose only change is the removal, with no added line', () => {
+                const out = numbered(delHunkFirst.join('\n'));
+                expect(out).toContain('-        raise');
+                expect(extractLinesFromUnifiedDiff(out)).toEqual([]);
+            });
         });
     });
 
