@@ -1,6 +1,6 @@
 # apps/runtime-cell/internal/diskwarm
 
-Reads a restored host's disk the fast way before its claim needs it. A disk made from a snapshot is filled from the provider's storage as it is read: a small read of a block nobody read yet takes up to 170 ms, large reads in parallel take in hundreds of MB/s (agent37, 2026-12-22). The host a template is saved from records the blocks its app's boot reads; a host made from that disk reads them first. A leaf package; `cmd/cell` (`disk_warm.go`) starts the read and makes the recorder, `../drivers/dockergvisor` calls it (`Config.DiskRecorder`).
+Reads a restored host's disk the fast way before its claim needs it. A disk made from a snapshot is filled from the provider's storage as it is read: a small read of a block nobody read yet takes up to 170 ms, large reads in parallel take in hundreds of MB/s (agent37, 2026-12-22). The host a template is saved from records the blocks its app's boot reads; a host made from that disk reads them first. A leaf package; `cmd/cell` (`disk_warm.go`) starts the read, after the cached code archive's (`../tarball` `ReadAhead`), and makes the recorder, `../drivers/dockergvisor` calls it (`Config.DiskRecorder`).
 
 ## Owns
 - `diskwarm.go`: the list (positions and counts of 128 KiB blocks, the disk's size in its header), its bounds, and the order it is read back in (first read first, in phases, each in disk order and joined into runs of at most 1 MiB).

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -210,6 +211,73 @@ func fromCache(ctx context.Context, o FetchOptions, dest string) (st Stats, ok b
 	touch(base.path)
 	st.Source, st.DeltaBase, st.DeltaFiles = SourceDelta, base.sha, len(got.d.Ops)
 	return st, true, ""
+}
+
+const (
+	aheadReaders = 32
+	aheadChunk   = 1 << 20
+	// aheadBytes bounds what ReadAhead brings into memory.
+	aheadBytes = 1 << 30
+)
+
+// ReadAhead reads each repository's last used archive into the page cache, in
+// parallel, before any claim asks for it, and returns how many bytes it read.
+// A host restored from a template reads its disk from the provider's storage:
+// the extraction, one read after another beside the disk's own read-ahead
+// (internal/diskwarm), took 38 to 40 s after its claim, and 11 to 14 s with
+// the archive read first (agent37, 2026-12-23). What it cannot read, the
+// extraction reads itself.
+func (c *RepoCache) ReadAhead(ctx context.Context) int64 {
+	files, _ := filepath.Glob(filepath.Join(c.Dir, "*.tar.gz"))
+	type archive struct {
+		path string
+		used time.Time
+		size int64
+	}
+	last := map[string]archive{}
+	for _, f := range files {
+		tag, _, ok := strings.Cut(filepath.Base(f), "-")
+		st, err := os.Stat(f)
+		if !ok || err != nil {
+			continue
+		}
+		if have, ok := last[tag]; !ok || st.ModTime().After(have.used) {
+			last[tag] = archive{f, st.ModTime(), st.Size()}
+		}
+	}
+	var read int64
+	for _, a := range last {
+		if read+a.size <= aheadBytes {
+			read += readParallel(ctx, a.path)
+		}
+	}
+	return read
+}
+
+// readParallel reads the file at path, aheadReaders parts at a time, and
+// keeps nothing of it.
+func readParallel(ctx context.Context, path string) int64 {
+	f, err := os.Open(path) //nolint:gosec // G304: the cell's own cache file
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	var next, read atomic.Int64
+	var wg sync.WaitGroup
+	for range aheadReaders {
+		wg.Go(func() {
+			buf := make([]byte, aheadChunk)
+			for ctx.Err() == nil {
+				n, err := f.ReadAt(buf, (next.Add(1)-1)*aheadChunk)
+				read.Add(int64(n))
+				if err != nil {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return read.Load()
 }
 
 // mayRead asks the forge, with the claim's token, for the commit's archive

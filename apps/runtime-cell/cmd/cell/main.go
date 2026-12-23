@@ -183,7 +183,7 @@ func run(log *slog.Logger, args []string) error {
 		WorkDir:              st.WorkDir,
 		Extractor:            tarball.NetNSExtractor{Command: []string{exe, "extract"}, AllowWithoutNetNS: st.Dev},
 		Revoker:              git,
-		RepoCache:            &tarball.RepoCache{Dir: filepath.Join(st.WorkDir, "repo-cache")},
+		RepoCache:            &tarball.RepoCache{Dir: filepath.Join(st.WorkDir, repoCacheDir)},
 		Delta:                git.DeltaFor,
 		// claim.acquire names the repo; the cell builds the URL from
 		// validated parts, on the Git API it was configured with.
