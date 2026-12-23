@@ -6,7 +6,7 @@ import type {
     AccountSummary,
     CloudPriority,
 } from '../domain/application-report';
-import { cloudGroupCopy } from '../domain/cloud-groups';
+import { cloudGroupCopy, type CloudKind } from '../domain/cloud-groups';
 import { isNonProductionPath } from '../domain/scan-units';
 import { thinkingAnswerCap } from './model-answer';
 
@@ -64,7 +64,7 @@ export function triageInput(
                 ...(f.kind !== 'vulnerability' && {
                     means: text(
                         cloudGroupCopy({
-                            kind: f.kind ?? 'account',
+                            kind: (f.kind ?? 'account') as CloudKind,
                             title: f.title,
                             origin: f.source,
                             detail: f.detail,
