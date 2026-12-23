@@ -60,9 +60,27 @@ describe('checkRepair', () => {
         ['an assertion inside a template', 'cy.log(`total ${expect(total).to.equal(10)}`);\n', 'cy.log(`total ${total}`);\n'],
         ['an assertion after a regular expression that holds a quote', "cy.contains(/it's `/); expect(a).to.equal(1);\n", "cy.contains(/it's `/);\n"],
         ['an assertion after a regular expression that a condition runs', "while (a) /it's `/.exec(b); expect(a).to.equal(1);\n", "while (a) /it's `/.exec(b);\n"],
+        ['an assertion after a very long regular expression', `cy.contains(/${'a'.repeat(5_000)}'/); expect(a).to.equal(1);\n`, `cy.contains(/${'a'.repeat(5_000)}'/);\n`],
         ['an assertion after a string continued on the next line', "cy.log('one \\\n } expect(b) `'); expect(a).to.equal(1);\n", "cy.log('one \\\n } expect(b) `');\n"],
     ])('sees %s go', (_name, before, after) => {
         expect(check('outdated_test', [{ path: SPEC, before: before + TEST, after: after + TEST }])).toEqual([`${SPEC}: the change removes or weakens an assertion (expect(, .to.equal)`]);
+    });
+
+    it.each([
+        ['far from its call', ' '.repeat(5_000)],
+        ['on the line after its call', '\n    '],
+    ])('sees the kind of an assertion change when it stands %s', (_name, gap) => {
+        const line = (kind: string) => `cy.get('a').should(${gap}'${kind}');\n`;
+        expect(check('outdated_test', [{ path: SPEC, before: line('be.disabled') + TEST, after: line('exist') + TEST }])).toEqual([
+            `${SPEC}: the change removes or weakens an assertion (.should('be.disabled')`,
+        ]);
+    });
+
+    it('lets only an outdated test expect another value, on whichever line of the assertion it stands', () => {
+        const spec = (value: string) => `expect(total).to.equal(\n    ${value},\n);\n${TEST}`;
+        const change = [{ path: SPEC, before: spec('10'), after: spec('11') }];
+        expect(check('outdated_test', change)).toEqual([]);
+        expect(check('test_environment', change)).toEqual([`${SPEC}: the change alters what the test asserts, which only an outdated test may`]);
     });
 
     it('keeps its place after a string, a template or a regular expression that holds a brace', () => {
@@ -71,10 +89,10 @@ describe('checkRepair', () => {
     });
 
     it('reads one very long line once', () => {
-        const long = `const a = 1${' / 1'.repeat(100_000)}; cy.log(${"'x' + ".repeat(20_000)}'');\n`;
+        const long = `const a = 1${' / 1'.repeat(100_000)}; cy.log(${"'x' + ".repeat(20_000)}''); ${'( /['.repeat(50_000)}\n`;
         const started = performance.now();
         expect(check('test_environment', [{ path: SPEC, before: TEST, after: long + TEST }])).toEqual([]);
-        // About 1 s; looking back at every slash took 28 s.
+        // About 0.1 s; looking back at every slash took 28 s.
         expect(performance.now() - started).toBeLessThan(10_000);
     });
 
