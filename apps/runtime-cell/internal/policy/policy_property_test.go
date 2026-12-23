@@ -193,7 +193,7 @@ func TestPathUnderEqualsARegexpReference(t *testing.T) {
 // paths (or a git fetch when asked), with no body, on a clean path that is
 // none of the rule's except paths and no push.
 func TestPermitsNeverLetsOutAnythingButACleanReadUnderItsPaths(t *testing.T) {
-	rng := rand.New(rand.NewSource(4))
+	rng := rand.New(rand.NewSource(4)) //nolint:gosec // G404: a fixed seed, so a failure repeats
 	segs := []string{"a", "b", "a", "b", "x", "pkg", "pkg", "releases", "releases", "-", ".", "..", "", "git-receive-pack", "git-upload-pack", "info", "refs", "a\\b"}
 	queries := []string{"", "service=git-upload-pack", "service=git-receive-pack", "q=1", "a=git-receive-pack"}
 	methods := []string{"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "CONNECT", "get"}
@@ -324,7 +324,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 		issued, expiresAt time.Time
 	}
 	for seed := int64(0); seed < 400; seed++ {
-		rng := rand.New(rand.NewSource(seed))
+		rng := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: a fixed seed, so a failure repeats
 		t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		now := t0
 		store := NewStore(func() time.Time { return now })
@@ -434,7 +434,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 // nothing; it round-trips through Sign and Verify, and no one-byte edit of the
 // signed bytes or the signature verifies.
 func TestBuildNeverSignsADeniedHostAndNoEditVerifies(t *testing.T) {
-	rng := rand.New(rand.NewSource(5))
+	rng := rand.New(rand.NewSource(5)) //nolint:gosec // G404: a fixed seed, so a failure repeats
 	pub, priv, _ := ed25519.GenerateKey(nil)
 	_, otherPriv, _ := ed25519.GenerateKey(nil)
 	hosts := []string{"a.test", "b.test", "C.test", "deny.test", "d.deny.test", "e.test.", "f.test", "bad host", "*.test", "g-1.test"}
