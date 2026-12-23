@@ -1282,6 +1282,41 @@ describe('GraphContextService', () => {
                 expect(types).not.toContain('Queue');
             });
 
+            it.each([
+                [
+                    'a promoted constructor parameter',
+                    'public function __construct(\n    private CreateOrder $createOrder,\n    private UpdateOrder $updateOrder,\n) {}',
+                ],
+                [
+                    'a typed property',
+                    'private CreateOrder $createOrder;\nprivate UpdateOrder $updateOrder;',
+                ],
+            ])('are read in PHP from %s, without its $', async (_, text) => {
+                const types = await receiverTypes(
+                    changedFile(
+                        'app/OrdersController.php',
+                        `${text}\n$this->logger->info($message);\n$this->updateOrder->execute($input);`,
+                        '        $this->updateOrder->execute($input);',
+                    ),
+                );
+                expect(types).toContain('UpdateOrder');
+                expect(types).not.toContain('CreateOrder');
+                // `$this` is not a receiver: its other lines stay out.
+                expect(types).not.toContain('logger');
+            });
+
+            it('keep the $ of a JavaScript name, which is part of it', async () => {
+                const types = await receiverTypes(
+                    changedFile(
+                        'src/a.ts',
+                        'const $orders: OrderStore = a;\nconst orders: OrderList = b;',
+                        '    $orders.save(input);',
+                    ),
+                );
+                expect(types).toContain('OrderStore');
+                expect(types).not.toContain('OrderList');
+            });
+
             it('are read from the file that makes the call, not from another one that uses the same name', async () => {
                 const types = await receiverTypes(
                     changedFile(
