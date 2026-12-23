@@ -130,8 +130,8 @@ function Report({ scans, findings }: Props) {
             <div className="space-y-5 text-sm">
                 {report.checked.some((c) => c.status !== "Checked") && (
                     <p role="note" className="text-warning">
-                        Part of this repository was not read yet. Run a full
-                        scan before you share it, so the report says more.
+                        Part of this was not read yet. Run the scan again before
+                        you share it, so the report says more.
                     </p>
                 )}
                 <p>{report.summary}</p>

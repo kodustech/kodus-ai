@@ -119,7 +119,11 @@ export type AccountStateInput = {
     signIn?: string;
     coverage?: {
         buckets?: { read: number; total: number };
-        threats?: { source?: string; capped?: boolean; incomplete?: boolean };
+        threats?: { source?: string; capped?: boolean; incomplete?: unknown };
+        instances?: { capped?: boolean };
+        activity?: { capped?: boolean };
+        network?: { capped?: boolean };
+        access?: { capped?: boolean };
     };
 };
 
@@ -127,9 +131,12 @@ export type AccountStateInput = {
 export function accountCut({
     coverage,
 }: Pick<AccountStateInput, 'coverage'>): boolean {
-    const { buckets, threats } = coverage ?? {};
+    const { buckets, threats, instances, activity, network, access } =
+        coverage ?? {};
     return (
-        !!threats?.capped ||
+        [threats, instances, activity, network, access].some(
+            (read) => read?.capped,
+        ) ||
         !!threats?.incomplete ||
         threats?.source === 'none' ||
         (!!buckets && buckets.read < buckets.total)

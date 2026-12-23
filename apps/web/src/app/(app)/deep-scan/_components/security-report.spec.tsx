@@ -182,6 +182,23 @@ it("never calls an account read in part, or packages left out, checked", () => {
     });
 });
 
+it("does not ask code of a report on the team's cloud accounts", () => {
+    const { checked } = make({
+        repository: "Cloud accounts",
+        scans: [
+            scan({
+                hasReport: true,
+                analyses: ["cloud"],
+                repository: { id: "cloud-t", platform: "cloud" },
+            }),
+        ],
+        accounts: [{ status: "read" }],
+    });
+    expect(checked.map((c) => [c.area, c.status])).toEqual([
+        ["Cloud", "Checked"],
+    ]);
+});
+
 it("calls fixed only what a checked pull request fixed", () => {
     const issue = (over: object) =>
         ({ status: "resolved", ...over }) as unknown as IssueListItem;

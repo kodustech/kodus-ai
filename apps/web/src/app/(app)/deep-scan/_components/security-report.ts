@@ -1,3 +1,4 @@
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import {
     DEFERRED_CATEGORY_TEXT,
     type DismissalCategory,
@@ -70,11 +71,14 @@ function checkedAreas(
     supply?: Sources,
 ) {
     const ended = scans.filter((s) => ENDED.includes(s.status));
+    // The team's accounts have no code or packages to miss.
+    const accountsOnly =
+        scans.length > 0 && scans.every((s) => isCloudTarget(s.repository));
     return AREAS.flatMap(([area, label]) => {
         const scan = ended.find((s) => includesArea(s, area));
         if (!scan) {
             // The accounts are the team's: a repository does not miss them.
-            if (area === "cloud") return [];
+            if (area === "cloud" || accountsOnly) return [];
             return [
                 {
                     area: label,

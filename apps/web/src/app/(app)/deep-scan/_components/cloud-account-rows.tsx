@@ -28,6 +28,25 @@ const TONE = {
 const names = (modules: string[]) =>
     modules.map((m) => moduleNames[m as keyof typeof moduleNames] ?? m);
 
+const ACCESS_PART = {
+    roles: "roles",
+    people: "IAM users",
+    alarms: "CloudTrail and GuardDuty",
+} as const;
+
+/** What of a module that was read did not answer: regions, then parts. */
+function unanswered({ coverage }: Account) {
+    return {
+        regions: [
+            ...new Set([
+                ...(coverage?.instances?.notRead ?? []),
+                ...(coverage?.network?.notRead ?? []),
+            ]),
+        ].sort(),
+        parts: (coverage?.access?.notRead ?? []).map((p) => ACCESS_PART[p]),
+    };
+}
+
 /** What was read and what was not, by module name, then the bucket count. */
 export function readText(account: Account) {
     const entries = Object.entries(account.modules ?? {});
@@ -54,11 +73,21 @@ export function readText(account: Account) {
     const denied = group("denied");
     const failed = group("failed");
     const { region, buckets, threats } = account.coverage ?? {};
+    const { regions, parts } = unanswered(account);
+    const more = names(
+        (["instances", "activity", "network", "access"] as const).filter(
+            (m) => account.coverage?.[m]?.capped,
+        ),
+    );
     const asked = entries.filter(([, v]) => v !== "off").length;
     return [
         read.length && `Read: ${read.join(", ")}.`,
         denied.length && `Not granted: ${denied.join(", ")}.`,
         failed.length && `Failed: ${failed.join(", ")} (run the scan again).`,
+        regions.length &&
+            `No full answer from ${regions.length === 1 ? "region" : "regions"} ${regions.join(", ")}.`,
+        parts.length && `No answer for ${parts.join(", ")}.`,
+        more.length && `Too large to read to the end: ${more.join(", ")}.`,
         buckets && `${buckets.read} of ${buckets.total} buckets read.`,
         // Never clean for a module that was not read.
         account.total === 0 &&
@@ -87,6 +116,15 @@ export function causeText(account: Account) {
     }
     if (accountState(account) === "failed")
         return "The scan did not record why. Use Test connection to see why.";
+    const { regions, parts } = unanswered(account);
+    if (
+        account.status === "partial" &&
+        (regions.length || parts.length) &&
+        !Object.values(account.modules ?? {}).some(
+            (m) => m === "denied" || m === "failed",
+        )
+    )
+        return "Run the scan again: part of the account did not answer.";
     if (account.status === "partial" && account.modules)
         return "Test the connection; the stack may be missing the grant for what was refused.";
     return "";

@@ -44,6 +44,44 @@ it("shows a failed account as Not checked in danger and a partial one as Partly 
     ).toBeTruthy();
 });
 
+it("names the regions and parts that did not answer, and does not blame the grant", () => {
+    const { container } = render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    ...partial,
+                    modules: { network: "read", access: "read" },
+                    coverage: {
+                        network: { notRead: ["sa-east-1"] },
+                        access: { notRead: ["people"] },
+                    },
+                },
+            ]}
+        />,
+    );
+    const text = container.textContent;
+    expect(text).toContain("No full answer from region sa-east-1.");
+    expect(text).toContain("No answer for IAM users.");
+    expect(text).toContain("Run the scan again");
+    expect(text).not.toContain("grant");
+});
+
+it("does not call an account Checked when a list was too large to read", () => {
+    render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    ...partial,
+                    status: "read",
+                    modules: { posture: "read" },
+                    coverage: { network: { notRead: [], capped: true } },
+                },
+            ]}
+        />,
+    );
+    expect(screen.getByText("Partly checked")).toBeTruthy();
+});
+
 it("says run the scan again only for a transient cause", () => {
     const { rerender, container } = render(
         <CloudAccountRows accounts={[{ ...failed, cause: "timeout" }]} />,

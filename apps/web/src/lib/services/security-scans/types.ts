@@ -230,6 +230,14 @@ export type SecurityScan = {
                     capped?: true;
                     incomplete?: "error";
                 };
+                /** Regions, or parts, that did not answer; capped: more than the scan reads. */
+                instances?: { notRead: string[]; capped?: true };
+                activity?: { capped?: true };
+                network?: { notRead: string[]; capped?: true };
+                access?: {
+                    notRead: ("roles" | "people" | "alarms")[];
+                    capped?: true;
+                };
             };
             total: number;
             /** The worst findings, capped: older than 50 may be left out of this list. */
