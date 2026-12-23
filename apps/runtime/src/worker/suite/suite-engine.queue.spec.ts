@@ -112,7 +112,8 @@ describe('short Cypress CI batches', () => {
     };
 
     it.each([
-        { enabled: true, runner: 'cypress', limit: 20, fair: 20, cost: 10_000, expected: 8 },
+        { enabled: true, runner: 'cypress', limit: 20, fair: 20, cost: 10_000, expected: 10 },
+        { enabled: true, runner: 'cypress', limit: 8, fair: 20, cost: 10_000, expected: 8 },
         { enabled: true, runner: 'cypress', limit: 6, fair: 20, cost: 10_000, expected: 6 },
         { enabled: true, runner: 'cypress', limit: 20, fair: 5, cost: 10_000, expected: 5 },
         { enabled: false, runner: 'cypress', limit: 20, fair: 20, cost: 10_000, expected: 3 },

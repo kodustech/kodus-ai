@@ -294,6 +294,11 @@ export const HOST_WAIT_MS = 10 * 60_000;
  */
 export const QUEUE_WAIT_MS = 60 * 60_000;
 
+/** The most hosts a plan grows to for short batches, within the recipe's `suite.shards`, the pool and the specs. */
+export const SHORT_BATCH_MAX_HOSTS = 10;
+/** The estimated work each host of such a plan gets. A host's first spec runs cold, so its real share is longer than this. */
+export const SHORT_BATCH_HOST_WORK_MS = 75_000;
+
 /** Waiting for a host: queued in the fleet or on its way. */
 export const waitingHost = (state: SuiteShardHost['state']): boolean => state === 'queued' || state === 'starting';
 
@@ -885,7 +890,7 @@ export class SuiteEngine {
         const short = this.d.shortCypressBatches && req.mode === 'ci' && runnerCapabilities(inputs.config.runner).shortBatches && !inputs.config.batch
             && queue && ctx.stats[SHARD_START_KEY] && totalMs !== undefined && totalMs >= 6 * QUEUE_MIN_PULL_MS
             && pullStartMs !== undefined && pullStartMs <= QUEUE_MIN_PULL_MS / 2;
-        const target = short ? Math.max(wanted, Math.min(8, inputs.config.maxShards, inputs.specs.length, Math.ceil(totalMs / (QUEUE_MIN_PULL_MS + 35_000)))) : wanted;
+        const target = short ? Math.max(wanted, Math.min(SHORT_BATCH_MAX_HOSTS, inputs.config.maxShards, inputs.specs.length, Math.ceil(totalMs / SHORT_BATCH_HOST_WORK_MS))) : wanted;
         let asked = hostsToAsk(target, headroom);
         if (short) {
             ctx.pull = { targetMs: QUEUE_MIN_PULL_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS };
