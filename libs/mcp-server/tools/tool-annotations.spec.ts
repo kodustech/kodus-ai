@@ -12,7 +12,10 @@ import { CodeManagementTools } from './codeManagement.tools';
 import { KodyIssuesTools } from './kodyIssues.tools';
 import { KodyRulesTools } from './kodyRules.tools';
 import { KodusIssuesTools } from './kodusIssues.tools';
-import { PROACTIVE_HINT_META_KEY } from '../types/mcp-tool.interface';
+import {
+    PROACTIVE_HINT_META_KEY,
+    RELAXES_REVIEW_META_KEY,
+} from '../types/mcp-tool.interface';
 
 // The tool builders only close over their services (used inside `execute`), so
 // definitions can be listed without a container.
@@ -69,6 +72,25 @@ describe('Kodus MCP tool annotations', () => {
             expect(tool.annotations?.readOnlyHint).toBe(false);
             expect(tool.annotations?.destructiveHint).not.toBe(true);
             expect(typeof tool._meta?.[PROACTIVE_HINT_META_KEY]).toBe('string');
+        }
+    });
+
+    // Someone who cannot dismiss Kody's findings is refused these in a
+    // finding's thread (#2952): each can stop a finding from coming back.
+    it('marks the tools that relax how findings are reviewed', () => {
+        const relaxing = ALL_TOOLS.filter(
+            (t) => t._meta?.[RELAXES_REVIEW_META_KEY] === true,
+        )
+            .map((t) => t.name)
+            .sort();
+
+        expect(relaxing).toEqual([
+            'KODUS_CREATE_MEMORY',
+            'KODUS_DELETE_KODY_RULE',
+            'KODUS_UPDATE_KODY_RULE',
+        ]);
+        for (const name of relaxing) {
+            expect(named(name)?.annotations?.readOnlyHint).toBe(false);
         }
     });
 

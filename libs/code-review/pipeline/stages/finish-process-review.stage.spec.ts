@@ -44,6 +44,7 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             | 'getPullRequest'
             | 'getPullRequestReviewThreads'
             | 'getPullRequestReviewComments'
+            | 'getApprovalTeamMembership'
         >
     >;
     let pullRequests: {
@@ -117,6 +118,9 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             dismissOwnPullRequestApprovals: jest.fn().mockResolvedValue(1),
             getPullRequestReviewThreads: jest.fn().mockResolvedValue([]),
             getPullRequestReviewComments: jest.fn().mockResolvedValue([]),
+            getApprovalTeamMembership: jest
+                .fn()
+                .mockResolvedValue('not-member'),
         };
         pullRequests = {
             findByNumberAndRepositoryId: jest.fn(),
@@ -272,6 +276,112 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
 
             expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
             expect(result.approvalDecision.kind).toBe('approve');
+        });
+
+        describe('with a list of who can dismiss findings', () => {
+            const RESOLVED_BY_UNLISTED =
+                "A review finding was resolved by someone who can't dismiss Kody's findings.";
+            const listed = (findingDismissal: Record<string, unknown>) =>
+                namedContext({
+                    platformType: PlatformType.GITHUB,
+                    codeReviewConfig: {
+                        pullRequestApprovalActive: true,
+                        approvalPolicies: [
+                            { id: 'all', name: 'All clean PRs', enabled: true },
+                        ],
+                        findingDismissal,
+                    },
+                });
+
+            it('holds when someone not listed resolved a finding', async () => {
+                delivered({ comment: { id: 100 } });
+                threads({
+                    fullDatabaseId: '100',
+                    isResolved: true,
+                    resolvedBy: { id: '7', handle: 'sam' },
+                });
+
+                const result = await (stage as any).executeStage(
+                    listed({ users: ['42'] }),
+                );
+
+                expect(
+                    codeManagement.approvePullRequest,
+                ).not.toHaveBeenCalled();
+                expect(result.approvalDecision).toMatchObject({
+                    kind: 'hold',
+                    reason: RESOLVED_BY_UNLISTED,
+                });
+            });
+
+            it('approves when a listed person resolved it', async () => {
+                delivered({ comment: { id: 100 } });
+                threads({
+                    fullDatabaseId: '100',
+                    isResolved: true,
+                    resolvedBy: { id: 42, handle: 'lee' },
+                });
+
+                const result = await (stage as any).executeStage(
+                    listed({ users: ['42'] }),
+                );
+
+                expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(
+                    1,
+                );
+                expect(result.approvalDecision.kind).toBe('approve');
+            });
+
+            it('asks the host whether the resolver is in a listed team', async () => {
+                codeManagement.getApprovalTeamMembership.mockResolvedValue(
+                    'member',
+                );
+                delivered({ comment: { id: 100 } });
+                threads({
+                    fullDatabaseId: '100',
+                    isResolved: true,
+                    resolvedBy: { id: '7', handle: 'sam' },
+                });
+
+                const result = await (stage as any).executeStage(
+                    listed({ teams: ['acme/leads'] }),
+                );
+
+                expect(
+                    codeManagement.getApprovalTeamMembership,
+                ).toHaveBeenCalledWith({
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    repository: { id: 'repo-1', name: 'acme/api' },
+                    team: 'acme/leads',
+                    author: 'sam',
+                });
+                expect(result.approvalDecision.kind).toBe('approve');
+            });
+
+            it('does not approve a plain-approval PR resolved by someone not listed', async () => {
+                delivered({ comment: { id: 100 } });
+                threads({
+                    fullDatabaseId: '100',
+                    isResolved: true,
+                    resolvedBy: { id: '7' },
+                });
+
+                await (stage as any).executeStage(
+                    plainContext({
+                        codeReviewConfig: {
+                            pullRequestApprovalActive: true,
+                            findingDismissal: { users: ['42'] },
+                        },
+                    }),
+                );
+
+                expect(
+                    codeManagement.approvePullRequest,
+                ).not.toHaveBeenCalled();
+            });
         });
 
         it('approves when the open thread is a finding the implementation check marked implemented', async () => {

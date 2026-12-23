@@ -123,6 +123,20 @@ describe('review settings catalog', () => {
         });
     });
 
+    it("sets who can dismiss Kody's findings as two lists", () => {
+        for (const key of [
+            'findingDismissal.users',
+            'findingDismissal.teams',
+        ]) {
+            const setting = resolveReviewSetting(key);
+            expect(setting.type).toBe('string[]');
+            expect(parseReviewSettingValue(setting, 'a,b')).toEqual(['a', 'b']);
+        }
+        expect(
+            buildConfigDelta('findingDismissal.teams', ['acme/leads']),
+        ).toEqual({ findingDismissal: { teams: ['acme/leads'] } });
+    });
+
     it('accepts risk and approval lists without requiring linked repository fields', () => {
         for (const key of ['riskCriteria', 'approvalPolicies']) {
             const setting = resolveReviewSetting(key);

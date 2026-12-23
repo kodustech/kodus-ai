@@ -34,6 +34,7 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import { reviewErrorsBlockApproval } from '@libs/code-review/domain/approval/review-approval-errors';
 import type { ApprovalDecision } from '@libs/code-review/domain/approval/approval-decision';
 import { isCriticalFinding } from '@libs/code-review/domain/approval/own-change-request';
+import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
 import { OwnChangeRequestService } from '../services/own-change-request.service';
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import {
@@ -643,12 +644,25 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             const delivered = listed
                 ? stored.flatMap((pr) => pr.suggestions)
                 : [];
+            const dismissal = repositoryDismissalJudge(
+                context.codeReviewConfig,
+                this.codeManagementService,
+                organizationAndTeamData,
+                repository,
+            );
+            let unlistedResolutions: string[] = [];
             const reason = listed
                 ? await deliveredReviewFindingsHoldReason(
                       delivered,
                       { lineFindings: 0, lineCommentIds: [] },
                       context.platformType,
                       () => this.loadReviewComments(context),
+                      {
+                          dismissal,
+                          onUnlistedResolutions: (ids) => {
+                              unlistedResolutions = ids;
+                          },
+                      },
                   )
                 : REVIEW_FINDINGS_UNVERIFIED;
             this.logger.log({
@@ -663,6 +677,9 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     findingsListed: listed,
                     decision: context.approvalDecision?.kind ?? 'none',
                     reason,
+                    dismissalListed: !!dismissal,
+                    unlistedResolutions,
+                    teamChecks: dismissal?.teamChecks() ?? 0,
                 },
             });
             return reason;

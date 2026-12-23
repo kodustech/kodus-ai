@@ -101,6 +101,7 @@ import {
     PullRequestReviewState,
     PullRequestsWithChangesRequested,
     PullRequestWithFiles,
+    ReviewThreadPerson,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryFile.type';
@@ -147,7 +148,7 @@ import {
 } from '../code-management-defaults.constants';
 import { formatBitbucketSuggestionBody } from '@libs/common/utils/codeManagement/bitbucket-suggestion-comment';
 import { attachRepliesToComments } from './bitbucket-comment-threads';
-import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { answeredReviewThreads } from '@libs/common/utils/codeManagement/answered-review-threads';
 import {
     getTranslationsForLanguageByCategory,
     TranslationsCategory,
@@ -5248,7 +5249,8 @@ export class BitbucketCloudService implements Omit<
                     repo_slug: `{${repository.id}}`,
                     workspace: `{${workspace}}`,
                     pull_request_id: prNumber,
-                    fields: '+values.resolution.type,+values.resolution.+values.id,+values.pullrequest',
+                    // `resolution.user` is who resolved the comment.
+                    fields: '+values.resolution.type,+values.resolution.user,+values.pullrequest',
                     pagelen: 50,
                 })
                 .then((res) => this.getPaginatedResults(bitbucketAPI, res));
@@ -5260,6 +5262,9 @@ export class BitbucketCloudService implements Omit<
                         !hasKodyMarker(comment?.content?.raw),
                 )
                 .map((comment) => {
+                    const resolvedBy = this.reviewThreadPerson(
+                        comment.resolution?.user,
+                    );
                     const mappedComment: PullRequestReviewComment = {
                         id: comment?.id,
                         threadId: null, // Bitbucket comments are resolved by id,so no threadId necessary
@@ -5267,6 +5272,7 @@ export class BitbucketCloudService implements Omit<
                         createdAt: comment?.created_on,
                         updatedAt: comment?.updated_on,
                         isResolved: comment.resolution ? true : false,
+                        ...(resolvedBy && { resolvedBy }),
                         author: {
                             id: this.sanitizeUUID(comment?.user?.uuid) ?? '',
                             username: (comment?.user?.nickname as string) ?? '',
@@ -5295,11 +5301,12 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
-    async getAnsweredReviewThreadRootIds(params: {
+    async getAnsweredReviewThreads(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
-    }): Promise<Set<string> | null> {
+        withReplyAuthors?: boolean;
+    }): Promise<Map<string, ReviewThreadPerson[]> | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
         try {
             const bitbucketAuthDetail = await this.getAuthDetails(
@@ -5327,15 +5334,16 @@ export class BitbucketCloudService implements Omit<
 
             // Inline and PR-level findings alike are saved under the root
             // comment's id; a reply under Kody's prompt reply still counts.
-            return answeredThreadRootIds(
-                attachRepliesToComments(comments as any[])
+            return answeredReviewThreads(
+                attachRepliesToComments(comments)
                     .filter((comment) => !comment?.parent)
                     .map((comment) => ({
                         rootIds: [comment.id],
                         replies: comment.replies
-                            .filter((reply: any) => reply?.deleted !== true)
-                            .map((reply: any) => ({
+                            .filter((reply) => reply?.deleted !== true)
+                            .map((reply) => ({
                                 body: reply?.content?.raw,
+                                author: this.reviewThreadPerson(reply?.user),
                             })),
                     })),
             );
@@ -5436,6 +5444,16 @@ export class BitbucketCloudService implements Omit<
     This function removes the curly braces. */
     private sanitizeUUID(id: string): string {
         return id?.replace(/[{}]/g, '');
+    }
+
+    /** A user by the braceless uuid getListMembers lists them under. */
+    private reviewThreadPerson(
+        user: Schema.Account | undefined,
+    ): ReviewThreadPerson | undefined {
+        const id = this.sanitizeUUID(user?.uuid ?? '');
+        if (!id) return undefined;
+        const handle = typeof user.nickname === 'string' && user.nickname;
+        return handle ? { id, handle } : { id };
     }
 
     /** Extracts the username and email from a string with the following format: "Name <Email>" */

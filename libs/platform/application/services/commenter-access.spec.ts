@@ -4,6 +4,7 @@ import {
     commenterOf,
     eventSenderOf,
     reviewCommandAccess,
+    threadPersonOf,
 } from './commenter-access';
 
 const org = { organizationId: 'org-1', teamId: 'team-1' };
@@ -320,5 +321,92 @@ describe('eventSenderOf', () => {
                 payload: { sender: { login: 'bob', id: 7 } },
             } as any),
         ).toEqual({ login: 'bob', id: 7 });
+    });
+});
+
+// The id each host's members list stores, and the handle team membership is
+// asked with: what the list of who can dismiss findings is matched against.
+describe('threadPersonOf', () => {
+    it.each([
+        [
+            'GitHub',
+            PlatformType.GITHUB,
+            { comment: { user: { id: 11, login: 'dev-one' } } },
+            { id: 11, handle: 'dev-one' },
+        ],
+        [
+            'GitLab',
+            PlatformType.GITLAB,
+            { user: { id: 12, username: 'dev-two', name: 'Dev Two' } },
+            { id: 12, handle: 'dev-two' },
+        ],
+        [
+            'Bitbucket Cloud',
+            PlatformType.BITBUCKET,
+            {
+                actor: {
+                    uuid: '{aaaa-bbbb}',
+                    nickname: 'dev-three',
+                    display_name: 'Dev Three',
+                },
+            },
+            { id: 'aaaa-bbbb', handle: 'dev-three' },
+        ],
+        [
+            'Bitbucket Data Center',
+            PlatformType.BITBUCKET,
+            { actor: { name: 'dev.four', id: 4, displayName: 'Dev Four' } },
+            { id: 'dev.four', handle: 'dev.four' },
+        ],
+        [
+            'Azure Repos',
+            PlatformType.AZURE_REPOS,
+            {
+                resource: {
+                    comment: {
+                        author: {
+                            id: '0000-guid',
+                            descriptor: 'aad.ZGV2',
+                            uniqueName: 'dev@example.com',
+                            displayName: 'Dev Five',
+                        },
+                    },
+                },
+            },
+            {
+                id: 'aad.ZGV2',
+                handle: 'dev@example.com',
+                aliases: ['0000-guid'],
+            },
+        ],
+        [
+            'Forgejo',
+            PlatformType.FORGEJO,
+            {
+                comment: { user: { id: 16, login: 'dev-six' } },
+                sender: { id: 99, login: 'someone-else' },
+            },
+            { id: 16, handle: 'dev-six' },
+        ],
+    ])('on %s', (_name, platformType, payload, person) => {
+        expect(threadPersonOf({ platformType, payload })).toEqual(person);
+    });
+
+    it('names nobody it cannot read', () => {
+        expect(
+            threadPersonOf({
+                platformType: PlatformType.AZURE_REPOS,
+                payload: { resource: { comment: { author: {} } } },
+            }),
+        ).toEqual({});
+    });
+
+    it('keeps the identity GUID of an Azure author with no descriptor as an alias', () => {
+        expect(
+            threadPersonOf({
+                platformType: PlatformType.AZURE_REPOS,
+                payload: { resource: { comment: { author: { id: 'guid' } } } },
+            }),
+        ).toEqual({ aliases: ['guid'] });
     });
 });

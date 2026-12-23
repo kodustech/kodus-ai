@@ -426,8 +426,8 @@ function platform({ baseRef, prFiles, prCommits, content, targetBranchFiles = {}
         // providers' shared helper; only when the case gives them.
         ...(reviewThreads
             ? {
-                  getAnsweredReviewThreadRootIds: async () =>
-                      require('../../libs/common/utils/codeManagement/answered-review-threads.ts').answeredThreadRootIds(reviewThreads),
+                  getAnsweredReviewThreads: async () =>
+                      require('../../libs/common/utils/codeManagement/answered-review-threads.ts').answeredReviewThreads(reviewThreads),
               }
             : {}),
         // Only when the case gives the target branch files: a review that lists

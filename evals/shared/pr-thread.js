@@ -13,7 +13,9 @@
 // A thread: `repo` every file at the PR's head; `kodyComment` { file, diffHunk,
 // text, title?, label?, ruleIds? } the comment the developer answers (a Kody
 // Rules finding carries `label: 'kody_rules'` and the rule's id, as production
-// stores it); `otherReplies` [{ author, text }]; `reply`; `language`.
+// stores it); `otherReplies` [{ author, text }]; `reply`; `language`;
+// `findingDismissal` { users, teams } the repository's list of who can dismiss
+// Kody's findings, when it set one (the developer replying is user id 1).
 const { AsyncLocalStorage } = require('async_hooks');
 
 const { ConversationAgentProvider } = require('../../libs/agents/infrastructure/services/agents/conversation/conversationAgent.ts');
@@ -23,13 +25,17 @@ const { openOnFirstUse } = require('../../libs/sandbox/domain/open-on-first-use.
 const { AiSdkAgentRunner } = require('../../libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner.ts');
 const { GithubService } = require('../../libs/platform/infrastructure/adapters/services/github/github.service.ts');
 const { getTranslationsForLanguageByCategory, TranslationsCategory } = require('../../libs/common/utils/translations/translations.ts');
-const { getOriginalKodyComment, getOthersReplies, prepareContext } = require('../../libs/platform/application/use-cases/codeManagement/reply-thread.ts');
+const { getOriginalKodyComment, getOthersReplies, prepareContext, replierFindingDismissal } = require('../../libs/platform/application/use-cases/codeManagement/reply-thread.ts');
+const { threadPersonOf } = require('../../libs/platform/application/services/commenter-access.ts');
+const { repositoryDismissalJudge } = require('../../libs/code-review/domain/dismissal/finding-dismissal.ts');
 const { PlatformType } = require('../../libs/core/domain/enums/platform-type.enum.ts');
 const { writePullRequestRemote } = require('./pr-remote');
 const { startGithubRest } = require('./github-rest');
 
 const OWNER = 'acme';
 const REPOSITORY = { id: '41000001', name: 'service', fullName: `${OWNER}/service` };
+// The developer replying in every thread, as GitHub names a user.
+const DEVELOPER = { login: 'dev', id: 1, type: 'User' };
 
 // The run state of each thread, to read the decision the agent declared (the
 // provider returns only the reply text) and the prompt it was given. Observed,
@@ -67,14 +73,14 @@ function threadContext(t, suggestionId) {
     const comments = [
         { id: 1, body, path: t.kodyComment.file, diff_hunk: t.kodyComment.diffHunk, user: { login: 'kody-ai[bot]', type: 'Bot' }, created_at: at(0) },
         ...(t.otherReplies || []).map((r, i) => ({ id: 10 + i, body: r.text, path: t.kodyComment.file, in_reply_to_id: 1, user: { login: r.author, type: 'User' }, created_at: at(1 + i) })),
-        { id: 99, body: t.reply, path: t.kodyComment.file, in_reply_to_id: 1, user: { login: 'dev', type: 'User' }, created_at: at(9) },
+        { id: 99, body: t.reply, path: t.kodyComment.file, in_reply_to_id: 1, user: DEVELOPER, created_at: at(9) },
     ];
     const reply = comments[comments.length - 1];
     return prepareContext({
         comment: reply,
         originalKodyComment: getOriginalKodyComment(reply, comments, PlatformType.GITHUB),
         originalSuggestion: { suggestionId, label, brokenKodyRulesIds: t.kodyComment.ruleIds || [] },
-        gitUser: { id: 1, username: 'dev' },
+        gitUser: { id: DEVELOPER.id, username: DEVELOPER.login },
         othersReplies: getOthersReplies(reply, comments, PlatformType.GITHUB),
         pullRequestNumber: 7,
         repository: REPOSITORY,
@@ -93,7 +99,7 @@ const pullRequestRecord = (t, pr, suggestionId) => ({
     title: pr.message,
     status: 'open',
     repository: { ...REPOSITORY, language: 'TypeScript' },
-    user: { id: 1, username: 'dev' },
+    user: { id: DEVELOPER.id, username: DEVELOPER.login },
     files: [
         {
             path: t.kodyComment.file,
@@ -122,9 +128,18 @@ async function runThread(t, { index, kodus, id = `t${index}`, rules = [] }) {
         // The clone params the chat use case builds (buildSandboxCloneParams),
         // with the PR's remote as the clone URL and no token.
         sandbox = openOnFirstUse(() => new LocalSandboxService(undefined).createSandboxWithRepo({ cloneUrl: pr.remote, branch: pr.head, baseBranch: pr.base, prNumber: pr.number, platform: PlatformType.GITHUB }));
+        const context = threadContext(t, suggestionId);
+        // The replier's standing on the repository's list of who can dismiss
+        // Kody's findings, judged as the chat use case judges a reply on Kody's
+        // comment.
+        if (t.findingDismissal) {
+            const judge = repositoryDismissalJudge({ findingDismissal: t.findingDismissal }, kodus.codeManagementService, org, REPOSITORY);
+            const { findingDismissal } = await replierFindingDismissal(judge, threadPersonOf({ platformType: PlatformType.GITHUB, payload: { comment: { user: DEVELOPER } } }));
+            if (findingDismissal) context.findingDismissal = findingDismissal;
+        }
         const agent = new ConversationAgentProvider(kodus.parametersService, kodus.permissionValidationService, kodus.mcpManagerService);
         const seen = [];
-        const reply = await runs.run(seen, () => agent.execute(t.reply, { organizationAndTeamData: org, prepareContext: threadContext(t, suggestionId), thread: { id: `eval-${id}` }, openSandbox: sandbox.open }));
+        const reply = await runs.run(seen, () => agent.execute(t.reply, { organizationAndTeamData: org, prepareContext: context, thread: { id: `eval-${id}` }, openSandbox: sandbox.open }));
         // A checkout that failed to open is the eval's failure, not the agent's.
         await sandbox.settled();
         if (!String(reply || '').trim()) throw new Error('the agent returned no reply');

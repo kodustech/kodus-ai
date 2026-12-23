@@ -228,6 +228,7 @@ const ORG_TOOL_METADATA = {
         readOnlyHint: false,
         destructiveHint: false,
         proactiveHint: 'the developer explains a false positive',
+        relaxesReview: true,
     },
     KODUS_CREATE_KODY_RULE: {
         readOnlyHint: false,
@@ -238,8 +239,13 @@ const ORG_TOOL_METADATA = {
         readOnlyHint: false,
         destructiveHint: false,
         proactiveHint: 'the developer says a rule is too broad',
+        relaxesReview: true,
     },
-    KODUS_DELETE_KODY_RULE: { readOnlyHint: false, destructiveHint: true },
+    KODUS_DELETE_KODY_RULE: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        relaxesReview: true,
+    },
     KODUS_CREATE_KODY_ISSUE: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -308,6 +314,61 @@ describe('proactive actions', () => {
 
         expect(prompt).not.toMatch(/PROACTIVE ACTIONS/);
         expect(prompt).not.toContain('KODUS_CREATE_MEMORY');
+    });
+});
+
+describe('a reply from someone who cannot dismiss the finding', () => {
+    const unlisted = (
+        findingDismissal: ConversationThreadContext['findingDismissal'],
+    ) =>
+        userPrompt({
+            ...withOrgTools,
+            prepareContext: { ...THREAD, findingDismissal },
+        });
+
+    it('lets the agent agree on the facts, never close the finding, and say who can', () => {
+        const prompt = unlisted({
+            standing: 'not-allowed',
+            teams: ['acme/leads'],
+        });
+
+        expect(prompt).toContain('WHO CAN DISMISS THIS FINDING');
+        expect(prompt).toMatch(/not on this repository's list/);
+        expect(prompt).toMatch(/agree with them on the facts/i);
+        expect(prompt).toMatch(/never say the finding is dismissed/i);
+        expect(prompt).toContain('acme/leads');
+        expect(prompt).toMatch(/code change/i);
+    });
+
+    it('says the list could not be checked when it could not', () => {
+        const prompt = unlisted({ standing: 'unavailable' });
+
+        expect(prompt).toMatch(/could not confirm/i);
+        expect(prompt).toMatch(/never say the finding is dismissed/i);
+    });
+
+    it('tells the agent not to try a memory or rule change even when asked', () => {
+        const prompt = unlisted({ standing: 'not-allowed' });
+
+        expect(prompt).toMatch(
+            /do not offer or attempt a memory or a Kody Rule change[^\n]*even when they ask/i,
+        );
+    });
+
+    it('does not offer what relaxes the review, and keeps the other offers', () => {
+        const prompt = unlisted({ standing: 'not-allowed' });
+        const offers = prompt.slice(prompt.indexOf('PROACTIVE ACTIONS:'));
+
+        expect(offers).not.toContain('KODUS_CREATE_MEMORY');
+        expect(offers).not.toContain('KODUS_UPDATE_KODY_RULE');
+        expect(offers).toContain('KODUS_CREATE_KODY_ISSUE');
+    });
+
+    it('says nothing about it to someone who can', () => {
+        const prompt = userPrompt(withOrgTools);
+
+        expect(prompt).not.toContain('WHO CAN DISMISS THIS FINDING');
+        expect(prompt).toContain('- KODUS_CREATE_MEMORY');
     });
 });
 
