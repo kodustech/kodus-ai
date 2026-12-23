@@ -62,6 +62,18 @@ describe("the fleet's DBOS history", () => {
         expect(passes).toBe(2);
     });
 
+    it('a demand found while another replica holds the lock is tried again at the next look', async () => {
+        let held = true, passes = 0;
+        const locks = { tryWithLock: async (_k: string, fn: () => Promise<unknown>) => { if (held) return undefined; passes++; return fn(); } };
+        const deps = { store: { controlledPools: async () => ({ pools: [], invalid: [] }) }, now: () => 0, log: () => undefined, providerFor: () => undefined } as any;
+        const reconciler = new FleetReconciler(locks as any, deps, 60_000, undefined, async () => '2026-12-22 16:44:43+00');
+        await reconciler.wakeOnDemand();
+        held = false;
+        await reconciler.wakeOnDemand();
+        await reconciler.wakeOnDemand();
+        expect(passes).toBe(1);
+    });
+
     it('a demand that cannot be read costs only the wait for the timer', async () => {
         const locks = { tryWithLock: jest.fn() };
         const log = jest.fn();

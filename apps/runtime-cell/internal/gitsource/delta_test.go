@@ -29,6 +29,7 @@ type forge struct {
 
 	mu        sync.Mutex
 	tarballs  int
+	asked     int // HEAD of an archive
 	revoked   int
 	gitCalls  int
 	refuseGit bool
@@ -53,6 +54,10 @@ func newForge(t *testing.T) *forge {
 		defer f.mu.Unlock()
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/api/v3/repos/acme/shop/tarball/") && r.Header.Get("Authorization") == "Bearer "+testToken:
+			if r.Method == http.MethodHead {
+				f.asked++
+				return
+			}
 			f.tarballs++
 			sha := filepath.Base(r.URL.Path)
 			_, _ = w.Write(f.git("archive", "--format=tar.gz", "--prefix=acme-shop-"+sha[:7]+"/", sha)) //nolint:gosec,contextcheck // G705: a test server's archive; git() is the test's own
@@ -238,7 +243,7 @@ func TestADeltaLeavesOutWhatTheArchiveDoes(t *testing.T) {
 	sameTree(t, got, want)
 }
 
-func TestTheSameCommitComesFromTheCacheWithNoRequest(t *testing.T) {
+func TestTheSameCommitComesFromTheCacheWithNoDownload(t *testing.T) {
 	f := newForge(t)
 	sha := f.commit(map[string]string{"a.txt": "a"})
 	cache := &tarball.RepoCache{Dir: filepath.Join(t.TempDir(), "repo-cache")}
@@ -248,7 +253,25 @@ func TestTheSameCommitComesFromTheCacheWithNoRequest(t *testing.T) {
 	if n2, g2, _ := f.counts(); st.Source != tarball.SourceCached || n2 != n || g2 != g {
 		t.Fatalf("%+v, %d tarballs and %d git calls after %d and %d", st, n2, g2, n, g)
 	}
+	if f.asked != 1 {
+		t.Fatalf("asked the forge %d times whether the token reads the commit, want once", f.asked)
+	}
 	sameTree(t, got, want)
+
+	// The copy on this host is no way around the repository's permissions.
+	g2 := GitHub{APIBase: f.srv.URL + "/api/v3"}
+	repo := protocol.RepoRef{Provider: protocol.GitProviderGithub, APIBase: g2.APIBase, FullName: "acme/shop"}
+	url, err := g2.TarballURL(repo, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "repo")
+	if _, err := tarball.FetchExtractRevoke(context.Background(), tarball.FetchOptions{URL: url, Token: "ghs_other", Dest: dest, WorkDir: t.TempDir(), Extractor: tarball.InProcessExtractor{}, Revoker: f, Cache: cache, RepoKey: "github " + repo.FullName, SHA: sha, Delta: g2.DeltaFor(repo)}); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("a token the forge refuses got: %v", err)
+	}
+	if left, _ := os.ReadDir(dest); len(left) != 0 {
+		t.Fatalf("a refused token left %d entries", len(left))
+	}
 }
 
 // What a delta cannot say, or a forge that refuses git, costs the whole

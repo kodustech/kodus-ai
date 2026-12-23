@@ -63,17 +63,20 @@ export class FleetReconciler {
             return;
         }
         if (newest === null || newest === this.seenDemand || this.running) return;
-        this.seenDemand = newest;
-        await this.tick({ woken: true });
+        // Another replica's pass may have started before this demand: only a pass of this one counts as having seen it. A pass
+        // that failed counts too, and the timer tries again.
+        if (await this.tick({ woken: true })) this.seenDemand = newest;
     }
 
-    /** `woken`: a pass between two of the timer's, which leaves the orphan sweep's pace alone. */
-    async tick({ woken = false }: { woken?: boolean } = {}): Promise<void> {
-        if (this.running) return;
+    /** `woken`: a pass between two of the timer's, which leaves the orphan sweep's pace alone. Answers whether the pass ran here: not while another one does, or another replica holds the lock. */
+    async tick({ woken = false }: { woken?: boolean } = {}): Promise<boolean> {
+        if (this.running) return false;
         this.running = true;
+        let ran = false;
         try {
             const orphans = !woken && this.passes++ % ORPHAN_EVERY === 0;
             await this.locks.tryWithLock(FLEET_LOCK, async () => {
+                ran = true;
                 try {
                     await reconcileOnce(this.deps, { orphans });
                 } finally {
@@ -85,6 +88,7 @@ export class FleetReconciler {
         } finally {
             this.running = false;
         }
+        return ran;
     }
 
     /** Hourly, under the reconcile lock; a failure is logged and the next hour tries again. */

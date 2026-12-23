@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -153,6 +154,9 @@ func fromCache(ctx context.Context, o FetchOptions, dest string) (st Stats, ok b
 		if c.sha != o.SHA {
 			continue
 		}
+		if err := mayRead(ctx, o); err != nil {
+			return Stats{}, false, "cached tarball: " + err.Error()
+		}
 		st, err := o.Extractor.Extract(ctx, c.path, dest)
 		if err != nil {
 			clearDir(dest)
@@ -193,13 +197,39 @@ func fromCache(ctx context.Context, o FetchOptions, dest string) (st Stats, ok b
 		clearDir(dest)
 		return Stats{}, false, "cached tarball: " + err.Error()
 	}
-	if err := applyDifference(ctx, dest, got.d); err != nil {
+	if err := applyDifference(ctx, dest, got.d, st, DefaultLimits); err != nil {
 		clearDir(dest)
 		return Stats{}, false, "delta apply: " + err.Error()
 	}
 	touch(base.path)
 	st.Source, st.DeltaBase, st.DeltaFiles = SourceDelta, base.sha, len(got.d.Ops)
 	return st, true, ""
+}
+
+// mayRead asks the forge, with the claim's token, for the commit's archive
+// without downloading it: a cached copy is given only to a token the forge
+// would give it to. (A delta asks by fetching what differs.)
+func mayRead(ctx context.Context, o FetchOptions) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, o.URL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+o.Token)
+	c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if o.Client != nil {
+		c.Transport = o.Client.Transport
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("the forge answered status %d for it", resp.StatusCode)
+	}
+	return nil
 }
 
 func touch(p string) { now := time.Now(); _ = os.Chtimes(p, now, now) }
@@ -235,17 +265,33 @@ var archiveAttribute = regexp.MustCompile(`(?m)^[^#\n]*\s(export-ignore|export-s
 
 // applyDifference removes and writes each path under dest through an os.Root,
 // so nothing lands outside it; a directory where a file goes, or a link on
-// the way out of dest, refuses the delta.
-func applyDifference(ctx context.Context, dest string, d *Difference) error {
+// the way out of dest, refuses the delta. The tree it leaves is held to the
+// limits of an extraction, counted from base's (what a removal frees is not
+// given back): past them the whole archive decides.
+func applyDifference(ctx context.Context, dest string, d *Difference, base Stats, lim Limits) error {
 	root, err := os.OpenRoot(dest)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
 	writes := map[string][]FileOp{}
+	entries, total := base.Files+base.Dirs, base.Bytes
+	dirs := map[string]bool{}
 	for _, op := range d.Ops {
 		if err := opPath(op.Path); err != nil {
 			return err
+		}
+		if !op.Delete {
+			entries++
+			for dir := path.Dir(op.Path); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
+				dirs[dir] = true
+				if _, err := root.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+					entries++
+				}
+			}
+			if entries > lim.MaxFiles {
+				return &RefusedError{op.Path, "too many entries"}
+			}
 		}
 		if !op.Delete {
 			if op.Mode != 0o644 && op.Mode != 0o755 {
@@ -275,6 +321,10 @@ func applyDifference(ctx context.Context, dest string, d *Difference) error {
 				return fmt.Errorf("blob %s was not asked for", id)
 			}
 			delete(writes, id)
+			if left := lim.MaxTotal - total; size < 0 || size > lim.MaxFileBytes || size > left/int64(len(ops)) {
+				return &RefusedError{ops[0].Path, "archive too large"}
+			}
+			total += size * int64(len(ops))
 			if err := writeBlob(root, ops[0], size, r); err != nil {
 				return fmt.Errorf("%s: %w", ops[0].Path, err)
 			}
@@ -348,7 +398,7 @@ func writeBlob(root *os.Root, op FileOp, size int64, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(f, r)
+	n, err := io.Copy(f, io.LimitReader(r, size+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
