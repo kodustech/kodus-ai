@@ -53,7 +53,10 @@ import {
     createWriteAuthorization,
     requireDeclaredAction,
 } from './write-authorization';
-import { ConversationOrganizationAccess } from './conversation-access';
+import {
+    ConversationMemberOperations,
+    ConversationOrganizationAccess,
+} from './conversation-access';
 import { WriteGatePolicy } from './write-gate.policy';
 import { WriteTruthPolicy } from './write-truth.policy';
 import { DecisionLoopPolicy } from './decision-loop.policy';
@@ -156,6 +159,12 @@ export class ConversationAgentProvider {
              * none of its MCP servers is connected.
              */
             organizationAccess?: ConversationOrganizationAccess;
+            /**
+             * What the member talking to Kody can ask the API for. A change
+             * is only proposed here and runs when they confirm it, so this
+             * turn declares and performs no write.
+             */
+            memberOperations?: ConversationMemberOperations;
         },
     ): Promise<string> {
         const {
@@ -164,6 +173,7 @@ export class ConversationAgentProvider {
             thread,
             openSandbox,
             organizationAccess,
+            memberOperations,
         } = context || ({} as any);
 
         if (!organizationAndTeamData?.organizationId) {
@@ -231,11 +241,17 @@ export class ConversationAgentProvider {
                 {
                     ...mcp.tools,
                     ...(openSandbox ? buildNativeTools(openSandbox) : {}),
-                    // Grants within the step it runs in, so a decision and a
-                    // write emitted together are not refused.
-                    ...buildDecisionTool((decision) =>
-                        grantIfAuthorized(decision, prompt, writeAuthorization),
-                    ),
+                    ...(memberOperations
+                        ? memberOperations.tools
+                        : // Grants within the step it runs in, so a decision
+                          // and a write emitted together are not refused.
+                          buildDecisionTool((decision) =>
+                              grantIfAuthorized(
+                                  decision,
+                                  prompt,
+                                  writeAuthorization,
+                              ),
+                          )),
                 },
                 mcp.metadata,
                 (event) => (
@@ -293,13 +309,20 @@ export class ConversationAgentProvider {
             spanName: 'ConversationalAgent::conversationAgent',
             systemPrompt,
             tools: registry,
-            resultToolName: CONVERSATION_DECISION_TOOL,
+            ...(memberOperations
+                ? {}
+                : { resultToolName: CONVERSATION_DECISION_TOOL }),
             policies: [
-                new WriteGatePolicy(prompt, writeAuthorization),
-                // Only writes that reached the tool and returned: a refused
-                // call never reaches the audit, a failed one carries `error`.
-                new WriteTruthPolicy(() => performedWrites(writes)),
-                new DecisionLoopPolicy(),
+                ...(memberOperations
+                    ? []
+                    : [
+                          new WriteGatePolicy(prompt, writeAuthorization),
+                          // Only writes that reached the tool and returned: a
+                          // refused call never reaches the audit, a failed one
+                          // carries `error`.
+                          new WriteTruthPolicy(() => performedWrites(writes)),
+                          new DecisionLoopPolicy(),
+                      ]),
                 // A PR diff a tool read is re-sent on every step: without
                 // this, one large PR overflowed the model's window (#2233).
                 await conversationCompression(windowParams),
@@ -341,6 +364,7 @@ export class ConversationAgentProvider {
                     availableTools: Object.keys(tools),
                     toolMetadata: mcp.metadata,
                     hasSandbox: Boolean(openSandbox),
+                    guidance: memberOperations?.guidance,
                     priorTurns: seedMessages,
                 },
                 Math.floor(

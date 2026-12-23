@@ -1,0 +1,109 @@
+import { Injectable } from '@nestjs/common';
+
+import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
+
+import {
+    PendingAction,
+    PendingActionRepository,
+} from '../../infrastructure/persistence/pending-action.repository';
+import {
+    callAsMember,
+    MemberSession,
+} from '../../infrastructure/services/agents/operations/member-api.client';
+import { OperationCatalogService } from '../../infrastructure/services/agents/operations/operation-catalog.service';
+import {
+    buildOperationTools,
+    OPERATIONS_GUIDANCE,
+} from '../../infrastructure/services/agents/operations/operation-tools';
+import { ConversationAgentUseCase } from './conversation-agent.use-case';
+
+export interface ChatWithMemberInput {
+    message: string;
+    userId: string;
+    organizationAndTeamData: OrganizationAndTeamData;
+    /** The conversation the message belongs to. */
+    threadId: string;
+    /** Where it is held: `web`, `slack`, `discord`. */
+    channel: string;
+    session: MemberSession;
+}
+
+/** A proposed change, as whoever shows the conversation presents it. */
+export interface ProposedAction {
+    id: string;
+    title: string;
+    /** The call that runs on confirmation, written by the server. */
+    detail: string;
+    expiresAt: Date;
+}
+
+export interface ChatWithMemberResult {
+    reply: string;
+    actions: ProposedAction[];
+}
+
+/**
+ * A member's message to Kody outside any pull request. Kody reads with their
+ * session and proposes changes; only they can confirm one
+ * (`AnswerPendingActionUseCase`).
+ */
+@Injectable()
+export class ChatWithMemberUseCase implements IUseCase {
+    constructor(
+        private readonly agent: ConversationAgentUseCase,
+        private readonly catalog: OperationCatalogService,
+        private readonly pendingActions: PendingActionRepository,
+    ) {}
+
+    async execute(input: ChatWithMemberInput): Promise<ChatWithMemberResult> {
+        const { organizationAndTeamData, threadId, userId, session } = input;
+        const owner = {
+            organizationId: organizationAndTeamData.organizationId,
+            userId,
+        };
+        const proposed: PendingAction[] = [];
+
+        const tools = buildOperationTools({
+            operations: this.catalog.list(),
+            read: (request) => callAsMember(request, session),
+            propose: async (operation, request) => {
+                // The same call twice in a turn is one question.
+                const asked = JSON.stringify(request);
+                if (proposed.some((p) => JSON.stringify(p.request) === asked)) {
+                    return;
+                }
+                proposed.push(
+                    await this.pendingActions.create(owner, {
+                        title: operation.summary,
+                        request,
+                        threadId,
+                        teamId: organizationAndTeamData.teamId,
+                    }),
+                );
+            },
+        });
+
+        const reply: string = await this.agent.execute({
+            prompt: input.message,
+            organizationAndTeamData,
+            thread: { id: threadId, metadata: { channel: input.channel } },
+            memberOperations: { tools, guidance: OPERATIONS_GUIDANCE },
+        });
+
+        return { reply, actions: proposed.map(present) };
+    }
+}
+
+function present(action: PendingAction): ProposedAction {
+    const { method, url, body } = action.request;
+    return {
+        id: action.id,
+        title: action.title,
+        detail: [
+            `${method} ${url}`,
+            ...(body === undefined ? [] : [JSON.stringify(body, null, 2)]),
+        ].join('\n'),
+        expiresAt: action.expiresAt,
+    };
+}

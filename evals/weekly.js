@@ -37,7 +37,7 @@ const PARTS = [
     { part: 'heavy', evals: ['heavy-recall'] },
     { part: 'kody-rules', evals: ['kody-rules', 'repo-instructions'] },
     { part: 'funnel', evals: ['funnel-verify', 'funnel-dedup', 'funnel-severity', 'severity-levels', 'suggestion-enrichment'] },
-    { part: 'conversation', evals: ['conversation', 'thread-rule', 'thread-rule-offers', 'thread-memory', 'thread-memory-offers', 'reply-addressing'] },
+    { part: 'conversation', evals: ['conversation', 'member-chat', 'thread-rule', 'thread-rule-offers', 'thread-memory', 'thread-memory-offers', 'reply-addressing'] },
     { part: 'review', evals: ['review-rounds', 'format', 'memories', 'business-logic', 'custom-agents', 'prose-recovery', 'implementation-check'], tests: true },
 ];
 

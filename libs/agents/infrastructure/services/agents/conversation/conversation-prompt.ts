@@ -67,6 +67,8 @@ export interface UserPromptInput {
     /** What each bound tool declares about itself, keyed by tool name. */
     toolMetadata?: Record<string, McpToolMetadata>;
     hasSandbox: boolean;
+    /** How to work with the tools of this kind of conversation. */
+    guidance?: string;
     /** Earlier turns of this thread, oldest first. */
     priorTurns?: ConversationTurn[];
 }
@@ -106,6 +108,7 @@ export function buildUserPrompt(input: UserPromptInput): string {
         availableTools,
         toolMetadata,
         hasSandbox,
+        guidance,
         priorTurns,
     } = input;
 
@@ -158,6 +161,10 @@ export function buildUserPrompt(input: UserPromptInput): string {
             'TOOLS (optional — use them only when they help you answer; for greetings or simple questions, just reply directly):',
             ...toolLines,
         );
+    }
+
+    if (guidance) {
+        sections.push('', guidance);
     }
 
     const proactiveBlock = buildProactiveBlock(availableTools, toolMetadata);

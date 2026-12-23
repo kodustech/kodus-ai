@@ -531,6 +531,12 @@ async function main() {
             args: ['evals/conversation/run.js', '--model=eval-fake', '--gate'],
         },
         {
+            name: 'member-chat',
+            result: 'shared',
+            model: true,
+            args: ['evals/member-chat/run.js', '--model=eval-fake', '--gate'],
+        },
+        {
             name: 'thread-rule',
             result: 'shared',
             model: true,

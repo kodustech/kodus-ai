@@ -54,6 +54,9 @@ const INTENTIONALLY_UNGATED = new Set<string>([
     'notification.controller.ts#markAllAsRead', // per-user
     'notification.controller.ts#seedFakeNotifications', // dev-only (NODE_ENV guard)
 
+    'agent.controller.ts#chat', // reads and changes only through the API, with the caller's own session
+    'agent.controller.ts#answerAction', // caller's own proposed action, run with their own session
+
     // --- Static catalog / low-sensitivity metadata for the caller's own org ---
     'notification.controller.ts#getNotificationConfig', // static notification catalog for the UI
     'runtime-entitlement.controller.ts#get', // { enabled } for the caller's own org (req.user only); every role's nav needs it
