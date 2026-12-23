@@ -190,6 +190,11 @@ describe('streamed JUnit reports', () => {
     it.each([true, false])('takes a spec whose tests are all pending as skipped (strict %s)', (strict) => {
         const xml = '<testsuites tests="2" failures="0" skipped="2"><testsuite name="Root Suite" tests="0" file="a.cy.ts"></testsuite><testsuite name="owner" tests="2" failures="0"></testsuite></testsuites>';
         expect(parseJUnit(xml, { strict })).toEqual([{ spec: 'a.cy.ts', tests: [], status: 'skipped', durationMs: 0 }]);
+        // A failure counted anywhere is not a skipped spec, listed or not.
+        for (const wrong of [xml.replace('failures="0" skipped', 'failures="1" skipped'), xml.replace('failures="0" skipped', 'failures="0" errors="1" skipped'), xml.replace('tests="2" failures="0"></testsuite>', 'tests="2" failures="1"></testsuite>')]) {
+            if (strict) expect(() => parseJUnit(wrong, { strict })).toThrow(new Error('incomplete JUnit report'));
+            else expect(parseJUnit(wrong, { strict })).toEqual([]);
+        }
         // A document just opened says nothing yet.
         expect(parseJUnit('<testsuites tests="0"><testsuite file="a.cy.ts" tests="0"/></testsuites>')).toEqual([]);
     });

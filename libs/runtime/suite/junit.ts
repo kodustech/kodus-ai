@@ -125,6 +125,8 @@ function checkCounts(node: Node, tests: number, failed: number, unlisted: number
     return declared === undefined ? undefined : declared - missing;
 }
 
+/** A header that counts a failure no row lists: the report is wrong or cut short, whatever else it says. */
+const countsFailure = (node: Node): boolean => (countOf(node, 'failures') ?? 0) + (countOf(node, 'errors') ?? 0) > 0;
 const hasRows = (suite: Node): boolean => asNodes(suite.testcase).length > 0 || asNodes(suite.testsuite).some(hasRows);
 const skippedRows = (suite: Node): number =>
     asNodes(suite.testcase).filter((c) => Array.isArray(c.skipped)).length + asNodes(suite.testsuite).reduce((n, s) => n + skippedRows(s), 0);
@@ -179,7 +181,7 @@ export function parseJUnit(xml: string, options: { strict?: boolean } = {}): Spe
     };
     // Every test pending: no row at all, and the header says so. The spec ran and is skipped, not unread.
     const header = doc.testsuites as Node | undefined;
-    if (header && documentFile && Number(attr(header, 'skipped')) > 0 && attr(header, 'tests') === attr(header, 'skipped') && !roots.some(hasRows)) return [specResultOf(documentFile, [], errorSignature)];
+    if (header && documentFile && Number(attr(header, 'skipped')) > 0 && attr(header, 'tests') === attr(header, 'skipped') && !roots.some(hasRows) && ![header, ...roots].some(countsFailure)) return [specResultOf(documentFile, [], errorSignature)];
     let counted = true;
     for (const s of roots) {
         if (!visit(s, [])) counted = false;
