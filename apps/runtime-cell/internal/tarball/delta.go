@@ -121,11 +121,14 @@ type FileOp struct {
 	Delete bool
 	Blob   string      // the blob id to write, when not Delete
 	Mode   os.FileMode // 0o644 or 0o755
+	// Alone, on a .gitattributes: every path of its directory in the new
+	// commit is an op too, so it decides nothing of a path left as it was.
+	Alone bool
 }
 
 // Difference is what turns one commit's tree into another's.
 type Difference struct {
-	// Ops leave out the paths head's attributes keep out of its archive.
+	// Ops remove the paths head's attributes keep out of its archive.
 	Ops []FileOp
 	// Blobs hands each blob's content to each, in any order, once per id.
 	Blobs func(ctx context.Context, each func(id string, size int64, r io.Reader) error) error
@@ -260,7 +263,8 @@ func opPath(p string) error {
 
 // archiveAttribute is a .gitattributes attribute that makes git archive write
 // something else than the blob, or leave the path out. A commit that changes
-// a file with one may change paths it does not touch, so it refuses the delta.
+// a file with one may change paths it does not touch, so it refuses the delta
+// (FileOp.Alone says when it cannot).
 var archiveAttribute = regexp.MustCompile(`(?m)^[^#\n]*\s(export-ignore|export-subst|ident|eol=crlf|working-tree-encoding=|filter=)`)
 
 // applyDifference removes and writes each path under dest through an os.Root,
@@ -299,7 +303,7 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 			}
 			writes[op.Blob] = append(writes[op.Blob], op)
 		}
-		if err := plainAttributes(root, op.Path); err != nil {
+		if err := plainAttributes(root, op); err != nil {
 			return err
 		}
 		if err := removeFile(root, op.Path); err != nil {
@@ -348,19 +352,20 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 		}
 	}
 	for _, op := range d.Ops {
-		if err := plainAttributes(root, op.Path); err != nil {
+		if err := plainAttributes(root, op); err != nil {
 			return err
 		}
 	}
 	return ctx.Err()
 }
 
-// plainAttributes refuses a .gitattributes file with an archiveAttribute.
-func plainAttributes(root *os.Root, p string) error {
-	if path.Base(p) != ".gitattributes" {
+// plainAttributes refuses a .gitattributes file with an archiveAttribute,
+// unless it decides only the paths of the ops.
+func plainAttributes(root *os.Root, op FileOp) error {
+	if path.Base(op.Path) != ".gitattributes" || op.Alone {
 		return nil
 	}
-	data, err := root.ReadFile(p)
+	data, err := root.ReadFile(op.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -368,7 +373,7 @@ func plainAttributes(root *os.Root, p string) error {
 		return err
 	}
 	if m := archiveAttribute.FindSubmatch(data); m != nil {
-		return fmt.Errorf("%s changed and has %s, which an archive applies", p, m[1])
+		return fmt.Errorf("%s changed and has %s, which an archive applies", op.Path, m[1])
 	}
 	return nil
 }

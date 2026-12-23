@@ -236,11 +236,31 @@ func TestADeltaLeavesOutWhatTheArchiveDoes(t *testing.T) {
 	f.fetch(cache, f.commit(map[string]string{"pkg/.gitattributes": "/docs export-ignore\n*.md export-ignore\n", "pkg/docs/deep/a.txt": "a", "pkg/README.md": "r", "pkg/code.ts": "1"}))
 	head := f.commit(map[string]string{"pkg/docs/deep/a.txt": "b", "pkg/docs/new.txt": "n", "pkg/README.md": "", "pkg/CHANGES.md": "c", "pkg/code.ts": "2", "docs/b.txt": "kept"})
 	got, st := f.fetch(cache, head)
-	if st.Source != tarball.SourceDelta || st.DeltaFiles != 2 {
+	if st.Source != tarball.SourceDelta || st.DeltaFiles != 6 {
 		t.Fatalf("%+v", st)
 	}
 	want, _ := f.fetch(nil, head)
 	sameTree(t, got, want)
+}
+
+// A directory that comes or goes with its own .gitattributes changes nothing
+// of the paths the commit left alone, so it is still a delta.
+func TestADirectoryComesAndGoesWithItsAttributes(t *testing.T) {
+	f := newForge(t)
+	without := f.commit(map[string]string{"a.txt": "a", "docs/a.md": "a"})
+	with := f.commit(map[string]string{"lib/.gitattributes": "docs export-ignore\n", "lib/docs/x.md": "x", "lib/code.ts": "1"})
+	// Every file of the directory changes, and one leaves the archive.
+	moved := f.commit(map[string]string{"lib/.gitattributes": "docs export-ignore\ncode.ts export-ignore\n", "lib/docs/x.md": "y", "lib/code.ts": "2", "lib/new.ts": "n"})
+	for _, step := range [][2]string{{without, with}, {with, without}, {with, moved}, {moved, with}} {
+		cache := &tarball.RepoCache{Dir: filepath.Join(t.TempDir(), "repo-cache")}
+		f.fetch(cache, step[0])
+		got, st := f.fetch(cache, step[1])
+		if st.Source != tarball.SourceDelta {
+			t.Fatalf("%+v", st)
+		}
+		want, _ := f.fetch(nil, step[1])
+		sameTree(t, got, want)
+	}
 }
 
 func TestTheSameCommitComesFromTheCacheWithNoDownload(t *testing.T) {
@@ -290,6 +310,9 @@ func TestADifferenceItCannotSayDownloadsTheWholeArchive(t *testing.T) {
 		"a commit that changes what the archive holds": {func(f *forge) string {
 			return f.commit(map[string]string{".gitattributes": "a.txt export-ignore\n", "b.txt": "b"})
 		}, "export-ignore"},
+		"attributes over a path left as it was": {func(f *forge) string {
+			return f.commit(map[string]string{"sub/.gitattributes": "old.txt export-ignore\n"})
+		}, "export-ignore"},
 		"a converted path": {func(f *forge) string {
 			f.commit(map[string]string{"sub/.gitattributes": "*.txt export-subst\n"})
 			return f.commit(map[string]string{"sub/v.txt": "$Format:%H$"})
@@ -299,7 +322,7 @@ func TestADifferenceItCannotSayDownloadsTheWholeArchive(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newForge(t)
 			cache := &tarball.RepoCache{Dir: filepath.Join(t.TempDir(), "repo-cache")}
-			f.fetch(cache, f.commit(map[string]string{"a.txt": "a"}))
+			f.fetch(cache, f.commit(map[string]string{"a.txt": "a", "sub/old.txt": "o"}))
 			head := tc.change(f)
 			got, st := f.fetch(cache, head)
 			if st.Source != tarball.SourceDownload || !strings.Contains(st.Fallback, tc.why) || strings.Contains(st.Fallback, testToken) {

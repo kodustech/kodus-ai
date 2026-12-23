@@ -158,13 +158,15 @@ func (d *Delta) Diff(ctx context.Context, token, dir, base, head string) (*tarba
 		return nil, err
 	}
 	// The attributes decide what an archive holds, so their files are read too.
-	var need []string
+	var need, paths []string
 	for _, e := range strings.Split(string(entries), "\x00") {
 		meta, p, _ := strings.Cut(e, "\t")
+		paths = append(paths, p)
 		if m := strings.Fields(meta); len(m) == 3 && (p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes")) {
 			need = append(need, m[2])
 		}
 	}
+	markAlone(ops, paths)
 	attributes := len(need) > 0
 	want := blobsOf(ops)
 	if need = append(need, want...); len(need) > 0 {
@@ -181,6 +183,28 @@ func (d *Delta) Diff(ctx context.Context, token, dir, base, head string) (*tarba
 	return &tarball.Difference{Ops: ops, Blobs: func(ctx context.Context, each func(id string, size int64, r io.Reader) error) error {
 		return d.blobs(ctx, dir, want, each)
 	}}, nil
+}
+
+// markAlone marks each changed .gitattributes whose directory holds, in head,
+// nothing the ops do not touch (it came or went with everything in it).
+func markAlone(ops []tarball.FileOp, head []string) {
+	touched := make(map[string]bool, len(ops))
+	for _, op := range ops {
+		touched[op.Path] = true
+	}
+next:
+	for i := range ops {
+		dir, ok := strings.CutSuffix(ops[i].Path, "/.gitattributes")
+		if !ok {
+			continue
+		}
+		for _, p := range head {
+			if strings.HasPrefix(p, dir+"/") && !touched[p] {
+				continue next
+			}
+		}
+		ops[i].Alone = true
+	}
 }
 
 // parseDiff reads git diff-tree -r -z.
@@ -225,9 +249,9 @@ func blobsOf(ops []tarball.FileOp) []string {
 
 func lines(ids []string) io.Reader { return strings.NewReader(strings.Join(ids, "\n") + "\n") }
 
-// archived are the ops on paths head's archive holds: git says which ones an
-// export-ignore leaves out, theirs or a directory's above them. A path the
-// archive writes converted is an error, since the op holds the blob as it is.
+// archived are the ops for head's archive: git says which paths an
+// export-ignore leaves out, theirs or a directory's above them, and those are
+// removed, since base's archive may hold them. A path the archive writes converted is an error, since the op holds the blob as it is.
 func (d *Delta) archived(ctx context.Context, dir, head string, ops []tarball.FileOp) ([]tarball.FileOp, error) {
 	var ask strings.Builder
 	asked := map[string]bool{}
@@ -263,6 +287,7 @@ next:
 	for _, op := range ops {
 		for p := op.Path; p != ""; p = p[:strings.LastIndexByte(strings.TrimSuffix(p, "/"), '/')+1] {
 			if left[p] {
+				kept = append(kept, tarball.FileOp{Path: op.Path, Delete: true})
 				continue next
 			}
 		}
