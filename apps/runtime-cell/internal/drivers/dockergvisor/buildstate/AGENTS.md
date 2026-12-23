@@ -7,6 +7,7 @@ docker-gvisor's BuildKit state per environment (its layer snapshots and `RUN --m
 - `Acquire` and `Release`: one seeding build (`Request.Seeds`, `ModeSeed`) writes a state, or any number of builds read a copy-on-write view of it (`ModeOverlay`), never both; a busy state leaves the build on its own throwaway state and the exported cache (`Acquire` returns false). A waiting seed goes before new readers, for at most `Config.SeedWait`.
 - Views: `clone_linux.go` `cloneMounter` (a reflink clone) and `mount_linux.go` `overlayMounter` (the kernel's overlay), picked by `MounterFor`; none off Linux (`mount_other.go`).
 - Spare views made ahead of the next build, dropped when a seed takes the state or an eviction overlaps them, and deleted at once in the background (a spare is a reflink clone: kept beside a seed, it holds every block the seed rewrites): `spare.go`. `SealSpares` marks the current ones before a template's seal (from `../bake_keep.go` `KeepBakeImages`), and `New` adopts a marked one on a host made from that disk, so its first build takes no clone (on a restored disk a clone of a 22 GB state took 100 to 153 s of cold reads); every other leftover spare is dropped.
+- `parked.go`: a released view's deletion and the state's next spare wait until the view's machine is gone (`MachineGone`, from `../lifecycle.go` `Destroy`), then the next sweep's `Evict` does them. Both walk the whole state, and the build ends as the claim's app starts: run then they took 67 to 308 s of the boot's disk and CPUs on a host thrown away after its one claim (2026-12-23). Under the disk floor `Evict` takes parked views at once, and `SealSpares` makes the parked spares.
 - `warm.go` `Warm`: BuildKit's metadata databases read ahead, in order and in parallel, as a claim's workload is created (`../lifecycle.go` `Create`). buildkitd maps them and reads them at random before it answers; on a disk just restored from a snapshot that took 16 to 107 s (2026-12-22).
 - Eviction at the disk floor, cheapest to rebuild first (`Evict`, `cost.go`), and the ledger of what it removed for the hub's heartbeat (`evicted.go` `Evicted`, `EvictedAt`).
 - Overlays whose unmount failed or that a crashed cell left mounted: `overlays.go`, `mountinfo.go`, `mounted.go` `MountedOverlays`; unmounted before any seed.
@@ -19,7 +20,7 @@ docker-gvisor's BuildKit state per environment (its layer snapshots and `RUN --m
 ## Rules and limits
 - Nothing a pull request wrote is read by a later build: a view is dropped with its build, and a view made before or during a seed is never read.
 - A state stays held while an overlay of it is mounted; no seed writes and no eviction removes it.
-- Heavy work runs off the build's path: a released view's removal in the background, stuck unmounts on `Evict`'s reclaim loop. `Settle` waits for both.
+- Heavy work runs off the build's path: a released view's removal and stuck unmounts on `Evict`'s reclaim loop, a spare's clone in the background (`Settle` waits for it).
 - Eviction and spares are ordered by the store's `clock.Clock`.
 
 ## Where new code goes
@@ -32,7 +33,7 @@ docker-gvisor's BuildKit state per environment (its layer snapshots and `RUN --m
 
 ## Module map
 
-Files (12, tests apart): `clone_linux.go`, `cost.go`, `evicted.go`, `mount_linux.go`, `mount_other.go`, `mounted.go`, `mountinfo.go`, `overlay_options.go`, `overlays.go`, `spare.go`, `store.go`, `warm.go`
+Files (13, tests apart): `clone_linux.go`, `cost.go`, `evicted.go`, `mount_linux.go`, `mount_other.go`, `mounted.go`, `mountinfo.go`, `overlay_options.go`, `overlays.go`, `parked.go`, `spare.go`, `store.go`, `warm.go`
 
 Imports these Runtime modules:
 

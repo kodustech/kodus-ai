@@ -230,6 +230,7 @@ func (d *Driver) Destroy(ctx context.Context, ref driver.MachineRef) error {
 	if err != nil {
 		return err
 	}
+	defer d.states.MachineGone(ref.MachineID)
 	// A machine whose data a bake is copying keeps its volumes past the
 	// down; whichever of the two finishes last removes them.
 	d.mu.Lock()

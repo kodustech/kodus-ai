@@ -11,9 +11,9 @@ import (
 // A spare view is a build's view of an environment's state made ahead of the
 // build that takes it. Cloning a large state is a walk of every entry (49.6 s
 // for a large TypeScript monorepo's), and it ran on the pull request's path, after
-// the claim was already waiting on its build. A spare is made off that path,
-// after the build that last used the state (a seed or a view), and the next
-// build takes it with one rename.
+// the claim was already waiting on its build. A spare is made off that path:
+// after the seed that wrote the state, or once the machine of the build that
+// took the last one is gone (parked.go). The next build takes it with one rename.
 //
 // It is the same view a build would make for itself, made earlier, and it
 // never makes a seed wait:
@@ -175,8 +175,10 @@ const sealedSpareMark = "sealed-for"
 // The clone walks every entry of the state, and on a disk the provider
 // restored from a snapshot each entry is a cold read (100 to 150 s for a
 // 22 GB state, where the same clone took 2 s on the warm template host).
-// It waits for a spare being made. Returns how many it marked.
+// It makes the spares still parked (parked.go) and waits for them. Returns how
+// many it marked.
 func (s *Store) SealSpares() (int, error) {
+	s.makeParkedSpares()
 	s.spareWork.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -20,6 +20,9 @@ type stateStore interface {
 	Warm(org, env string)
 	// Release gives back what Acquire handed out.
 	Release(st buildstate.State)
+	// MachineGone says a machine is destroyed: the views its builds released
+	// are deleted, and the states' next spares made, by the next Evict.
+	MachineGone(machine string)
 	// Evict removes the least recently used states nobody holds while the
 	// disk is below its floor. It may remove gigabytes, so the cell's
 	// periodic sweep runs it, never a build.
@@ -34,7 +37,7 @@ type stateStore interface {
 	Evicted() []buildstate.Evicted
 	EvictedAt(org, env string) (time.Time, bool)
 	// Settle returns once the store's own background work has ended (a
-	// spare's clone, a released view's removal): Shutdown waits for it.
+	// spare's clone, a dropped spare's removal): Shutdown waits for it.
 	Settle()
 	// SealSpares marks the spares that are views of their state as it is now,
 	// before the disk is saved as a template: a host made from it takes one
@@ -50,6 +53,7 @@ func (noStates) Acquire(context.Context, buildstate.Request) (buildstate.State, 
 	return buildstate.State{}, false
 }
 func (noStates) Release(buildstate.State)                    {}
+func (noStates) MachineGone(string)                          {}
 func (noStates) Warm(string, string)                         {}
 func (noStates) Settle()                                     {}
 func (noStates) SealSpares() (int, error)                    { return 0, nil }
