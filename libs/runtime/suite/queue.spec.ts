@@ -1,4 +1,4 @@
-import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, pullSize, queuePlan, queueEntries, splitAtCap } from './queue';
+import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, pullDueMs, pullSize, queuePlan, queueEntries, splitAtCap } from './queue';
 
 const file = (path: string, sizeBytes = 100) => ({ path, sizeBytes });
 
@@ -102,6 +102,17 @@ describe('the spec cap of a pull', () => {
     // A runner that runs specs in parallel names no culprit: every unreported spec goes back to the queue.
     it('gives every unreported spec back and names none stuck when the runner does not take them in order', () => {
         expect(splitAtCap(['a', 'b', 'c'], new Set(['a']), { ordered: false })).toEqual({ stuck: [], giveBack: ['b', 'c'] });
+    });
+});
+
+describe('pullDueMs', () => {
+    it('lets an idle shard run a short spec held by a starved host within a minute, not after two', () => {
+        expect(pullDueMs([16_000])).toBe(54_000);
+        expect(pullDueMs([60_000, 20_000])).toBe(150_000);
+    });
+
+    it('has no due time for a spec nothing is stored for', () => {
+        expect(pullDueMs([16_000, undefined])).toBeUndefined();
     });
 });
 
