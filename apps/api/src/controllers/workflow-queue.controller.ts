@@ -2,6 +2,7 @@ import {
     Controller,
     Get,
     Param,
+    UnauthorizedException,
     UseGuards,
     HttpStatus,
     HttpCode,
@@ -124,7 +125,14 @@ export class WorkflowQueueController {
     )
     @HttpCode(HttpStatus.OK)
     async getMetrics() {
-        const metrics = await this.jobStatusService.getMetrics();
+        const organizationId = this.request?.user?.organization?.uuid?.trim();
+        if (!organizationId) {
+            throw new UnauthorizedException(
+                'Authenticated organization not found',
+            );
+        }
+
+        const metrics = await this.jobStatusService.getMetrics(organizationId);
 
         return {
             status: HttpStatus.OK,
