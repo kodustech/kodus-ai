@@ -318,6 +318,50 @@ func TestTheSameCommitComesFromTheCacheWithNoDownload(t *testing.T) {
 	}
 }
 
+// Links come, move, become files and directories and back with the delta, as
+// the whole archive has them.
+func TestADeltaCarriesSymlinks(t *testing.T) {
+	f := newForge(t)
+	link := func(target, p string) {
+		t.Helper()
+		full := filepath.Join(f.repo, p)
+		if err := os.RemoveAll(full); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("a.txt", "moves")
+	link("a.txt", "goes")
+	link("dir", "becomes-file")
+	base := f.commit(map[string]string{"a.txt": "a", "b.txt": "b", "dir/x.txt": "x", "was-dir/x.txt": "x", "was-file": "w"})
+	cache := &tarball.RepoCache{Dir: filepath.Join(t.TempDir(), "repo-cache")}
+	f.fetch(cache, base)
+	link("b.txt", "moves")
+	link("../dir", "deep/skills")
+	link("dir", "was-dir")
+	link("b.txt", "was-file")
+	link("not-in-the-repo", "dangling")
+	if err := os.Remove(filepath.Join(f.repo, "becomes-file")); err != nil {
+		t.Fatal(err)
+	}
+	// text.txt's blob is the links' target too.
+	head := f.commit(map[string]string{"goes": "", "becomes-file": "f", "text.txt": "b.txt"})
+	got, st := f.fetch(cache, head)
+	if st.Source != tarball.SourceDelta {
+		t.Fatalf("%+v", st)
+	}
+	want, _ := f.fetch(nil, head)
+	sameTree(t, got, want)
+	if to, err := os.Readlink(filepath.Join(got, "deep/skills")); err != nil || to != "../dir" {
+		t.Fatalf("deep/skills leads to %q (%v)", to, err)
+	}
+}
+
 // What a delta cannot say, or a forge that refuses git, costs the whole
 // download and never a wrong tree.
 func TestADifferenceItCannotSayDownloadsTheWholeArchive(t *testing.T) {
@@ -325,12 +369,12 @@ func TestADifferenceItCannotSayDownloadsTheWholeArchive(t *testing.T) {
 		change func(f *forge) string
 		why    string
 	}{
-		"a new symlink": {func(f *forge) string {
-			if err := os.Symlink("a.txt", filepath.Join(f.repo, "link")); err != nil {
+		"a symlink to an absolute path": {func(f *forge) string {
+			if err := os.Symlink("/nowhere/a.txt", filepath.Join(f.repo, "link")); err != nil {
 				t.Fatal(err)
 			}
 			return f.commit(nil)
-		}, "mode 120000"},
+		}, "absolute path"},
 		"a commit that changes what the archive holds": {func(f *forge) string {
 			return f.commit(map[string]string{".gitattributes": "a.txt export-ignore\n", "b.txt": "b"})
 		}, "export-ignore"},

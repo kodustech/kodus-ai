@@ -1,6 +1,7 @@
 package tarball
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -121,7 +124,7 @@ type FileOp struct {
 	Path   string
 	Delete bool
 	Blob   string      // the blob id to write, when not Delete
-	Mode   os.FileMode // 0o644 or 0o755
+	Mode   os.FileMode // 0o644, 0o755, or fs.ModeSymlink: the blob is the link's target
 	// Alone, on a .gitattributes: every path of its directory in the new
 	// commit is an op too, so it decides nothing of a path left as it was.
 	Alone bool
@@ -137,8 +140,7 @@ type Difference struct {
 
 // DeltaSource answers how two commits of one repository differ, with the
 // claim's download token, keeping its own state in dir between calls. A
-// difference it cannot express as FileOps (a symlink, a submodule) is an
-// error, and the fetch downloads the whole tarball.
+// difference it cannot express as FileOps (a submodule) is an error, and the fetch downloads the whole tarball.
 type DeltaSource interface {
 	// Seed makes sha a commit later Diffs can start from.
 	Seed(ctx context.Context, token, dir, sha string) error
@@ -342,7 +344,10 @@ var archiveAttribute = regexp.MustCompile(`(?m)^[^#\n]*\s(export-ignore|export-s
 // so nothing lands outside it; a directory where a file goes, or a link on
 // the way out of dest, refuses the delta. The tree it leaves is held to the
 // limits of an extraction, counted from base's (what a removal frees is not
-// given back): past them the whole archive decides.
+// given back): past them the whole archive decides. Links are made last, by
+// the extraction's own rules, and then every link of the tree is checked, since
+// one that changed can turn where another leads; a link an extraction would
+// leave out or refuse is an error here, for the whole archive to decide.
 func applyDifference(ctx context.Context, dest string, d *Difference, base Stats, lim Limits) error {
 	root, err := os.OpenRoot(dest)
 	if err != nil {
@@ -352,9 +357,13 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 	writes := map[string][]FileOp{}
 	entries, total := base.Files+base.Dirs, base.Bytes
 	dirs := map[string]bool{}
+	links, relinked := map[string]string{}, false
 	for _, op := range d.Ops {
 		if err := opPath(op.Path); err != nil {
 			return err
+		}
+		if fi, err := root.Lstat(op.Path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			relinked = true
 		}
 		if !op.Delete {
 			entries++
@@ -369,7 +378,7 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 			}
 		}
 		if !op.Delete {
-			if op.Mode != 0o644 && op.Mode != 0o755 {
+			if op.Mode != 0o644 && op.Mode != 0o755 && op.Mode != fs.ModeSymlink {
 				return &RefusedError{op.Path, fmt.Sprintf("mode %o", op.Mode)}
 			}
 			writes[op.Blob] = append(writes[op.Blob], op)
@@ -377,8 +386,10 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 		if err := plainAttributes(root, op); err != nil {
 			return err
 		}
-		if err := removeFile(root, op.Path); err != nil {
-			return err
+		if op.Delete {
+			if err := removeFile(root, op.Path); err != nil {
+				return err
+			}
 		}
 	}
 	// A directory a removal emptied is not in the commit's archive.
@@ -386,6 +397,14 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 		for dir := path.Dir(op.Path); op.Delete && dir != "."; dir = path.Dir(dir) {
 			if root.Remove(dir) != nil {
 				break
+			}
+		}
+	}
+	// After the removals: a file or a link may take an emptied directory's place.
+	for _, op := range d.Ops {
+		if !op.Delete {
+			if err := removeFile(root, op.Path); err != nil {
+				return err
 			}
 		}
 	}
@@ -400,6 +419,24 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 				return &RefusedError{ops[0].Path, "archive too large"}
 			}
 			total += size * int64(len(ops))
+			if slices.ContainsFunc(ops, isLink) {
+				if size > maxLinkTarget {
+					return &RefusedError{ops[0].Path, "symlink with an empty or too long target"}
+				}
+				target, err := io.ReadAll(io.LimitReader(r, size+1))
+				if err != nil {
+					return err
+				}
+				for _, op := range ops {
+					if isLink(op) {
+						links[op.Path] = string(target)
+					}
+				}
+				if ops = slices.DeleteFunc(ops, isLink); len(ops) == 0 {
+					return nil
+				}
+				r = bytes.NewReader(target)
+			}
 			if err := writeBlob(root, ops[0], size, r); err != nil {
 				return fmt.Errorf("%s: %w", ops[0].Path, err)
 			}
@@ -422,12 +459,42 @@ func applyDifference(ctx context.Context, dest string, d *Difference, base Stats
 			return fmt.Errorf("%d blobs never came", len(writes))
 		}
 	}
+	if len(links) > 0 || relinked {
+		if err := applyLinks(root, links); err != nil {
+			return err
+		}
+	}
 	for _, op := range d.Ops {
 		if err := plainAttributes(root, op); err != nil {
 			return err
 		}
 	}
 	return ctx.Err()
+}
+
+func isLink(op FileOp) bool { return op.Mode == fs.ModeSymlink }
+
+// applyLinks makes the links (path to target) and checks where every link of
+// the tree leads.
+func applyLinks(root *os.Root, links map[string]string) error {
+	w := &writer{root: root, lim: DefaultLimits} // the caller counted the entries
+	for _, p := range slices.Sorted(maps.Keys(links)) {
+		if err := w.symlink(p, p, links[p]); err != nil {
+			return err
+		}
+	}
+	if len(w.st.SkippedLinks) > 0 {
+		return &RefusedError{w.st.SkippedLinks[0], "symlink to an absolute path"}
+	}
+	return fs.WalkDir(root.FS(), ".", func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.Type() != fs.ModeSymlink {
+			return err
+		}
+		if reason := confinedSymlink(root, p); reason != "" {
+			return &RefusedError{p, reason}
+		}
+		return nil
+	})
 }
 
 // plainAttributes refuses a .gitattributes file with an archiveAttribute,
