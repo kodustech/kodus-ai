@@ -303,11 +303,12 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   to `queued` (any shard's pull checks first), at most twice per spec (`attempts`); past that it is `abandoned` and the
   engine reports it `infra`, for the fresh host of 9.2 as before. A shard whose runner crashed twice or whose host was lost
   gives its unfinished specs back at once (no wait for the lease) and stops pulling: a host that failed is not trusted with the rest.
-- **A pull far past its time.** Once the queue is empty, the idle shard kept for lost work looks at the pulls still running. One
-  past 1.5 times its specs' stored times plus 30 s (`pullDueMs`) is run by the idle shard too, from its last spec back (`helpOverdue`,
-  log `suite.pull_overdue`): each spec takes the result that comes first, and both commands stop once every spec has one. The slow
-  host is never stopped earlier, so a spec that is slow everywhere loses nothing. A host whose CPU the provider gave to others held
-  a 14 s spec for 410 s (dev 2026-12-23). Cypress in CI mode only, and only specs with a stored time.
+- **The last pulls run twice.** Once the queue is empty, the idle shard kept for lost work and up to two other clean ones
+  (`QUEUE_TAIL_HELPERS`) look at the pulls still running. One past half its specs' stored times (`pullDueMs`) is run by an idle
+  shard too, from its last spec back (`helpOverdue`, log `suite.pull_overdue`): each spec takes the result that comes first, and
+  both commands stop once every spec has one. The first host is never stopped earlier, so a spec that is slow everywhere loses
+  nothing. An idle shard is given back once every pull has its helper. Without this, one host whose CPU the provider gave to others
+  held 15 of 109 runs 45 to 280 s past their other hosts (dev 2026-12-23). Cypress in CI mode only, and only specs with a stored time.
 - **A spec the runner left out.** A pull whose command ended on its own, in a run where some host reported specs, but with no
   result read for one spec, sends that spec back to the queue (`release`, spending an attempt) and keeps pulling: a living shard
   runs it in about a minute, where the fresh host of 9.2 took a boot and a build (dev 2026-12-11: one such spec held a green

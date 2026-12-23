@@ -106,9 +106,9 @@ describe('the spec cap of a pull', () => {
 });
 
 describe('pullDueMs', () => {
-    it('lets an idle shard run a short spec held by a starved host within a minute, not after two', () => {
-        expect(pullDueMs([16_000])).toBe(54_000);
-        expect(pullDueMs([60_000, 20_000])).toBe(150_000);
+    it('lets an idle shard run a pull too after half its stored time', () => {
+        expect(pullDueMs([16_000])).toBe(8_000);
+        expect(pullDueMs([60_000, 20_000])).toBe(40_000);
     });
 
     it('has no due time for a spec nothing is stored for', () => {

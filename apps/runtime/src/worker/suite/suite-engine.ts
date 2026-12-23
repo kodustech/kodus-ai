@@ -41,6 +41,7 @@ import {
     QUEUE_MIN_PULL_MS,
     QUEUE_IDLE_POLL_MS,
     pullDueMs,
+    QUEUE_TAIL_HELPERS,
     batchCapMs,
     splitAtCap,
     queueEntries,
@@ -547,6 +548,8 @@ interface RunCtx {
     /** First queue request in the short-batch policy, measured on the worker clock. */
     shortBatches?: { firstPullAt?: number; shards: number };
     reserve?: number;
+    /** The other idle shards that stay to run the last pulls a second time (`QUEUE_TAIL_HELPERS`). */
+    helpers?: Set<number>;
     /** The pull each shard is running now, for the idle shard that may run an overdue one beside it (`helpOverdue`). */
     pulls: Map<number, Pull>;
     earlyRetries: Map<string, Promise<Ran>>;
@@ -1493,6 +1496,17 @@ export class SuiteEngine {
                                 return;
                             }
                             if (clean && ctx.shortBatches) {
+                                if (timedCypress && this.tailHelper(ctx, shard.shard)) {
+                                    const helped = await this.helpOverdue(ctx, shard, claimId, left);
+                                    if (helped === 'survived') return;
+                                    if (helped) continue;
+                                    // A pull nobody helps yet may still turn overdue: wait for it, then give the host back.
+                                    if ([...ctx.pulls.values()].some((p) => !p.helper && Number.isFinite(p.dueMs))) {
+                                        await clock.sleep(QUEUE_IDLE_POLL_MS);
+                                        await this.keepDemand(ctx);
+                                        continue;
+                                    }
+                                }
                                 shard.releaseWhenIdle = true;
                                 return;
                             }
@@ -1584,8 +1598,17 @@ export class SuiteEngine {
         return back;
     }
 
+    /** Whether this idle shard is one of the few that stay for the last pulls. */
+    private tailHelper(ctx: RunCtx, shard: number): boolean {
+        ctx.helpers ??= new Set();
+        if (ctx.helpers.has(shard)) return true;
+        if (ctx.helpers.size >= QUEUE_TAIL_HELPERS - 1) return false;
+        ctx.helpers.add(shard);
+        return true;
+    }
+
     /**
-     * The idle shard kept for lost work (`ctx.reserve`) runs what is left of the pull furthest past its time (`pullDueMs`) beside the
+     * An idle shard (`ctx.reserve` or one of `ctx.helpers`) runs what is left of the pull furthest past its time (`pullDueMs`) beside the
      * host that holds it, from its last spec back; each spec takes the result that comes first, and both stop once every spec has one.
      * The slow host is never stopped before that, so a spec that is slow everywhere loses nothing. A host whose CPU the provider gave
      * to others held a 14 s spec for 410 s while seven siblings sat done, and the PR took twice its time (dev 2026-12-23, suite 462672f7).
