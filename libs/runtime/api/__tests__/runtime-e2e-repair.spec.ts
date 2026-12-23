@@ -92,7 +92,7 @@ describe('the e2e repair adapters', () => {
         expect(await comments.post({ ...post, mayBePosted: true })).toBe(true);
         expect(codeManagement.createIssueComment).toHaveBeenCalledTimes(1);
         codeManagement.getAllCommentsInPullRequest.mockResolvedValueOnce(null);
-        await expect(comments.post({ ...post, mayBePosted: true })).rejects.toThrow('could not be read');
+        await expect(comments.post({ ...post, mayBePosted: true })).rejects.toThrow(new Error('the comments of the pull request could not be read'));
         expect(codeManagement.createIssueComment).toHaveBeenCalledTimes(1);
     });
 });

@@ -57,16 +57,25 @@ describe('checkRepair', () => {
     });
 
     it.each([
-        ['an assertion inside a template', 'cy.log(`total ${expect(total).to.equal(10)}`);\n', 'cy.log(`total ${total}`);\n', 'removes or weakens an assertion'],
-        ['an assertion after a regular expression that holds a quote', "cy.contains(/it's `/); expect(a).to.equal(1);\n", "cy.contains(/it's `/);\n", 'removes or weakens an assertion'],
-        ['an assertion after a string continued on the next line', "cy.log('one \\\n } expect(b) `'); expect(a).to.equal(1);\n", "cy.log('one \\\n } expect(b) `');\n", 'removes or weakens an assertion'],
-    ])('sees %s go', (_name, before, after, said) => {
-        expect(check('outdated_test', [{ path: SPEC, before: before + TEST, after: after + TEST }]).join()).toContain(said);
+        ['an assertion inside a template', 'cy.log(`total ${expect(total).to.equal(10)}`);\n', 'cy.log(`total ${total}`);\n'],
+        ['an assertion after a regular expression that holds a quote', "cy.contains(/it's `/); expect(a).to.equal(1);\n", "cy.contains(/it's `/);\n"],
+        ['an assertion after a regular expression that a condition runs', "while (a) /it's `/.exec(b); expect(a).to.equal(1);\n", "while (a) /it's `/.exec(b);\n"],
+        ['an assertion after a string continued on the next line', "cy.log('one \\\n } expect(b) `'); expect(a).to.equal(1);\n", "cy.log('one \\\n } expect(b) `');\n"],
+    ])('sees %s go', (_name, before, after) => {
+        expect(check('outdated_test', [{ path: SPEC, before: before + TEST, after: after + TEST }])).toEqual([`${SPEC}: the change removes or weakens an assertion (expect(, .to.equal)`]);
     });
 
     it('keeps its place after a string, a template or a regular expression that holds a brace', () => {
         for (const line of ["cy.log('one \\\n } two');\n", 'cy.log(`one\n } ${{ a: `}` }.a} two`);\n', 'cy.contains(/[/}]\\/`/);\n', 'const half = total / 2; // }\n'])
             expect(check('test_environment', [{ path: SPEC, before: TEST, after: line + TEST }])).toEqual([]);
+    });
+
+    it('reads one very long line once', () => {
+        const long = `const a = 1${' / 1'.repeat(100_000)}; cy.log(${"'x' + ".repeat(20_000)}'');\n`;
+        const started = performance.now();
+        expect(check('test_environment', [{ path: SPEC, before: TEST, after: long + TEST }])).toEqual([]);
+        // About 1 s; looking back at every slash took 28 s.
+        expect(performance.now() - started).toBeLessThan(10_000);
     });
 
     it('refuses a retry in the runner config', () => {

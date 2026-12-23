@@ -47,9 +47,46 @@ interface CodeLine {
     depth: number;
 }
 
-/** What may come right before a regular expression: anywhere else a `/` divides. */
-const BEFORE_REGEX = /(^|[(,=:[!&|?{};>+\-*%~^]|\b(return|typeof|case|in|of|do|else|await|yield|void|delete))\s*$/;
-const REGEX = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/y;
+/** The words a regular expression may follow; after any other word a `/` divides. */
+const BEFORE_REGEX = new Set(['return', 'typeof', 'case', 'in', 'of', 'do', 'else', 'await', 'yield', 'void', 'delete']);
+/** The words whose parentheses a statement follows, so a regular expression may. */
+const CONTROL = new Set(['if', 'while', 'for', 'with']);
+const REGEX = /^\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/;
+/** Longer than any a person writes; it bounds what one `/` may cost. */
+const REGEX_CHARS = 500;
+
+/** Whether a `/` would open a regular expression, kept as the code goes by: looking back at each one reads the line again. */
+class SlashContext {
+    opens = true;
+    private word = '';
+    private inWord = false;
+    private last = '';
+    private readonly parens: boolean[] = [];
+
+    /** One character of code. */
+    code(c: string): void {
+        if (/\s/.test(c)) {
+            this.inWord = false;
+            return;
+        }
+        if (/[\w$]/.test(c)) {
+            // A property is no keyword: `x.of / 2`.
+            this.word = this.inWord ? this.word + c : this.last === '.' ? `.${c}` : c;
+            this.inWord = true;
+            this.opens = BEFORE_REGEX.has(this.word);
+        } else {
+            if (c === '(') this.parens.push(CONTROL.has(this.word));
+            this.opens = c === ')' ? (this.parens.pop() ?? false) : c !== ']' && c !== '.';
+            this.word = '';
+            this.inWord = false;
+        }
+        this.last = c;
+    }
+    /** A string, a template or a regular expression ended here. */
+    value(): void {
+        [this.opens, this.word, this.inWord, this.last] = [false, '', false, ''];
+    }
+}
 
 /**
  * The lines of a JavaScript file that hold code, read character by character: a string continued on the next line is still a
@@ -62,9 +99,11 @@ function codeLines(source: string): CodeLine[] {
     let block = false;
     /** The open quote, and whether what it holds names an assertion. */
     let quote: { mark: string; kept: boolean } | null = null;
+    let continued = false;
+    const slash = new SlashContext();
     /** One entry per open template: null while in its text, else the braces open in its interpolation. */
     const templates: Array<{ braces: number | null; kept: boolean }> = [];
-    const namesAssertion = () => /\.(should|and)\s*\(\s*$/.test(code);
+    const namesAssertion = () => /\.(should|and)\s*\(\s*$/.test(code.slice(-40));
     const flush = () => {
         if (text.trim()) out.push({ raw, text, code, depth: from });
         [raw, text, code, from] = ['', '', '', depth];
@@ -83,7 +122,9 @@ function codeLines(source: string): CodeLine[] {
         const template = templates.at(-1);
         if (c === '\n') {
             // Only an escaped line break continues a string; any other ends it, closed or not.
-            if (quote && !/(^|[^\\])(\\\\)*\\\r?$/.test(raw)) quote = null;
+            if (!continued) quote = null;
+            continued = false;
+            slash.code(c);
             flush();
             i++;
         } else if (block) {
@@ -95,14 +136,20 @@ function codeLines(source: string): CodeLine[] {
             if (c === quote.mark) {
                 i = take(i, 1, true);
                 quote = null;
-            } else i = take(i, c === '\\' && source[i + 1] !== '\n' ? 2 : 1, quote.kept);
+                slash.value();
+            } else if (/^\\\r?\n/.test(source.slice(i, i + 3))) {
+                continued = true;
+                i = take(i, source.indexOf('\n', i) - i, quote.kept);
+            } else i = take(i, c === '\\' ? 2 : 1, quote.kept);
         } else if (template && template.braces === null) {
             if (c === '`') {
                 i = take(i, 1, true);
                 templates.pop();
+                slash.value();
             } else if (two === '${') {
                 i = take(i, 2, true);
                 template.braces = 0;
+                slash.code('{');
             } else i = take(i, c === '\\' && source[i + 1] !== '\n' ? 2 : 1, template.kept);
         } else if (two === '//') {
             const end = source.indexOf('\n', i);
@@ -119,11 +166,11 @@ function codeLines(source: string): CodeLine[] {
             templates.push({ braces: null, kept: namesAssertion() });
             i = take(i, 1, true);
         } else {
-            REGEX.lastIndex = i;
-            const regex = c === '/' && BEFORE_REGEX.test(code) ? REGEX.exec(source) : null;
+            const regex = c === '/' && slash.opens ? REGEX.exec(source.slice(i, i + REGEX_CHARS)) : null;
             if (regex) {
                 i = take(i, regex[0].length, false);
                 code += '/ /';
+                slash.value();
                 continue;
             }
             if (template && c === '}' && template.braces === 0) template.braces = null;
@@ -132,6 +179,7 @@ function codeLines(source: string): CodeLine[] {
                 if (template) template.braces! += step;
                 depth += step;
             }
+            slash.code(c);
             i = take(i, 1, true);
         }
     }
