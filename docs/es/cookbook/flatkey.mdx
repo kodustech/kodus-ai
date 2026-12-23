@@ -1,0 +1,108 @@
+---
+title: "Flatkey - Una clave de API para muchos modelos"
+description: "Aprende cómo usar los modelos de Flatkey con Kodus"
+icon: "key"
+---
+
+## Cómo funciona Flatkey
+
+Flatkey sirve modelos de varios fabricantes, como DeepSeek, GLM, Kimi, Qwen y Gemini, a través de una sola API **compatible con OpenAI** y una sola clave. Kodus se comunica con ella mediante el proveedor compatible con OpenAI, por lo que no hay cambios de código, solo credenciales BYOK.
+
+## Modelos recomendados
+
+<Info>
+  Consulta la [lista de modelos de Flatkey](https://flatkey.ai/es/models) para ver los IDs de modelo y precios actuales. Copia el ID exacto: distingue mayúsculas y minúsculas.
+</Info>
+
+Estos modelos de chat aceptan function calling y salidas estructuradas en Flatkey:
+
+| ID del modelo | Ventana de contexto |
+| ------------- | ------------------- |
+| `deepseek-v4-1-flash-1214` | ~1M tokens |
+| `glm-5.4` | ~1M tokens |
+| `kimi-k3.1-pro` | ~1M tokens |
+| `qwen4-max` | ~1M tokens |
+
+<Note>
+  Kodus planifica con 128 000 tokens cuando no conoce la ventana de contexto del modelo. Si eliges `glm-5.4` o `qwen4-max`, define **Max input tokens** en **Advanced settings** para usar más.
+</Note>
+
+## Crear clave de API
+
+<Warning>Se requiere una cuenta de Flatkey para crear una clave de API. Flatkey es prepago: agrega crédito antes de la primera solicitud. Las solicitudes se detienen cuando se agota el saldo. Consulta la [documentación de recargas de Flatkey](https://docs.flatkey.ai/es/dashboard/top-up).</Warning>
+
+1. Crea una cuenta en [console.flatkey.ai](https://console.flatkey.ai) o inicia sesión si ya tienes una
+2. Abre la [página Claves API](https://console.flatkey.ai/keys)
+3. Haz clic en **Crear clave API**
+4. Dale un nombre como 'Kodus' o cualquier nombre descriptivo. También puedes ponerle a la clave su propio límite de crédito
+5. Copia tu clave de API. Empieza con `sk-fk-`
+
+## Configurar Flatkey en Kodus
+
+### Opción 1 — Página AI providers (recomendado)
+
+Sigue [Conectar un proveedor](/es/how_to_use/byok#conectar-un-proveedor) y elige **Custom → OpenAI-compatible**. Usa estos valores en el formulario.
+
+| Campo | Valor |
+| --- | --- |
+| **Key** (en la tarjeta **API key**) | tu clave de API de Flatkey |
+| **Base URL** | `https://router.flatkey.ai/v1` |
+| **Model** | p. ej., `deepseek-v4-1-flash-1214` |
+| **Max concurrent requests** | opcional; en **Advanced (optional)**, expande **Advanced settings**; redúcelo si ves errores de límite de velocidad |
+
+Flatkey publica la URL base en su [resumen de la API](https://docs.flatkey.ai/es/api-reference/overview).
+
+Haz clic en **Test & save** y elige el modelo predeterminado y de respaldo en [Routing](/es/how_to_use/code_review/configs/routing).
+
+<Note>
+  Usa la URL base sin `/chat/completions`. Define un modelo de otro proveedor como **Fallback model** para que las revisiones sigan funcionando si Flatkey no está disponible o si se agota tu saldo.
+</Note>
+
+### Opción 2 — Alojamiento autónomo (variables de entorno)
+
+Para darle un modelo a una instancia con alojamiento autónomo mediante `.env`:
+
+```env
+API_LLM_PROVIDER=openai_compatible
+API_LLM_PROVIDER_MODEL="deepseek-v4-1-flash-1214"
+API_LLM_BASE_URL="https://router.flatkey.ai/v1"
+API_LLM_API_KEY="your-flatkey-api-key"
+```
+
+Sigue la guía de instalación para [aplicar el cambio de modelo](/es/how_to_deploy/deploy_kodus/generic_vm#aplicar-cambios-en-el-modelo).
+
+## Solución de problemas
+
+<AccordionGroup>
+  <Accordion title="Problemas con la clave de API">
+    - HTTP 401 con `Invalid token`: copia la clave de nuevo o crea otra en la [página Claves API](https://console.flatkey.ai/keys)
+    - HTTP 402 o 403 con el código `insufficient_user_quota`: se agotó tu saldo o el límite de crédito de la propia clave
+    - Asegúrate de que no haya espacios al final ni comillas en el valor del `.env`
+  </Accordion>
+
+  <Accordion title="Modelo no encontrado">
+    - Flatkey devuelve el código `model_not_found` para un ID desconocido. Copia el ID exacto de la [lista de modelos](https://flatkey.ai/es/models)
+    - `GET https://router.flatkey.ai/v1/models` lista los modelos que tu clave puede usar
+  </Accordion>
+
+  <Accordion title="Razonamiento desactivado">
+    - `glm-5.4` siempre razona. Con **Thinking / Reasoning** en **Off**, Flatkey responde con HTTP 400 para ese modelo. Elige Low, Medium o High
+    - `deepseek-v4-1-flash-1214` razona por defecto y acepta **Off**
+  </Accordion>
+
+  <Accordion title="Errores de conexión">
+    - Verifica que tu servidor tenga acceso a internet para alcanzar `router.flatkey.ai`
+    - Comprueba si hay restricciones de firewall
+    - Revisa los registros de la API y del worker para ver el error upstream exacto
+  </Accordion>
+
+  <Accordion title="Límite de velocidad">
+    - Flatkey devuelve HTTP 429 cuando envías demasiadas solicitudes en poco tiempo o el modelo está al límite de su capacidad. Consulta la [página de errores](https://docs.flatkey.ai/es/api-reference/errors) de Flatkey
+    - Reduce **Max concurrent requests** en el modelo
+  </Accordion>
+</AccordionGroup>
+
+## Relacionado
+
+- [Lista de modelos de Flatkey](https://flatkey.ai/es/models)
+- [Resumen de BYOK](/es/how_to_use/byok)
