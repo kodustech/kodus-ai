@@ -8,6 +8,13 @@ export const PRIMARY_REVIEW_AGENTS: ReadonlySet<string> = new Set([
     'performance',
 ]);
 
+/** The review stage's own row in an execution's stage log. */
+export const AGENT_REVIEW_STAGE_NAME = 'AgentReviewStage';
+
+/** The row an agent of the review stage writes its progress to. */
+export const agentReviewRowName = (agent: string): string =>
+    `AgentReview::${agent}`;
+
 export const isPrimaryReviewAgent = (agentName?: string): boolean =>
     !!agentName && PRIMARY_REVIEW_AGENTS.has(agentName);
 

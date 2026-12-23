@@ -27,6 +27,11 @@ import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/sta
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { PlatformType } from '@libs/core/domain/enums';
 import { truncateMiddle } from '@libs/agent-harness/infrastructure/compression/context-compressor';
+import {
+    AGENT_REVIEW_STAGE_NAME,
+    agentReviewRowName,
+    PRIMARY_REVIEW_AGENTS,
+} from './primary-review-agents';
 import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
 import {
     credentialRefusalReport,
@@ -60,9 +65,10 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
     readonly visibility = StageVisibility.PRIMARY;
 
     private readonly logger = createLogger(ValidateNewCommitsStage.name);
+    /** The review stage and its primary agents' rows (#2878). */
     private readonly rerunEligibleStageNames = [
-        'PRLevelReviewStage',
-        'FileAnalysisStage',
+        AGENT_REVIEW_STAGE_NAME,
+        ...[...PRIMARY_REVIEW_AGENTS].map(agentReviewRowName),
     ];
     private readonly rerunEligibleStatuses = [
         AutomationStatus.PARTIAL_ERROR,
@@ -591,7 +597,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
         }
 
         // Plain `@kody review` (origin = 'command') only forces a full re-run
-        // when the previous execution failed at a rerun-eligible stage —
+        // when the previous execution's review stage failed —
         // preserves the incremental-review behavior for the common case.
         if (context.origin !== 'command') {
             return false;

@@ -7,6 +7,10 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
+import {
+    AGENT_REVIEW_STAGE_NAME,
+    agentReviewRowName,
+} from './primary-review-agents';
 import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
 
 describe('ValidateNewCommitsStage', () => {
@@ -354,35 +358,86 @@ describe('ValidateNewCommitsStage', () => {
         expect(result.statusInfo.message).toContain(expectedMessage);
     });
 
-    it('should force full rerun for manual command when previous execution had partial/error analysis', async () => {
-        context.origin = 'command';
+    // #2878: the stage log of the last successful execution decides it.
+    describe('plain @kody review after a review stage failure', () => {
+        const failedRows = (rows: Record<string, AutomationStatus>) =>
+            mockAutomationExecutionService.hasStageWithStatus.mockImplementation(
+                async (
+                    _id: string,
+                    names: string[],
+                    statuses: AutomationStatus[],
+                ) =>
+                    Object.entries(rows).some(
+                        ([name, status]) =>
+                            names.includes(name) && statuses.includes(status),
+                    ),
+            );
 
-        mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
-            {
-                uuid: 'exec-1',
-                dataExecution: { lastAnalyzedCommit: 'sha-1' },
+        beforeEach(() => {
+            mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                {
+                    uuid: 'exec-1',
+                    dataExecution: { lastAnalyzedCommit: 'sha-1' },
+                },
+            );
+            mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockResolvedValue(
+                [{ sha: 'sha-1' }],
+            );
+        });
+
+        it.each([
+            [AGENT_REVIEW_STAGE_NAME, AutomationStatus.ERROR],
+            [AGENT_REVIEW_STAGE_NAME, AutomationStatus.PARTIAL_ERROR],
+            [agentReviewRowName('generalist'), AutomationStatus.ERROR],
+            [agentReviewRowName('generalist'), AutomationStatus.PARTIAL_ERROR],
+        ])(
+            'reviews the whole PR when %s ended %s',
+            async (stageName, status) => {
+                context.origin = 'command';
+                failedRows({ [stageName]: status });
+
+                const result = await stage.execute(context);
+
+                expect(result.statusInfo).toBeUndefined();
+                expect(result.pipelineMetadata?.forceFullRerun).toBe(true);
+                expect(
+                    mockAutomationExecutionService.hasStageWithStatus,
+                ).toHaveBeenCalledWith(
+                    'exec-1',
+                    expect.arrayContaining([
+                        AGENT_REVIEW_STAGE_NAME,
+                        agentReviewRowName('generalist'),
+                    ]),
+                    [AutomationStatus.PARTIAL_ERROR, AutomationStatus.ERROR],
+                );
             },
         );
-        mockAutomationExecutionService.hasStageWithStatus.mockResolvedValue(
-            true,
-        );
 
-        const oldCommit = { sha: 'sha-1' };
-        mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockResolvedValue(
-            [oldCommit],
-        );
+        it('stays incremental when the review stage succeeded', async () => {
+            context.origin = 'command';
+            failedRows({
+                [AGENT_REVIEW_STAGE_NAME]: AutomationStatus.SUCCESS,
+                [agentReviewRowName('generalist')]: AutomationStatus.SUCCESS,
+                // An auxiliary agent failing is not a failed review.
+                [agentReviewRowName('kody-rules')]: AutomationStatus.ERROR,
+            });
 
-        const result = await stage.execute(context);
+            const result = await stage.execute(context);
 
-        expect(result.statusInfo?.status).not.toBe(AutomationStatus.SKIPPED);
-        expect(result.pipelineMetadata?.forceFullRerun).toBe(true);
-        expect(
-            mockAutomationExecutionService.hasStageWithStatus,
-        ).toHaveBeenCalledWith(
-            'exec-1',
-            ['PRLevelReviewStage', 'FileAnalysisStage'],
-            [AutomationStatus.PARTIAL_ERROR, AutomationStatus.ERROR],
-        );
+            expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
+        });
+
+        it('does not look at the stage log for an automatic review', async () => {
+            context.origin = 'automation';
+            failedRows({ [AGENT_REVIEW_STAGE_NAME]: AutomationStatus.ERROR });
+
+            const result = await stage.execute(context);
+
+            expect(result.pipelineMetadata?.forceFullRerun).toBeFalsy();
+            expect(
+                mockAutomationExecutionService.hasStageWithStatus,
+            ).not.toHaveBeenCalled();
+        });
     });
 
     it.each([

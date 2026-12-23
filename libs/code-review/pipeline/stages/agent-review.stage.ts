@@ -75,7 +75,11 @@ import {
     type ReviewKnowledge,
 } from '@libs/code-review/infrastructure/agents/knowledge/review-knowledge';
 import { resolveAgentReviewSettings } from './agent-review-settings';
-import { PRIMARY_REVIEW_AGENTS as CATEGORY_AGENTS } from './primary-review-agents';
+import {
+    AGENT_REVIEW_STAGE_NAME,
+    agentReviewRowName,
+    PRIMARY_REVIEW_AGENTS as CATEGORY_AGENTS,
+} from './primary-review-agents';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { FeatureGateService } from '@libs/feature-gate';
 import {
@@ -501,7 +505,7 @@ export function categoryAgentsCompletion(
 
 @Injectable()
 export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContext> {
-    readonly stageName = 'AgentReviewStage';
+    readonly stageName = AGENT_REVIEW_STAGE_NAME;
     readonly label = 'Agent-Based Code Review';
     readonly visibility = StageVisibility.PRIMARY;
 
@@ -3930,10 +3934,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             event.agentReplicaTotal > 1 &&
             event.agentReplicaIndex
         ) {
-            return `AgentReview::${baseName}-r${event.agentReplicaIndex}`;
+            return agentReviewRowName(
+                `${baseName}-r${event.agentReplicaIndex}`,
+            );
         }
 
-        return `AgentReview::${baseName}`;
+        return agentReviewRowName(baseName);
     }
 
     private formatAgentLabel(
