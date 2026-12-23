@@ -3,7 +3,7 @@ import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approva
 import { APPROVAL_RESTORED_REASON } from '@libs/code-review/domain/approval/restore-approval';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
-import { CheckIfPRCanBeApprovedCronProvider } from './CheckIfPRCanBeApproved.cron';
+import { PullRequestApprovalCheckService } from '../pull-request-approval-check.service';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: jest.fn().mockReturnValue({
@@ -129,7 +129,7 @@ function build(
                 options.interdiff === undefined ? sameCode : options.interdiff,
             ),
     };
-    const provider = new CheckIfPRCanBeApprovedCronProvider(
+    const provider = new PullRequestApprovalCheckService(
         {} as any, // teamService
         {} as any, // parametersService
         {} as any, // pullRequestService
@@ -159,7 +159,7 @@ function build(
 }
 
 const restore = (
-    provider: CheckIfPRCanBeApprovedCronProvider,
+    provider: PullRequestApprovalCheckService,
     config: Record<string, any> = { pullRequestApprovalActive: true },
     pr: Record<string, any> = {},
 ) =>
@@ -1345,7 +1345,17 @@ describe('Which PRs the approval check reads for a removed approval', () => {
         withSuggestions: any[];
         withoutSuggestions: any[];
         restored?: number[];
+        /** PRs a re-check holds while this pass runs. */
+        heldByRecheck?: number[];
     }) {
+        const release = jest.fn().mockResolvedValue(undefined);
+        const claim = jest.fn(async (key: string) =>
+            (input.heldByRecheck ?? []).some(
+                (number) => key === `APPROVAL_CHECK:org-1:repo-1:${number}`,
+            )
+                ? null
+                : { release },
+        );
         const executions = {
             findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId:
                 jest.fn().mockResolvedValue(input.refs),
@@ -1358,7 +1368,7 @@ describe('Which PRs the approval check reads for a removed approval', () => {
                 .fn()
                 .mockResolvedValue(input.withoutSuggestions),
         };
-        const provider = new CheckIfPRCanBeApprovedCronProvider(
+        const provider = new PullRequestApprovalCheckService(
             {
                 findTeamsWithIntegrations: jest
                     .fn()
@@ -1395,6 +1405,7 @@ describe('Which PRs the approval check reads for a removed approval', () => {
             {} as any,
             {
                 acquire: jest.fn().mockResolvedValue({ release: jest.fn() }),
+                claim,
             } as any,
             { isEnabled: jest.fn().mockResolvedValue(true) } as any,
             undefined,
@@ -1411,7 +1422,14 @@ describe('Which PRs the approval check reads for a removed approval', () => {
         const shouldApprove = jest
             .spyOn(provider as any, 'shouldApprovePR')
             .mockResolvedValue(false);
-        return { provider, restore, shouldApprove, pullRequests };
+        return {
+            provider,
+            restore,
+            shouldApprove,
+            pullRequests,
+            claim,
+            release,
+        };
     }
 
     it('reads a PR Kody approved with no findings, without the plain approval path', async () => {
@@ -1421,7 +1439,7 @@ describe('Which PRs the approval check reads for a removed approval', () => {
             withoutSuggestions: [pr(7)],
         });
 
-        await provider.handleCron();
+        await provider.runAll();
 
         expect(
             pullRequests.findPullRequestsWithoutDeliveredSuggestionsForApproval,
@@ -1450,7 +1468,7 @@ describe('Which PRs the approval check reads for a removed approval', () => {
             restored: [7],
         });
 
-        await provider.handleCron();
+        await provider.runAll();
 
         expect(restore.mock.calls.map(([args]: any) => args.pr.number)).toEqual(
             [7, 8],
@@ -1458,5 +1476,48 @@ describe('Which PRs the approval check reads for a removed approval', () => {
         expect(
             shouldApprove.mock.calls.map(([args]: any) => args.pr.number),
         ).toEqual([8, 9]);
+    });
+
+    it('leaves a PR a re-check is deciding to that re-check', async () => {
+        const { provider, restore, shouldApprove, claim, release } = run({
+            refs: [
+                ref(7, { kodyApproved: true }),
+                ref(8, { kodyApproved: true }),
+            ],
+            withSuggestions: [pr(7, [{}]), pr(8, [{}])],
+            withoutSuggestions: [],
+            heldByRecheck: [7],
+        });
+
+        await provider.runAll();
+
+        expect(restore.mock.calls.map(([args]: any) => args.pr.number)).toEqual(
+            [8],
+        );
+        expect(
+            shouldApprove.mock.calls.map(([args]: any) => args.pr.number),
+        ).toEqual([8]);
+        expect(claim.mock.calls).toEqual([
+            ['APPROVAL_CHECK:org-1:repo-1:7', 180_000],
+            ['APPROVAL_CHECK:org-1:repo-1:8', 180_000],
+            ['APPROVAL_CHECK:org-1:repo-1:7', 180_000],
+            ['APPROVAL_CHECK:org-1:repo-1:8', 180_000],
+        ]);
+        expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it('restores a PR unclaimed when the claim cannot be read', async () => {
+        const { provider, restore, claim } = run({
+            refs: [ref(7, { kodyApproved: true })],
+            withSuggestions: [pr(7, [{}])],
+            withoutSuggestions: [],
+        });
+        claim.mockRejectedValue(new Error('lock store down'));
+
+        await provider.runAll();
+
+        expect(restore.mock.calls.map(([args]: any) => args.pr.number)).toEqual(
+            [7],
+        );
     });
 });

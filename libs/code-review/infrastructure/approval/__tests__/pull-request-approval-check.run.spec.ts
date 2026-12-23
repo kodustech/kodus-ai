@@ -10,12 +10,18 @@ import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum'
 import { ReviewCadenceType } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { formatApprovalReasonComment } from '@libs/code-review/infrastructure/approval/approval-reason-comment';
-import { CheckIfPRCanBeApprovedCronProvider } from '../CheckIfPRCanBeApproved.cron';
+import { PullRequestApprovalCheckService } from '../pull-request-approval-check.service';
 import {
     prRiskConfigurationKey,
     prRiskDescriptionKey,
 } from '@libs/code-review/domain/risk/risk-configuration';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
+
+// The wait for a reassessment slot follows Jest's clock, like `Date.now`.
+jest.mock('node:timers/promises', () => ({
+    setTimeout: (ms: number) =>
+        new Promise((resolve) => globalThis.setTimeout(resolve, ms)),
+}));
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -25,7 +31,7 @@ jest.mock('@libs/core/log/logger', () => ({
     }),
 }));
 
-describe('CheckIfPRCanBeApprovedCronProvider', () => {
+describe('PullRequestApprovalCheckService', () => {
     const makeTeam = () => ({
         uuid: 'team-1',
         organization: { uuid: 'org-1' },
@@ -130,6 +136,9 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
 
         const distributedLockService = {
             acquire: jest.fn().mockResolvedValue(lock),
+            claim: jest.fn().mockResolvedValue({
+                release: jest.fn().mockResolvedValue(true),
+            }),
         } as any;
         const conditionalApprovalAccess = {
             isEnabled: jest.fn().mockResolvedValue(true),
@@ -140,7 +149,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         const approvalPolicies = { evaluate: jest.fn() };
         const prRiskAssessment = { assess: jest.fn() };
 
-        const cron = new CheckIfPRCanBeApprovedCronProvider(
+        const cron = new PullRequestApprovalCheckService(
             teamService,
             parametersService,
             pullRequestService,
@@ -321,7 +330,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
 
         it('leaves a hold for the next run after the write deadline but still posts an approval', async () => {
             const { cron, deps } = makeCron();
-            (cron as any).reasonWriteDeadline = Date.now() - 1;
+            (cron as any).idlePass.reasonWriteDeadline = Date.now() - 1;
 
             await (cron as any).postConditionalApprovalReason(
                 request,
@@ -1096,7 +1105,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         );
         jest.spyOn(cron as any, 'shouldApprovePR').mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         const [, , , pullRequestRefs] =
             deps.pullRequestService.findPullRequestsWithDeliveredSuggestions
@@ -1123,7 +1132,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(
             deps.pullRequestService.findPullRequestsWithDeliveredSuggestions,
@@ -1569,7 +1578,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             });
             // Each pass is its own cron run, with its own reassessment budget.
             const nextRun = () => {
-                (cron as any).riskReassessments = {
+                (cron as any).idlePass.riskReassessments = {
                     total: 0,
                     byOrg: new Map(),
                 };
@@ -1840,6 +1849,190 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 );
             expect(deps.prRiskAssessment.assess).toHaveBeenCalledTimes(5);
             expect(lookups.at(-1)).toEqual({ deferred: true });
+        });
+
+        describe('in an approval re-check', () => {
+            const SLOT_HOLD_MS = 5 * 60 * 1000;
+            const slotKey = (slot: number) =>
+                `APPROVAL_RISK_REASSESSMENT:org-1:${slot}`;
+            // Each re-check runs its own pass, many at once across workers.
+            const recheckPass = (reasonWriteDeadline: number) => ({
+                reasonWriteDeadline,
+                riskReassessments: { total: 0, byOrg: new Map() },
+                pullRequestMessages: new Map(),
+                sharesOrgBudget: true,
+            });
+            const lookUp = (
+                cron: any,
+                reasonWriteDeadline = Date.now() + 3 * 60 * 1000,
+            ) =>
+                cron.passes.run(recheckPass(reasonWriteDeadline), () =>
+                    cron.currentSharedRisk({
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                        repository: { id: 'repo-b', name: 'repo-b' },
+                        prNumber: 77,
+                        pullRequest: live,
+                        config: { riskAssessmentActive: true },
+                        execution: execution({
+                            status: 'assessed',
+                            riskIdentified: false,
+                            reason: 'No material risk.',
+                            snapshot,
+                        }),
+                    }),
+                );
+
+            afterEach(() => jest.useRealTimers());
+
+            it("holds one of the organization's five slots while the reassessment runs, then hands it back", async () => {
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockResolvedValue({
+                    assessment: fresh(false),
+                });
+                const slot = { release: jest.fn().mockResolvedValue(true) };
+                deps.distributedLockService.claim
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValueOnce(slot);
+
+                const lookup = await lookUp(cron);
+
+                expect(lookup.reassessed).toBe(true);
+                expect(deps.prRiskAssessment.assess).toHaveBeenCalledTimes(1);
+                expect(deps.distributedLockService.claim.mock.calls).toEqual([
+                    [slotKey(0), SLOT_HOLD_MS],
+                    [slotKey(1), SLOT_HOLD_MS],
+                    [slotKey(2), SLOT_HOLD_MS],
+                ]);
+                expect(slot.release).toHaveBeenCalledTimes(1);
+                expect(
+                    deps.prRiskAssessment.assess.mock.invocationCallOrder[0],
+                ).toBeLessThan(slot.release.mock.invocationCallOrder[0]);
+            });
+
+            it('hands the slot back when the reassessment fails', async () => {
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockRejectedValue(
+                    new Error('provider down'),
+                );
+                const slot = { release: jest.fn().mockResolvedValue(true) };
+                deps.distributedLockService.claim.mockResolvedValue(slot);
+
+                await expect(lookUp(cron)).resolves.toEqual({});
+                expect(slot.release).toHaveBeenCalledTimes(1);
+            });
+
+            // A PR reviewed more than seven days ago has no cron run to
+            // fall back on: a burst on other PRs delays it, it does not drop it.
+            it('waits for a slot another re-check hands back', async () => {
+                jest.useFakeTimers();
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockResolvedValue({
+                    assessment: fresh(false),
+                });
+                const slot = { release: jest.fn().mockResolvedValue(true) };
+                let busy = true;
+                deps.distributedLockService.claim.mockImplementation(
+                    async () => (busy ? null : slot),
+                );
+
+                const pending = lookUp(cron);
+                await jest.advanceTimersByTimeAsync(4_000);
+                expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
+                busy = false;
+                await jest.advanceTimersByTimeAsync(1_000);
+
+                await expect(pending).resolves.toMatchObject({
+                    reassessed: true,
+                });
+                expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
+                    6,
+                );
+                expect(
+                    deps.distributedLockService.claim,
+                ).toHaveBeenLastCalledWith(slotKey(0), SLOT_HOLD_MS);
+                expect(slot.release).toHaveBeenCalledTimes(1);
+            });
+
+            it('leaves the reassessment when no slot frees before its deadline', async () => {
+                jest.useFakeTimers();
+                const { cron, deps } = makeCron();
+                deps.distributedLockService.claim.mockResolvedValue(null);
+
+                const pending = lookUp(cron, Date.now() + 20_000);
+                await jest.advanceTimersByTimeAsync(20_000);
+
+                await expect(pending).resolves.toEqual({ deferred: true });
+                expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
+                // Sweeps at 0, 5, 10 and 15 seconds; the next would end past
+                // the deadline.
+                expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
+                    20,
+                );
+                expect((cron as any).logger.warn).toHaveBeenCalledWith({
+                    message:
+                        'Risk reassessment for PR#77 not started: every slot of the organization stayed taken by other re-checks',
+                    context: 'PullRequestApprovalCheckService',
+                    metadata: { organizationId: 'org-1', prNumber: 77 },
+                });
+            });
+
+            it('waits at most two minutes for a slot', async () => {
+                jest.useFakeTimers();
+                const { cron, deps } = makeCron();
+                deps.distributedLockService.claim.mockResolvedValue(null);
+
+                const pending = lookUp(cron);
+                await jest.advanceTimersByTimeAsync(2 * 60 * 1000);
+
+                await expect(pending).resolves.toEqual({ deferred: true });
+                // 24 sweeps, the last at 115 seconds.
+                expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
+                    24 * 5,
+                );
+            });
+
+            it('defers the reassessment when the slots cannot be read', async () => {
+                const { cron, deps } = makeCron();
+                deps.distributedLockService.claim.mockRejectedValue(
+                    new Error('connection refused'),
+                );
+
+                await expect(lookUp(cron)).resolves.toEqual({ deferred: true });
+                expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
+            });
+
+            it('takes no shared slot in the cron run, which keeps its own limit', async () => {
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockResolvedValue({
+                    assessment: fresh(false),
+                });
+
+                await (cron as any).currentSharedRisk({
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    repository: { id: 'repo-b', name: 'repo-b' },
+                    prNumber: 77,
+                    pullRequest: live,
+                    config: { riskAssessmentActive: true },
+                    execution: execution({
+                        status: 'assessed',
+                        riskIdentified: false,
+                        reason: 'No material risk.',
+                        snapshot,
+                    }),
+                });
+
+                expect(deps.prRiskAssessment.assess).toHaveBeenCalledTimes(1);
+                expect(
+                    deps.distributedLockService.claim,
+                ).not.toHaveBeenCalled();
+            });
         });
 
         it('still waits for a review when the commits changed', async () => {
@@ -3139,7 +3332,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(
             deps.pullRequestService.findPullRequestsWithDeliveredSuggestions,
@@ -3163,7 +3356,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(
             deps.pullRequestService.findPullRequestsWithDeliveredSuggestions,
@@ -3244,7 +3437,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(deps.codeBaseConfigService.getConfig).toHaveBeenCalledTimes(2);
         expect(shouldApproveSpy).toHaveBeenCalledTimes(4);
@@ -3282,7 +3475,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(deps.codeBaseConfigService.getConfig).toHaveBeenCalledWith(
             {
@@ -3339,7 +3532,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(
             deps.pullRequestService
@@ -3395,7 +3588,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(
             deps.automationExecutionService.findLatestExecutionByFilters,
@@ -3469,13 +3662,13 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         ]);
         jest.spyOn(cron as any, 'shouldApprovePR').mockResolvedValue(false);
 
-        await cron.handleCron();
-        await cron.handleCron();
+        await cron.runAll();
+        await cron.runAll();
         expect(
             deps.codeManagementService.getFilesByPullRequestId,
         ).toHaveBeenCalledTimes(1);
 
-        await cron.handleCron();
+        await cron.runAll();
         expect(
             deps.codeManagementService.getFilesByPullRequestId,
         ).toHaveBeenCalledTimes(2);
@@ -3506,7 +3699,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         );
         deps.codeManagementService.getPullRequest.mockResolvedValue(undefined);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(
             deps.codeManagementService.getFilesByPullRequestId,
@@ -3573,14 +3766,14 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 .spyOn(cron as any, 'shouldApprovePR')
                 .mockResolvedValue(false);
 
-            await cron.handleCron();
+            await cron.runAll();
             now.mockReturnValue(11 * 60 * 1000);
-            await cron.handleCron();
+            await cron.runAll();
             expect(
                 deps.codeManagementService.getFilesByPullRequestId,
             ).toHaveBeenCalledTimes(1);
 
-            await cron.handleCron();
+            await cron.runAll();
             expect(
                 deps.codeManagementService.getFilesByPullRequestId,
             ).toHaveBeenCalledTimes(2);
@@ -3605,7 +3798,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 }),
             );
 
-            await cron.handleCron();
+            await cron.runAll();
             expect(
                 deps.codeManagementService.getFilesByPullRequestId,
             ).toHaveBeenCalledTimes(2);
@@ -3642,7 +3835,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             );
             const shouldApprove = jest.spyOn(cron as any, 'shouldApprovePR');
 
-            const run = cron.handleCron();
+            const run = cron.runAll();
             await jest.advanceTimersByTimeAsync(10_000);
             await run;
 
@@ -3694,7 +3887,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             );
             const shouldApprove = jest.spyOn(cron as any, 'shouldApprovePR');
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(shouldApprove).not.toHaveBeenCalled();
             expect(deps.codeBaseConfigService.getConfig).not.toHaveBeenCalled();
@@ -3728,7 +3921,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             .spyOn(cron as any, 'shouldApprovePR')
             .mockResolvedValue(false);
 
-        await cron.handleCron();
+        await cron.runAll();
 
         expect(deps.codeBaseConfigService.getConfig).toHaveBeenCalledTimes(1);
         expect(shouldApproveSpy).not.toHaveBeenCalled();
@@ -4171,7 +4364,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             { gateKodusCreditsForSlot: async () => null } as any,
         );
         const shouldApprove = jest.spyOn(cron as any, 'shouldApprovePR');
-        await cron.handleCron();
+        await cron.runAll();
         expect(shouldApprove).toHaveBeenCalledWith(
             expect.objectContaining({
                 codeReviewConfig: expect.objectContaining({
@@ -4245,7 +4438,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         it('takes it back once its findings are resolved, on a PR no approval pass looks at', async () => {
             const { cron, deps, host, service } = setUp(['c1']);
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(host.kodyReview).toBe(PullRequestReviewState.DISMISSED);
             expect(
@@ -4267,7 +4460,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         it('keeps it while a finding behind it is open', async () => {
             const { cron, deps, host, service } = setUp(['c2']);
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(host.kodyReview).toBe(
                 PullRequestReviewState.CHANGES_REQUESTED,
@@ -4287,7 +4480,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 'hasInProgressReviewExecution',
             ).mockResolvedValue(true);
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(host.kodyReview).toBe(
                 PullRequestReviewState.CHANGES_REQUESTED,
@@ -4300,7 +4493,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             const { cron, deps, host, service } = setUp(['c1']);
             host.kodyReview = PullRequestReviewState.APPROVED;
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(
                 service.dismissOwnPullRequestChangeRequests,
@@ -4316,7 +4509,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 [marked({ repository: { id: 'repo-x', name: 'Elsewhere' } })],
             );
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(service.getReviewStatusByPullRequest).not.toHaveBeenCalled();
         });
@@ -4327,7 +4520,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 .spyOn(cron as any, 'hasInProgressReviewExecution')
                 .mockResolvedValue(false);
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(running).toHaveBeenCalledWith({
                 teamAutomationId: 'team-automation-1',
@@ -4361,7 +4554,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             const { cron, deps } = setUp(['c1']);
             arrange(deps);
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(
                 deps.pullRequestService
@@ -4390,30 +4583,30 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                     ).length;
 
                 refusedFor(1);
-                await cron.handleCron();
+                await cron.runAll();
                 expect([attempts(1), attempts(2)]).toEqual([1, 1]);
 
                 // Inside PR 1's wait: PR 2 is still tried.
                 now.mockReturnValue(1_000_000 + 2 * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect([attempts(1), attempts(2)]).toEqual([1, 2]);
 
                 // PR 1 succeeds at the end of its wait...
                 refusedFor(0);
                 now.mockReturnValue(1_000_000 + 15 * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(attempts(1)).toBe(2);
 
                 // ...so a later refusal starts from the short wait again.
                 refusedFor(1);
                 now.mockReturnValue(1_000_000 + 16 * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(attempts(1)).toBe(3);
                 now.mockReturnValue(1_000_000 + (16 + 14) * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(attempts(1)).toBe(3);
                 now.mockReturnValue(1_000_000 + (16 + 15) * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(attempts(1)).toBe(4);
             } finally {
                 now.mockRestore();
@@ -4449,7 +4642,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             const { cron, deps, service } = setUp(['c2']);
             shareRepositories(deps);
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(
                 deps.pullRequestService
@@ -4470,7 +4663,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                         teamAutomationId === 'ta-team-2',
                 );
 
-            await cron.handleCron();
+            await cron.runAll();
 
             expect(running).toHaveBeenCalledWith(
                 expect.objectContaining({ teamAutomationId: 'ta-team-1' }),
@@ -4489,13 +4682,13 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 deps.pullRequestService
                     .findOpenPullRequestsWithKodyChangeRequest;
 
-            await cron.handleCron();
+            await cron.runAll();
             list.mockResolvedValue([]);
-            await cron.handleCron();
+            await cron.runAll();
             expect((cron as any).changeRequestRefusals.size).toBe(0);
 
             list.mockResolvedValue([marked()]);
-            await cron.handleCron();
+            await cron.runAll();
             expect(
                 service.dismissOwnPullRequestChangeRequests,
             ).toHaveBeenCalledTimes(2);
@@ -4510,10 +4703,10 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 deps.pullRequestService
                     .findOpenPullRequestsWithKodyChangeRequest;
 
-            await cron.handleCron();
+            await cron.runAll();
             list.mockRejectedValueOnce(new Error('connection lost'));
-            await expect(cron.handleCron()).resolves.toBeUndefined();
-            await cron.handleCron();
+            await expect(cron.runAll()).resolves.toBeUndefined();
+            await cron.runAll();
 
             expect(
                 service.dismissOwnPullRequestChangeRequests,
@@ -4528,7 +4721,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                     new Error('403'),
                 );
 
-                await expect(cron.handleCron()).resolves.toBeUndefined();
+                await expect(cron.runAll()).resolves.toBeUndefined();
                 expect(deps.lock.release).toHaveBeenCalled();
                 expect(
                     service.dismissOwnPullRequestChangeRequests,
@@ -4539,26 +4732,26 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
 
                 // Two minutes later: still inside the wait.
                 now.mockReturnValue(1_000_000 + 2 * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(
                     service.dismissOwnPullRequestChangeRequests,
                 ).toHaveBeenCalledTimes(1);
 
                 now.mockReturnValue(1_000_000 + 15 * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(
                     service.dismissOwnPullRequestChangeRequests,
                 ).toHaveBeenCalledTimes(2);
 
                 // Refused again: the next wait is four times the first.
                 now.mockReturnValue(1_000_000 + (15 + 59) * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(
                     service.dismissOwnPullRequestChangeRequests,
                 ).toHaveBeenCalledTimes(2);
 
                 now.mockReturnValue(1_000_000 + (15 + 60) * 60_000);
-                await cron.handleCron();
+                await cron.runAll();
                 expect(
                     service.dismissOwnPullRequestChangeRequests,
                 ).toHaveBeenCalledTimes(3);

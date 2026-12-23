@@ -136,11 +136,27 @@ const HOSTS: Array<{ name: string; make: (plan: Plan) => Made }> = [
                     listForRepo: jest.fn(async ({ repo_slug }) => {
                         const behavior = plan[idOf(repo_slug)];
                         if (behavior === 'rate_limited') failFor(behavior);
+                        // As the API lists it: an id and every event Kodus
+                        // subscribes to.
                         return {
                             data: {
                                 values:
                                     behavior === 'present'
-                                        ? [{ url: URL_ }]
+                                        ? [
+                                              {
+                                                  uuid: '{hook-1}',
+                                                  url: URL_,
+                                                  events: [
+                                                      'pullrequest:created',
+                                                      'pullrequest:updated',
+                                                      'pullrequest:rejected',
+                                                      'pullrequest:fulfilled',
+                                                      'pullrequest:comment_created',
+                                                      'pullrequest:comment_resolved',
+                                                      'repo:push',
+                                                  ],
+                                              },
+                                          ]
                                         : [],
                             },
                         };

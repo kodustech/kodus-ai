@@ -55,6 +55,10 @@ import {
     type RuntimePullRequestEvent,
 } from '../runtime-webhook-events';
 import { defaultBranchPushOf } from '../github/default-branch-push';
+import {
+    APPROVAL_RECHECK_TOKEN,
+    type IApprovalRecheck,
+} from '@libs/code-review/domain/approval/approval-recheck.contract';
 
 /** Forgejo's pull_request actions as the Runtime names them (Forgejo says `synchronized`). */
 const RUNTIME_PULL_REQUEST_EVENTS: Record<string, RuntimePullRequestEvent> = {
@@ -63,6 +67,12 @@ const RUNTIME_PULL_REQUEST_EVENTS: Record<string, RuntimePullRequestEvent> = {
     synchronized: 'synchronize',
     closed: 'closed',
 };
+
+/** Sent as `pull_request` events, X-Forgejo-Event-Type `pull_request_label`. */
+const LABEL_ACTIONS: string[] = [
+    WebhookForgejoHookIssueAction.LABEL_UPDATED,
+    WebhookForgejoHookIssueAction.LABEL_CLEARED,
+];
 
 /** Forgejo's default WIP prefixes (setting `[repository.pull-request] WORK_IN_PROGRESS_PREFIXES`). */
 const WIP_TITLE = /^\s*(?:wip:|\[wip\])/i;
@@ -112,6 +122,11 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         @Optional()
         @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
         private readonly runtimeGate?: RuntimePullRequestGate,
+        // Provided where the webhook jobs run (the code-review worker);
+        // elsewhere the approval cron picks label changes up.
+        @Optional()
+        @Inject(APPROVAL_RECHECK_TOKEN)
+        private readonly approvalRecheck?: IApprovalRecheck,
     ) {}
 
     public canHandle(params: IWebhookEventParams): boolean {
@@ -131,6 +146,9 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         }
 
         if (params.event === WebhookForgejoEvent.PULL_REQUEST) {
+            if (LABEL_ACTIONS.includes(params.payload?.action)) {
+                return !!this.approvalRecheck;
+            }
             const allowedActions = [
                 WebhookForgejoHookIssueAction.OPENED,
                 WebhookForgejoHookIssueAction.SYNCHRONIZED,
@@ -153,7 +171,9 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
 
         switch (event) {
             case WebhookForgejoEvent.PULL_REQUEST:
-                if (isReadyForReviewEdit(params.payload)) {
+                if (LABEL_ACTIONS.includes(params.payload?.action)) {
+                    await this.recheckApproval(params);
+                } else if (isReadyForReviewEdit(params.payload)) {
                     await this.handleReadyForReview(params);
                 } else {
                     await this.handlePullRequest(params);
@@ -173,6 +193,38 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                 });
                 return;
         }
+    }
+
+    /**
+     * A label change can be what an approval was waiting for: the PR is
+     * decided again now instead of at the next cron pass.
+     */
+    private async recheckApproval(params: IWebhookEventParams): Promise<void> {
+        const { payload } = params;
+        const pullRequest = payload?.pull_request;
+        if (!this.approvalRecheck || !pullRequest?.number) return;
+        if (pullRequest.state && pullRequest.state !== 'open') return;
+        const repositoryId = String(payload?.repository?.id);
+        const context = await this.webhookContextService.getContext(
+            PlatformType.FORGEJO,
+            repositoryId,
+            forgejoWebhookSource(payload),
+        );
+        if (!context?.organizationAndTeamData) return;
+
+        await this.approvalRecheck.recheck({
+            platformType: PlatformType.FORGEJO,
+            organizationAndTeamData: context.organizationAndTeamData,
+            teamAutomationId: context.teamAutomationId,
+            // Forgejo addresses a repository by owner/name.
+            repository: {
+                id: repositoryId,
+                name: payload?.repository?.full_name,
+            },
+            prNumber: pullRequest.number,
+            trigger: { kind: 'labels_changed' },
+            correlationId: params.correlationId,
+        });
     }
 
     private async handlePullRequest(

@@ -63,6 +63,39 @@ describe('GithubController push filtering', () => {
         expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ event: 'pull_request_review' }));
     });
 
+    it('enqueues resolved review threads and label changes, nothing else of theirs', async () => {
+        for (const [event, action] of [
+            ['pull_request_review_thread', 'resolved'],
+            ['pull_request_review_thread', 'unresolved'],
+            ['pull_request', 'labeled'],
+            ['pull_request', 'unlabeled'],
+            ['pull_request', 'edited'],
+        ]) {
+            controller.handleWebhook(
+                {
+                    headers: { 'x-github-event': event },
+                    body: {
+                        action,
+                        repository: { id: 42 },
+                        pull_request: { number: 7 },
+                    },
+                } as any,
+                makeRes(),
+            );
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(
+            enqueue.mock.calls.map(([call]) => [
+                call.event,
+                call.payload.action,
+            ]),
+        ).toEqual([
+            ['pull_request_review_thread', 'resolved'],
+            ['pull_request', 'labeled'],
+            ['pull_request', 'unlabeled'],
+        ]);
+    });
+
     it('only enqueues named branches selected by an environment', async () => {
         const query = jest
             .fn()
@@ -247,7 +280,7 @@ describe('GithubController review requests', () => {
                 },
             },
         ],
-        ['a label change', { action: 'labeled' }],
+        ['an assignment', { action: 'assigned' }],
     ])('ignores %s', async (_name, payload) => {
         const res = await send(payload);
 

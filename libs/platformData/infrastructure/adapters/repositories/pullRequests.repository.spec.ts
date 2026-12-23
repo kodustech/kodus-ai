@@ -1,5 +1,6 @@
 import { PullRequestsRepository } from './pullRequests.repository';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 import {
     MAX_PATCH_BYTES_PER_FILE,
     TRUNCATED_DIFF_MARKER,
@@ -198,6 +199,48 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
             );
             expect(query.hint).toHaveBeenCalledWith(
                 'idx_org_kody_change_request',
+            );
+        });
+
+        it('narrows the list to one PR when asked about it', async () => {
+            const listed = [{ number: 7 }];
+            const query: any = {};
+            query.lean = jest.fn().mockReturnValue(query);
+            query.hint = jest.fn().mockReturnValue(query);
+            query.maxTimeMS = jest.fn().mockReturnValue(query);
+            query.exec = jest.fn().mockResolvedValue(listed);
+            model.find = jest.fn().mockReturnValue(query);
+
+            await expect(
+                repo.findOpenPullRequestsWithKodyChangeRequest('org-A', {
+                    repositoryId: 'repo-alpha',
+                    number: 7,
+                }),
+            ).resolves.toBe(listed);
+
+            expect(model.find).toHaveBeenCalledTimes(1);
+            expect(model.find).toHaveBeenCalledWith(
+                {
+                    'organizationId': 'org-A',
+                    'kodyChangeRequest.requestedAt': { $exists: true },
+                    'status': 'open',
+                    'repository.id': 'repo-alpha',
+                    'number': 7,
+                },
+                {
+                    '_id': 0,
+                    'number': 1,
+                    'provider': 1,
+                    'repository.id': 1,
+                    'repository.name': 1,
+                    'kodyChangeRequest': 1,
+                },
+            );
+            expect(query.hint).toHaveBeenCalledWith(
+                'idx_org_kody_change_request',
+            );
+            expect(query.maxTimeMS).toHaveBeenCalledWith(
+                MONGO_QUERY_MAX_TIME_MS,
             );
         });
     });

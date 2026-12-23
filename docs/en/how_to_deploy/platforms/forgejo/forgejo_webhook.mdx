@@ -25,7 +25,7 @@ Kodus usually creates the webhook automatically when you save the repository sel
    - **POST content type**: `application/json`
    - **Trigger on**: **Custom events**, then select:
         - Repository events: **Push**
-        - Pull request events: **Modification**, **Synchronized** and **Comments**
+        - Pull request events: **Modification**, **Labels**, **Synchronized** and **Comments**
    - **Active**: Check
 
 6. Click **Add webhook**
@@ -33,7 +33,7 @@ Kodus usually creates the webhook automatically when you save the repository sel
 And that's it! You've successfully set up a webhook to do code reviews in your Forgejo repository.
 
 <Note>
-  Forgejo delivers pull request comments as `issue_comment`, and Kodus acts on `pull_request`, `push` and `issue_comment` deliveries. Of the pull request events it acts on `opened`, `synchronized`, `reopened` and `closed`; **Synchronized** is what delivers new commits on a pull request.
+  Forgejo delivers pull request comments as `issue_comment`, and Kodus acts on `pull_request`, `push` and `issue_comment` deliveries. Of the pull request events it acts on `opened`, `synchronized`, `reopened` and `closed`, plus `label_updated` and `label_cleared`, which make Kody check [auto-approve](/en/how_to_use/code_review/configs/auto_approve#when-kody-checks-again) again; **Synchronized** is what delivers new commits on a pull request.
 
   Push events matter on Forgejo specifically: they are the only event carrying both the previous
   and current branch heads, which is how Kodus detects force-pushes and maps a branch back to its

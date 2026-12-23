@@ -29,6 +29,7 @@ Kodus usually creates the webhook automatically when you save the repository sel
             - Merged
             - Declined
             - Comment created
+            - Comment resolved
 
 6. Click "Save"
 
@@ -40,7 +41,7 @@ Bitbucket Data Center support is in alpha. Open the repository, go to **Reposito
 - **Events**: the pull request events `pr:opened`, `pr:modified`, `pr:comment:added`, `pr:merged` and `pr:declined`
 
 <Note>
-  Kodus only consumes pull request events: on Cloud `created`, `updated`, `merged`, `declined` and `comment created`, on Data Center the five listed above. Repository, Issue, and build-status triggers are discarded on arrival, so leaving them unchecked keeps the webhook traffic down. Automatic registration on Data Center also subscribes to `pr:reviewer:updated`, which Kodus receives and ignores.
+  Kodus only consumes pull request events: on Cloud `created`, `updated`, `merged`, `declined`, `comment created` and `comment resolved` (which makes Kody check [auto-approve](/en/how_to_use/code_review/configs/auto_approve#when-kody-checks-again) again), on Data Center the five listed above. Repository, Issue, and build-status triggers are discarded on arrival, so leaving them unchecked keeps the webhook traffic down. Automatic registration on Data Center also subscribes to `pr:reviewer:updated`, which Kodus receives and ignores.
 </Note>
 
 ### Pushes to an open pull request

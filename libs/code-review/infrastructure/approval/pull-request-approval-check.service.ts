@@ -1,13 +1,18 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { calculateBackoffIntervalExact } from '@libs/common/utils/polling/exponential-backoff';
 import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { REVIEW_SETTINGS_HOLD_REASON } from '@libs/code-review/domain/approval/unavailable-review-settings';
-import { createLogger } from '@libs/core/log/logger';
 import {
-    cronRunGate,
-    GatedCron,
-} from '@libs/core/infrastructure/services/cron-run-gate';
+    ApprovalRecheckOutcome,
+    ApprovalRecheckRequest,
+    ApprovalRecheckSkip,
+    IApprovalRecheck,
+} from '@libs/code-review/domain/approval/approval-recheck.contract';
+import { createLogger } from '@libs/core/log/logger';
+import { cronRunGate } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
     ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
@@ -60,6 +65,7 @@ import {
     reviewExecutionAllowsApproval,
 } from '@libs/code-review/domain/approval/review-approval-errors';
 import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
+import type { EligibleApprovalRef } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import {
     AUTOMATION_EXECUTION_SERVICE_TOKEN,
     IAutomationExecutionService,
@@ -111,6 +117,7 @@ import {
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { ConfigLevel } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import {
+    Claim,
     DistributedLock,
     DistributedLockService,
 } from '@libs/core/workflow/infrastructure/distributed-lock.service';
@@ -137,9 +144,6 @@ import {
     IPullRequestWithDeliveredSuggestions,
     IPullRequestWithKodyChangeRequest,
 } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
-
-const API_CRON_CHECK_IF_PR_SHOULD_BE_APPROVED =
-    process.env.API_CRON_CHECK_IF_PR_SHOULD_BE_APPROVED;
 
 // The pool budget these two numbers spend against is 25, not 50 —
 // api.module.ts passes `poolSize: 25` to SharedPostgresModule.forRoot,
@@ -186,6 +190,16 @@ const CHANGE_REQUEST_WITHDRAWAL_TIMEOUT_MS = 30_000;
 // longer than the last, up to a day.
 const CHANGE_REQUEST_REFUSAL_BACKOFF_MS = 15 * 60 * 1000;
 const CHANGE_REQUEST_REFUSAL_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
+// One PR is decided by one check at a time, the cron's or a webhook's: two
+// would both post the decision note. The claim outlives any one check (its
+// provider calls are bounded well under this) and expires by itself.
+const PR_CHECK_HOLD_MS = 3 * 60 * 1000;
+// A burst of events re-checks the PR once per event, in turn, so the last one
+// reads the final state. The check running may have read the PR before this
+// event, so the wait outlasts its claim: still taken after it, the PR is held
+// by a check that started after this event and reads newer state.
+const RECHECK_CLAIM_WAIT_MS = PR_CHECK_HOLD_MS + 5_000;
+const RECHECK_CLAIM_RETRY_MS = 1_000;
 const SHARED_RISK_STALE_REASON =
     'The risk assessment does not match the current PR or risk settings. Run a new review before automatic approval.';
 // A reassessment is a model call on the org's key or Kodus credits. After a
@@ -194,6 +208,15 @@ const SHARED_RISK_STALE_REASON =
 // hold-reason deadline; the rest wait for the next run.
 const MAX_RISK_REASSESSMENTS_PER_RUN = 30;
 const MAX_RISK_REASSESSMENTS_PER_ORG = 5;
+// Re-checks run one pass each, many at once across workers: together they run
+// at most MAX_RISK_REASSESSMENTS_PER_ORG reassessments per organization at a
+// time, apart from the cron's own. Each is one call for a PR whose text or
+// settings changed, stored for the next check. A slot is held while its call
+// runs and lapses by itself if the worker dies. A re-check waits a while for
+// one: a review older than the cron's window has no other run to wait for.
+const RECHECK_REASSESSMENT_HOLD_MS = 5 * 60 * 1000;
+const RECHECK_REASSESSMENT_SLOT_WAIT_MS = 2 * 60 * 1000;
+const RECHECK_REASSESSMENT_RETRY_MS = 5_000;
 // A failure that may pass (rate limit, timeout, provider or credits) is retried
 // with backoff; after the last attempt it stands until the text, the settings
 // or the commit change.
@@ -244,6 +267,41 @@ const riskHoldCleared = (
     !current.riskIdentified;
 
 /**
+ * What one pass counts and caches: the cron's run over every PR, or the
+ * re-check of one PR. Passes run concurrently in the worker, so none is kept
+ * on the instance.
+ */
+interface ApprovalPass {
+    /** Past it, holds wait for the next pass (approvals are always posted). */
+    reasonWriteDeadline: number;
+    riskReassessments: { total: number; byOrg: Map<string, number> };
+    pullRequestMessages: Map<string, IPullRequestMessages | null>;
+    /** A re-check's: its reassessments also count against the shared slots. */
+    sharesOrgBudget: boolean;
+}
+
+const newPass = (
+    reasonWriteDeadline = Number.POSITIVE_INFINITY,
+    sharesOrgBudget = false,
+): ApprovalPass => ({
+    reasonWriteDeadline,
+    riskReassessments: { total: 0, byOrg: new Map() },
+    pullRequestMessages: new Map(),
+    sharesOrgBudget,
+});
+
+/** A stored PR saved for this host; one saved before PRs recorded it counts. */
+const storedFor = (pr: { provider?: string }, platformType: PlatformType) =>
+    !pr?.provider || pr.provider === platformType;
+
+/** A repository's entry in the team's code review settings. */
+type RepositoryApprovalSettings = {
+    id: string;
+    name: string;
+    directories?: unknown[];
+};
+
+/**
  * The same value with each model justification (`rationale`) reduced to
  * whether there is one: a reword compares equal, but a missing justification
  * that appears (or goes away) is a change the card shows.
@@ -261,20 +319,17 @@ function withRationalePresence<T>(value: T): T {
 }
 
 @Injectable()
-export class CheckIfPRCanBeApprovedCronProvider {
+export class PullRequestApprovalCheckService implements IApprovalRecheck {
     private readonly directoryFilesByReviewedHead = new Map<
         string,
         { files: Array<Pick<FileChange, 'filename'>>; fetchedAt: number }
     >();
     private readonly logger = createLogger(
-        CheckIfPRCanBeApprovedCronProvider.name,
+        PullRequestApprovalCheckService.name,
     );
-    private pullRequestMessagesCache = new Map<
-        string,
-        IPullRequestMessages | null
-    >();
-    private reasonWriteDeadline = Number.POSITIVE_INFINITY;
-    private riskReassessments = { total: 0, byOrg: new Map<string, number>() };
+    private readonly passes = new AsyncLocalStorage<ApprovalPass>();
+    /** The pass of a step called on its own, outside `runAll` and `recheck`. */
+    private readonly idlePass = newPass();
     /** When each PR snapshot was last read for #3101, and until when it waits. */
     private readonly restoreChecks = new Map<string, number>();
     private readonly restoreUnreadable = new Map<string, number>();
@@ -386,7 +441,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.warn({
                 message:
                     'Could not verify shared risk configuration for approval',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData: input.organizationAndTeamData,
@@ -470,31 +525,48 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 if (!due) return { risk: stored };
             }
             const orgId = input.organizationAndTeamData.organizationId;
-            const orgCount = this.riskReassessments.byOrg.get(orgId) ?? 0;
+            const orgCount = this.pass.riskReassessments.byOrg.get(orgId) ?? 0;
             if (
-                this.riskReassessments.total >=
+                this.pass.riskReassessments.total >=
                     MAX_RISK_REASSESSMENTS_PER_RUN ||
                 orgCount >= MAX_RISK_REASSESSMENTS_PER_ORG ||
-                Date.now() >= this.reasonWriteDeadline
+                Date.now() >= this.pass.reasonWriteDeadline
             )
                 return { deferred: true };
-            this.riskReassessments.total += 1;
-            this.riskReassessments.byOrg.set(orgId, orgCount + 1);
-            const { assessment } = await this.prRiskAssessment.assess({
-                organizationAndTeamData: input.organizationAndTeamData,
-                repository: input.repository,
-                pullRequest: {
-                    number: input.prNumber,
-                    title: live.title,
-                    body: live.body,
-                    head: { sha: live.head.sha },
-                    base: { sha: live.base?.sha },
-                    changedFilesCount: (live as { changedFilesCount?: number })
-                        .changedFilesCount,
-                },
-                codeReviewConfig: input.config,
-                origin: 'approval-cron',
-            });
+            let slot: Claim | null = null;
+            if (this.pass.sharesOrgBudget) {
+                slot = await this.takeRecheckReassessmentSlot(
+                    orgId,
+                    input.prNumber,
+                );
+                if (!slot) return { deferred: true };
+            }
+            this.pass.riskReassessments.total += 1;
+            this.pass.riskReassessments.byOrg.set(orgId, orgCount + 1);
+            let assessed: Awaited<
+                ReturnType<PrRiskAssessmentService['assess']>
+            >;
+            try {
+                assessed = await this.prRiskAssessment.assess({
+                    organizationAndTeamData: input.organizationAndTeamData,
+                    repository: input.repository,
+                    pullRequest: {
+                        number: input.prNumber,
+                        title: live.title,
+                        body: live.body,
+                        head: { sha: live.head.sha },
+                        base: { sha: live.base?.sha },
+                        changedFilesCount: (
+                            live as { changedFilesCount?: number }
+                        ).changedFilesCount,
+                    },
+                    codeReviewConfig: input.config,
+                    origin: 'approval-cron',
+                });
+            } finally {
+                await slot?.release().catch(() => undefined);
+            }
+            const { assessment } = assessed;
             if (assessment.status === 'disabled') return {};
             // Keyed to this text and these settings even when it failed, so the
             // next pass reuses it instead of assessing again.
@@ -538,7 +610,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             data.riskRetry = riskRetry;
             this.logger.log({
                 message: `Reassessed risk for PR#${input.prNumber} after its text or risk settings changed: ${result.status === 'assessed' ? (result.riskIdentified ? 'risk' : 'no risk') : 'unavailable'}`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     organizationAndTeamData: input.organizationAndTeamData,
                     repositoryId: input.repository.id,
@@ -553,7 +625,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not reassess risk after the PR text changed',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData: input.organizationAndTeamData,
@@ -565,16 +637,64 @@ export class CheckIfPRCanBeApprovedCronProvider {
         }
     }
 
-    @GatedCron(API_CRON_CHECK_IF_PR_SHOULD_BE_APPROVED, {
-        name: 'CHECK IF PR SHOULD BE APPROVED',
-        timeZone: 'America/Sao_Paulo',
-        waitForCompletion: true,
-    })
-    async handleCron() {
-        await this.runCron();
+    /**
+     * One of the organization's slots for a re-check's reassessment, waiting
+     * for one another re-check hands back until the pass's deadline or the
+     * slot wait ends. Null when none frees, or the slots cannot be read.
+     */
+    private async takeRecheckReassessmentSlot(
+        organizationId: string,
+        prNumber: number,
+    ): Promise<Claim | null> {
+        const until = Math.min(
+            this.pass.reasonWriteDeadline,
+            Date.now() + RECHECK_REASSESSMENT_SLOT_WAIT_MS,
+        );
+        try {
+            for (;;) {
+                for (
+                    let slot = 0;
+                    slot < MAX_RISK_REASSESSMENTS_PER_ORG;
+                    slot++
+                ) {
+                    const claim = await this.distributedLockService.claim(
+                        `APPROVAL_RISK_REASSESSMENT:${organizationId}:${slot}`,
+                        RECHECK_REASSESSMENT_HOLD_MS,
+                    );
+                    if (claim) return claim;
+                }
+                if (Date.now() + RECHECK_REASSESSMENT_RETRY_MS >= until) break;
+                await sleep(RECHECK_REASSESSMENT_RETRY_MS);
+            }
+            this.logger.warn({
+                message: `Risk reassessment for PR#${prNumber} not started: every slot of the organization stayed taken by other re-checks`,
+                context: PullRequestApprovalCheckService.name,
+                metadata: { organizationId, prNumber },
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not take a risk reassessment slot for PR#${prNumber}`,
+                context: PullRequestApprovalCheckService.name,
+                error,
+                metadata: { organizationId, prNumber },
+            });
+        }
+        return null;
     }
 
-    private async runCron() {
+    /** One pass over every eligible open PR of every team (the API cron). */
+    async runAll() {
+        return this.passes.run(
+            newPass(Date.now() + APPROVAL_REASON_WRITE_DEADLINE_MS),
+            () => this.runPass(),
+        );
+    }
+
+    private get pass(): ApprovalPass {
+        return this.passes.getStore() ?? this.idlePass;
+    }
+
+    private async runPass() {
         const lockKey = 'CRON:CHECK_IF_PR_SHOULD_BE_APPROVED';
 
         let lock: DistributedLock;
@@ -586,7 +706,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!lock) {
                 this.logger.log({
                     message: 'Cron execution skipped - Lock already acquired',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: { lockKey },
                 });
                 return;
@@ -594,23 +714,17 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.error({
                 message: 'Error acquiring distributed lock for cron execution',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: { lockKey },
                 error,
             });
             return;
         }
 
-        // Clear cache at start of each cron run
-        this.pullRequestMessagesCache.clear();
-        this.reasonWriteDeadline =
-            Date.now() + APPROVAL_REASON_WRITE_DEADLINE_MS;
-        this.riskReassessments = { total: 0, byOrg: new Map() };
-
         try {
             this.logger.log({
                 message: 'Check if PR can be approved cron started',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     timestamp: new Date().toISOString(),
                 },
@@ -625,7 +739,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!teams || teams.length === 0) {
                 this.logger.log({
                     message: 'No teams found',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         timestamp: new Date().toISOString(),
                     },
@@ -642,7 +756,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!codeReviewAutomation?.[0]) {
                 this.logger.error({
                     message: 'Code review automation not found',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                 });
                 return;
             }
@@ -674,8 +788,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         .catch((error) => {
                             this.logger.error({
                                 message: 'Error fetching parameter for team',
-                                context:
-                                    CheckIfPRCanBeApprovedCronProvider.name,
+                                context: PullRequestApprovalCheckService.name,
                                 metadata: { teamId: team.uuid },
                                 error,
                             });
@@ -704,8 +817,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         .catch((error) => {
                             this.logger.error({
                                 message: 'Error fetching team automation',
-                                context:
-                                    CheckIfPRCanBeApprovedCronProvider.name,
+                                context: PullRequestApprovalCheckService.name,
                                 metadata: { teamId: team.uuid },
                                 error,
                             });
@@ -866,7 +978,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
                         this.logger.log({
                             message: 'Open pull requests found',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             metadata: {
                                 openPullRequests: openPullRequests?.length,
                                 organizationAndTeamData: {
@@ -952,9 +1064,14 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                     if (!repositoryConfig) return;
                                     const organizationAndTeamData =
                                         await connectionFor(pr.repository);
-                                    const done =
-                                        await this.restoreApprovalRemovedOnPush(
-                                            {
+                                    const done = await this.whileHoldingForPass(
+                                        {
+                                            organizationId,
+                                            repositoryId: pr.repository.id,
+                                            prNumber: pr.number,
+                                        },
+                                        () =>
+                                            this.restoreApprovalRemovedOnPush({
                                                 organizationAndTeamData,
                                                 pr,
                                                 teamAutomationId:
@@ -977,8 +1094,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                               )
                                                             : [],
                                                     ),
-                                            },
-                                        );
+                                            }),
+                                    );
                                     if (done) restored.add(prKey(pr));
                                 }),
                             ),
@@ -1001,343 +1118,23 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                         return;
                                     }
 
-                                    if (
-                                        !connectionByRepository.has(
-                                            repository.id,
-                                        )
-                                    ) {
-                                        connectionByRepository.set(
-                                            repository.id,
-                                            this.scopeToRepositoryConnection(
+                                    await this.whileHoldingForPass(
+                                        {
+                                            organizationId,
+                                            repositoryId: repository.id,
+                                            prNumber: pr.number,
+                                        },
+                                        () =>
+                                            this.checkPullRequest({
                                                 workspace,
-                                                repository,
-                                            ),
-                                        );
-                                    }
-                                    const organizationAndTeamData =
-                                        await connectionByRepository.get(
-                                            repository.id,
-                                        );
-
-                                    let resolvedConfig:
-                                        CodeReviewConfig | undefined;
-                                    let currentPullRequest:
-                                        PullRequest | null | undefined;
-                                    let directoryChangedPaths:
-                                        string[] | undefined;
-                                    if (
-                                        codeReviewConfigFromRepo.directories
-                                            ?.length
-                                    ) {
-                                        const execution =
-                                            await this.automationExecutionService.findLatestExecutionByFilters(
-                                                {
-                                                    status: [
-                                                        AutomationStatus.SUCCESS,
-                                                        AutomationStatus.PARTIAL_ERROR,
-                                                    ],
-                                                    teamAutomation: {
-                                                        uuid: teamAutomation.uuid,
-                                                    },
-                                                    pullRequestNumber:
-                                                        pr.number,
-                                                    repositoryId: repository.id,
-                                                },
-                                            );
-                                        const reviewedHead =
-                                            this.getLastAnalyzedCommitSha(
-                                                execution?.dataExecution
-                                                    ?.lastAnalyzedCommit,
-                                            );
-                                        if (reviewedHead) {
-                                            const reportMissingHead =
-                                                async () =>
-                                                    this.postConditionalApprovalReason(
-                                                        {
-                                                            organizationAndTeamData,
-                                                            teamAutomationId:
-                                                                teamAutomation.uuid,
-                                                            repository: {
-                                                                id: repository.id,
-                                                                name: repository.name,
-                                                            },
-                                                            prNumber: pr.number,
-                                                        },
-                                                        pr.provider as PlatformType,
-                                                        {
-                                                            kind: 'hold',
-                                                            reason: 'The source commit could not be verified from the Git provider. Automatic approval will be retried.',
-                                                        },
-                                                    );
-                                            try {
-                                                currentPullRequest =
-                                                    await this.codeManagementService.getPullRequest(
-                                                        {
-                                                            organizationAndTeamData,
-                                                            repository: {
-                                                                id: repository.id,
-                                                                name: repository.name,
-                                                            },
-                                                            prNumber: pr.number,
-                                                            includeLabels: true,
-                                                        },
-                                                        pr.provider as PlatformType,
-                                                    );
-                                            } catch (error) {
-                                                this.logger.warn({
-                                                    message:
-                                                        'Could not load PR for directory approval policy',
-                                                    context:
-                                                        CheckIfPRCanBeApprovedCronProvider.name,
-                                                    error,
-                                                    metadata: {
-                                                        ...organizationAndTeamData,
-                                                        repositoryId:
-                                                            repository.id,
-                                                        prNumber: pr.number,
-                                                    },
-                                                });
-                                                await reportMissingHead();
-                                                return;
-                                            }
-                                            if (
-                                                !currentPullRequest?.head?.sha
-                                            ) {
-                                                await reportMissingHead();
-                                                return;
-                                            }
-                                            const currentHead =
-                                                currentPullRequest?.head?.sha;
-                                            if (
-                                                currentHead &&
-                                                currentHead !== reviewedHead
-                                            ) {
-                                                return;
-                                            }
-                                        }
-                                        // A changed base can change the PR diff
-                                        // without changing its head. When the
-                                        // provider supplies both SHAs, the file
-                                        // list is stable for that exact pair.
-                                        // Otherwise retain the short TTL.
-                                        const currentBase =
-                                            currentPullRequest?.base?.sha;
-                                        const stableVersion =
-                                            reviewedHead &&
-                                            currentPullRequest?.head?.sha ===
-                                                reviewedHead &&
-                                            currentBase;
-                                        const cacheKey = reviewedHead
-                                            ? `${organizationId}:${repository.id}:${pr.number}:${reviewedHead}${stableVersion ? `:${currentBase}` : ''}`
-                                            : null;
-                                        const cached = cacheKey
-                                            ? this.directoryFilesByReviewedHead.get(
-                                                  cacheKey,
-                                              )
-                                            : undefined;
-                                        let files =
-                                            cached &&
-                                            (stableVersion ||
-                                                Date.now() - cached.fetchedAt <
-                                                    DIRECTORY_FILE_CACHE_TTL_MS)
-                                                ? cached.files
-                                                : undefined;
-                                        if (!files) {
-                                            let liveFiles: Awaited<
-                                                ReturnType<
-                                                    CodeManagementService['getFilesByPullRequestId']
-                                                >
-                                            >;
-                                            try {
-                                                liveFiles =
-                                                    await runWithBoundedTimeout(
-                                                        this.codeManagementService.getFilesByPullRequestId(
-                                                            {
-                                                                organizationAndTeamData,
-                                                                repository: {
-                                                                    id: repository.id,
-                                                                    name: repository.name,
-                                                                },
-                                                                prNumber:
-                                                                    pr.number,
-                                                                headSha:
-                                                                    currentPullRequest
-                                                                        ?.head
-                                                                        ?.sha,
-                                                                baseSha:
-                                                                    currentPullRequest
-                                                                        ?.base
-                                                                        ?.sha,
-                                                            },
-                                                            pr.provider as PlatformType,
-                                                        ),
-                                                        APPROVAL_FILES_TIMEOUT_MS,
-                                                        'approval directory files',
-                                                    );
-                                            } catch (error) {
-                                                this.logger.warn({
-                                                    message:
-                                                        'Could not load PR files for directory approval policy',
-                                                    context:
-                                                        CheckIfPRCanBeApprovedCronProvider.name,
-                                                    error,
-                                                    metadata: {
-                                                        ...organizationAndTeamData,
-                                                        repositoryId:
-                                                            repository.id,
-                                                        prNumber: pr.number,
-                                                        reviewedHead,
-                                                        timeoutMs:
-                                                            APPROVAL_FILES_TIMEOUT_MS,
-                                                    },
-                                                });
-                                                const failure =
-                                                    summarizeProviderError(
-                                                        error,
-                                                    );
-                                                let reason =
-                                                    'Changed files could not be verified from the Git provider. Automatic approval will be retried.';
-                                                if (
-                                                    failure.includes(
-                                                        'bounded timeout',
-                                                    )
-                                                ) {
-                                                    reason =
-                                                        'The Git provider timed out while loading changed files. Automatic approval will be retried.';
-                                                } else if (
-                                                    /^(401|403)\b/.test(failure)
-                                                ) {
-                                                    reason =
-                                                        'The Git provider denied access to changed files. Check the integration permissions before retrying automatic approval.';
-                                                } else if (
-                                                    /^429\b/.test(failure)
-                                                ) {
-                                                    reason =
-                                                        'The Git provider rate-limited the changed-file lookup. Automatic approval will be retried.';
-                                                }
-                                                await this.postConditionalApprovalReason(
-                                                    {
-                                                        organizationAndTeamData,
-                                                        teamAutomationId:
-                                                            teamAutomation.uuid,
-                                                        repository: {
-                                                            id: repository.id,
-                                                            name: repository.name,
-                                                        },
-                                                        prNumber: pr.number,
-                                                    },
-                                                    pr.provider as PlatformType,
-                                                    { kind: 'hold', reason },
-                                                );
-                                                return;
-                                            }
-                                            files = liveFiles?.map((file) => ({
-                                                filename:
-                                                    file.filename ?? file.path,
-                                                previous_filename:
-                                                    file.previous_filename,
-                                            }));
-                                            if (cacheKey && files?.length) {
-                                                if (
-                                                    this
-                                                        .directoryFilesByReviewedHead
-                                                        .size >= 1000
-                                                ) {
-                                                    const oldest =
-                                                        this.directoryFilesByReviewedHead
-                                                            .keys()
-                                                            .next().value;
-                                                    if (oldest) {
-                                                        this.directoryFilesByReviewedHead.delete(
-                                                            oldest,
-                                                        );
-                                                    }
-                                                }
-                                                this.directoryFilesByReviewedHead.set(
-                                                    cacheKey,
-                                                    {
-                                                        files,
-                                                        fetchedAt: Date.now(),
-                                                    },
-                                                );
-                                            }
-                                        }
-                                        if (
-                                            !files?.length ||
-                                            files.some((file) => !file.filename)
-                                        ) {
-                                            await this.postConditionalApprovalReason(
-                                                {
-                                                    organizationAndTeamData,
-                                                    teamAutomationId:
-                                                        teamAutomation.uuid,
-                                                    repository: {
-                                                        id: repository.id,
-                                                        name: repository.name,
-                                                    },
-                                                    prNumber: pr.number,
-                                                },
-                                                pr.provider as PlatformType,
-                                                {
-                                                    kind: 'hold',
-                                                    reason: !files?.length
-                                                        ? 'The Git provider returned no changed files for this PR. Automatic approval is on hold until the file list can be verified.'
-                                                        : 'The Git provider did not return a path for every changed file. Automatic approval is on hold until the file list can be verified.',
-                                                },
-                                            );
-                                            return;
-                                        }
-                                        directoryChangedPaths =
-                                            approvalPathsOf(files);
-                                        resolvedConfig =
-                                            await this.codeBaseConfigService.getConfig(
-                                                organizationAndTeamData,
-                                                repository,
-                                                directoryChangedPaths.map(
-                                                    (filename) => ({
-                                                        filename,
-                                                    }),
-                                                ),
-                                            );
-                                    } else {
-                                        if (
-                                            !configByRepository.has(
-                                                codeReviewConfigFromRepo.id,
-                                            )
-                                        ) {
-                                            configByRepository.set(
-                                                codeReviewConfigFromRepo.id,
-                                                this.codeBaseConfigService.getConfig(
-                                                    organizationAndTeamData,
-                                                    {
-                                                        id: codeReviewConfigFromRepo.id,
-                                                        name: codeReviewConfigFromRepo.name,
-                                                    },
-                                                    [],
-                                                ),
-                                            );
-                                        }
-                                        resolvedConfig =
-                                            await configByRepository.get(
-                                                codeReviewConfigFromRepo.id,
-                                            );
-                                    }
-
-                                    if (
-                                        resolvedConfig?.pullRequestApprovalActive ===
-                                        false
-                                    ) {
-                                        return;
-                                    }
-
-                                    await this.shouldApprovePR({
-                                        organizationAndTeamData,
-                                        pr,
-                                        codeReviewConfig: resolvedConfig,
-                                        teamAutomationId: teamAutomation.uuid,
-                                        currentPullRequest,
-                                        directoryChangedPaths,
-                                    });
+                                                pr,
+                                                codeReviewConfigFromRepo,
+                                                teamAutomationId:
+                                                    teamAutomation.uuid,
+                                                connectionByRepository,
+                                                configByRepository,
+                                            }),
+                                    );
                                 }),
                             ),
                         );
@@ -1363,7 +1160,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.error({
                 message: 'Error checking if PR can be approved generator cron',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     timestamp: new Date().toISOString(),
@@ -1376,12 +1173,613 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 this.logger.error({
                     message:
                         'Error releasing distributed lock after cron execution',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: { lockKey },
                     error,
                 });
             }
         }
+    }
+
+    /**
+     * Re-checks one PR when an event says something its approval depends on
+     * changed: a resolved thread, a label. The same decision as the cron's,
+     * whenever the PR's last review ran. Never throws: the cron is the
+     * fallback for a re-check that could not run.
+     */
+    async recheck(
+        request: ApprovalRecheckRequest,
+    ): Promise<ApprovalRecheckOutcome> {
+        const startedAt = Date.now();
+        const { organizationAndTeamData, repository, prNumber, trigger } =
+            request;
+        const metadata = {
+            organizationId: organizationAndTeamData.organizationId,
+            teamId: organizationAndTeamData.teamId,
+            platformType: request.platformType,
+            repositoryId: repository.id,
+            prNumber,
+            trigger: trigger.kind,
+            ...(trigger.kind === 'thread_resolved' && trigger.commentId
+                ? { commentId: trigger.commentId }
+                : {}),
+            correlationId: request.correlationId,
+        };
+        let result: ApprovalRecheckOutcome;
+        try {
+            // The deadline is set once the PR is held (recheckPullRequest).
+            result = await this.passes.run(
+                newPass(Number.POSITIVE_INFINITY, true),
+                () => this.recheckPullRequest(request),
+            );
+        } catch (error) {
+            this.logger.error({
+                message: `Approval re-check on PR#${prNumber} failed`,
+                context: PullRequestApprovalCheckService.name,
+                error,
+                metadata: { ...metadata, durationMs: Date.now() - startedAt },
+            });
+            return { outcome: 'skipped', reason: 'failed' };
+        }
+        const said =
+            result.outcome === 'skipped'
+                ? `skipped (${result.reason})`
+                : result.outcome;
+        this.logger.log({
+            message: `Approval re-check on PR#${prNumber}: ${said}`,
+            context: PullRequestApprovalCheckService.name,
+            metadata: {
+                ...metadata,
+                outcome: result.outcome,
+                ...(result.outcome === 'skipped'
+                    ? { reason: result.reason }
+                    : {}),
+                durationMs: Date.now() - startedAt,
+            },
+        });
+        return result;
+    }
+
+    private async recheckPullRequest(
+        request: ApprovalRecheckRequest,
+    ): Promise<ApprovalRecheckOutcome> {
+        const skipped = (reason: ApprovalRecheckSkip) =>
+            ({ outcome: 'skipped', reason }) as const;
+        const {
+            organizationAndTeamData: workspace,
+            repository,
+            prNumber,
+            trigger,
+        } = request;
+        const { organizationId } = workspace;
+
+        const parameter = await this.parametersService.findOne({
+            configKey: ParametersKey.CODE_REVIEW_CONFIG,
+            team: { uuid: workspace.teamId },
+            active: true,
+        });
+        const repositories = parameter?.configValue?.repositories;
+        if (!Array.isArray(repositories)) {
+            return skipped('no-code-review-settings');
+        }
+        const codeReviewConfigFromRepo = repositories.find(
+            (candidate) => candidate?.id === repository.id,
+        ) as RepositoryApprovalSettings | undefined;
+        if (!codeReviewConfigFromRepo) {
+            return skipped('repository-not-configured');
+        }
+        const teamAutomationId =
+            request.teamAutomationId ??
+            (await this.codeReviewTeamAutomationId(workspace.teamId));
+        if (!teamAutomationId) {
+            return skipped('no-team-automation');
+        }
+
+        const claim = await this.claimPullRequest(
+            { organizationId, repositoryId: repository.id, prNumber },
+            RECHECK_CLAIM_WAIT_MS,
+        );
+        if (!claim) {
+            return skipped('busy');
+        }
+        // Counted from here: the wait for the claim is not this check's time.
+        this.pass.reasonWriteDeadline =
+            Date.now() + APPROVAL_REASON_WRITE_DEADLINE_MS;
+        try {
+            const ref =
+                await this.automationExecutionService.findEligiblePullRequestRefForApproval(
+                    teamAutomationId,
+                    repository.id,
+                    prNumber,
+                );
+            if (!ref) {
+                return skipped('no-eligible-review');
+            }
+            const pr = await this.openPullRequestForApproval(
+                organizationId,
+                ref,
+                request.platformType,
+            );
+            if (!pr) {
+                return skipped('pull-request-not-open');
+            }
+            // Only Kody's findings hold approval: another thread changes
+            // nothing.
+            if (
+                trigger.kind === 'thread_resolved' &&
+                trigger.commentId !== undefined &&
+                !pr.suggestions?.some(
+                    (suggestion) =>
+                        String(suggestion?.comment?.id) ===
+                        String(trigger.commentId),
+                )
+            ) {
+                return skipped('not-a-kody-thread');
+            }
+
+            const approved = await this.checkPullRequest({
+                workspace,
+                pr,
+                codeReviewConfigFromRepo,
+                teamAutomationId,
+                connectionByRepository: new Map(),
+                configByRepository: new Map(),
+            });
+            await this.withdrawChangeRequestOf(
+                workspace,
+                pr,
+                teamAutomationId,
+                request.platformType,
+            );
+            return { outcome: approved ? 'approved' : 'not-approved' };
+        } finally {
+            await claim.release().catch(() => undefined);
+        }
+    }
+
+    /**
+     * Takes the PR for one check, waiting up to `waitMs` for a check another
+     * process is running on it. Null when it stays taken.
+     *
+     * @throws when the lock table cannot be read
+     */
+    /**
+     * One step of the cron's pass on a PR, holding the PR meanwhile: a PR a
+     * re-check is deciding is left to it, and one whose claim can't be read
+     * is done unclaimed, as before claims existed.
+     */
+    private async whileHoldingForPass<T>(
+        target: {
+            organizationId: string;
+            repositoryId: string;
+            prNumber: number;
+        },
+        step: () => Promise<T>,
+    ): Promise<T | undefined> {
+        let claim: Claim | null = null;
+        try {
+            claim = await this.claimPullRequest(target, 0);
+            if (!claim) {
+                this.logger.log({
+                    message: `PR#${target.prNumber} left out of this approval pass: a re-check is deciding it`,
+                    context: PullRequestApprovalCheckService.name,
+                    metadata: target,
+                });
+                return undefined;
+            }
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not claim PR#${target.prNumber} for its approval check; checking it unclaimed`,
+                context: PullRequestApprovalCheckService.name,
+                error,
+                metadata: target,
+            });
+        }
+        try {
+            return await step();
+        } finally {
+            await claim?.release().catch(() => undefined);
+        }
+    }
+
+    private async claimPullRequest(
+        target: {
+            organizationId: string;
+            repositoryId: string;
+            prNumber: number;
+        },
+        waitMs: number,
+    ): Promise<Claim | null> {
+        const key = `APPROVAL_CHECK:${target.organizationId}:${target.repositoryId}:${target.prNumber}`;
+        const deadline = Date.now() + waitMs;
+        for (;;) {
+            const claim = await this.distributedLockService.claim(
+                key,
+                PR_CHECK_HOLD_MS,
+            );
+            if (claim || Date.now() >= deadline) {
+                return claim;
+            }
+            await sleep(RECHECK_CLAIM_RETRY_MS);
+        }
+    }
+
+    /**
+     * The open PR as the cron reads it: with its delivered findings, or none.
+     * A PR is stored once per repository id and number in an organization, so
+     * one another host saved under the same pair is not this event's PR.
+     */
+    private async openPullRequestForApproval(
+        organizationId: string,
+        ref: EligibleApprovalRef,
+        platformType: PlatformType,
+    ): Promise<IPullRequestWithDeliveredSuggestions | null> {
+        const same = (pr: IPullRequestWithDeliveredSuggestions) =>
+            pr?.repository?.id === ref.repositoryId &&
+            pr?.number === ref.pullRequestNumber &&
+            storedFor(pr, platformType);
+        const withFindings =
+            await this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
+                organizationId,
+                [ref.pullRequestNumber],
+                PullRequestState.OPENED,
+                [
+                    {
+                        repositoryId: ref.repositoryId,
+                        number: ref.pullRequestNumber,
+                    },
+                ],
+            );
+        const found = (withFindings ?? []).find(same);
+        if (found) return found;
+        // A clean review is checked only when it saved a decision (the
+        // cron's no-comment candidates).
+        if (!ref.mayAllowNoComments) return null;
+        const withoutFindings =
+            await this.pullRequestService.findPullRequestsWithoutDeliveredSuggestionsForApproval(
+                organizationId,
+                [
+                    {
+                        repositoryId: ref.repositoryId,
+                        pullRequestNumber: ref.pullRequestNumber,
+                    },
+                ],
+                PullRequestState.OPENED,
+            );
+        return (withoutFindings ?? []).find(same) ?? null;
+    }
+
+    private async codeReviewTeamAutomationId(
+        teamId: string,
+    ): Promise<string | undefined> {
+        const [automation] =
+            (await this.automationService.find({
+                automationType: AutomationType.AUTOMATION_CODE_REVIEW,
+            })) ?? [];
+        if (!automation?.uuid) return undefined;
+        const [teamAutomation] =
+            (await this.teamAutomationService.find({
+                team: { uuid: teamId },
+                automation: { uuid: automation.uuid },
+            })) ?? [];
+        return teamAutomation?.uuid;
+    }
+
+    /** As the cron's sweep does for every PR that carries the request. */
+    private async withdrawChangeRequestOf(
+        workspace: OrganizationAndTeamData,
+        pr: IPullRequestWithDeliveredSuggestions,
+        teamAutomationId: string,
+        platformType: PlatformType,
+    ): Promise<void> {
+        if (!this.ownChangeRequest) return;
+        try {
+            const [marked] =
+                (await this.pullRequestService.findOpenPullRequestsWithKodyChangeRequest(
+                    workspace.organizationId,
+                    { repositoryId: pr.repository.id, number: pr.number },
+                )) ?? [];
+            if (!marked || !storedFor(marked, platformType)) return;
+            await this.withdrawResolvedChangeRequest(
+                `${workspace.organizationId}:${pr.repository.id}:${pr.number}`,
+                workspace,
+                marked,
+                [teamAutomationId],
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not look up Kody's change request on PR#${pr.number} after its approval re-check`,
+                context: PullRequestApprovalCheckService.name,
+                error,
+                metadata: {
+                    organizationId: workspace.organizationId,
+                    repositoryId: pr.repository.id,
+                    prNumber: pr.number,
+                },
+            });
+        }
+    }
+
+    /**
+     * Decides one PR: the settings that apply to it (by changed file where
+     * its repository has directory settings), then the approval. True when
+     * Kody approved it.
+     */
+    private async checkPullRequest(input: {
+        workspace: OrganizationAndTeamData;
+        pr: IPullRequestWithDeliveredSuggestions;
+        codeReviewConfigFromRepo: RepositoryApprovalSettings;
+        teamAutomationId: string;
+        /** Shared by the PRs of one pass: one read per repository. */
+        connectionByRepository: Map<string, Promise<OrganizationAndTeamData>>;
+        configByRepository: Map<
+            string,
+            ReturnType<ICodeBaseConfigService['getConfig']>
+        >;
+    }): Promise<boolean> {
+        const {
+            workspace,
+            pr,
+            codeReviewConfigFromRepo,
+            teamAutomationId,
+            connectionByRepository,
+            configByRepository,
+        } = input;
+        const { organizationId } = workspace;
+        const repository = pr.repository;
+
+        if (!connectionByRepository.has(repository.id)) {
+            connectionByRepository.set(
+                repository.id,
+                this.scopeToRepositoryConnection(workspace, repository),
+            );
+        }
+        const organizationAndTeamData = await connectionByRepository.get(
+            repository.id,
+        );
+
+        let resolvedConfig: CodeReviewConfig | undefined;
+        let currentPullRequest: PullRequest | null | undefined;
+        let directoryChangedPaths: string[] | undefined;
+        if (codeReviewConfigFromRepo.directories?.length) {
+            const execution =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        status: [
+                            AutomationStatus.SUCCESS,
+                            AutomationStatus.PARTIAL_ERROR,
+                        ],
+                        teamAutomation: {
+                            uuid: teamAutomationId,
+                        },
+                        pullRequestNumber: pr.number,
+                        repositoryId: repository.id,
+                    },
+                );
+            const reviewedHead = this.getLastAnalyzedCommitSha(
+                execution?.dataExecution?.lastAnalyzedCommit,
+            );
+            if (reviewedHead) {
+                const reportMissingHead = async () =>
+                    this.postConditionalApprovalReason(
+                        {
+                            organizationAndTeamData,
+                            teamAutomationId: teamAutomationId,
+                            repository: {
+                                id: repository.id,
+                                name: repository.name,
+                            },
+                            prNumber: pr.number,
+                        },
+                        pr.provider as PlatformType,
+                        {
+                            kind: 'hold',
+                            reason: 'The source commit could not be verified from the Git provider. Automatic approval will be retried.',
+                        },
+                    );
+                try {
+                    currentPullRequest =
+                        await this.codeManagementService.getPullRequest(
+                            {
+                                organizationAndTeamData,
+                                repository: {
+                                    id: repository.id,
+                                    name: repository.name,
+                                },
+                                prNumber: pr.number,
+                                includeLabels: true,
+                            },
+                            pr.provider as PlatformType,
+                        );
+                } catch (error) {
+                    this.logger.warn({
+                        message:
+                            'Could not load PR for directory approval policy',
+                        context: PullRequestApprovalCheckService.name,
+                        error,
+                        metadata: {
+                            ...organizationAndTeamData,
+                            repositoryId: repository.id,
+                            prNumber: pr.number,
+                        },
+                    });
+                    await reportMissingHead();
+                    return false;
+                }
+                if (!currentPullRequest?.head?.sha) {
+                    await reportMissingHead();
+                    return false;
+                }
+                const currentHead = currentPullRequest?.head?.sha;
+                if (currentHead && currentHead !== reviewedHead) {
+                    return false;
+                }
+            }
+            // A changed base can change the PR diff
+            // without changing its head. When the
+            // provider supplies both SHAs, the file
+            // list is stable for that exact pair.
+            // Otherwise retain the short TTL.
+            const currentBase = currentPullRequest?.base?.sha;
+            const stableVersion =
+                reviewedHead &&
+                currentPullRequest?.head?.sha === reviewedHead &&
+                currentBase;
+            const cacheKey = reviewedHead
+                ? `${organizationId}:${repository.id}:${pr.number}:${reviewedHead}${stableVersion ? `:${currentBase}` : ''}`
+                : null;
+            const cached = cacheKey
+                ? this.directoryFilesByReviewedHead.get(cacheKey)
+                : undefined;
+            let files =
+                cached &&
+                (stableVersion ||
+                    Date.now() - cached.fetchedAt < DIRECTORY_FILE_CACHE_TTL_MS)
+                    ? cached.files
+                    : undefined;
+            if (!files) {
+                let liveFiles: Awaited<
+                    ReturnType<CodeManagementService['getFilesByPullRequestId']>
+                >;
+                try {
+                    liveFiles = await runWithBoundedTimeout(
+                        this.codeManagementService.getFilesByPullRequestId(
+                            {
+                                organizationAndTeamData,
+                                repository: {
+                                    id: repository.id,
+                                    name: repository.name,
+                                },
+                                prNumber: pr.number,
+                                headSha: currentPullRequest?.head?.sha,
+                                baseSha: currentPullRequest?.base?.sha,
+                            },
+                            pr.provider as PlatformType,
+                        ),
+                        APPROVAL_FILES_TIMEOUT_MS,
+                        'approval directory files',
+                    );
+                } catch (error) {
+                    this.logger.warn({
+                        message:
+                            'Could not load PR files for directory approval policy',
+                        context: PullRequestApprovalCheckService.name,
+                        error,
+                        metadata: {
+                            ...organizationAndTeamData,
+                            repositoryId: repository.id,
+                            prNumber: pr.number,
+                            reviewedHead,
+                            timeoutMs: APPROVAL_FILES_TIMEOUT_MS,
+                        },
+                    });
+                    const failure = summarizeProviderError(error);
+                    let reason =
+                        'Changed files could not be verified from the Git provider. Automatic approval will be retried.';
+                    if (failure.includes('bounded timeout')) {
+                        reason =
+                            'The Git provider timed out while loading changed files. Automatic approval will be retried.';
+                    } else if (/^(401|403)\b/.test(failure)) {
+                        reason =
+                            'The Git provider denied access to changed files. Check the integration permissions before retrying automatic approval.';
+                    } else if (/^429\b/.test(failure)) {
+                        reason =
+                            'The Git provider rate-limited the changed-file lookup. Automatic approval will be retried.';
+                    }
+                    await this.postConditionalApprovalReason(
+                        {
+                            organizationAndTeamData,
+                            teamAutomationId: teamAutomationId,
+                            repository: {
+                                id: repository.id,
+                                name: repository.name,
+                            },
+                            prNumber: pr.number,
+                        },
+                        pr.provider as PlatformType,
+                        { kind: 'hold', reason },
+                    );
+                    return false;
+                }
+                files = liveFiles?.map((file) => ({
+                    filename: file.filename ?? file.path,
+                    previous_filename: file.previous_filename,
+                }));
+                if (cacheKey && files?.length) {
+                    if (this.directoryFilesByReviewedHead.size >= 1000) {
+                        const oldest = this.directoryFilesByReviewedHead
+                            .keys()
+                            .next().value;
+                        if (oldest) {
+                            this.directoryFilesByReviewedHead.delete(oldest);
+                        }
+                    }
+                    this.directoryFilesByReviewedHead.set(cacheKey, {
+                        files,
+                        fetchedAt: Date.now(),
+                    });
+                }
+            }
+            if (!files?.length || files.some((file) => !file.filename)) {
+                await this.postConditionalApprovalReason(
+                    {
+                        organizationAndTeamData,
+                        teamAutomationId: teamAutomationId,
+                        repository: {
+                            id: repository.id,
+                            name: repository.name,
+                        },
+                        prNumber: pr.number,
+                    },
+                    pr.provider as PlatformType,
+                    {
+                        kind: 'hold',
+                        reason: !files?.length
+                            ? 'The Git provider returned no changed files for this PR. Automatic approval is on hold until the file list can be verified.'
+                            : 'The Git provider did not return a path for every changed file. Automatic approval is on hold until the file list can be verified.',
+                    },
+                );
+                return false;
+            }
+            directoryChangedPaths = approvalPathsOf(files);
+            resolvedConfig = await this.codeBaseConfigService.getConfig(
+                organizationAndTeamData,
+                repository,
+                directoryChangedPaths.map((filename) => ({
+                    filename,
+                })),
+            );
+        } else {
+            if (!configByRepository.has(codeReviewConfigFromRepo.id)) {
+                configByRepository.set(
+                    codeReviewConfigFromRepo.id,
+                    this.codeBaseConfigService.getConfig(
+                        organizationAndTeamData,
+                        {
+                            id: codeReviewConfigFromRepo.id,
+                            name: codeReviewConfigFromRepo.name,
+                        },
+                        [],
+                    ),
+                );
+            }
+            resolvedConfig = await configByRepository.get(
+                codeReviewConfigFromRepo.id,
+            );
+        }
+
+        if (resolvedConfig?.pullRequestApprovalActive === false) {
+            return false;
+        }
+
+        return this.shouldApprovePR({
+            organizationAndTeamData,
+            pr,
+            codeReviewConfig: resolvedConfig,
+            teamAutomationId: teamAutomationId,
+            currentPullRequest,
+            directoryChangedPaths,
+        });
     }
 
     /** When a refused withdrawal is tried again, by organization, repository and PR. */
@@ -1405,7 +1803,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.warn({
                 message:
                     'No single Git connection lists the repository; checking its PRs with the workspace scope',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     organizationId: workspace.organizationId,
                     teamId: workspace.teamId,
@@ -1475,7 +1873,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.error({
                             message:
                                 "Could not list the PRs carrying Kody's change request",
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: { organizationId },
                         });
@@ -1567,7 +1965,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             });
             this.logger.warn({
                 message: `Could not withdraw Kody's change request on PR#${pullRequest.number} (attempt ${count}); next attempt in ${Math.round(wait / 60_000)} minutes`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData,
@@ -1660,7 +2058,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.warn({
                             message:
                                 'Could not retry a confirmed approval reason',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: {
                                 organizationAndTeamData,
@@ -1900,7 +2298,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 approveThrew = true;
                 this.logger.warn({
                     message: 'The provider refused the automatic approval',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     error,
                     metadata: {
                         organizationAndTeamData,
@@ -1944,7 +2342,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Approval policy verification failed',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData,
@@ -1994,7 +2392,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         const skip = (reason: string, extra?: Record<string, unknown>) => {
             this.logger.log({
                 message: `Kody's approval on PR#${pr.number} is not restored: ${reason}`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: { ...metadata, ...extra },
             });
             return false;
@@ -2396,7 +2794,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             } catch (error) {
                 this.logger.warn({
                     message: `The provider refused to restore Kody's approval on PR#${pr.number}`,
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     error,
                     metadata,
                 });
@@ -2440,7 +2838,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     .catch((error) =>
                         this.logger.warn({
                             message: `Could not withdraw the approval restored on PR#${pr.number} after it changed`,
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata,
                         }),
@@ -2488,7 +2886,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             this.logger.log({
                 message: `Restored Kody's approval on PR#${pr.number}: the provider removed it when the branch moved, and the PR still holds the reviewed code`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     ...metadata,
                     platformType,
@@ -2502,7 +2900,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: `Could not check whether Kody's approval on PR#${pr.number} should be restored`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata,
             });
@@ -2759,7 +3157,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (currentHeadSha && currentHeadSha !== lastAnalyzedCommitSha) {
                 this.logger.log({
                     message: `Skipping approval for PR#${prNumber} due to new commit since last reviewed commit`,
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         organizationAndTeamData,
                         repository: {
@@ -2827,8 +3225,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                             this.logger.warn({
                                 message:
                                     'Could not verify approval for partial review reconciliation',
-                                context:
-                                    CheckIfPRCanBeApprovedCronProvider.name,
+                                context: PullRequestApprovalCheckService.name,
                                 error,
                                 metadata: {
                                     organizationAndTeamData,
@@ -2884,7 +3281,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.warn({
                             message:
                                 'Could not load PR files for sensitive-path approval policy',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: {
                                 ...organizationAndTeamData,
@@ -2940,7 +3337,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.warn({
                             message:
                                 'Could not read whether the reviewed head is still approved',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: {
                                 organizationAndTeamData,
@@ -3051,7 +3448,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     }
                     this.logger.log({
                         message: `Holding cron approval for PR#${prNumber}: ${decision.reason}`,
-                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        context: PullRequestApprovalCheckService.name,
                     });
                     return false;
                 }
@@ -3087,7 +3484,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
             this.logger.log({
                 message: `Review comments found for PR#${prNumber}`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     reviewComments: reviewComments?.length,
                     organizationAndTeamData,
@@ -3149,7 +3546,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
                 this.logger.log({
                     message: `Filtered review comments by delivered suggestions for PR#${prNumber}`,
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         totalDeliveredSuggestions: pr?.suggestions?.length,
                         implementedFindings:
@@ -3177,7 +3574,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 if (unlistedFindings.length > 0) {
                     this.logger.log({
                         message: `Open findings missing from the host's review comments for PR#${prNumber}; not approving`,
-                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        context: PullRequestApprovalCheckService.name,
                         metadata: {
                             unlistedFindings: unlistedFindings.length,
                             openFindings: deliveredCommentIds.size,
@@ -3257,7 +3654,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     this.logger.log({
                         message:
                             'Skipping approval due to in-progress review execution in final check',
-                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        context: PullRequestApprovalCheckService.name,
                         metadata: {
                             organizationAndTeamData,
                             prNumber,
@@ -3273,7 +3670,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
                 this.logger.log({
                     message: `Is every review comment resolved for PR#${prNumber}`,
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         isEveryReviewCommentResolved,
                         organizationAndTeamData,
@@ -3296,7 +3693,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     if (before == null) {
                         this.logger.warn({
                             message: 'Approval provider status unavailable',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             metadata: {
                                 organizationAndTeamData,
                                 repositoryId: repository?.id,
@@ -3491,7 +3888,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.error({
                 message: 'Error in shouldApprovePR',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     organizationAndTeamData,
                     platformType,
@@ -3569,7 +3966,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not record the approval re-check',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
             });
         }
@@ -3591,7 +3988,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         // An approval's reason is not: it is always posted.
         if (
             decision.kind !== 'approve' &&
-            Date.now() >= this.reasonWriteDeadline
+            Date.now() >= this.pass.reasonWriteDeadline
         ) {
             return;
         }
@@ -3677,7 +4074,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not post conditional approval reason',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData: request.organizationAndTeamData,
@@ -3767,7 +4164,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not record the approval note on the run',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     repositoryId: request.repository.id,
@@ -3805,7 +4202,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 this.logger.warn({
                     message:
                         'Approval reason delivery status was not changed: PR missing or notice superseded',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         organizationAndTeamData,
                         repositoryId,
@@ -3817,7 +4214,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.error({
                 message:
                     'Could not persist conditional approval delivery status',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData,
@@ -3892,7 +4289,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.warn({
                 message:
                     'Missing required data for pull request messages config',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     hasRepositoryId: !!repository?.id,
                     hasOrganizationId:
@@ -3911,8 +4308,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
         const cacheKey = `${organizationId}:${repositoryId}:${directoryId || 'null'}:${configLevel || 'null'}`;
 
         // Check cache first
-        if (this.pullRequestMessagesCache.has(cacheKey)) {
-            return this.pullRequestMessagesCache.get(cacheKey);
+        if (this.pass.pullRequestMessages.has(cacheKey)) {
+            return this.pass.pullRequestMessages.get(cacheKey);
         }
 
         let pullRequestMessagesConfig = null;
@@ -3923,7 +4320,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 this.logger.warn({
                     message:
                         'Directory configLevel missing directoryId, skipping DIRECTORY lookup',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: { repositoryId, organizationId },
                 });
             } else {
@@ -3955,7 +4352,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         }
 
         // Store in cache (even if null)
-        this.pullRequestMessagesCache.set(cacheKey, pullRequestMessagesConfig);
+        this.pass.pullRequestMessages.set(cacheKey, pullRequestMessagesConfig);
 
         return pullRequestMessagesConfig;
     }

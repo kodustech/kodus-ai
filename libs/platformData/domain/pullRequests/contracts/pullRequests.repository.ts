@@ -392,9 +392,10 @@ export interface IPullRequestsRepository {
         prNumber: number,
         requestedAt: string,
     ): Promise<boolean>;
-    /** The open PRs of an organization that carry Kody's change request. */
+    /** The open PRs of an organization that carry Kody's change request; one PR when named. */
     findOpenPullRequestsWithKodyChangeRequest(
         organizationId: string,
+        pullRequest?: { repositoryId: string; number: number },
     ): Promise<IPullRequestWithKodyChangeRequest[]>;
     /** The stored state of the suggestions behind a change request. */
     findKodyChangeRequestFindings(
