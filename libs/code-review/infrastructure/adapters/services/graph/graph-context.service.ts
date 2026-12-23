@@ -694,6 +694,9 @@ const HASH_INTERPOLATION = /\.(rb|ex|exs)$/i;
 /** Languages whose strings interpolate `\(...)` (Swift). */
 const PAREN_INTERPOLATION = /\.swift$/i;
 
+/** Languages that write `$` before a variable, but not where a property is read. */
+const DOLLAR_VARIABLES = /\.php$/i;
+
 /** The interpolation a file's strings open besides `${...}`, if any. */
 type Interpolation = '#{' | '\\(' | undefined;
 
@@ -876,16 +879,21 @@ function namesInFiles(changedFiles: FileChange[]): string[] {
  * the same file: every identifier next to a receiver's name, between commas,
  * semicolons or line ends. That covers `private readonly foo: FooUseCase`,
  * `FooService foo` and `foo = FooService()` without knowing the language; the
- * identifiers that are not types match no node's parent.
+ * identifiers that are not types match no node's parent. PHP declares
+ * `$foo` and reads `$this->foo`, so its names are compared without the `$`.
  */
 function receiverTypesOf(changedFiles: FileChange[]): string[] {
     const types = new Set<string>();
     for (const file of changedFiles || []) {
+        const path = file.filename || file.previous_filename || '';
+        const plain = (code: string) =>
+            DOLLAR_VARIABLES.test(path) ? code.replace(/\$(?=\w)/g, '') : code;
         const receivers = new Set<string>();
-        for (const [, name] of addedCode(file).join('\n').matchAll(RECEIVER))
+        const added = plain(addedCode(file).join('\n'));
+        for (const [, name] of added.matchAll(RECEIVER))
             if (!NOT_A_NAME.has(name)) receivers.add(name);
         if (receivers.size === 0) continue;
-        const text = file.fileContent || unifiedPatchBody(file);
+        const text = plain(file.fileContent || unifiedPatchBody(file));
         for (const segment of text.split(/[\n,;]/)) {
             const found = segment.match(IDENTIFIER) ?? [];
             if (!found.some((name) => receivers.has(name))) continue;
