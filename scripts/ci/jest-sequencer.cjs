@@ -12,7 +12,10 @@ module.exports = class BalancedSequencer extends Sequencer {
     ) {
         if (group && !['unit', 'integration'].includes(group))
             throw new Error('Unknown CI_JEST_GROUP');
-        const shards = Array.from({ length: shardCount }, () => ({
+        // The watchdog profiles deliberate stalls. Its runner has one worker
+        // so another suite cannot compete for CPU during the capture.
+        const shards = Array.from({ length: shardCount }, (_, index) => ({
+            workers: group === 'unit' && index !== 0 ? 2 : 1,
             ms: 0,
             tests: [],
         }));
@@ -33,9 +36,15 @@ module.exports = class BalancedSequencer extends Sequencer {
                 /\.(integration\.spec|e2e-spec)\.tsx?$/.test(file);
             if (group && group !== (integration ? 'integration' : 'unit'))
                 continue;
-            const target = shards.reduce((best, next) =>
-                next.ms < best.ms ? next : best,
-            );
+            const target =
+                group === 'unit' &&
+                file === 'apps/worker/src/stall-watchdog.spec.ts'
+                    ? shards[0]
+                    : shards.reduce((best, next) =>
+                          next.ms / next.workers < best.ms / best.workers
+                              ? next
+                              : best,
+                      );
             target.tests.push(test);
             target.ms += ms;
         }

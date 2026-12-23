@@ -62,6 +62,24 @@ describe('CI shard planning', () => {
         expect(() => split('typo')).toThrow('CI_JEST_GROUP');
     });
 
+    it('reserves the serial unit shard for the real CPU profiler', () => {
+        const watchdog = 'apps/worker/src/stall-watchdog.spec.ts';
+        const tests = [
+            watchdog,
+            ...Array.from({ length: 1000 }, (_, i) => `suite-${i}.spec.ts`),
+        ].map((file) => ({
+            path: join('/root', file),
+            context: { config: { rootDir: '/root' } },
+            file,
+        }));
+        const shards = [1, 2, 3, 4].map((shardIndex) =>
+            new Sequencer().shard(tests, { shardCount: 4, shardIndex }, 'unit'),
+        );
+        expect(shards[0]).toContain(tests[0]);
+        expect(shards[0].length).toBeLessThan(shards[1].length);
+        expect(shards.flat()).toHaveLength(tests.length);
+    });
+
     it('selects CodeQL languages across mixed diffs and falls back to all', () => {
         const languages = require('../../scripts/ci/codeql-languages.cjs');
         expect(languages(['apps/web/page.tsx'])).toEqual([

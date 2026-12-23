@@ -197,7 +197,7 @@ jobs:
                   DOTENV_CONFIG_PATH: /dev/null
                   DBOS__CLOUD: "false"
               run: >-
-                  pnpm exec jest --config jest.config.ts --forceExit --maxWorkers=2
+                  pnpm exec jest --config jest.config.ts --forceExit --maxWorkers=${{ matrix.shard == 1 && 1 || 2 }}
                   --testSequencer=./scripts/ci/jest-sequencer.cjs --shard=${{ matrix.shard }}/${{ matrix.total }}
                   --json --outputFile=/tmp/jest-results.json
 
