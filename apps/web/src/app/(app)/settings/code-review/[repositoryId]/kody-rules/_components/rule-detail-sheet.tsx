@@ -47,6 +47,7 @@ import { cn } from "src/core/utils/components";
 
 import { ExternalReferencesDisplay } from "../../pr-summary/_components/external-references-display";
 import { AutoPauseNotice } from "./auto-pause-notice";
+import { ConversationSourceLine } from "./conversation-source";
 import {
     formatAbsoluteDate,
     RuleStatus,
@@ -236,6 +237,11 @@ export const KodyRuleDetailSheet = ({
                                         <GitPullRequestIcon className="size-3 shrink-0" />
                                         PR-level
                                     </span>
+                                )}
+                                {rule.conversationSource && (
+                                    <ConversationSourceLine
+                                        source={rule.conversationSource}
+                                    />
                                 )}
                                 {rule.sourcePath && (
                                     <span className="flex min-w-0 items-center gap-1">

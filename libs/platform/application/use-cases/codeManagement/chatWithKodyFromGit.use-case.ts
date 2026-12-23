@@ -31,6 +31,8 @@ import {
     commentRepositoryOf,
     eventSenderOf,
 } from '@libs/platform/application/services/commenter-access';
+import { conversationSourceOf } from '@libs/platform/application/services/conversation-source';
+import type { IKodyRuleConversationSource } from '@libs/kodyRules/domain/interfaces/kody-rule-conversation-source';
 import {
     PermissionValidationService,
     ValidationErrorType,
@@ -1432,6 +1434,12 @@ export class ChatWithKodyFromGitUseCase {
             baseRef,
             defaultBranch,
             customInstructions: this.extractCustomInstructions(params),
+            conversationSource: this.conversationSource(
+                params,
+                repository,
+                pullRequestNumber,
+                organizationAndTeamData,
+            ),
         });
 
         const thread = createThreadId(
@@ -2879,6 +2887,41 @@ export class ChatWithKodyFromGitUseCase {
             });
             return undefined;
         }
+    }
+
+    /**
+     * Where this conversation happened, recorded on any rule or memory Kody
+     * writes from it so whoever approves it can open the thread. A link the
+     * host did not send is logged: the item is still written, without it.
+     */
+    private conversationSource(
+        params: WebhookParams,
+        repository: Repository,
+        pullRequestNumber: number,
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): IKodyRuleConversationSource | undefined {
+        const source = conversationSourceOf(params, {
+            repository,
+            pullRequestNumber,
+        });
+        if (!source?.comment.url || !source?.pullRequest.url) {
+            this.logger.warn({
+                message: source
+                    ? 'Conversation source has no comment or PR link'
+                    : 'Conversation source could not be read from the comment',
+                context: ChatWithKodyFromGitUseCase.name,
+                metadata: {
+                    organizationAndTeamData,
+                    platformType: params.platformType,
+                    repositoryId: repository?.id,
+                    pullRequestNumber,
+                    hasSource: Boolean(source),
+                    hasCommentUrl: Boolean(source?.comment.url),
+                    hasPullRequestUrl: Boolean(source?.pullRequest.url),
+                },
+            });
+        }
+        return source;
     }
 
     private getGitUser(params: WebhookParams): {

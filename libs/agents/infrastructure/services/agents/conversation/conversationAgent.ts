@@ -27,6 +27,8 @@ import { LLM_TASK } from '@libs/llm/byok-config';
 import { createAgentRunContext } from '@libs/llm/agent-run-context';
 import { ByokErrorCounter } from '@libs/notifications/application/byok-error-counter.service';
 import { MCPManagerService } from '@libs/mcp-server/services/mcp-manager.service';
+import { CONVERSATION_SOURCE_META_KEY } from '@libs/mcp-server/types/mcp-tool.interface';
+import type { IKodyRuleConversationSource } from '@libs/kodyRules/domain/interfaces/kody-rule-conversation-source';
 import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 
 import {
@@ -177,7 +179,10 @@ export class ConversationAgentProvider {
         // Tools: MCP (memory, integrations) + native sandbox tools (grep,
         // readFile, listDir, exec). Both are plain AI SDK tools, carried into
         // the harness as-is by AiSdkToolRegistry (no schema round-trip).
-        const mcp = await this.connectMcp(organizationAndTeamData);
+        const mcp = await this.connectMcp(
+            organizationAndTeamData,
+            prepareContext?.conversationSource,
+        );
 
         this.logger.log({
             message: 'Conversation agent MCP tools connected',
@@ -186,6 +191,9 @@ export class ConversationAgentProvider {
                 organizationAndTeamData,
                 threadId: thread?.id?.toString(),
                 mcpToolCount: Object.keys(mcp.tools).length,
+                hasConversationSource: Boolean(
+                    prepareContext?.conversationSource,
+                ),
                 proactiveTools: Object.entries(mcp.metadata)
                     .filter(([, meta]) => meta.proactiveHint)
                     .map(([name]) => name),
@@ -706,6 +714,7 @@ export class ConversationAgentProvider {
      */
     private async connectMcp(
         organizationAndTeamData: OrganizationAndTeamData,
+        conversationSource?: IKodyRuleConversationSource,
     ): Promise<ConnectedMcpTools> {
         const servers =
             (await this.mcpManagerService?.getConnections(
@@ -730,6 +739,10 @@ export class ConversationAgentProvider {
                 organizationId: organizationAndTeamData?.organizationId,
                 teamId: organizationAndTeamData?.teamId,
             },
+            // What Kody writes from this thread records where it was asked.
+            callMeta: conversationSource
+                ? { [CONVERSATION_SOURCE_META_KEY]: conversationSource }
+                : undefined,
             onError: (error, serverName) => {
                 this.logger.warn({
                     message: `ConversationAgent: MCP server '${serverName}' failed to connect, continuing.`,

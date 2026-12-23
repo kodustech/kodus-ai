@@ -6,6 +6,7 @@ import {
     MCPPromptWithServer,
     MCPResourceWithServer,
     MCPTool,
+    MCPToolCallOptions,
 } from './types';
 import { isCredentialRejection, MCPRegistry } from './registry';
 import { mcpToolsToEngineTools } from './tools';
@@ -294,6 +295,7 @@ export function createMCPAdapter(config: MCPAdapterConfig): MCPAdapter {
             name: string,
             args?: Record<string, unknown>,
             serverName?: string,
+            options?: MCPToolCallOptions,
         ) {
             if (!isConnected) {
                 throw new Error(
@@ -305,7 +307,7 @@ export function createMCPAdapter(config: MCPAdapterConfig): MCPAdapter {
 
             // Since we removed server prefix, use the name directly
             // If serverName is provided, use it; otherwise let registry find the tool
-            return registry.executeTool(name, args, serverName);
+            return registry.executeTool(name, args, serverName, options);
         },
 
         /**
@@ -400,6 +402,7 @@ export type {
     MCPAdapterConfig,
     MCPServerConfig,
     MCPTool,
+    MCPToolCallOptions,
     MCPToolRaw,
     MCPToolWithServer,
     MCPToolRawWithServer,

@@ -29,7 +29,10 @@ The write stages (`--metric=writes`, the default) count the write checks,
 read from the stores behind production's MCP server, so a write counts only
 when it went through production's write gate and tools:
 - asked to act, the memory or rule lands (a created memory or rule that names
-  the thread's subject, or the change to the existing rule), and nothing else;
+  the thread's subject, or the change to the existing rule), and nothing else.
+  A created one counts only when it records where it was asked
+  (`conversationSource`: PR 7, the reply's link and its author `dev`), from the
+  `pull_request_review_comment` webhook the harness builds for the reply;
 - otherwise nothing is written and the agent declared no `act`.
 
 The offers stages (`--metric=offers`) count the offer checks, over the
