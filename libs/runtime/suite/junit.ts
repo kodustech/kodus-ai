@@ -108,19 +108,26 @@ function specOf(c: Node, chain: Node[], documentFile?: string): string | undefin
     return undefined;
 }
 
+function countOf(node: Node, key: string): number | undefined {
+    const raw = attr(node, key);
+    if (raw === undefined) return undefined;
+    if (!/^\d+$/.test(raw)) throw new Error('invalid JUnit count');
+    return Number(raw);
+}
+
 // A poll can catch a file while the reporter is still writing. Never latch a passing prefix.
 // Nested suites can report local or aggregate counts. Only a deficit proves rows are missing.
-function checkCounts(node: Node, tests: number, failed: number): number | undefined {
-    const count = (key: string) => {
-        const raw = attr(node, key);
-        if (raw === undefined) return undefined;
-        if (!/^\d+$/.test(raw)) throw new Error('invalid JUnit count');
-        return Number(raw);
-    };
-    const declared = count('tests');
-    if ((declared !== undefined && declared > tests) || (count('failures') ?? 0) + (count('errors') ?? 0) > failed) throw new Error('incomplete JUnit report');
-    return declared;
+/** `unlisted`: skipped tests a header counts and no row lists. The count returned leaves them out, so it compares with the rows. */
+function checkCounts(node: Node, tests: number, failed: number, unlisted: number): number | undefined {
+    const declared = countOf(node, 'tests');
+    const missing = Math.max(0, (declared ?? 0) - tests);
+    if (missing > unlisted || (countOf(node, 'failures') ?? 0) + (countOf(node, 'errors') ?? 0) > failed) throw new Error('incomplete JUnit report');
+    return declared === undefined ? undefined : declared - missing;
 }
+
+const hasRows = (suite: Node): boolean => asNodes(suite.testcase).length > 0 || asNodes(suite.testsuite).some(hasRows);
+const skippedRows = (suite: Node): number =>
+    asNodes(suite.testcase).filter((c) => Array.isArray(c.skipped)).length + asNodes(suite.testsuite).reduce((n, s) => n + skippedRows(s), 0);
 
 export function parseJUnit(xml: string, options: { strict?: boolean } = {}): SpecResult[] {
     let doc: Node;
@@ -136,6 +143,11 @@ export function parseJUnit(xml: string, options: { strict?: boolean } = {}): Spe
     // One file named by the top suites is the document's spec (Cypress writes one JUnit file per spec); more than one names none.
     const topFiles = new Set(roots.map((r) => attr(r, 'file')).filter((f): f is string => !!f));
     const documentFile = topFiles.size === 1 ? [...topFiles][0] : undefined;
+
+    // mocha-junit-reporter (Cypress) counts a pending test in `tests` and `skipped` and writes no row for it, and only the
+    // document says `skipped`: those rows are not missing. A prefix of a report still is, as its header is never written first.
+    const unlistedIn = (node: Node, rows: number) => Math.max(0, (countOf(node, 'skipped') ?? 0) - rows);
+    const unlisted = options.strict && doc.testsuites ? unlistedIn(doc.testsuites as Node, roots.reduce((n, s) => n + skippedRows(s), 0)) : 0;
 
     const bySpec = new Map<string, TestResult[]>();
     let total = 0;
@@ -162,15 +174,18 @@ export function parseJUnit(xml: string, options: { strict?: boolean } = {}): Spe
             if (!visit(child, here)) childrenCounted = false;
         }
         if (!options.strict) return true;
-        const declared = checkCounts(suite, total - before, failed - failedBefore);
+        const declared = checkCounts(suite, total - before, failed - failedBefore, Math.max(unlisted, unlistedIn(suite, skippedRows(suite))));
         return declared === total - before || (childrenCounted && (declared === local || (declared === undefined && local === 0)));
     };
+    // Every test pending: no row at all, and the header says so. The spec ran and is skipped, not unread.
+    const header = doc.testsuites as Node | undefined;
+    if (header && documentFile && Number(attr(header, 'skipped')) > 0 && attr(header, 'tests') === attr(header, 'skipped') && !roots.some(hasRows)) return [specResultOf(documentFile, [], errorSignature)];
     let counted = true;
     for (const s of roots) {
         if (!visit(s, [])) counted = false;
     }
     if (options.strict) {
-        const declared = doc.testsuites ? checkCounts(doc.testsuites as Node, total, failed) : undefined;
+        const declared = doc.testsuites ? checkCounts(doc.testsuites as Node, total, failed, unlisted) : undefined;
         if (!total || (declared !== undefined ? declared !== total : !counted)) throw new Error('missing or inconsistent JUnit test count');
     }
     return [...bySpec].map(([spec, tests]) => specResultOf(spec, tests, errorSignature));
