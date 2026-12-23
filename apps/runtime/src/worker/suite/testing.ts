@@ -504,6 +504,8 @@ export interface FakeSuiteWorld {
     overheadMs?: number;
     /** Pads every report file by this many bytes, past the exec's 16 KiB stdout cap. */
     reportPadBytes?: number;
+    /** How many times longer a spec takes on that claim's host (a host whose CPU the provider gave to others). Default: 1. */
+    slowdown?: (claimId: string, spec: string) => number;
     /** What the runner spends once per command before its first spec (verify, browser, app warm-up): the report counts none of it. */
     startMs?: number;
     /** An acquire this answers a number for takes that long to be ready (a slow boot of the PR build on its host). */
@@ -679,7 +681,7 @@ export class FakeSuiteCell {
         for (const spec of specs) {
             const plan = this.world.specs[spec] ?? {};
             const sequence = plan[side] ?? ['pass'];
-            const ms = (side === 'main' ? plan.mainMs : undefined) ?? plan.ms ?? 20_000;
+            const ms = ((side === 'main' ? plan.mainMs : undefined) ?? plan.ms ?? 20_000) * (this.world.slowdown?.(claim.claimId, spec) ?? 1);
             const outcome = sequence[Math.min(this.attempts.get(`${side}|${spec}`) ?? 0, sequence.length - 1)];
             this.attempts.set(`${side}|${spec}`, (this.attempts.get(`${side}|${spec}`) ?? 0) + 1);
             if (outcome === 'crash') {

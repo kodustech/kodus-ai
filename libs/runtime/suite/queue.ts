@@ -96,6 +96,19 @@ export function tailTargetMs(targetMs: number, restMs: number, shards: number): 
     return Math.min(targetMs, Math.max(QUEUE_TAIL_PULL_MS, Math.ceil(restMs / Math.max(1, shards))));
 }
 
+/** What a pull is allowed past twice its specs' stored times before an idle shard runs it too: the runner's start and one spec's retries. */
+export const QUEUE_OVERDUE_MS = 90_000;
+
+/** How long a pull may run before it is overdue: twice its specs' stored times and `QUEUE_OVERDUE_MS`. Undefined with a spec nothing is stored for. */
+export function pullDueMs(estimates: ReadonlyArray<number | undefined>): number | undefined {
+    let sum = 0;
+    for (const ms of estimates) {
+        if (ms === undefined) return undefined;
+        sum += ms;
+    }
+    return 2 * sum + QUEUE_OVERDUE_MS;
+}
+
 /** What a claim that was not finished becomes: back in the queue while it has attempts left, else abandoned (the engine reports it `infra`). */
 export function afterLostClaim(attempts: number, maxAttempts: number = QUEUE_MAX_ATTEMPTS): 'queued' | 'abandoned' {
     return attempts < maxAttempts ? 'queued' : 'abandoned';
