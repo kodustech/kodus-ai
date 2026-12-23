@@ -39,7 +39,7 @@ export function loadPushSetupConfig(env: NodeJS.ProcessEnv = process.env): PushS
  * by commas. Unset, no environment is repaired. An entry that is not that pair is left out and told to `onBadEntry`, never thrown:
  * the worker that loads this also runs the code reviews.
  */
-export function loadE2eRepairConfig(env: NodeJS.ProcessEnv = process.env, onBadEntry: (problem: string) => void = () => undefined): E2eRepairConfig {
+export function loadE2eRepairConfig(onBadEntry: (problem: string) => void, env: NodeJS.ProcessEnv = process.env): E2eRepairConfig {
     const environments = (env.API_RUNTIME_E2E_REPAIR_ENVIRONMENTS ?? '')
         .split(',')
         .map((s) => s.trim())

@@ -33,7 +33,7 @@ import { RuntimeApiModule } from './runtime-api.module';
         RuntimeTriggerConsumer,
         RuntimeWebhookReconcilerCron,
         RuntimePushSetupCron,
-        { provide: RUNTIME_E2E_REPAIR_CONFIG, useFactory: () => loadE2eRepairConfig(process.env, (message) => createLogger('RuntimeE2eRepair').error({ message, context: 'RuntimeE2eRepair' })) },
+        { provide: RUNTIME_E2E_REPAIR_CONFIG, useFactory: () => loadE2eRepairConfig((message) => createLogger('RuntimeE2eRepair').error({ message, context: 'RuntimeE2eRepair' })) },
         { provide: RUNTIME_E2E_REPAIR_READER, inject: [RuntimeReadDb], useFactory: (db: RuntimeReadDb) => new PgE2eRepairReader(db) },
         {
             provide: RUNTIME_REPAIR_WORKSPACES,
