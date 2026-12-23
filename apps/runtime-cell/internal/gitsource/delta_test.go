@@ -120,6 +120,11 @@ func (f *forge) Revoke(context.Context, string) error {
 // fetch is the cell's fetch of sha, with cache when given.
 func (f *forge) fetch(cache *tarball.RepoCache, sha string) (string, tarball.Stats) {
 	f.t.Helper()
+	return f.fetchAs(cache, sha, false)
+}
+
+func (f *forge) fetchAs(cache *tarball.RepoCache, sha string, whole bool) (string, tarball.Stats) {
+	f.t.Helper()
 	g := GitHub{APIBase: f.srv.URL + "/api/v3"}
 	repo := protocol.RepoRef{Provider: protocol.GitProviderGithub, APIBase: g.APIBase, FullName: "acme/shop"}
 	url, err := g.TarballURL(repo, sha)
@@ -127,7 +132,7 @@ func (f *forge) fetch(cache *tarball.RepoCache, sha string) (string, tarball.Sta
 		f.t.Fatal(err)
 	}
 	dest := filepath.Join(f.t.TempDir(), "repo")
-	st, err := tarball.FetchExtractRevoke(context.Background(), tarball.FetchOptions{URL: url, Token: testToken, Dest: dest, WorkDir: f.t.TempDir(), Extractor: tarball.InProcessExtractor{}, Revoker: f, Cache: cache, RepoKey: "github " + repo.FullName, SHA: sha, Delta: g.DeltaFor(repo)})
+	st, err := tarball.FetchExtractRevoke(context.Background(), tarball.FetchOptions{URL: url, Token: testToken, Dest: dest, WorkDir: f.t.TempDir(), Extractor: tarball.InProcessExtractor{}, Revoker: f, Cache: cache, RepoKey: "github " + repo.FullName, SHA: sha, Delta: g.DeltaFor(repo), Whole: whole})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -261,6 +266,25 @@ func TestADirectoryComesAndGoesWithItsAttributes(t *testing.T) {
 		want, _ := f.fetch(nil, step[1])
 		sameTree(t, got, want)
 	}
+}
+
+// The commit a setup fetched is what later claims differ from, not the one
+// its host already held.
+func TestASetupKeepsItsCommitForTheNextDelta(t *testing.T) {
+	f := newForge(t)
+	cache := &tarball.RepoCache{Dir: filepath.Join(t.TempDir(), "repo-cache")}
+	f.fetch(cache, f.commit(map[string]string{"a.txt": "a"}))
+	setup := f.commit(map[string]string{"a.txt": "b", "b.txt": "b"})
+	if _, st := f.fetchAs(cache, setup, true); st.Source != tarball.SourceDownload {
+		t.Fatalf("%+v", st)
+	}
+	head := f.commit(map[string]string{"a.txt": "c"})
+	got, st := f.fetch(cache, head)
+	if st.Source != tarball.SourceDelta || st.DeltaBase != setup || st.DeltaFiles != 1 {
+		t.Fatalf("%+v", st)
+	}
+	want, _ := f.fetch(nil, head)
+	sameTree(t, got, want)
 }
 
 func TestTheSameCommitComesFromTheCacheWithNoDownload(t *testing.T) {

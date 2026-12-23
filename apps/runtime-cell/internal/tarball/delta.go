@@ -172,6 +172,9 @@ func fromCache(ctx context.Context, o FetchOptions, dest string) (st Stats, ok b
 	if len(have) == 0 {
 		return Stats{}, false, "no cached commit"
 	}
+	if o.Whole {
+		return Stats{}, false, "a setup keeps its commit whole"
+	}
 	if o.Delta == nil {
 		return Stats{}, false, "no delta source"
 	}

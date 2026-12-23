@@ -124,6 +124,10 @@ type FetchOptions struct {
 	RepoKey string
 	SHA     string
 	Delta   DeltaSource
+	// Whole downloads a commit the cache does not hold instead of taking its
+	// difference, and keeps it: a setup's, since later claims start from it
+	// and a difference grows with every commit since.
+	Whole bool
 }
 
 // revokeAttempts and revokeBackoff: a revocation is tried again on a

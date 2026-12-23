@@ -176,6 +176,7 @@ func (p *preparation) fetchRepo(at repoAt, url, token string, hub *hubRepo, dest
 		if a.cfg.Delta != nil {
 			o.Delta = a.cfg.Delta(at.repo)
 		}
+		o.Whole = p.acq.Consumer == protocol.ConsumerSetup
 	}
 	began := time.Now()
 	st, err := tarball.FetchExtractRevoke(p.ctx, o)
