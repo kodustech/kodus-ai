@@ -357,7 +357,7 @@ describe('the account read of a scan with Cloud Environment', () => {
     afterEach(() => jest.restoreAllMocks());
 
     it('keeps the worst findings first, capped and without fixes, and says what the cloud refused', async () => {
-        const findings = Array.from({ length: 60 }, (_, n) => ({
+        const findings = Array.from({ length: 120 }, (_, n) => ({
             module: 'posture',
             severity: n ? 'low' : 'critical',
             kind: n ? 'hygiene' : 'exposure',
@@ -384,7 +384,8 @@ describe('the account read of a scan with Cloud Environment', () => {
             connectionId: connection,
             name: 'Prod',
             status: 'partial',
-            total: 60,
+            total: 120,
+            severeLeftOut: [],
         });
         expect(account.findings).toHaveLength(ACCOUNT_FINDINGS_LIMIT);
         expect(account.findings[0].title).toBe('Bucket is public');

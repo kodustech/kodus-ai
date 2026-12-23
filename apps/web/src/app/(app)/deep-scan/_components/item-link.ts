@@ -40,11 +40,29 @@ export function cloudOf(report: Report) {
         resources: resourcesOf(p.findings),
     }));
     const covered = new Set(ranked.flatMap((r) => r.findings.map((f) => f.id)));
+    // More advisories of a package on a resource an item already covers are
+    // the same work: they join it, never a second row.
+    const onIt = new Map(
+        (report.cloudPriorities ?? []).flatMap((p, i) =>
+            p.findings.flatMap((f) =>
+                f.kind === "vulnerability" && f.package
+                    ? [[[f.account, f.package, f.resource].join("\0"), i]]
+                    : [],
+            ),
+        ) as [string, number][],
+    );
     const rest = (report.accounts ?? []).flatMap((account) => {
         const groups = new Map<string, Finding[]>();
         for (const f of account.findings ?? []) {
             if (findingIds(account.name, f).every((id) => covered.has(id)))
                 continue;
+            const same = onIt.get(
+                [account.name, f.package, f.resource].join("\0"),
+            );
+            if (f.kind === "vulnerability" && same !== undefined) {
+                ranked[same].findings.push(...queueFindings(account.name, f));
+                continue;
+            }
             const [issue] = groupIssues([asAccountFinding(f)]);
             // Kinds the product no longer reports.
             if (!issue) continue;
@@ -76,8 +94,8 @@ const asAccountFinding = (f: Finding) =>
     }) as unknown as AccountFinding;
 
 /**
- * Accounts with more findings than the report keeps: the list holds the
- * worst of them, never all.
+ * Accounts with more findings than the report keeps: the list holds some of
+ * each check, never all.
  */
 export const cloudCut = (report: Report) =>
     (report.accounts ?? []).flatMap((a) => {

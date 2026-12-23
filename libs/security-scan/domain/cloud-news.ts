@@ -1,3 +1,4 @@
+import { severeCut } from './cloud-groups';
 import type { CountedReport } from './report-changes';
 
 /**
@@ -32,9 +33,7 @@ function checks(account: Account, module: string) {
 /** Whether the account's read of `module` holds everything severe in it. */
 function readInFull(account: Account, module: string): boolean {
     if (account.modules?.[module] !== 'read') return false;
-    const kept = account.findings ?? [];
-    // Findings are kept worst first: all severe, and more were found.
-    if (account.total > kept.length && kept.every(severe)) return false;
+    if (severeCut(account, module)) return false;
     const c = account.coverage;
     if (module === 'threats') return !c?.threats?.incomplete;
     if (module === 'posture') return !c?.buckets?.notRead;

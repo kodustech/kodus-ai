@@ -5,6 +5,7 @@
  * a first complete read is not taken for "N new", nor an unread area for
  * "all fixed". Pure, no I/O: the web bundles it.
  */
+import { severeCut } from './cloud-groups';
 import { partialAreas } from './read-gaps';
 
 export type ChangeArea =
@@ -115,6 +116,7 @@ export type CountedReport = {
         name: string;
         status: string;
         total: number;
+        severeLeftOut?: string[];
         modules?: Partial<Record<string, string>>;
         coverage?: {
             buckets?: { notRead?: number };
@@ -234,11 +236,10 @@ export function reportCounts(
                 id: 'cloud:' + account.connectionId,
                 area: 'cloud',
                 account: account.name,
-                // Kept findings are worst first and capped: when every kept
-                // one is severe and more were found, the count is a floor.
+                // The list is capped: with a severe one left out, the count
+                // is a floor.
                 count:
-                    account.status !== 'read' ||
-                    (worst === kept.length && account.total > kept.length)
+                    account.status !== 'read' || severeCut(account)
                         ? undefined
                         : worst,
             });
@@ -273,9 +274,7 @@ export function areaGap(
         if (!account) return undefined;
         if (account.status !== 'read')
             return 'did not read the account in full';
-        const kept = account.findings ?? [];
-        return kept.every((f) => severe(f.severity)) &&
-            account.total > kept.length
+        return severeCut(account)
             ? 'found more cloud findings than it lists'
             : undefined;
     }

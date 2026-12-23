@@ -191,3 +191,21 @@ it('accepts one priority that covers every finding: one fix can solve them all',
     expect(priorities).toHaveLength(1);
     expect(priorities[0].findings).toHaveLength(TRIAGE_FINDINGS);
 });
+
+it('does not call a vulnerable package or a failed control a threat', () => {
+    const rows = (['vulnerability', 'account', undefined] as const).map(
+        (kind, i) => ({
+            severity: 'critical' as const,
+            ...(kind && { kind }),
+            module: 'threats',
+            title: 'Finding ' + i,
+            resource: 'r-' + i,
+            source: 'Security Hub',
+            account: 'Prod',
+        }),
+    );
+    // Only the one of an older scan, which recorded no kind, may be a threat.
+    expect(
+        resolveTriage({ priorities: [] }, rows as never).map((p) => p.title),
+    ).toEqual(['Finding 2']);
+});

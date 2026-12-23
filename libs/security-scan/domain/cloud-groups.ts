@@ -257,6 +257,87 @@ export function compareCloudGroups(
     );
 }
 
+const isSevere = (f: { severity?: string }) =>
+    f.severity === 'critical' || f.severity === 'high';
+
+/**
+ * The findings a report keeps when an account has more than it can hold: one
+ * of every check, most urgent check first, before a second of any. One package
+ * on eighty images would otherwise fill the list and hide a server open to the
+ * internet. `severeLeftOut` names the modules with a critical or high finding
+ * that was not kept: a count of those is a floor.
+ */
+export function keepFindings<
+    F extends {
+        severity: CloudSeverity;
+        kind?: CloudKind;
+        module: string;
+        title: string;
+        source?: string;
+        package?: string;
+    },
+>(findings: F[], limit: number): { kept: F[]; severeLeftOut?: string[] } {
+    if (findings.length <= limit) return { kept: findings };
+    const checks = new Map<string, F[]>();
+    for (const f of findings) {
+        const { key } = cloudGroupKey(f.kind ?? 'account', f);
+        checks.set(key, [...(checks.get(key) ?? []), f]);
+    }
+    const queue = [...checks.values()]
+        .map((group) => {
+            group.sort(
+                (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
+            );
+            const [worst] = group;
+            return {
+                group,
+                kind: worst.kind ?? ('account' as const),
+                title: worst.title,
+                severity: worst.severity,
+                origin: worst.source,
+                count: group.length,
+            };
+        })
+        .sort(compareCloudGroups)
+        .map((c) => c.group);
+    const kept: F[] = [];
+    for (let turn = 0; kept.length < limit; turn++)
+        for (const group of queue)
+            if (group[turn] && kept.length < limit) kept.push(group[turn]);
+    const held = new Set(kept);
+    return {
+        kept,
+        severeLeftOut: [
+            ...new Set(
+                findings
+                    .filter((f) => isSevere(f) && !held.has(f))
+                    .map((f) => f.module),
+            ),
+        ].sort(),
+    };
+}
+
+/**
+ * Whether the report left out a critical or high finding, of one module when
+ * given. A report from before `severeLeftOut` kept the worst first: all it
+ * kept being severe, with more found, means some may be missing.
+ */
+export function severeCut(
+    account: {
+        total: number;
+        findings?: { severity?: string }[];
+        severeLeftOut?: string[];
+    },
+    module?: string,
+): boolean {
+    if (account.severeLeftOut)
+        return module
+            ? account.severeLeftOut.includes(module)
+            : account.severeLeftOut.length > 0;
+    const kept = account.findings ?? [];
+    return account.total > kept.length && kept.every(isSevere);
+}
+
 /** What a group means and the first thing to do, in plain words. */
 export type CloudCopy = { meaning: string; step: string };
 

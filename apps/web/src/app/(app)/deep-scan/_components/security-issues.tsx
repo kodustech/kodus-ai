@@ -146,7 +146,7 @@ export function SecurityIssues({
         ),
         ...cut.map(
             (a) =>
-                `Showing the ${a.listed.toLocaleString("en-US")} most severe of ${a.total.toLocaleString("en-US")} cloud findings in ${a.name}.`,
+                `Showing ${a.listed.toLocaleString("en-US")} of ${a.total.toLocaleString("en-US")} cloud findings in ${a.name}. Coverage, Cloud has them all.`,
         ),
         capped &&
             `Dependencies and infrastructure are listed for the ${MAX_REPOSITORIES} repositories scanned last. Pick a repository to see its own.`,

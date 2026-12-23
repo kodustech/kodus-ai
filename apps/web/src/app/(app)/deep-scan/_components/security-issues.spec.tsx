@@ -630,12 +630,42 @@ describe("what the cloud read found", () => {
         );
     });
 
+    it("keeps one row for a package on a resource the ranking already chose", async () => {
+        const chosen = cve("CVE-2026-1", "i-1");
+        report("s", [], {
+            ...account([
+                chosen,
+                cve("CVE-2026-2", "i-1"),
+                cve("CVE-2026-3", "i-2"),
+            ]),
+            cloudPriorities: [
+                {
+                    title: "Patch zlib on i-1",
+                    why: "w",
+                    impact: "i",
+                    fix: "f",
+                    findings: [{ ...chosen, account: "prod" }],
+                },
+            ],
+        });
+        show({ scans: [scan("s", { analyses: ["cloud"] })] });
+        await waitFor(() =>
+            expect(titles().sort()).toEqual([
+                "Known vulnerabilities in zlib",
+                "Patch zlib on i-1",
+            ]),
+        );
+        const rest = rowOf("Known vulnerabilities in zlib").textContent;
+        expect(rest).toContain("i-2");
+        expect(rest).not.toContain("i-1");
+    });
+
     it("says how many findings the account has beyond the ones listed", async () => {
         report("s", [], account([bucket], 1025));
         show({ scans: [scan("s", { analyses: ["cloud"] })] });
         expect(
             await screen.findByText(
-                /Showing the 1 most severe of 1,025 cloud findings in prod/,
+                /Showing 1 of 1,025 cloud findings in prod\. Coverage, Cloud has them all\./,
             ),
         ).toBeTruthy();
     });

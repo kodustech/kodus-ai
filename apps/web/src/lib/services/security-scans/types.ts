@@ -240,7 +240,9 @@ export type SecurityScan = {
                 };
             };
             total: number;
-            /** The worst findings, capped: older than 50 may be left out of this list. */
+            /** Modules with a critical or high finding left out of `findings`. */
+            severeLeftOut?: string[];
+            /** Capped: one of every check before a second of any. `total` counts all. */
             findings?: {
                 severity: "critical" | "high" | "medium" | "low";
                 kind?: string;
@@ -248,6 +250,7 @@ export type SecurityScan = {
                 resource: string;
                 /** One setting on many buckets: the names; `resource` says how many. */
                 resources?: string[];
+                package?: string;
             }[];
         }[];
         /** The review's ranking of the account findings; plugin managers only. */

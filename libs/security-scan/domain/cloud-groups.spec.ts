@@ -8,6 +8,8 @@ import {
     compareCloudGroups,
     countIsFloor,
     countText,
+    keepFindings,
+    severeCut,
     type CloudKind,
     type CloudSeverity,
 } from './cloud-groups';
@@ -362,5 +364,67 @@ describe('cloudGroupCopy', () => {
         });
         expect(copy.meaning).toBe('Something is wrong.');
         expect(copy.step).toMatch(/^Not checked: /);
+    });
+});
+
+describe('keepFindings', () => {
+    const f = (over: Record<string, unknown> = {}) => ({
+        module: 'threats',
+        kind: 'vulnerability' as CloudKind,
+        severity: 'critical' as CloudSeverity,
+        title: 'CVE-2026-1 - zlib',
+        package: 'zlib',
+        source: 'Security Hub',
+        resource: 'image',
+        ...over,
+    });
+    const login = f({
+        module: 'network',
+        kind: 'exposure',
+        severity: 'high',
+        title: 'Remote login is open to the whole internet',
+        package: undefined,
+        source: 'EC2',
+    });
+    const key = f({
+        module: 'access',
+        kind: 'account',
+        severity: 'medium',
+        title: 'Access keys nobody used in 90 days still work',
+        package: undefined,
+        source: 'IAM',
+    });
+    const images = Array.from({ length: 80 }, (_, i) =>
+        f({ resource: 'image-' + i }),
+    );
+
+    it('keeps one of every check before a second of any, most urgent first', () => {
+        const { kept, severeLeftOut } = keepFindings(
+            [...images, login, key],
+            10,
+        );
+        expect(kept).toHaveLength(10);
+        expect(kept.slice(0, 3).map((k) => k.title)).toEqual([
+            login.title,
+            'CVE-2026-1 - zlib',
+            key.title,
+        ]);
+        expect(severeLeftOut).toEqual(['threats']);
+    });
+
+    it('keeps everything that fits, and marks no cut', () => {
+        expect(keepFindings([login, key], 10)).toEqual({ kept: [login, key] });
+    });
+
+    it('says a severe one was left out, per module', () => {
+        const cut = { total: 82, findings: [login, key] };
+        const now = { ...cut, severeLeftOut: ['threats'] };
+        expect(severeCut(now)).toBe(true);
+        expect(severeCut(now, 'threats')).toBe(true);
+        expect(severeCut(now, 'network')).toBe(false);
+        expect(severeCut({ ...cut, severeLeftOut: [] })).toBe(false);
+        // Before the mark, the list was worst first.
+        expect(severeCut({ total: 82, findings: [login] })).toBe(true);
+        expect(severeCut(cut)).toBe(false);
     });
 });

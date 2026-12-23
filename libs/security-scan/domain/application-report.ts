@@ -228,6 +228,11 @@ export type AccountSummary = {
     /** The public values the sign-in was made with. Older scans lack it. */
     signedWith?: import('./cloud-sign-in').SignedWith;
     total: number;
+    /**
+     * Set when the account had more findings than the report keeps: the modules
+     * with a critical or high one that was left out. Older scans lack it.
+     */
+    severeLeftOut?: string[];
     /** What the read covered: region, buckets and the Security Hub filter. Older scans lack it. */
     coverage?: {
         region?: string;

@@ -89,7 +89,8 @@ export function triageInput(
 const SERIOUS_KINDS = new Set(['exposure', 'threat']);
 const isSerious = (f: { severity: string; kind?: string; module?: string }) =>
     (f.severity === 'critical' || f.severity === 'high') &&
-    (SERIOUS_KINDS.has(f.kind ?? '') || f.module === 'threats');
+    // The threats module also carries vulnerable packages and failed controls.
+    (f.kind ? SERIOUS_KINDS.has(f.kind) : f.module === 'threats');
 
 /**
  * Keeps only priorities that point at findings the read found, then adds,
@@ -130,7 +131,7 @@ export function resolveTriage(
         left.map(({ usedIn: _usedIn, ...f }) => ({
             title: f.title,
             why:
-                (f.kind === 'threat' || f.module === 'threats'
+                (f.kind === 'threat' || (!f.kind && f.module === 'threats')
                     ? 'A ' + f.severity + ' threat'
                     : 'A ' + f.severity + ' exposure') +
                 ' the account read found. Kodus lists every one, ranked or not.',

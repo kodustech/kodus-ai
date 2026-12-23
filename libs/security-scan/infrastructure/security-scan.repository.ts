@@ -82,6 +82,7 @@ const REPORT_COUNT_FIELDS = {
     'applicationReport.accounts.name': 1,
     'applicationReport.accounts.status': 1,
     'applicationReport.accounts.total': 1,
+    'applicationReport.accounts.severeLeftOut': 1,
     'applicationReport.accounts.modules': 1,
     'applicationReport.accounts.coverage.buckets.notRead': 1,
     'applicationReport.accounts.coverage.threats.incomplete': 1,

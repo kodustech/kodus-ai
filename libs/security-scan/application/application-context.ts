@@ -39,6 +39,7 @@ import {
     storageKinds,
     storageName,
 } from '../domain/cloud-connection';
+import { keepFindings } from '../domain/cloud-groups';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import {
     groupBucketFindings,
@@ -817,7 +818,7 @@ async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
 }
 
 /** Findings kept per connection on the scan: the rest stay in the account check. */
-export const ACCOUNT_FINDINGS_LIMIT = 50;
+export const ACCOUNT_FINDINGS_LIMIT = 100;
 /**
  * What the scan keeps of one account read: worst first and capped, with the
  * provider's recommendation as plain text but never its links or commands. A read that failed, or that the cloud refused
@@ -907,6 +908,10 @@ export function accountSummary(
         ...(report.network && { network: report.network }),
         ...(report.access && { access: report.access }),
     };
+    const { kept, severeLeftOut } = keepFindings(
+        groupBucketFindings(report.findings),
+        ACCOUNT_FINDINGS_LIMIT,
+    );
     return {
         ...base,
         status: nothingRead ? 'failed' : refused || gaps ? 'partial' : 'read',
@@ -918,36 +923,35 @@ export function accountSummary(
         ...(Object.keys(modules ?? {}).length && { modules }),
         ...(Object.keys(coverage).length && { coverage }),
         total: report.findings.length,
-        findings: groupBucketFindings(report.findings)
-            .slice(0, ACCOUNT_FINDINGS_LIMIT)
-            .map(
-                ({
-                    severity,
-                    resources,
-                    kind,
-                    module,
-                    title,
-                    resource,
-                    source,
-                    detail,
-                    fix,
-                    package: pkg,
-                    fixedIn,
-                    code,
-                }) => ({
-                    severity,
-                    ...(kind ? { kind } : {}),
-                    module,
-                    title,
-                    resource: withoutPeople(resource),
-                    ...(resources ? { resources } : {}),
-                    source,
-                    ...(detail ? { detail: untrusted(detail) } : {}),
-                    ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),
-                    ...(pkg ? { package: pkg } : {}),
-                    ...(fixedIn ? { fixedIn: untrusted(fixedIn) } : {}),
-                    ...(code ? { code } : {}),
-                }),
-            ),
+        ...(severeLeftOut && { severeLeftOut }),
+        findings: kept.map(
+            ({
+                severity,
+                resources,
+                kind,
+                module,
+                title,
+                resource,
+                source,
+                detail,
+                fix,
+                package: pkg,
+                fixedIn,
+                code,
+            }) => ({
+                severity,
+                ...(kind ? { kind } : {}),
+                module,
+                title,
+                resource: withoutPeople(resource),
+                ...(resources ? { resources } : {}),
+                source,
+                ...(detail ? { detail: untrusted(detail) } : {}),
+                ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),
+                ...(pkg ? { package: pkg } : {}),
+                ...(fixedIn ? { fixedIn: untrusted(fixedIn) } : {}),
+                ...(code ? { code } : {}),
+            }),
+        ),
     };
 }

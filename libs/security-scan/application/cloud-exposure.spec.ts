@@ -378,6 +378,16 @@ describe('cloudNews', () => {
             0,
         );
     });
+    it('compares a module the report kept whole, whatever another one left out', () => {
+        const before = at([f('i-1')]);
+        const [account] = before.accounts;
+        const cut = (severeLeftOut: string[]) => ({
+            accounts: [{ ...account, total: 900, severeLeftOut }],
+        });
+        const now = at([f('i-1'), f('i-1', 'Public disk')]);
+        expect(cloudNews(now, [cut(['threats'])])).toBe(1);
+        expect(cloudNews(now, [cut(['network'])])).toBe(0);
+    });
     it('ignores what is not serious', () => {
         expect(
             cloudNews(at([{ ...f('i-1'), severity: 'low' }]), [at([])]),
