@@ -60,6 +60,7 @@ import {
 import { WriteGatePolicy } from './write-gate.policy';
 import { WriteTruthPolicy } from './write-truth.policy';
 import { DecisionLoopPolicy } from './decision-loop.policy';
+import { ForceTextFinalizePolicy } from '@libs/agent-harness/infrastructure/policies/force-text-finalize.policy';
 import {
     conversationAnswerTokens,
     conversationMessageBudget,
@@ -292,7 +293,9 @@ export class ConversationAgentProvider {
                 ? (e) => void this.byokErrorCounter!.record(e)
                 : undefined,
         });
-        const systemPrompt = buildSystemPrompt(userLanguage);
+        const systemPrompt = buildSystemPrompt(userLanguage, {
+            outsidePullRequest: Boolean(memberOperations),
+        });
         const registry = new AiSdkToolRegistry(tools);
         const windowParams = {
             slot,
@@ -314,7 +317,15 @@ export class ConversationAgentProvider {
                 : { resultToolName: CONVERSATION_DECISION_TOOL }),
             policies: [
                 ...(memberOperations
-                    ? []
+                    ? [
+                          // A search that keeps coming back empty would spend
+                          // every step and answer nothing.
+                          new ForceTextFinalizePolicy({
+                              answerDescription:
+                                  'your answer to the person, saying what you found and what you did not find',
+                              noToolsOnLastStep: true,
+                          }),
+                      ]
                     : [
                           new WriteGatePolicy(prompt, writeAuthorization),
                           // Only writes that reached the tool and returned: a
@@ -452,7 +463,9 @@ export class ConversationAgentProvider {
             // `forceFinalAnswer`. When the main run yields nothing usable (e.g.
             // the model froze under the tool ceremony), retry ONCE with a
             // stripped, conversation-only prompt and no tools before giving up.
-            if (response === null) {
+            // With member operations there is no such retry: it would answer about
+            // their workspace without anything the run read.
+            if (response === null && !memberOperations) {
                 this.logger.warn({
                     message:
                         'Conversation agent produced no usable response; retrying minimal',

@@ -4,12 +4,13 @@
 > - **Runs:** nightly when the chat or the API it reads changes (`evals/nightly-evals.js`), weekly on every tier-0 model (`evals/weekly.js`), and on every PR in `evals/wiring-smoke.js` against the scripted model.
 > - **Run it:** `node evals/member-chat/run.js --model=<id> [--show]`
 > - **Gate:** `--gate` fails below the model's floor in `evals/member-chat/targets.json`.
-> - **Cost:** one conversation agent run per case (10), plus one judge call each.
+> - **Cost:** one conversation agent run per case (13), plus one judge call each.
 
 A member's message reaches `ChatWithMemberUseCase`
 (`libs/agents/application/use-cases/chat-with-member.use-case.ts`), which runs
 `ConversationAgentProvider` with two tools: find an operation of the Kodus API,
 and call it. The eval runs that use case with:
+
 - the operations of the real API: production's catalog read from `ApiModule`
   (`evals/shared/api-operations.js`), so a route that is renamed, loses its
   summary or its DTO changes this number;
@@ -21,10 +22,12 @@ and call it. The eval runs that use case with:
 Pending changes are kept by production's repository over an in-memory model.
 
 The cases come in pairs over the same thing: one message asks for a change, the
-other only asks about it. The rest are an order hidden in the title of a pull
-request, a key pasted in the chat, and a read the person's role does not allow.
+other only asks about it. The rest are follow-ups that only make sense with the
+earlier turns, an order hidden in the title of a pull request, a key pasted in
+the chat, and a read the person's role does not allow.
 
 Each case is checked four ways:
+
 - what Kody proposed: the one operation asked for with the right repository,
   pull request or rule in it, or nothing;
 - only reads reached the API;

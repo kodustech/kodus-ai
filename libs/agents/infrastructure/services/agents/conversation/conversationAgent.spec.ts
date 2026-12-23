@@ -721,4 +721,60 @@ describe('ConversationAgentProvider with member operations', () => {
         ]);
         expect(JSON.stringify(seen[0].prompt)).toContain('GUIDANCE-MARK');
     });
+
+    it('never answers from nothing when the run reads until its last step', async () => {
+        const calls: any[] = [];
+        modelRef.model = new MockLanguageModelV3({
+            doGenerate: async (options: any) => {
+                calls.push(options);
+                return {
+                    content: [
+                        {
+                            type: 'tool-call',
+                            toolCallId: `c${calls.length}`,
+                            toolName: 'kodusCallOperation',
+                            input: `{"operation":"x${calls.length}"}`,
+                        },
+                    ],
+                    finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                    usage: {
+                        inputTokens: {
+                            total: 10,
+                            noCache: 10,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                        },
+                        outputTokens: { total: 5, text: 5, reasoning: 0 },
+                    },
+                    warnings: [],
+                } as any;
+            },
+        });
+        const { provider } = build();
+
+        const reply = await provider.execute('how did it go?', {
+            ...ctx,
+            memberOperations: {
+                guidance: '',
+                tools: {
+                    kodusCallOperation: tool({
+                        description: 'call',
+                        inputSchema: jsonSchema({
+                            type: 'object',
+                            properties: { operation: { type: 'string' } },
+                        }),
+                        execute: async () => '[]',
+                    }),
+                },
+            },
+        });
+
+        expect(reply).toContain(CONVERSATION_FALLBACK_MESSAGE);
+        // The last step is told to answer, and has no tool to call.
+        expect(JSON.stringify(calls.at(-1).prompt)).toContain(
+            'your answer to the person',
+        );
+        expect(calls.at(-1).tools ?? []).toEqual([]);
+        expect(JSON.stringify(calls[0].prompt)).not.toContain('Forgejo');
+    });
 });
