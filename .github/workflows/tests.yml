@@ -186,7 +186,7 @@ jobs:
 
             - name: List all expected suites before partitioning
               if: matrix.kind == 'unit' && matrix.shard == 1
-              run: pnpm exec jest --config jest.config.ts --maxWorkers=1 --listTests --json > /tmp/jest-inventory.json
+              run: NODE_OPTIONS=--experimental-vm-modules pnpm exec jest --config jest.config.ts --maxWorkers=1 --listTests --json > /tmp/jest-inventory.json
 
             - name: Run unit tests
               if: matrix.kind == 'unit'
