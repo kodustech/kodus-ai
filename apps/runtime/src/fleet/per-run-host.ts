@@ -69,6 +69,8 @@ export interface SetupHostAdoption {
     providerId: string;
     /** What the host was created from: the environment's ready template, or the pool's cell base. */
     source: 'template' | 'base';
+    /** The pool's cell base when the host was created: its disk holds that base's cell. */
+    cellBase: string;
 }
 
 /**
@@ -84,7 +86,7 @@ export interface SetupHostAdopter {
      * The setup's host is gone and no build adopted it (it ended for any reason: nothing adopted it, the offer timed out, it
      * expired or failed, the pool is not adoptable): the build starts the old way, for the admitted image pools. Never throws.
      */
-    ended(req: Omit<SetupHostAdoption, 'providerId' | 'source'>): Promise<void>;
+    ended(req: Omit<SetupHostAdoption, 'providerId' | 'source' | 'cellBase'>): Promise<void>;
 }
 
 /** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
@@ -802,7 +804,7 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
         if (adopt && !adopt.adopted && !s.asked && s.claims === 0 && s.pushes === 0) {
             waitingSince ??= s.now;
             if (s.now - waitingSince <= ADOPT_WAIT_MS) {
-                const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source }), FLEET_STEP_RETRY);
+                const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source, cellBase: cellBaseOf(pool.hostClass) ?? '' }), FLEET_STEP_RETRY);
                 if (answer === 'adopted' || answer === 'wait') {
                     adopt.adopted = answer === 'adopted';
                     await d.sleep(t.serveCheckMs);
