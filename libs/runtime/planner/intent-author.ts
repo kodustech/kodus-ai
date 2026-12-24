@@ -343,14 +343,13 @@ const hasToken = (text: string, value: string) => {
 /** The first `max` characters of a text, never half of a character outside the BMP. */
 const cutCodePoints = (s: string, max: number) => Array.from(s).slice(0, max).join('');
 
-/** A percent-encoded text decoded, or as it is when its encoding is malformed (`/orders/%`). */
-const decoded = (s: string) => {
-    try {
-        return decodeURIComponent(s);
-    } catch {
-        return s;
-    }
-};
+/**
+ * A percent-encoded text decoded without throwing: a `%` that starts no `%XX` stays as it is (`/orders/%`), and
+ * bytes that are not UTF-8 read as U+FFFD, where `decodeURIComponent` throws on either.
+ */
+const UTF8 = new TextDecoder();
+const decoded = (s: string) =>
+    s.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => UTF8.decode(Uint8Array.from(run.slice(1).split('%'), (h) => parseInt(h, 16))));
 
 /** A request's values by the key that names each: query values, JSON body leaves (by their own key) and path params of a matching entry point. */
 function requestValues(request: { method: string; path: string; body?: unknown }, entryPoints: IntentAuthorInput['entryPoints']): Array<{ key: string; value: string }> {
