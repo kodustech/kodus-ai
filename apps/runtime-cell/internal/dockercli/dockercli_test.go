@@ -44,6 +44,20 @@ func TestErrorsCarryARedactedTailOfStderr(t *testing.T) {
 	}
 }
 
+// The tail of a long output starts at a line: the one the bound went through would carry part of a value.
+func TestTheTailOfStderrStartsAtALine(t *testing.T) {
+	kept := &tail{max: 20}
+	_, _ = kept.Write([]byte("first synthetic-value-01\nlast line\n"))
+	if got := kept.String(); got != "last line\n" {
+		t.Fatalf("tail %q", got)
+	}
+	short := &tail{max: 80}
+	_, _ = short.Write([]byte("first\nlast\n"))
+	if got := short.String(); got != "first\nlast\n" {
+		t.Fatalf("an uncut tail lost a line: %q", got)
+	}
+}
+
 // ps --format joined labels with commas, so a label value
 // "a,kodus.claim=victim" forged a label. inspect returns them as a map.
 func TestInspectReadsLabelsAsAMap(t *testing.T) {

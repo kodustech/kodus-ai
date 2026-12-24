@@ -172,7 +172,7 @@ func TestSessionDrivesHTTPProbesOnlyForItsServiceAndBlanksSetCookie(t *testing.T
 		t.Fatalf("another service got the session: %v", err)
 	}
 	res := &protocol.StepResultBody{Probe: &protocol.ProbeResult{HTTP: &protocol.ProbeResultHTTP{Headers: map[string]string{"Set-Cookie": "sid=rotated-value", "X": "y"}}}}
-	if !carriesSession(c, probe("web")) || carriesSession(c, &protocol.ProbeRunBody{}) {
+	if !mayRotate(c, probe("web")) || mayRotate(c, &protocol.ProbeRunBody{}) {
 		t.Fatal("a session probe is not recognised")
 	}
 	blankSetCookie(res)
@@ -210,15 +210,18 @@ func TestOnlyCredentialProbesSkipDBEvidence(t *testing.T) {
 	}
 }
 
-func TestLoginSessionsFeatureIsOnlyAdvertisedWithTheBrowserRunner(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
+func TestLoginSessionsFeatureNeedsTheBrowserRunnerAndTheVault(t *testing.T) {
+	for _, tc := range []struct{ browser, vault bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 		h := newHarness(t, func(c *Config) {
-			if enabled {
+			if tc.browser {
 				c.BrowserExplore = &explorationRunner{}
 			}
+			if tc.vault {
+				c.BindingReader = func(context.Context, string, string, string, string) (string, error) { return "", nil }
+			}
 		})
-		if slices.Contains(h.a.Hello().Features, protocol.FeatureLoginSessions) != enabled {
-			t.Fatalf("enabled %v features %v", enabled, h.a.Hello().Features)
+		if got := slices.Contains(h.a.Hello().Features, protocol.FeatureLoginSessions); got != (tc.browser && tc.vault) {
+			t.Fatalf("browser %v vault %v: named %v", tc.browser, tc.vault, got)
 		}
 	}
 }

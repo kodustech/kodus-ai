@@ -840,7 +840,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 			extra = append(extra, since("start registry", at))
 		}
 	}
-	a, err := d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, true, reg)
+	a, err := d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, true, true, reg)
 	if err != nil {
 		return "", none, err
 	}
@@ -876,7 +876,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 			release()
 			release = func() {}
 			first := a
-			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, false, reg); err != nil {
+			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, false, true, reg); err != nil {
 				return "", withPhases(first.ran, extra...), err
 			}
 			release = a.release
@@ -908,7 +908,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 			release()
 			release = func() {}
 			first := a
-			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, !stateFallback, reg); err != nil {
+			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, !stateFallback, true, reg); err != nil {
 				return "", withPhases(first.ran, extra...), err
 			}
 			release = a.release
@@ -937,7 +937,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 				return "", withPhases(first.ran, extra...), ctx.Err()
 			case <-d.clock.After(usernsRetryWait):
 			}
-			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, !stateFallback, reg); err != nil {
+			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, !stateFallback, true, reg); err != nil {
 				return "", withPhases(first.ran, extra...), err
 			}
 			release = a.release
@@ -948,6 +948,26 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 		} else if why != "" {
 			d.log().Info("build.retry.skipped", "machine", ref.MachineID, "service", b.Service, "reason", why,
 				"evidence", d.usernsEvidence(ctx))
+		}
+	}
+	// The cache a setup writes for later builds is an extra: a builder that
+	// died while writing it had every step done, so the build runs once more
+	// on the state it left, without that export.
+	if a.err != nil && !a.overDisk && !a.stalled && ctx.Err() == nil {
+		if why, again := d.cacheExportRetry(ctx, a); again {
+			d.log().Warn("build.retry", "machine", ref.MachineID, "service", b.Service, "reason", why, "oom", a.oom, "err", firstLine(a.err))
+			release()
+			release = func() {}
+			first := a
+			if a, err = d.buildOnce(ctx, ref, b, tag, network, resolv, subnet, secrets, out, !stateFallback, false, reg); err != nil {
+				return "", withPhases(first.ran, extra...), err
+			}
+			release = a.release
+			extra = append(extra, first.prep...)
+			built += a.took
+			extra = append(extra, buildprogress.Phase{Name: "failed try (cache export)", Ms: first.took.Milliseconds()})
+		} else if why != "" {
+			d.log().Info("build.retry.skipped", "machine", ref.MachineID, "service", b.Service, "reason", why)
 		}
 	}
 	err = a.err
@@ -1105,10 +1125,11 @@ type buildAttempt struct {
 }
 
 // buildOnce runs the builder once into a fresh out: the build's run, its
-// cache input (useState false leaves the environment's state out), the run
+// cache input (useState false leaves the environment's state out; exportCache
+// false writes no cache for later builds), the run
 // itself and the steps it reported. Its error is the attempt's setup; the
 // build's own failure is in the attempt.
-func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox.Build, tag, network, resolv string, subnet netip.Prefix, secrets map[string]string, out string, useState bool, reg *registry.Registry) (*buildAttempt, error) {
+func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox.Build, tag, network, resolv string, subnet netip.Prefix, secrets map[string]string, out string, useState, exportCache bool, reg *registry.Registry) (*buildAttempt, error) {
 	if err := os.RemoveAll(out); err != nil {
 		return nil, fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
 	}
@@ -1165,6 +1186,9 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	// The registry cache the claim's grant allows: main's cache when no local one starts the build, and
 	// the seeding setup's export (cache_grant.go).
 	stopGrant := d.attachRemoteCache(ctx, ref, b.Service, &a.run, importsRemoteCache(a.cacheInput, d.peek(ref.MachineID).setup))
+	if !exportCache {
+		a.run.CacheTo, a.run.RemoteCacheTo = "", ""
+	}
 	a.err = d.d.RunBuild(dockercli.WithOutput(bctx, alsoTo(alsoTo(dockercli.OutputFrom(ctx), a.steps.Line), mark)), a.run)
 	// BuildKit says its export is done whether the registry holds it or not (ignore-error): ask the registry, while the
 	// grant's token is still the claim's.
@@ -1187,7 +1211,7 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	d.logCacheReport(ref, b.Service, a.ran.Cache, a.steps.CacheImportError())
 	d.logBuildSteps(ref.MachineID, b.Service, a.ran, a.err)
 	a.daemon = d.logBuilderLog(ref.MachineID, b.Service, out, a.err)
-	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && (killedAtMemoryLimit(a.err) || (!a.stalled && stepKilledForMemory(a.steps)))
+	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && (killedAtMemoryLimit(a.err) || (!a.stalled && (stepKilledForMemory(a.steps) || d.buildkitdKilledForMemory(ctx, a))))
 	return a, nil
 }
 
@@ -1557,6 +1581,56 @@ func (d *Driver) segfaultRetry(ctx context.Context, a *buildAttempt) (string, bo
 		}
 	}
 	return "segfault", true
+}
+
+// cacheExportRetry says whether a build whose builder died while it wrote the
+// cache for later builds runs once more without writing it, and why (or why
+// not). Dev, 2026-12-23: buildkitd passed 14 GB exporting a warm state's cache
+// twice, after the image's layers were pushed, and the setup was blocked.
+func (d *Driver) cacheExportRetry(ctx context.Context, a *buildAttempt) (string, bool) {
+	if (a.run.CacheTo == "" && a.run.RemoteCacheTo == "") || !builderLost(a) {
+		return "", false
+	}
+	if !a.steps.CacheExportRunning() {
+		return "", false
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if deadline.Sub(d.clock.Now()) < d.clock.Now().Sub(a.started) {
+			return "cache_export_no_time", false
+		}
+	}
+	return "cache_export", true
+}
+
+// builderLost: the builder ended without BuildKit saying a step or the solve
+// failed, so the builder itself went away.
+func builderLost(a *buildAttempt) bool {
+	if a.err == nil || a.steps == nil {
+		return false
+	}
+	_, failed := a.steps.Failure()
+	return !failed && !a.steps.SolveFailed() && !buildkitSaysSolveFailed(a.err)
+}
+
+// buildkitdKilledForMemory: the builder went away and the kernel says it
+// killed a buildkitd for memory since the build started. The container's own
+// status does not say it: buildctl outlives buildkitd and exits 1.
+func (d *Driver) buildkitdKilledForMemory(ctx context.Context, a *buildAttempt) bool {
+	if !builderLost(a) {
+		return false
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evidenceReadTimeout)
+	defer cancel()
+	raw, err := d.readKernelLog(rctx)
+	if err != nil {
+		return false
+	}
+	for _, l := range kernelOOMLines(raw, a.started, evidenceKernelLines) {
+		if strings.Contains(l, "Killed process") && strings.Contains(l, "(buildkitd)") {
+			return true
+		}
+	}
+	return false
 }
 
 // usernsRetryWait is how long a build whose builder could not map its user

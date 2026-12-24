@@ -6,7 +6,7 @@ import type { BlockerKind, CellOwner, ClaimConsumer, ClaimSide, Expose as Shared
 import type { EvidenceRef, Probe, ProbeResult } from '@libs/runtime/probe';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
-import type { BootPhases, BrowserRefusal, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle } from '@libs/runtime/protocol';
+import type { BootPhases, BrowserRefusal, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle, ProbeHold } from '@libs/runtime/protocol';
 
 // The one door every consumer uses to get "this app up at this SHA"
 // (docs §5, ADR-002). The control plane never talks to a cloud or a machine:
@@ -137,9 +137,15 @@ export interface RecipeForClaim {
 export interface Claim {
     /**
      * What the owning cell negotiated: `browserExplore`, local native browser exploration; `loginSessions`, a sign-in kept
-     * per claim and role (session.open; docs/runtime/environment-login.md). Each absent when the cell does not name it.
+     * per claim and role (session.open; docs/runtime/environment-login.md); `environmentBindings`, the environment's credentials
+     * read in the cell. Each absent when the cell does not name it, and the last two when the hub cannot mint their token.
      */
-    capabilities?: { browserExplore?: 'v1'; loginSessions?: 'v1' };
+    capabilities?: { browserExplore?: 'v1'; loginSessions?: 'v1'; environmentBindings?: 'v1' };
+    /**
+     * The environment gives this claim's app a secret (an `app` binding): its cell refuses every command, browser exploration,
+     * and browser or shell probe on it (credential_scope), since each could show the value. HTTP and SQL probes play.
+     */
+    holdsAppSecret?: true;
     /**
      * The Run's drawn identifiers the cell set in this claim's workload (AcquireRequest.identity);
      * absent when it did not (an older cell, a setup): the workload keeps the recipe's own values.
@@ -333,6 +339,8 @@ export type ProbeOutcome = ProbeResult & {
     vmHealth: VmHealth;
     /** The compose services that had exited when the probe got no HTTP answer (a cell that names serviceStates); absent otherwise. */
     services?: ExitedService[];
+    /** The captured names (ProbeHold) whose value the cell kept because the redaction masks it; never a value. */
+    held?: string[];
 };
 
 /** Why a claim has no memory snapshot (EnvError snapshot_unavailable): no feature in the cell's hello, a refusal, a result with none. */
@@ -452,7 +460,8 @@ export interface EnvironmentRuntime {
     openSession?(claimId: string, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError>;
     acquire(req: AcquireRequest, opts?: AcquireOptions): Promise<Claim | Blocked>;
     /** Runs on the claim's observer, outside the VM (ADR-053). */
-    probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError>;
+    /** `hold`: values the cell keeps of the answer or writes into the request (contracts/probe-given.ts); a cell that cannot keeps none. */
+    probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest, hold?: ProbeHold): Promise<ProbeOutcome | EnvError>;
     /** Runs inside the VM: setup and internal evidence only. */
     exec(claimId: string, req: ExecRequest): Promise<StepResult | EnvError>;
     /**

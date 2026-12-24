@@ -37,7 +37,7 @@ The cell binary: the composition root of the cell agent ([architecture.md](../..
 
 ## Module map
 
-Files (22, tests apart): `claim_limits.go`, `config.go`, `disk.go`, `disk_flush.go`, `disk_warm.go`, `drivers.go`, `environment_bindings.go`, `host_seal.go`, `localpki.go`, `main.go`, `memory.go`, `microvm.go`, `preflight.go`, `preflight_network.go`, `register.go`, `roots.go`, `sandbox.go`, `serve.go`, `source_cache.go`, `template.go`, `trust.go`, `wire.go`
+Files (23, tests apart): `claim_limits.go`, `config.go`, `disk.go`, `disk_flush.go`, `disk_warm.go`, `drivers.go`, `environment_bindings.go`, `host_seal.go`, `localpki.go`, `main.go`, `memory.go`, `microvm.go`, `preflight.go`, `preflight_network.go`, `register.go`, `roots.go`, `sandbox.go`, `serve.go`, `source_cache.go`, `template.go`, `trust.go`, `vault_file.go`, `wire.go`
 
 Imports these Runtime modules:
 

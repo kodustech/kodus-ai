@@ -345,6 +345,11 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 		if (feature == protocol.FeatureBrowserExplore || feature == protocol.FeatureLoginSessions) && a.cfg.BrowserExplore == nil {
 			continue
 		}
+		// A login session types a password read from the vault: a cell that reads none cannot keep one, and naming it made the
+		// hub send it accounts it had to refuse.
+		if feature == protocol.FeatureLoginSessions && a.cfg.BindingReader == nil {
+			continue
+		}
 		// Named only by a -dev cell: its absence is what says a cell is safe for customer code.
 		if feature == protocol.FeatureDevCell && !a.cfg.Dev {
 			continue

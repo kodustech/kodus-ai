@@ -40,3 +40,22 @@ describe('login bindings of a claim', () => {
         expect(() => bindingsOf(make({ admin: { reference: sealFor('login', 'admin'), emailReference: emailSeal('other.email') } }), req({}))).toThrow(/does not match/);
     });
 });
+
+describe('a claim whose app holds a secret', () => {
+    const acquired = async (bindings: Record<string, unknown>, over: Record<string, unknown> = {}) => {
+        const c = make({});
+        const inner = c as unknown as { run: { bindings: unknown }; acquireUntyped: () => Promise<unknown> };
+        inner.run.bindings = bindings;
+        inner.acquireUntyped = async () => ({ claimId: 'c1' });
+        return (await c.acquire(req(over))) as unknown as Record<string, unknown>;
+    };
+    const app = { API_KEY: sealFor('app', 'API_KEY') };
+
+    it('says so on both sides, and not for a login, an environment without secrets or a fork PR side that gets none', async () => {
+        expect(await acquired({ app })).toMatchObject({ holdsAppSecret: true });
+        expect(await acquired({ app }, { ref: { side: 'pr' } })).toMatchObject({ holdsAppSecret: true });
+        expect(await acquired({ logins: { admin: { reference: sealFor('login', 'admin'), emailReference: emailSeal() } } })).not.toHaveProperty('holdsAppSecret');
+        expect(await acquired({})).not.toHaveProperty('holdsAppSecret');
+        expect(await acquired({ app }, { ref: { side: 'pr' }, forkPullRequest: true })).not.toHaveProperty('holdsAppSecret');
+    });
+});

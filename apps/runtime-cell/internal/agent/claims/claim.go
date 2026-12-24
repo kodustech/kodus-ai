@@ -85,6 +85,7 @@ type Claim struct {
 	knownValues     map[string]string
 	loginIdentities map[string]bool
 	sessions        map[string]*Session
+	held            map[heldKey]HeldValue
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan
@@ -806,6 +807,39 @@ func (c *Claim) DropSessions() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sessions = nil
+	c.held = nil // their masks stay (knownValues): a log may still print them
+}
+
+// HeldValue is a value a probe's answer carried that the redaction masks (a token the app issued), kept for the later probes
+// of the claim (probe.run hold). Service is the one that answered it: it goes back to that service only. Derived: the
+// request it was answered to carried a credential of the environment, itself or through another Derived value.
+type HeldValue struct {
+	Service, Value string
+	Derived        bool
+}
+
+// heldKey: two probes of a claim may use the same name, so a value is kept by the step that captured it.
+type heldKey struct{ step, name string }
+
+// Hold keeps a value until the machine is reset or the claim ends.
+func (c *Claim) Hold(step, name string, h HeldValue) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Released {
+		return
+	}
+	if c.held == nil {
+		c.held = map[heldKey]HeldValue{}
+	}
+	c.held[heldKey{step, name}] = h
+}
+
+// HeldOf is the value step captured under name, if it is still kept.
+func (c *Claim) HeldOf(step, name string) (HeldValue, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h, ok := c.held[heldKey{step, name}]
+	return h, ok
 }
 
 func (c *Claim) BindingRedactions() []redact.Known {

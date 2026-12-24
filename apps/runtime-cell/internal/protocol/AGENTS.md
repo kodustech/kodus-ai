@@ -9,6 +9,7 @@ The types and constants are generated from `libs/runtime/protocol` (zod) and nev
 - The strict parse before any schema: `strictjson.go` `parseStrict` (duplicate keys, depth, trailing data, reserved keys such as `__proto__`), mirroring `libs/runtime/protocol/strict-json.ts`; `jsonschema.go`, a validator of exactly the keywords the TS side emits.
 - Refinements mirrored from zod: `CheckReadOnlySQL`, `CheckBrowserExploreRequest`, `CheckBrowserExploreResult`, `BrowserSelectorProblem` (`codec.go`); `sandbox.go` `CheckSandboxOp`, `CheckCallerEnv`, `SandboxExecMaxEnvWire`; `authored_files.go` `CheckAuthoredFiles`.
 - Hello features: `features.go` `Features`, `Accepted` (a field of `HubAcceptedFeatures` is sent only when the hub's ack names it), `MaxClaimSize`.
+- `probe.run` `hold` and `step.result` `held` (feature `heldValues`): names, paths and step ids of values the cell keeps; never a value.
 - Times: `timestamp.go` `ParseTime`, `FormatTime`.
 
 ## Does not own

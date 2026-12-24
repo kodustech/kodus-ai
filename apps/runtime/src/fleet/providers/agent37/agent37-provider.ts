@@ -89,7 +89,7 @@ export function networkOf(c: Agent37Class, egressHosts: readonly string[] | unde
 }
 
 /** The env the base's entrypoint reads once: the bootstrap as base64 JSON. */
-export const enrollEnv = (b: BootstrapPayload) => ({ KODUS_ENROLL: Buffer.from(JSON.stringify({ hubUrl: b.hubUrl, hubCa: b.hubCa, token: b.token }), 'utf8').toString('base64') });
+export const enrollEnv = (b: BootstrapPayload) => ({ KODUS_ENROLL: Buffer.from(JSON.stringify({ hubUrl: b.hubUrl, hubCa: b.hubCa, token: b.token, ...(b.vault ? { vault: b.vault } : {}) }), 'utf8').toString('base64') });
 
 export class Agent37HostProvider implements HostProvider {
     readonly kind = 'agent37' as const;

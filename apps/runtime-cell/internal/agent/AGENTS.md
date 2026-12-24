@@ -31,6 +31,8 @@ The cell agent: the application of the cell process ([architecture.md](../../../
 - A driver with isolation `none` runs only with `DevAllowInsecureIsolation` (`Config.complete`, ADR-027). Never weaken it.
 - Nothing from the observer chooses a result's step, executor or image (`steps.go`); `exec.cwd` stays inside the workspace (`handle.go`).
 - A capability is a `Config.Parts` field, never found by type assertion.
+- Whether a probe carries a credential of the environment is `probeCarriesCredential` (`login_session.go`), read from its role and from the held values it is filled with, never from the role alone; `mayRotate` is every signed-in probe, whose answer is read for new session values before it leaves. A new way to sign a request in goes into both.
+- A driver masks a boot failure's text with `UpRequest.Redact` before it cuts a line (`compose_boot.go`): the pass in `deliver` cannot find part of a value.
 
 ## Where new code goes
 - A new stage of a claim: a step of `prepare.go` in its place in the list. A new hub frame: a case in `handle.go` and a handler file. A new concern with state: a new package under `agent/`, held as a field.
@@ -42,7 +44,7 @@ The cell agent: the application of the cell process ([architecture.md](../../../
 
 ## Module map
 
-Files (54, tests apart): `acquire.go`, `agent.go`, `alerts.go`, `blocker.go`, `browser.go`, `browser_explore.go`, `bundle.go`, `canaries.go`, `compose_boot.go`, `config.go`, `data_reset.go`, `disk_watch.go`, `egress_policy.go`, `egress_sync.go`, `environment_bindings.go`, `evidence_claim.go`, `exercised.go`, `handle.go`, `hold.go`, `host_seal.go`, `image_policy.go`, `image_store.go`, `layer_build.go`, `linksource.go`, `login_session.go`, `manifest.go`, `memory.go`, `metrics.go`, `observer_sql.go`, `org_purge.go`, `org_secrets.go`, `pending_cleanup.go`, `pool_claims.go`, `prepare.go`, `preview.go`, `progress.go`, `recipe_fakes.go`, `recipe_requirements.go`, `redaction.go`, `release.go`, … and 14 more
+Files (55, tests apart): `acquire.go`, `agent.go`, `alerts.go`, `blocker.go`, `browser.go`, `browser_explore.go`, `bundle.go`, `canaries.go`, `compose_boot.go`, `config.go`, `data_reset.go`, `disk_watch.go`, `egress_policy.go`, `egress_sync.go`, `environment_bindings.go`, `evidence_claim.go`, `exercised.go`, `handle.go`, `held_values.go`, `hold.go`, `host_seal.go`, `image_policy.go`, `image_store.go`, `layer_build.go`, `linksource.go`, `login_session.go`, `manifest.go`, `memory.go`, `metrics.go`, `observer_sql.go`, `org_purge.go`, `org_secrets.go`, `pending_cleanup.go`, `pool_claims.go`, `prepare.go`, `preview.go`, `progress.go`, `recipe_fakes.go`, `recipe_requirements.go`, `redaction.go`, … and 15 more
 
 Imports these Runtime modules:
 
