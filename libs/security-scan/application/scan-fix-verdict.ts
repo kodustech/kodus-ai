@@ -23,7 +23,7 @@ const PLACE_QUESTION =
 const PATH_QUESTION =
     'A line of the previously recorded finding was changed by a merge. Decide whether the attack it describes still works end to end. The steps show the code after the merge; the steps listed under elsewhere run in other services and did not change. Follow the attacker input through every step. Answer fixed only when the merged code stops the attack itself, for every input the finding describes; if another input, parameter or step still gets the same result, answer unchanged.';
 
-/** The two questions of a fix check, asked of the model `run` calls. */
+/** The two questions of a fix check; `run` answers in scanFixVerdictSchema. */
 export function fixQuestions(
     finding: {
         title?: string;
@@ -31,7 +31,6 @@ export function fixQuestions(
         evidence?: { assumption?: string };
     },
     run: (call: {
-        schema: typeof scanFixVerdictSchema;
         runName: string;
         system: string;
         user: string;
@@ -40,7 +39,6 @@ export function fixQuestions(
     const question = async (runName: string, text: string, code: object) =>
         scanFixVerdictSchema.parse(
             await run({
-                schema: scanFixVerdictSchema,
                 runName,
                 system: `${text} ${ANSWER_RULES}`,
                 user: fenced(

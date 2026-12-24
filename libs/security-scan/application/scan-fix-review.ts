@@ -17,7 +17,7 @@ import { DeepScanGate } from './deep-scan.gate';
 import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import { StartSecurityScanUseCase } from './start-security-scan.use-case';
 import { SecurityScanStatus } from '../domain/security-scan.types';
-import { fixQuestions } from './scan-fix-verdict';
+import { fixQuestions, scanFixVerdictSchema } from './scan-fix-verdict';
 import { resolveScanModel } from './scan-model';
 import { isLockfile } from '../domain/lockfiles';
 import { isDeepScanDeniedPath } from '../domain/data-manifest';
@@ -626,6 +626,7 @@ export class ScanFixReview {
                             byokConfig: { ...slot, maxOutputTokens },
                             maxOutputTokens,
                             signal,
+                            schema: scanFixVerdictSchema,
                             ...call,
                         });
                     }),
