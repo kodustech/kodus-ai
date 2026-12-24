@@ -473,5 +473,33 @@ let available = false;
                 totalChanges: 150,
             });
         }, 120_000);
+
+        // Diffs within their 8 MB budget can still take a new pull request
+        // past the 16 MB document limit when its files carry long paths. It
+        // is then stored without its diffs, as before diffs were stored at
+        // creation, and not lost.
+        it('a new pull request whose files and diffs pass the document limit is stored without its diffs', async () => {
+            const NUMBER = 23;
+            const previous = filesFromApi;
+            const longName = (i: number) =>
+                `src/${'d'.repeat(1_400)}/${`f${i}-`.padEnd(1_400, 'x')}.ts`;
+            filesFromApi = Array.from({ length: 3_000 }, (_, i) => ({
+                ...file(i, `@@ -1 +1 @@ ${i}\n`.padEnd(2_600, '+')),
+                filename: longName(i),
+            }));
+
+            await webhook('opened', NUMBER);
+            const doc: any = await model
+                .findOne({ organizationId: ORG, number: NUMBER })
+                .lean();
+            filesFromApi = previous;
+
+            expect(doc).not.toBeNull();
+            expect(doc.files).toHaveLength(3_000);
+            expect(doc.files.every((f: any) => f.patch === undefined)).toBe(
+                true,
+            );
+            expect(doc.files[2_999].path).toBe(longName(2_999));
+        }, 300_000);
     },
 );

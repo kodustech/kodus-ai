@@ -140,6 +140,36 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
         expect(result).toBe(fakeExistingPR);
     });
 
+    it('stores a pull request over the document limit without its diffs, and one under it with them', async () => {
+        const created: any = { uuid: 'created-uuid' };
+        pullRequestsRepository.create.mockResolvedValue(created);
+        const withPatches = (bigPatch: string) =>
+            jest
+                .spyOn(service as any, 'addFilesToStructure')
+                .mockImplementation(async (s: any) => ({
+                    ...s,
+                    files: [
+                        { id: 'f1', path: 'a.ts', patch: bigPatch, patchTruncated: false },
+                        { id: 'f2', path: 'b.ts', patch: '@@ b', patchTruncated: true },
+                    ],
+                }));
+
+        withPatches('+'.repeat(16 * 1024 * 1024));
+        await expect(callHandleInitial()).resolves.toBe(created);
+        expect(pullRequestsRepository.create.mock.calls[0][0].files).toEqual([
+            { id: 'f1', path: 'a.ts' },
+            { id: 'f2', path: 'b.ts' },
+        ]);
+
+        withPatches('@@ a');
+        await callHandleInitial();
+        expect(pullRequestsRepository.create.mock.calls[1][0].files).toEqual([
+            { id: 'f1', path: 'a.ts', patch: '@@ a', patchTruncated: false },
+            { id: 'f2', path: 'b.ts', patch: '@@ b', patchTruncated: true },
+        ]);
+        expect(pullRequestsRepository.create).toHaveBeenCalledTimes(2);
+    });
+
     it('looks up by repository.id (NOT repository.name) — the column matching the unique index (anti-regression for #1045/2)', async () => {
         pullRequestsRepository.create.mockRejectedValue(makeE11000());
         pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue(
