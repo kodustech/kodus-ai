@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // parkedView seeds a state, runs a pull request's build on it and releases it;
@@ -197,5 +198,81 @@ func TestAHostThatIsKeptParksNothing(t *testing.T) {
 	defer st.Release(next)
 	if m.made() != made {
 		t.Fatal("the next build cloned the state on its own path")
+	}
+}
+
+// An app and its worker built one after the other on one host: the second build
+// is the next one, so the first makes its spare at once. Only the view waits.
+func TestAMachineWithAnotherBuildMakesItsSpareAtOnce(t *testing.T) {
+	st, m, _ := parkedView(t)
+	st.WaitSpares()
+	st.MachineMade("m-two")
+	st.MachineBuildsSeveral("m-two")
+	st.makeSpare(st.EnvDir(testOrg, testEnv))
+	st.WaitSpares()
+	first, ok := st.Acquire(context.Background(), pr("m-two"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	st.Release(first)
+	st.WaitSpares()
+	if len(st.parked["m-two"].trash) != 1 {
+		t.Fatalf("the first build's view does not wait: %v", st.parked["m-two"])
+	}
+	made := m.made()
+	second, ok := st.Acquire(context.Background(), pr("m-two"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	if m.made() != made {
+		t.Fatal("the second build cloned the state on its own path")
+	}
+	st.Release(second)
+	st.WaitSpares()
+	st.MachineGone("m-two")
+	if len(st.siblings) != 0 {
+		t.Fatalf("remembered past its machine: %v", st.siblings)
+	}
+}
+
+// Under the floor by less than the parked views hold: they go, and the state,
+// which costs minutes to build again, stays.
+func TestTheParkedViewsGoBeforeAnyState(t *testing.T) {
+	st, _, trash := parkedView(t)
+	st.WaitSpares()
+	st.minFree = 100
+	st.freeBytes = func(string) (int64, error) {
+		if deleted(trash) {
+			return 101, nil
+		}
+		return 99, nil
+	}
+	if err := st.Evict(); err != nil {
+		t.Fatal(err)
+	}
+	if !deleted(trash) {
+		t.Fatal("the parked view stayed under the floor")
+	}
+	if _, err := os.Stat(st.EnvDir(testOrg, testEnv)); err != nil || len(st.Evicted()) != 0 {
+		t.Fatalf("the state went for bytes the parked view gave: %v, evicted %v", err, st.Evicted())
+	}
+}
+
+// The watchdog's build cache rung counts and takes the parked views, whatever
+// the store's own floor.
+func TestTheWatchdogTakesTheParkedViews(t *testing.T) {
+	st, _, trash := parkedView(t)
+	if err := os.WriteFile(filepath.Join(trash, "bytes"), make([]byte, 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	freed, err := st.EvictOlderThan(1000 * time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deleted(trash) || freed < 64<<10 {
+		t.Fatalf("deleted %v, freed %d", deleted(trash), freed)
+	}
+	if len(st.parked["m-pr"].envs) != 1 || len(st.removing) != 0 {
+		t.Fatalf("the spare no longer waits, or the trash is still marked: %v %v", st.parked, st.removing)
 	}
 }

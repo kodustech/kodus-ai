@@ -23,6 +23,12 @@ type stateStore interface {
 	// MachineMade says a machine exists, until MachineGone: its builds' cleanup
 	// may wait for its end.
 	MachineMade(machine string)
+	// MachineBuildsSeveral says a machine's project builds more than one image:
+	// the spare the next one takes is made at each release.
+	MachineBuildsSeveral(machine string)
+	// DropParked deletes the released views kept for later, for a disk that
+	// is short of room.
+	DropParked() error
 	// MachineGone says a machine is destroyed: the views its builds released
 	// are deleted, and the states' next spares made, by the next Evict.
 	MachineGone(machine string)
@@ -58,6 +64,8 @@ func (noStates) Acquire(context.Context, buildstate.Request) (buildstate.State, 
 func (noStates) Release(buildstate.State)                    {}
 func (noStates) MachineMade(string)                          {}
 func (noStates) MachineGone(string)                          {}
+func (noStates) MachineBuildsSeveral(string)                 {}
+func (noStates) DropParked() error                           { return nil }
 func (noStates) Warm(string, string)                         {}
 func (noStates) Settle()                                     {}
 func (noStates) SealSpares() (int, error)                    { return 0, nil }

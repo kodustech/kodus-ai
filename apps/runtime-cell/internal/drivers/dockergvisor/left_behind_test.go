@@ -348,11 +348,15 @@ func TestACreateNeverTakesAnothersContainerForALeftover(t *testing.T) {
 	release()
 }
 
-// goneStates records the machines the build state was told of.
+// goneStates records what the build state was told of.
 type goneStates struct {
 	noStates
-	made, gone []string
+	made, gone, several []string
+	dropped             int
 }
+
+func (g *goneStates) MachineBuildsSeveral(machine string) { g.several = append(g.several, machine) }
+func (g *goneStates) DropParked() error                   { g.dropped++; return nil }
 
 func (g *goneStates) MachineMade(machine string) { g.made = append(g.made, machine) }
 

@@ -15,8 +15,9 @@ import (
 // MachineGone lets them go, and the cell's next sweep (Evict) does them. A
 // host that ends with its claim never pays for them.
 //
-// Two callers do not wait for the machine: Evict under the disk floor deletes
-// parked views (their bytes are what it needs), and SealSpares leaves nothing
+// Two callers do not wait for the machine: a disk short of room, under the
+// store's floor (Evict) or the cell's (DropParked), deletes parked views before
+// any state, and SealSpares leaves nothing
 // parked (a template's hosts would carry the trash and miss the spare). A build
 // released after its machine went (a claim cancelled mid-build) parks nothing:
 // no one would let it go.
@@ -36,7 +37,9 @@ func (s *Store) parkView(st State) {
 		if w.envs == nil {
 			w.envs = map[string]bool{}
 		}
-		w.envs[st.env] = true
+		if !s.siblings[st.machine] {
+			w.envs[st.env] = true
+		}
 		if err == nil {
 			s.removing[trash] = true
 			w.trash = append(w.trash, trash)
@@ -64,6 +67,24 @@ func (s *Store) MachineMade(machine string) {
 	s.mu.Unlock()
 }
 
+// MachineBuildsSeveral says a machine builds more than one image from its state,
+// so the next build that takes a spare is its own: each release makes one at
+// once, and only the view's deletion waits.
+func (s *Store) MachineBuildsSeveral(machine string) {
+	if !s.parkViews {
+		return
+	}
+	s.mu.Lock()
+	s.siblings[machine] = true
+	s.mu.Unlock()
+}
+
+func (s *Store) buildsSeveral(machine string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.siblings[machine]
+}
+
 // MachineGone lets the work parked under a destroyed machine go: the next
 // Evict deletes its views and makes the spares. It starts nothing itself, so
 // a host that is ending does not wait for it.
@@ -71,6 +92,7 @@ func (s *Store) MachineGone(machine string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.live, machine)
+	delete(s.siblings, machine)
 	s.unparkLocked(machine)
 }
 
@@ -88,24 +110,51 @@ func (s *Store) unparkLocked(machine string) []string {
 	return w.trash
 }
 
-// unparkBelowFloor gives the parked views' bytes to the running Evict when the
-// disk has less free space than the store's floor.
-func (s *Store) unparkBelowFloor() {
+// parkedTrash lists the parked views' places in the trash.
+func (s *Store) parkedTrash() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.parked) == 0 || s.minFree <= 0 || s.freeBytes == nil {
-		return
+	var trash []string
+	for _, w := range s.parked {
+		trash = append(trash, w.trash...)
 	}
-	if free, err := s.freeBytes(s.views); err != nil || free >= s.minFree {
-		return
-	}
+	return trash
+}
+
+// DropParked deletes the parked views now, for a disk that needs their bytes:
+// they cost nothing to lose, so they go before any state. The spares stay
+// parked. What cannot be deleted is left to the next Evict.
+func (s *Store) DropParked() error {
+	s.mu.Lock()
+	var trash []string
 	for m, w := range s.parked {
-		for _, t := range w.trash {
-			delete(s.removing, t)
-		}
+		trash = append(trash, w.trash...)
 		w.trash = nil
 		s.parked[m] = w
 	}
+	s.mu.Unlock()
+	errs := make([]error, 0, len(trash))
+	for _, t := range trash {
+		errs = append(errs, os.RemoveAll(t))
+	}
+	s.mu.Lock()
+	for _, t := range trash {
+		delete(s.removing, t)
+	}
+	s.mu.Unlock()
+	return errors.Join(errs...)
+}
+
+// dropParkedBelowFloor is DropParked for a disk with less free space than the
+// store's own floor.
+func (s *Store) dropParkedBelowFloor() error {
+	if s.minFree <= 0 || s.freeBytes == nil || len(s.parkedTrash()) == 0 {
+		return nil
+	}
+	if free, err := s.freeBytes(s.views); err != nil || free >= s.minFree {
+		return nil //nolint:nilerr // a disk that cannot be read is not under the floor: evictCheapest reads it too
+	}
+	return s.DropParked()
 }
 
 // makeDueSpares starts the spares whose machine is gone.

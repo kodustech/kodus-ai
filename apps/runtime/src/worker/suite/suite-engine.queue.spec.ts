@@ -186,17 +186,25 @@ describe('short Cypress CI batches', () => {
         expect(together).toBe(3);
     });
 
-    // Due after half its specs alone, a pull of one short spec was late before Cypress had launched.
-    it("lets a pull's runner start before it counts as late", async () => {
-        const w = world({ specs, slowdown: (claim) => (claim === 'claim:suite:sr-1:0' ? 20 : 1) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+    // Due after half its specs alone, a pull of one short spec was late before Cypress had launched. A shard's first pull starts it
+    // cold (30 s here, `SHARD_START_KEY`), a later one warm (12 s, `PULL_START_KEY`).
+    it.each([
+        { pull: 'first', slowFrom: 1, startMs: 30_000 },
+        { pull: 'later', slowFrom: 2, startMs: 12_000 },
+    ])("lets the runner of a shard's $pull pull start before it counts as late", async ({ slowFrom, startMs }) => {
+        const held = 'claim:suite:sr-1:0';
+        const w = world(
+            { specs, slowdown: (claim) => (claim === held && w.cell.starts.filter((x) => x.claimId === held).length >= slowFrom ? 20 : 1) },
+            { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } },
+        );
         await measured(w, 12_000);
-        const late: Array<{ msg: string; specs: number; ranMs: number; dueMs: number }> = [];
-        (w.engine as unknown as { d: { log?: (e: (typeof late)[number]) => void } }).d.log = (e) => e.msg === 'suite.pull_overdue' && late.push(e);
+        const late: Array<{ msg: string; shard: number; specs: number; ranMs: number; dueMs: number }> = [];
+        (w.engine as unknown as { d: { log?: (e: (typeof late)[number]) => void } }).d.log = (e) => e.msg === 'suite.pull_overdue' && e.shard === 0 && late.push(e);
         await w.engine.run(request(), w.inputs(paths));
         expect(late.length).toBeGreaterThan(0);
-        // Every spec is stored at 30 s, and the runner's start at 12 s.
         for (const e of late) {
-            expect(e.dueMs).toBe(12_000 + e.specs * 15_000);
+            // Every spec is stored at 30 s.
+            expect(e.dueMs).toBe(startMs + e.specs * 15_000);
             expect(e.ranMs).toBeGreaterThan(e.dueMs);
         }
     });

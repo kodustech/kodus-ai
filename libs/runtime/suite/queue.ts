@@ -100,8 +100,8 @@ export function tailTargetMs(targetMs: number, restMs: number, shards: number): 
 export const QUEUE_TAIL_HELPERS = 3;
 
 /**
- * How long a pull may run before an idle shard runs it too: the runner's start (`startMs`, what a later pull was measured to spend before
- * its first spec; `QUEUE_TAIL_PULL_MS` when it never was) and half its specs' stored times. Undefined with a spec nothing is stored for.
+ * How long a pull may run before an idle shard runs it too: the runner's start (`startMs`, measured: `SHARD_START_KEY` for a
+ * shard's first pull, `PULL_START_KEY` for a later one; `QUEUE_TAIL_PULL_MS` when it never was) and half its specs' stored times. Undefined with a spec nothing is stored for.
  * Half, because each spec takes the first result: a second run costs only the idle host's minutes, while one starved host holds the whole
  * run. At twice the times plus 90 s, the help came after the damage, and 15 of 109 runs ended 45 to 280 s after their other hosts (dev 2026-12-23).
  */

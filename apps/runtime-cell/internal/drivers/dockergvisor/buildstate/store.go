@@ -134,11 +134,13 @@ type Store struct {
 
 	// parked is the work a released view leaves, by its machine, until the
 	// machine is gone (parked.go); due holds the states whose next spare
-	// Evict makes. live are the machines made and not gone.
+	// Evict makes. live are the machines made and not gone, siblings those
+	// that build several images.
 	parkViews bool
 	parked    map[string]parkedWork
 	due       map[string]bool
 	live      map[string]bool
+	siblings  map[string]bool
 
 	// warming are the background reads of Warm (warm.go).
 	warming sync.WaitGroup
@@ -225,7 +227,7 @@ func New(c Config) (*Store, error) {
 		root: c.Root, views: views, self: c.CellID, cell: cell, minFree: c.MinFree, builderDir: c.BuilderDir, mounter: c.Mounter, freeBytes: c.FreeBytes,
 		clock: clock.Or(c.Clock), log: c.Log, seedWait: c.SeedWait, holds: map[string]*stateHold{},
 		removing: map[string]bool{}, removeAll: os.RemoveAll,
-		spareViews: c.SpareViews, parkViews: c.ParkViews, live: map[string]bool{}, gen: map[string]uint64{}, spares: map[string]spareView{}, making: map[string]bool{},
+		spareViews: c.SpareViews, parkViews: c.ParkViews, live: map[string]bool{}, siblings: map[string]bool{}, gen: map[string]uint64{}, spares: map[string]spareView{}, making: map[string]bool{},
 		parked: map[string]parkedWork{}, due: map[string]bool{},
 		evicted: map[string]Evicted{},
 	}
@@ -377,9 +379,10 @@ func (s *Store) Release(st State) {
 		s.recordRebuild(st.env, s.clock.Now().Sub(st.since))
 	}
 	s.unlock(st.env, seeds)
-	if seeds || !s.parkViews {
+	if seeds || !s.parkViews || s.buildsSeveral(st.machine) {
 		// The next build of this environment finds its view made. Where views
-		// are parked, that waits for the view's machine to go (parked.go).
+		// are parked, that waits for the view's machine to go, unless the
+		// machine has another build to run (parked.go).
 		s.makeSpare(st.env)
 	}
 }
@@ -571,8 +574,8 @@ func (s *Store) trashDirs() []string {
 // It retries the unmounts that failed first: their states stay held until then.
 // Last it starts the spares that waited for a machine to go (parked.go).
 func (s *Store) Evict() error {
-	s.unparkBelowFloor()
-	errs := []error{s.retryStuck(), s.evictCheapest()}
+	// The parked views first: their bytes alone may be enough to keep every state.
+	errs := []error{s.dropParkedBelowFloor(), s.retryStuck(), s.evictCheapest()}
 	for _, trash := range s.trashDirs() {
 		entries, _ := os.ReadDir(trash)
 		for _, e := range entries {
@@ -597,16 +600,19 @@ func (s *Store) Evict() error {
 // does what a claim that just ran touched. Each is reported as an eviction,
 // so the environment's next Run being cold is not a mystery.
 func (s *Store) EvictOlderThan(olderThan time.Duration) (int64, error) {
+	var freed int64
+	for _, t := range s.parkedTrash() {
+		freed += treeBytes(t)
+	}
+	errs := []error{s.DropParked()}
 	root := filepath.Join(s.root, "env")
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return 0, nil //nolint:nilerr // no env tree to list means nothing to evict
+		return freed, errors.Join(errs...) // no env tree to list means nothing to evict
 	}
 	now := s.clock.Now()
 	all := s.evictionCandidates(root, entries)
 	sort.SliceStable(all, func(i, j int) bool { return all[i].used.Before(all[j].used) })
-	var freed int64
-	var errs []error
 	for _, st := range all {
 		if olderThan > 0 && !st.used.IsZero() && now.Sub(st.used) < olderThan {
 			break // sorted oldest first: the rest are newer
