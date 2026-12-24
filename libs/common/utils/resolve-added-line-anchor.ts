@@ -19,8 +19,8 @@ import {
  * or reports that the comment cannot be anchored on added code.
  *
  * Model (in-range only — no distance cap, no cross-hunk jump):
- * - The anchor GitLab actually uses as `new_line` is `startLine ?? line`
- *   (see gitlab.service.ts createReviewComment). The covered span is
+ * - The anchor GitLab actually uses as `new_line` is `line`, the last line of
+ *   the range (see gitlab.service.ts createReviewComment). The covered span is
  *   `[startLine ?? line, line]`.
  * - If the anchor is already an added line → keep it (`snapped: false`),
  *   preserving the original multi-line range.
@@ -44,9 +44,9 @@ export function resolveAddedLineAnchor(
     filename: string,
     target: { startLine?: number; line: number },
 ): AddedLineAnchor | null {
-    const anchor = target.startLine ?? target.line;
-    const spanStart = Math.min(anchor, target.line);
-    const spanEnd = Math.max(anchor, target.line);
+    const anchor = target.line;
+    const spanStart = Math.min(target.startLine ?? target.line, target.line);
+    const spanEnd = Math.max(target.startLine ?? target.line, target.line);
 
     const addedRanges = extractLinesFromUnifiedDiff(
         convertToUnifiedDiffWithLineNumbers(patch, { filename }),
@@ -87,4 +87,58 @@ export function resolveAddedLineAnchor(
     );
 
     return { line: inSpanAdded[0], startLine: undefined, snapped: true };
+}
+
+/**
+ * True when the patch holds a run of removed lines, with no added line
+ * directly before or after it, that sits inside `[start, end]` on the new
+ * side or directly next to it (between new lines `start - 1` and `end`).
+ *
+ * A removal-only run is what GitLab cannot anchor a note to: it has no added
+ * line to snap to. A `-`/`+` swap is an edit of a line that still exists, so
+ * it never counts: a finding above an edited line and one below it must
+ * resolve the same way. `\ No newline` markers belong to neither side.
+ */
+export function touchesRemovedLine(
+    patch: string,
+    range: { start: number; end: number },
+): boolean {
+    let cursor = 0;
+    let previous: '+' | '-' | ' ' | undefined;
+    let run: { after: number; swappedBefore: boolean } | undefined;
+
+    const closesAt = (nextIsAdded: boolean): boolean => {
+        if (!run) return false;
+        const pure = !run.swappedBefore && !nextIsAdded;
+        const touches = run.after >= range.start - 1 && run.after <= range.end;
+        run = undefined;
+        return pure && touches;
+    };
+
+    for (const line of patch.split('\n')) {
+        if (line.startsWith('\\')) continue;
+
+        const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+        if (hunk) {
+            if (closesAt(false)) return true;
+            cursor = parseInt(hunk[1], 10);
+            previous = undefined;
+            continue;
+        }
+
+        if (line.startsWith('-')) {
+            run ??= {
+                after: cursor - 1,
+                swappedBefore: previous === '+',
+            };
+            previous = '-';
+            continue;
+        }
+
+        if (closesAt(line.startsWith('+'))) return true;
+        previous = line.startsWith('+') ? '+' : ' ';
+        cursor++;
+    }
+
+    return closesAt(false);
 }

@@ -1,0 +1,14 @@
+version: 1
+services:
+  compose:
+    public: app
+roles:
+  admin:
+    header: X-Admin-Token
+    service: app
+    env: ADMIN_TOKEN
+  api-user:
+    header: Authorization
+    scheme: Bearer
+    service: app
+    env: API_TOKEN

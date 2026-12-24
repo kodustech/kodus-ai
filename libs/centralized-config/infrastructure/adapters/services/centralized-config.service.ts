@@ -5,6 +5,7 @@ import {
 } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
 import {
     ICentralizedConfigService,
+    ICentralizedRepositoryTree,
     IConfigFileMeta,
     IKodyRuleFileMeta,
 } from '@libs/centralized-config/domain/contracts/CentralizedConfigService.contract';
@@ -42,7 +43,7 @@ import {
 } from '@libs/centralized-config/utils/path-encoder';
 import { Inject, Injectable } from '@nestjs/common';
 import path from 'path';
-import { CustomMessageConfig } from 'apps/web/src/lib/services/pull-request-messages/types';
+import { ICustomMessageConfig as CustomMessageConfig } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { KodusConfigFile } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { DeepPartial } from 'typeorm';
 import { CreateOrUpdateKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/create-or-update.use-case';
@@ -63,6 +64,13 @@ import { KodyRuleSeverity } from '@libs/ee/kodyRules/dtos/create-kody-rule.dto';
 import z from 'zod';
 import { TreeItem } from '@libs/core/infrastructure/config/types/general/tree.type';
 import { syncedRuleIsUnchanged } from '@libs/centralized-config/utils/synced-rule-is-unchanged';
+import {
+    centralizedRuleOwner,
+    CentralizedRuleSource,
+    centralizedSourceStamp,
+} from '@libs/kodyRules/domain/utils/centralized-rule-source';
+import { StoredCentralizedConfig } from '@libs/organization/domain/parameters/utils/centralized-config-scope';
+import { CentralizedConfigParameter } from '@libs/organization/domain/parameters/types/configValue.type';
 import { ContextReferenceDetectionService } from '@libs/ai-engine/infrastructure/adapters/services/context/context-reference-detection.service';
 
 @Injectable()
@@ -184,9 +192,80 @@ export class CentralizedConfigService implements ICentralizedConfigService {
         return centralizedConfigParameter.configValue.repository;
     }
 
+    /** The config repository a sync reads, and the Git connection it is on. */
+    async getCentralizedSource(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<CentralizedRuleSource> {
+        const configValue = (
+            await this.parametersService.findByKey(
+                ParametersKey.CENTRALIZED_CONFIG,
+                organizationAndTeamData,
+            )
+        )?.configValue;
+        const repository =
+            configValue?.repository ??
+            (await this.getCentralizedConfigRepository(
+                organizationAndTeamData,
+            ));
+        const connectionId =
+            organizationAndTeamData.integrationId ?? configValue?.integrationId;
+        const serverKey = await this.codeManagementService.connectionServerKey(
+            connectionId
+                ? { ...organizationAndTeamData, integrationId: connectionId }
+                : organizationAndTeamData,
+        );
+        return {
+            repositoryId: String(repository.id),
+            connectionId,
+            ...(serverKey ? { serverKey } : {}),
+            connectionScoped: configValue?.connectionScoped === true,
+        };
+    }
+
+    /**
+     * Whether the organization has at most one centralized config repository
+     * across its teams and Git connections. Until then a rule synced before
+     * sources were recorded can only have come from it. A failed read answers
+     * no, so nothing unattributed is deleted.
+     */
+    private async hasSingleCentralizedSource(
+        organizationId: string,
+    ): Promise<boolean> {
+        try {
+            const parameters =
+                await this.parametersService.findActiveByKeyInOrganization(
+                    ParametersKey.CENTRALIZED_CONFIG,
+                    organizationId,
+                );
+            const configured = (config?: CentralizedConfigParameter | null) =>
+                config?.enabled === true && Boolean(config.repository?.id);
+            const sources = (parameters ?? []).reduce((count, parameter) => {
+                const value = parameter?.configValue as
+                    StoredCentralizedConfig | undefined;
+                return (
+                    count +
+                    (configured(value) ? 1 : 0) +
+                    Object.values(value?.connections ?? {}).filter(configured)
+                        .length
+                );
+            }, 0);
+            return sources <= 1;
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not count the centralized config repositories of the organization; unattributed rules are kept',
+                context: CentralizedConfigService.name,
+                metadata: { organizationId },
+                error,
+            });
+            return false;
+        }
+    }
+
     async discoverConfigFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IConfigFileMeta[]> {
         const { organizationAndTeamData, repository } = params;
 
@@ -268,6 +347,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                 });
                 return null;
             },
+            params.tree,
         );
 
         return this.sortConfigFiles(configFilePaths);
@@ -1299,10 +1379,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             const repositories =
                 await this.integrationConfigService.findIntegrationConfigFormatted<
                     Repositories[]
-                >(IntegrationConfigKey.REPOSITORIES, {
-                    organizationId: organizationAndTeamData.organizationId,
-                    teamId: organizationAndTeamData.teamId,
-                });
+                >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData);
 
             const foundRepo = repositories?.find(
                 (repo) => repo.id === repositoryId,
@@ -1752,10 +1829,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             const repositories =
                 await this.integrationConfigService.findIntegrationConfigFormatted<
                     Repositories[]
-                >(IntegrationConfigKey.REPOSITORIES, {
-                    organizationId: organizationAndTeamData.organizationId,
-                    teamId: organizationAndTeamData.teamId,
-                });
+                >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData);
 
             const desiredKeys = new Set<string>();
 
@@ -1935,6 +2009,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
     async discoverKodyRulesFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IKodyRuleFileMeta[]> {
         const { organizationAndTeamData, repository } = params;
 
@@ -2059,6 +2134,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                     path: item.path,
                 };
             },
+            params.tree,
         );
 
         return this.sortKodyRuleFiles(ruleFilePaths);
@@ -2187,6 +2263,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             userEmail: string;
             userId: string;
         };
+        source?: CentralizedRuleSource;
     }): Promise<{
         success: boolean;
         message: string;
@@ -2200,6 +2277,9 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                 await this.getCentralizedConfigRepository(
                     organizationAndTeamData,
                 );
+            const source =
+                params.source ??
+                (await this.getCentralizedSource(organizationAndTeamData));
 
             let syncedCount = 0;
             const failureDetails: Array<{ file: string; error: string }> = [];
@@ -2207,10 +2287,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             const repositories =
                 await this.integrationConfigService.findIntegrationConfigFormatted<
                     Repositories[]
-                >(IntegrationConfigKey.REPOSITORIES, {
-                    organizationId: organizationAndTeamData.organizationId,
-                    teamId: organizationAndTeamData.teamId,
-                });
+                >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData);
 
             const repositoriesMap = new Map<
                 string,
@@ -2243,6 +2320,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                     status?: KodyRulesStatus;
                     origin?: KodyRulesOrigin;
                     updatedAt?: Date;
+                    own: boolean;
                 }
             >();
 
@@ -2261,16 +2339,33 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                     continue;
                 }
 
+                // Another config repository's rule at the same path is not
+                // this sync's to update (#2215). A rule synced before sources
+                // were recorded is adopted, unless one of its own exists.
+                const owner = centralizedRuleOwner(
+                    existingRule.centralizedConfig,
+                    source,
+                );
+                if (owner === 'other') {
+                    continue;
+                }
+                const own = owner === 'own';
+
                 const currentMapped =
                     existingRuleBySourcePath.get(sourcePathKey);
 
-                if (!currentMapped) {
+                if (!currentMapped || (own && !currentMapped.own)) {
                     existingRuleBySourcePath.set(sourcePathKey, {
                         uuid: existingRule.uuid,
                         status: existingRule.status,
                         origin: existingRule.origin,
                         updatedAt: existingRule.updatedAt,
+                        own,
                     });
+                    continue;
+                }
+
+                if (currentMapped.own && !own) {
                     continue;
                 }
 
@@ -2286,6 +2381,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                         status: existingRule.status,
                         origin: existingRule.origin,
                         updatedAt: existingRule.updatedAt,
+                        own,
                     });
                     continue;
                 }
@@ -2305,6 +2401,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                         status: existingRule.status,
                         origin: existingRule.origin,
                         updatedAt: existingRule.updatedAt,
+                        own,
                     });
                 }
             }
@@ -2489,6 +2586,13 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                         centralizedConfig: {
                             path: ruleFileMeta.path,
                             status: KodyRuleCentralizedStatus.SYNCED,
+                            ...centralizedSourceStamp(
+                                source,
+                                existingMatch
+                                    ? existingRuleByUuid.get(existingMatch.uuid)
+                                          ?.centralizedConfig
+                                    : undefined,
+                            ),
                         },
                         origin:
                             existingMatch?.origin ??
@@ -2516,6 +2620,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                         organizationAndTeamData.organizationId,
                         actor,
                         true,
+                        organizationAndTeamData.teamId,
                     );
 
                     syncedCount++;
@@ -2616,8 +2721,15 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                 path: true,
             })
             .extend({
+                // Rule files may say `High`; severity is stored in lowercase.
                 severity: z
-                    .enum(KodyRuleSeverity)
+                    .preprocess(
+                        (value) =>
+                            typeof value === 'string'
+                                ? value.toLowerCase()
+                                : value,
+                        z.enum(KodyRuleSeverity),
+                    )
                     .default(KodyRuleSeverity.MEDIUM),
                 examples: z.array(kodyRulesExampleSchema).default([]),
                 path: z.string().default('**/*'),
@@ -2657,21 +2769,64 @@ export class CentralizedConfigService implements ICentralizedConfigService {
          * last rule" apart from "the tree came back empty".
          */
         configFiles?: IConfigFileMeta[];
+        /**
+         * Files the read that found `ruleFiles` returned. Any file proves the
+         * read worked, also in a Git connection's own config, which holds no
+         * root `kodus-config.yml`.
+         */
+        repositoryFileCount?: number;
         actor: {
             organizationId: string;
             source: 'sync' | 'web' | 'cli';
             userEmail: string;
             userId: string;
         };
+        source?: CentralizedRuleSource;
     }): Promise<{
         success: boolean;
         message: string;
         removedRuleCount?: number;
     }> {
-        const { organizationAndTeamData, ruleFiles, configFiles, actor } =
-            params;
+        const {
+            organizationAndTeamData,
+            ruleFiles,
+            configFiles,
+            repositoryFileCount,
+            actor,
+        } = params;
 
         try {
+            const source =
+                params.source ??
+                (await this.getCentralizedSource(organizationAndTeamData));
+            let singleSource: boolean | undefined;
+            const ownsRule = async (
+                centralizedConfig: IKodyRule['centralizedConfig'],
+            ) => {
+                const owner = centralizedRuleOwner(centralizedConfig, source);
+                if (owner !== 'unstamped') return owner === 'own';
+                singleSource ??= await this.hasSingleCentralizedSource(
+                    organizationAndTeamData.organizationId,
+                );
+                return singleSource;
+            };
+
+            let teamRepositoryIds: Set<string> | undefined;
+            const discoverableHere = async (repositoryId?: string) => {
+                if (!repositoryId || repositoryId === 'global') return true;
+                teamRepositoryIds ??= new Set(
+                    (
+                        (await this.integrationConfigService.findIntegrationConfigFormatted<
+                            Array<{ id: string | number }>
+                        >(
+                            IntegrationConfigKey.REPOSITORIES,
+                            organizationAndTeamData,
+                        )) ?? []
+                    ).map((repository) => String(repository?.id)),
+                );
+                return teamRepositoryIds.has(String(repositoryId));
+            };
+
             const existingEntity =
                 await this.kodyRulesService.findByOrganizationId(
                     organizationAndTeamData.organizationId,
@@ -2699,14 +2854,20 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             // Unqualified, though, this guard also made the LAST rule
             // undeletable: removing one of two propagated, removing the
             // survivor did not, because "none left" and "read failed" are the
-            // same zero. `configFiles` breaks the tie — it comes from the same
-            // tree read, and a configured centralized repository always holds
-            // the root `kodus-config.yml`, so finding one proves the read
-            // worked and the rules really are gone.
+            // same zero. The read breaks the tie: any file it returned proves
+            // it worked and the rules really are gone. A config file counts
+            // too, for callers that pass no file count. A Git connection's own
+            // config holds no root `kodus-config.yml`, so there only the file
+            // count can tell.
             const centralizedRuleCount = existingRules.filter(
-                (rule) => rule.centralizedConfig?.path,
+                (rule) =>
+                    rule.centralizedConfig?.path &&
+                    centralizedRuleOwner(rule.centralizedConfig, source) !==
+                        'other',
             ).length;
-            const treeReadProven = (configFiles?.length ?? 0) > 0;
+            const treeReadProven =
+                (repositoryFileCount ?? 0) > 0 ||
+                (configFiles?.length ?? 0) > 0;
             if (
                 currentSourcePaths.size === 0 &&
                 centralizedRuleCount > 0 &&
@@ -2719,6 +2880,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                     metadata: {
                         organizationAndTeamData,
                         centralizedRuleCount,
+                        repositoryFileCount,
                     },
                 });
                 return {
@@ -2751,6 +2913,19 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                 }
 
                 if (!currentSourcePaths.has(sourcePath)) {
+                    // Only this config repository's rules can go stale here;
+                    // another team's or connection's are reconciled by its
+                    // own sync (#2215).
+                    if (!(await ownsRule(rule.centralizedConfig))) {
+                        continue;
+                    }
+                    // Discovery only resolves folders of the syncing team's
+                    // repositories: another team reading the same config
+                    // repository keeps the rules of the ones it lists.
+                    if (!(await discoverableHere(rule.repositoryId))) {
+                        continue;
+                    }
+
                     const centralizedStatus = rule.centralizedConfig?.status;
                     // The file for an in-flight mutation lives on the open
                     // PR, not the default branch that sync reads. Deleting
@@ -2846,7 +3021,27 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             item: TreeItem,
             resolvedRepoIds: Map<string, string>,
         ) => T | null,
+        tree?: ICentralizedRepositoryTree,
     ): Promise<T[]> {
+        const { files, resolvedRepoIds } =
+            tree ??
+            (await this.readRepositoryTree(
+                organizationAndTeamData,
+                repository,
+            ));
+
+        const results: T[] = [];
+        for (const item of files) {
+            const matched = matcher(item, resolvedRepoIds);
+            if (matched) results.push(matched);
+        }
+        return results;
+    }
+
+    async readRepositoryTree(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+    ): Promise<ICentralizedRepositoryTree> {
         const repoTree = await this.codeManagementService.getRepositoryTree({
             organizationAndTeamData,
             repositoryId: repository.id,
@@ -2854,10 +3049,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
         const repositories =
             await this.integrationConfigService.findIntegrationConfigFormatted<
                 Repositories[]
-            >(IntegrationConfigKey.REPOSITORIES, {
-                organizationId: organizationAndTeamData.organizationId,
-                teamId: organizationAndTeamData.teamId,
-            });
+            >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData);
 
         if (!repositories || !Array.isArray(repositories)) {
             // A missing/failed repositories mapping is a READ FAILURE, not
@@ -2885,12 +3077,9 @@ export class CentralizedConfigService implements ICentralizedConfigService {
             ),
         );
 
-        const results: T[] = [];
-        for (const item of repoTree) {
-            if (item.type === 'directory') continue;
-            const matched = matcher(item, resolvedRepoIds);
-            if (matched) results.push(matched);
-        }
-        return results;
+        return {
+            files: (repoTree ?? []).filter((item) => item.type !== 'directory'),
+            resolvedRepoIds,
+        };
     }
 }

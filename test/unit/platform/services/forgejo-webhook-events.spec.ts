@@ -27,11 +27,13 @@ jest.mock('@libs/core/log/logger', () => ({
 const repoListHooksMock = jest.fn();
 const repoCreateHookMock = jest.fn();
 const repoEditHookMock = jest.fn();
+const repoDeleteHookMock = jest.fn();
 
 jest.mock('@llamaduck/forgejo-ts', () => ({
     repoListHooks: (...args: unknown[]) => repoListHooksMock(...args),
     repoCreateHook: (...args: unknown[]) => repoCreateHookMock(...args),
     repoEditHook: (...args: unknown[]) => repoEditHookMock(...args),
+    repoDeleteHook: (...args: unknown[]) => repoDeleteHookMock(...args),
 }));
 
 jest.mock('@llamaduck/forgejo-ts/client', () => ({
@@ -59,6 +61,7 @@ describe('ForgejoService.createPullRequestWebhook', () => {
         repoListHooksMock.mockReset();
         repoCreateHookMock.mockReset();
         repoEditHookMock.mockReset();
+        repoDeleteHookMock.mockReset();
 
         configService = {
             get: jest
@@ -110,9 +113,13 @@ describe('ForgejoService.createPullRequestWebhook', () => {
                 name: 'kodustech/kodus-ai',
             },
         ]);
+        // Rewriting a hook that exists is the secret upgrade's job: the
+        // tests that cover it switch it on.
+        process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
     });
 
     afterEach(() => {
+        delete process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE;
         jest.clearAllMocks();
     });
 
@@ -188,24 +195,89 @@ describe('ForgejoService.createPullRequestWebhook', () => {
         expect(repoCreateHookMock).not.toHaveBeenCalled();
     });
 
-    it('does not update existing Forgejo webhooks when push is already enabled', async () => {
+    it('replaces an existing Forgejo webhook with a signed one, keeping its state and events', async () => {
+        // Forgejo never returns the secret and an edit may keep the old one,
+        // so the hook is recreated with it: a paused hook stays paused,
+        // events and the branch filter stay, and the old hook goes only
+        // after the new one exists.
+        process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'true';
         repoListHooksMock.mockResolvedValue({
             data: [
                 {
                     id: 99,
-                    active: true,
+                    active: false,
+                    branch_filter: 'main',
                     events: [
                         'push',
                         'pull_request',
                         'issue_comment',
                         'pull_request_review',
                         'pull_request_review_comment',
+                        'release',
                     ],
                     config: {
                         url: 'https://api.example.com/forgejo/webhook',
                     },
                 },
             ],
+        });
+        repoCreateHookMock.mockResolvedValue({ data: { id: 100 } });
+        repoDeleteHookMock.mockResolvedValue({ data: undefined });
+
+        await service.createPullRequestWebhook({
+            organizationAndTeamData: {
+                organizationId: 'org-123',
+                teamId: 'team-456',
+            },
+        });
+
+        expect(repoEditHookMock).not.toHaveBeenCalled();
+        expect(repoCreateHookMock).toHaveBeenCalledTimes(1);
+        const { body } = repoCreateHookMock.mock.calls[0][0];
+        expect(body).toEqual({
+            type: 'forgejo',
+            config: {
+                url: 'https://api.example.com/forgejo/webhook',
+                content_type: 'json',
+                secret: expect.stringMatching(/^[0-9a-f]{64}$/),
+            },
+            events: [
+                'push',
+                'pull_request',
+                'issue_comment',
+                'pull_request_review',
+                'pull_request_review_comment',
+                'release',
+            ],
+            active: false,
+            branch_filter: 'main',
+        });
+        expect(repoDeleteHookMock).toHaveBeenCalledTimes(1);
+        expect(repoDeleteHookMock.mock.calls[0][0].path).toMatchObject({
+            id: 99,
+        });
+        expect(repoCreateHookMock.mock.invocationCallOrder[0]).toBeLessThan(
+            repoDeleteHookMock.mock.invocationCallOrder[0],
+        );
+    });
+
+    it('keeps the old hook when the signed one cannot be created', async () => {
+        process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'true';
+        repoListHooksMock.mockResolvedValue({
+            data: [
+                {
+                    id: 99,
+                    active: true,
+                    events: ['push', 'pull_request'],
+                    config: {
+                        url: 'https://api.example.com/forgejo/webhook',
+                    },
+                },
+            ],
+        });
+        repoCreateHookMock.mockResolvedValue({
+            error: { message: 'forbidden' },
+            response: { status: 403 },
         });
 
         await service.createPullRequestWebhook({
@@ -215,7 +287,6 @@ describe('ForgejoService.createPullRequestWebhook', () => {
             },
         });
 
-        expect(repoCreateHookMock).not.toHaveBeenCalled();
-        expect(repoEditHookMock).not.toHaveBeenCalled();
+        expect(repoDeleteHookMock).not.toHaveBeenCalled();
     });
 });

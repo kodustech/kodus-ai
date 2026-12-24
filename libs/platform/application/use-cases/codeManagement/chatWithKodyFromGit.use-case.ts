@@ -1,3 +1,4 @@
+import { withoutLeadingQuote } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { createThreadId } from '@libs/common/utils/thread-id';
 import {
     bitbucketWebhookSource,
@@ -7,6 +8,7 @@ import {
     type WebhookSource,
 } from '@libs/common/utils/webhooks/webhook-source-host';
 import { withLangfuseObservation } from '@libs/core/log/langfuse';
+import { WebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
@@ -20,6 +22,8 @@ import { BusinessLogicPublisher } from '@libs/platform/application/services/busi
 import { BusinessLogicReplies } from '@libs/platform/application/services/business-logic-replies.service';
 import { ConversationAgentUseCase } from '@libs/agents/application/use-cases/conversation-agent.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { ConversationOrganizationAccess } from '@libs/agents/infrastructure/services/agents/conversation/conversation-access';
+import { scopeOf } from '@libs/mcp-server/auth/mcp-repository-scope';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
 import { WebhookContextService } from '@libs/platform/application/services/webhook-context.service';
@@ -111,6 +115,9 @@ const CONVERSATION_CLAIM_CONSUMER = 'chat-with-kody-from-git';
 const RETRY = 'retry' as const;
 type FlowOutcome = typeof RETRY | void;
 
+const BUSINESS_LOGIC_NEEDS_WRITE_ACCESS =
+    'Only someone with write access to this repository can ask for the Business Logic check.';
+
 interface CommentClaim {
     key: string;
     holder: string;
@@ -179,7 +186,8 @@ class CommandManager {
     }
 
     getCommandType(userQuestion: string): CommandType {
-        const handler = this.handlers.find((h) => h.canHandle(userQuestion));
+        const command = withoutLeadingQuote(userQuestion);
+        const handler = this.handlers.find((h) => h.canHandle(command));
         return handler?.getCommandType() ?? CommandType.UNKNOWN;
     }
 }
@@ -188,6 +196,7 @@ interface WebhookParams {
     event: string;
     payload: any;
     platformType: PlatformType;
+    signature?: WebhookSignature | null;
 }
 
 interface Repository {
@@ -306,12 +315,6 @@ export class ChatWithKodyFromGitUseCase {
                 return;
             }
 
-            const delivery = await this.claimDelivery(params);
-            if (delivery.duplicate) {
-                return;
-            }
-            claim = delivery.claim;
-
             const repository = this.getRepository(params);
             // GitLab, Forgejo, GitHub Enterprise Server and Bitbucket Data
             // Center repository ids are per instance: resolve the team on the
@@ -337,11 +340,10 @@ export class ChatWithKodyFromGitUseCase {
             // does, not as whichever integration is found first.
             const reviewing = this.webhookContextService
                 ? await this.webhookContextService
-                      .getContext(
-                          params.platformType,
-                          String(repository.id),
-                          source,
-                      )
+                      .getContext(params.platformType, String(repository.id), {
+                          ...source,
+                          signature: params.signature,
+                      })
                       .catch((error) => {
                           this.logger.warn({
                               message:
@@ -361,6 +363,31 @@ export class ChatWithKodyFromGitUseCase {
                 (integrationConfig
                     ? this.extractOrganizationAndTeamData(integrationConfig)
                     : null);
+
+            // Before the claim: an unverified delivery carrying a real comment id
+            // must not take the slot the verified delivery needs. `getContext`
+            // only resolves to an integration that accepts the delivery; the
+            // integration config it falls back to is checked here.
+            if (
+                !reviewing &&
+                this.webhookContextService &&
+                !(await this.webhookContextService.acceptsDelivery(
+                    params.platformType,
+                    String(repository.id),
+                    {
+                        signature: params.signature,
+                        integrationId: integrationConfig?.integration?.uuid,
+                    },
+                ))
+            ) {
+                return;
+            }
+
+            const delivery = await this.claimDelivery(params);
+            if (delivery.duplicate) {
+                return;
+            }
+            claim = delivery.claim;
 
             if (
                 !integrationConfig ||
@@ -444,7 +471,12 @@ export class ChatWithKodyFromGitUseCase {
             // decision on that comment, not a question for the chat.
             const businessLogicReply =
                 commandType === CommandType.CONVERSATION &&
-                this.isGeneralComment(params)
+                (await this.isGeneralComment(
+                    params,
+                    repository,
+                    pullRequestNumber,
+                    organizationAndTeamData,
+                ))
                     ? await this.handleBusinessLogicReply(
                           params,
                           repository,
@@ -692,7 +724,12 @@ export class ChatWithKodyFromGitUseCase {
     }
 
     /** A comment on the PR itself, not on a line of code. */
-    private isGeneralComment(params: WebhookParams): boolean {
+    private async isGeneralComment(
+        params: WebhookParams,
+        repository?: Repository,
+        pullRequestNumber?: number,
+        organizationAndTeamData?: OrganizationAndTeamData,
+    ): Promise<boolean> {
         switch (params.platformType) {
             case PlatformType.GITHUB:
                 return params.event !== 'pull_request_review_comment';
@@ -703,6 +740,26 @@ export class ChatWithKodyFromGitUseCase {
             case PlatformType.AZURE_REPOS:
                 return !params.payload?.resource?.comment?.threadContext
                     ?.filePath;
+            case PlatformType.FORGEJO: {
+                // Forgejo sends every PR comment as issue_comment, with no
+                // path or review id and the same URL shape: a comment is
+                // inline only when it is one of the PR's review comments.
+                const commentId = this.getCommentId(params);
+                const reviewComments =
+                    await this.codeManagementService.getPullRequestReviewComment(
+                        {
+                            organizationAndTeamData,
+                            filters: { pullRequestNumber, repository },
+                        },
+                    );
+                // Unreadable list: the conversation flow reads the same list
+                // and cannot answer either, so keep Business Logic decisions
+                // on top-level comments working.
+                if (!Array.isArray(reviewComments)) {
+                    return true;
+                }
+                return !reviewComments.some((c) => c?.id === commentId);
+            }
             default:
                 return !params.payload?.comment?.path;
         }
@@ -822,6 +879,45 @@ export class ChatWithKodyFromGitUseCase {
             throw error;
         });
         return { isAuthor, canWrite };
+    }
+
+    /**
+     * What of the organization a conversation may use: its integrations,
+     * rules and memories answer someone with write access to the repository,
+     * and its code tools read the PR's repository only. Anyone else, and a
+     * lookup that failed or could not say, gets a reply from the thread and
+     * the PR's checkout alone.
+     */
+    private async conversationAccess(
+        params: WebhookParams,
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: Repository,
+    ): Promise<ConversationOrganizationAccess | undefined> {
+        const canWrite = await commenterCanWrite(
+            this.codeManagementService,
+            params,
+            organizationAndTeamData,
+            repository,
+        ).catch((error) => {
+            this.logAccessFailure(
+                error,
+                params,
+                organizationAndTeamData,
+                repository,
+            );
+            return false;
+        });
+        if (!canWrite) return undefined;
+        const scope = scopeOf({
+            id: repository.id,
+            name: repository.name,
+            fullName:
+                repository.fullName ??
+                (repository.owner && repository.name
+                    ? `${repository.owner}/${repository.name}`
+                    : undefined),
+        });
+        return scope ? { repositories: [scope] } : undefined;
     }
 
     /** A lookup that failed accepts nothing; the log says why. */
@@ -968,14 +1064,33 @@ export class ChatWithKodyFromGitUseCase {
             pullRequestTitle: this.getPullRequestTitle(params),
             pullRequestDescription,
             platformType: params.platformType,
-            customInstructions: this.extractCustomInstructions(params),
         };
 
-        const response = await this.handleBusinessLogicValidation({
-            prepareContext,
+        // The check reads the organization's task trackers and posts what it
+        // finds on the PR: like a conversation, it answers only someone with
+        // write access to the repository (a lookup that failed answers no).
+        const canWrite = await commenterCanWrite(
+            this.codeManagementService,
+            params,
             organizationAndTeamData,
-            thread,
+            repository,
+        ).catch((error) => {
+            this.logAccessFailure(
+                error,
+                params,
+                organizationAndTeamData,
+                repository,
+            );
+            return false;
         });
+
+        const response = canWrite
+            ? await this.handleBusinessLogicValidation({
+                  prepareContext,
+                  organizationAndTeamData,
+                  thread,
+              })
+            : BUSINESS_LOGIC_NEEDS_WRITE_ACCESS;
 
         if (!response) {
             this.logger.warn({
@@ -1366,12 +1481,33 @@ export class ChatWithKodyFromGitUseCase {
 
         const gitUser = this.getGitUser(params);
 
-        const originalSuggestion = await this.resolveOriginatingSuggestion({
-            organizationAndTeamData,
-            repositoryId: repository.id,
-            pullRequestNumber,
-            originalKodyCommentId: originalKodyComment?.id,
-        });
+        const [originalSuggestion, organizationAccess] = await Promise.all([
+            this.resolveOriginatingSuggestion({
+                organizationAndTeamData,
+                repositoryId: repository.id,
+                pullRequestNumber,
+                // Azure numbers comments within a thread, so a thread's first
+                // comment is 1 on every thread; a finding stores the thread id,
+                // inline (the created thread) and PR-level (#2420) alike.
+                originalKodyCommentId:
+                    params.platformType === PlatformType.AZURE_REPOS
+                        ? (originalKodyComment?.threadId ??
+                          originalKodyComment?.id)
+                        : originalKodyComment?.id,
+                // GitLab stores an inline finding under its first note id, but a
+                // PR-level one under the discussion createIssueComment opened.
+                discussionId:
+                    params.platformType === PlatformType.GITLAB
+                        ? (params.payload?.object_attributes?.discussion_id ??
+                          comment.discussionId)
+                        : undefined,
+            }),
+            this.conversationAccess(
+                params,
+                organizationAndTeamData,
+                repository,
+            ),
+        ]);
 
         const prepareContext = this.prepareContext({
             comment,
@@ -1386,7 +1522,6 @@ export class ChatWithKodyFromGitUseCase {
             headRef,
             baseRef,
             defaultBranch,
-            customInstructions: this.extractCustomInstructions(params),
         });
 
         const thread = createThreadId(
@@ -1410,6 +1545,7 @@ export class ChatWithKodyFromGitUseCase {
             prepareContext,
             organizationAndTeamData,
             thread,
+            organizationAccess,
         });
 
         if (!response) {
@@ -1670,75 +1806,6 @@ export class ChatWithKodyFromGitUseCase {
         return { ...repository, id: String(repository.id) };
     }
 
-    private getRepositoryOwner(
-        params: WebhookParams,
-        repository?: Repository,
-    ): string {
-        if (repository?.owner?.trim()) {
-            return repository.owner.trim();
-        }
-
-        switch (params.platformType) {
-            case PlatformType.GITHUB: {
-                const fallbackRepository =
-                    this.extractRepositoryFromGitHubPullRequestUrl(params);
-                return (
-                    params.payload?.repository?.owner?.login ||
-                    fallbackRepository.owner ||
-                    ''
-                );
-            }
-            case PlatformType.GITLAB:
-                return (
-                    params.payload?.project?.namespace ||
-                    params.payload?.project?.path_with_namespace
-                        ?.split('/')
-                        ?.slice(0, -1)
-                        ?.join('/') ||
-                    ''
-                );
-            case PlatformType.BITBUCKET:
-                return (
-                    params.payload?.repository?.workspace?.slug ||
-                    params.payload?.repository?.owner?.username ||
-                    params.payload?.repository?.full_name?.split('/')?.at(0) ||
-                    ''
-                );
-            case PlatformType.AZURE_REPOS:
-                return (
-                    params.payload?.resource?.repository?.project?.name ||
-                    params.payload?.resourceContainers?.project?.id ||
-                    ''
-                );
-            default:
-                return '';
-        }
-    }
-
-    private extractRepositoryFromGitHubPullRequestUrl(params: WebhookParams): {
-        owner: string;
-        name: string;
-    } {
-        const pullRequestUrl = params.payload?.issue?.pull_request?.url;
-
-        if (typeof pullRequestUrl !== 'string' || !pullRequestUrl.length) {
-            return { owner: '', name: '' };
-        }
-
-        const match = pullRequestUrl.match(
-            /\/repos\/([^/]+)\/([^/]+)\/pulls\/\d+/,
-        );
-
-        if (!match) {
-            return { owner: '', name: '' };
-        }
-
-        return {
-            owner: match[1],
-            name: match[2],
-        };
-    }
-
     private getPullRequestNumber(params: WebhookParams): number {
         switch (params.platformType) {
             case PlatformType.GITHUB:
@@ -1762,6 +1829,13 @@ export class ChatWithKodyFromGitUseCase {
                 return params.payload?.pullrequest?.id;
             case PlatformType.AZURE_REPOS:
                 return params.payload?.resource?.pullRequest?.pullRequestId;
+            case PlatformType.FORGEJO:
+                // An issue_comment carries the PR as `issue`; a review comment as `pull_request`.
+                return (
+                    params.payload?.pull_request?.number ||
+                    params.payload?.issue?.number ||
+                    0
+                );
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType}`,
@@ -1825,6 +1899,8 @@ export class ChatWithKodyFromGitUseCase {
                         '',
                     ) || ''
                 );
+            case PlatformType.FORGEJO:
+                return params.payload?.pull_request?.head?.ref || '';
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType} for head ref`,
@@ -1852,6 +1928,8 @@ export class ChatWithKodyFromGitUseCase {
                         '',
                     ) || ''
                 );
+            case PlatformType.FORGEJO:
+                return params.payload?.pull_request?.base?.ref || '';
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType} for base ref`,
@@ -1888,6 +1966,12 @@ export class ChatWithKodyFromGitUseCase {
                         'refs/heads/',
                         '',
                     ) || ''
+                );
+            case PlatformType.FORGEJO:
+                return (
+                    params.payload?.repository?.default_branch ||
+                    params.payload?.pull_request?.base?.repo?.default_branch ||
+                    ''
                 );
             default:
                 this.logger.warn({
@@ -1955,6 +2039,12 @@ export class ChatWithKodyFromGitUseCase {
                 description = this.normalizeDescription(
                     params.payload?.resource?.pullRequest?.description,
                 );
+                break;
+            case PlatformType.FORGEJO:
+                description =
+                    this.normalizeDescription(
+                        params.payload?.pull_request?.body,
+                    ) || this.normalizeDescription(params.payload?.issue?.body);
                 break;
             default:
                 this.logger.warn({
@@ -2072,6 +2162,8 @@ export class ChatWithKodyFromGitUseCase {
                 return params.payload?.comment?.id;
             case PlatformType.AZURE_REPOS:
                 return params.payload?.resource?.comment?.id;
+            case PlatformType.FORGEJO:
+                return params.payload?.comment?.id;
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType}`,
@@ -2333,17 +2425,22 @@ export class ChatWithKodyFromGitUseCase {
         repositoryId,
         pullRequestNumber,
         originalKodyCommentId,
+        discussionId,
     }: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositoryId?: string;
         pullRequestNumber?: number;
         originalKodyCommentId?: string | number;
+        discussionId?: string;
     }): Promise<OriginatingSuggestion | undefined> {
+        const commentIds = [originalKodyCommentId, discussionId]
+            .filter((id) => id != null && id !== '')
+            .map(String);
         if (
             !this.pullRequestsService ||
             !repositoryId ||
             pullRequestNumber == null ||
-            originalKodyCommentId == null
+            !commentIds.length
         ) {
             return undefined;
         }
@@ -2356,7 +2453,6 @@ export class ChatWithKodyFromGitUseCase {
                     organizationAndTeamData,
                 );
 
-            const commentId = String(originalKodyCommentId);
             // Line-level findings hang off files[]; PR-level ones live in their
             // own array. Both carry the rule ids, so search both.
             const suggestion = [
@@ -2364,7 +2460,7 @@ export class ChatWithKodyFromGitUseCase {
                     (file) => file.suggestions ?? [],
                 ) ?? []),
                 ...(pullRequest?.prLevelSuggestions ?? []),
-            ].find((s) => String(s?.comment?.id) === commentId);
+            ].find((s) => commentIds.includes(String(s?.comment?.id)));
 
             if (!suggestion) {
                 return undefined;
@@ -2384,6 +2480,7 @@ export class ChatWithKodyFromGitUseCase {
                     organizationAndTeamData,
                     pullRequestNumber,
                     originalKodyCommentId,
+                    discussionId,
                 },
                 error,
             });
@@ -2396,7 +2493,9 @@ export class ChatWithKodyFromGitUseCase {
     }
 
     private mentionsKody(comment: Comment): boolean {
-        const commentBody = comment.body.toLowerCase();
+        const commentBody = withoutLeadingQuote(comment.body)
+            .trimStart()
+            .toLowerCase();
         return [KODY_COMMANDS.KODY_MENTION, KODY_COMMANDS.KODUS_MENTION].some(
             (keyword) => commentBody.startsWith(keyword),
         );
@@ -2500,6 +2599,7 @@ export class ChatWithKodyFromGitUseCase {
             prepareContext: any;
             organizationAndTeamData: OrganizationAndTeamData;
             thread: any;
+            organizationAccess?: ConversationOrganizationAccess;
         },
     ): Promise<string> {
         switch (commandType) {
@@ -2614,8 +2714,14 @@ export class ChatWithKodyFromGitUseCase {
         prepareContext: any;
         organizationAndTeamData: OrganizationAndTeamData;
         thread: any;
+        organizationAccess?: ConversationOrganizationAccess;
     }): Promise<string> {
-        const { prepareContext, organizationAndTeamData, thread } = context;
+        const {
+            prepareContext,
+            organizationAndTeamData,
+            thread,
+            organizationAccess,
+        } = context;
 
         // Same prKey as review → warm-resume reuse when both run on the same PR.
         const prKey = buildPrKey(
@@ -2653,6 +2759,7 @@ export class ChatWithKodyFromGitUseCase {
                 prepareContext,
                 thread,
                 openSandbox: canOpen ? sandbox.open : undefined,
+                organizationAccess,
             });
         } finally {
             // An open still in flight when the run ends is waited for, so the
@@ -2831,6 +2938,10 @@ export class ChatWithKodyFromGitUseCase {
                 gitUser.username =
                     params.payload?.resource?.comment?.author?.uniqueName;
                 break;
+            case PlatformType.FORGEJO:
+                gitUser.id = params.payload?.comment?.user?.id;
+                gitUser.username = params.payload?.comment?.user?.login;
+                break;
             default:
                 break;
         }
@@ -2843,58 +2954,6 @@ export class ChatWithKodyFromGitUseCase {
             });
         }
         return gitUser;
-    }
-
-    private extractCustomInstructions(
-        params: WebhookParams,
-    ): string | undefined {
-        const payload = params.payload;
-        const candidates: unknown[] = [
-            payload?.customInstructions,
-            payload?.custom_instructions,
-            payload?.kody?.customInstructions,
-            payload?.kody?.custom_instructions,
-            payload?.configuration?.customInstructions,
-            payload?.configuration?.custom_instructions,
-            payload?.summary?.customInstructions,
-            payload?.codeReviewConfig?.summary?.customInstructions,
-            payload?.codeReview?.summary?.customInstructions,
-        ];
-
-        for (const candidate of candidates) {
-            const normalized = this.normalizeCustomInstructions(candidate);
-            if (normalized) {
-                return normalized;
-            }
-        }
-
-        return undefined;
-    }
-
-    private normalizeCustomInstructions(value: unknown): string | undefined {
-        if (typeof value === 'string' && value.trim().length > 0) {
-            return value.trim();
-        }
-
-        if (!value || typeof value !== 'object') {
-            return undefined;
-        }
-
-        const record = value as Record<string, unknown>;
-        const directTextCandidates = [
-            record.text,
-            record.value,
-            record.content,
-            record.body,
-            record.instructions,
-        ];
-        for (const candidate of directTextCandidates) {
-            if (typeof candidate === 'string' && candidate.trim().length > 0) {
-                return candidate.trim();
-            }
-        }
-
-        return undefined;
     }
 }
 

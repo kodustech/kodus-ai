@@ -2,6 +2,7 @@ import { createLogger } from '@libs/core/log/logger';
 import {
     CentralizedConfigPrService,
     CentralizedPrMetadata,
+    isCentralizedPrMetadata,
 } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import {
@@ -31,7 +32,7 @@ export class ConvertPendingUpdatesToNewUseCase {
         private readonly createOrUpdateKodyRulesUseCase: CreateOrUpdateKodyRulesUseCase,
         private readonly findRulesInOrganizationByRuleFilterKodyRulesUseCase: FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
         private readonly changeStatusKodyRulesUseCase: ChangeStatusKodyRulesUseCase,
-        private readonly centralizedConfigPrService: CentralizedConfigPrService,
+        centralizedConfigPrService: CentralizedConfigPrService,
         private readonly authorizationService: AuthorizationService,
         @Inject(REQUEST)
         private readonly request: UserRequest,
@@ -57,9 +58,8 @@ export class ConvertPendingUpdatesToNewUseCase {
 
         const repoIds = Array.from(
             new Set(
-                rulesToConvert
-                    .map((rule) => rule.repositoryId)
-                    .filter((repoId): repoId is string => !!repoId),
+                // A rule stored without a repository is a workspace rule.
+                rulesToConvert.map((rule) => rule.repositoryId || 'global'),
             ),
         );
 
@@ -102,7 +102,7 @@ export class ConvertPendingUpdatesToNewUseCase {
             );
 
             if (created) {
-                if (this.isCentralizedPrMetadata(created)) {
+                if (isCentralizedPrMetadata(created)) {
                     centralizedPrResult = created;
                 } else {
                     createdRules.push(created);
@@ -120,17 +120,6 @@ export class ConvertPendingUpdatesToNewUseCase {
         }
 
         return createdRules;
-    }
-
-    private isCentralizedPrMetadata(
-        value: Partial<IKodyRule> | CentralizedPrMetadata,
-    ): value is CentralizedPrMetadata {
-        return (
-            typeof value === 'object' &&
-            value !== null &&
-            'mode' in value &&
-            (value as { mode?: string }).mode === 'centralized-pr'
-        );
     }
 
     private async getRulesByIds(organizationId: string, ruleIds: string[]) {
@@ -156,7 +145,8 @@ export class ConvertPendingUpdatesToNewUseCase {
                 .filter(Boolean);
         } catch (error) {
             this.logger.error({
-                message: 'Could not convert pending updates to new rules/memories',
+                message:
+                    'Could not convert pending updates to new rules/memories',
                 context: ConvertPendingUpdatesToNewUseCase.name,
                 error,
                 metadata: {

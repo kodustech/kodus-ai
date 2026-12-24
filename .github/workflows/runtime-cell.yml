@@ -1,0 +1,135 @@
+name: "Runtime cell: Go tests"
+
+# The Kody Runtime cell (apps/runtime-cell) runs untrusted code; its security
+# properties are tests (S-03, S-08, S-29, S-50, S-51, S-52, ...). They run on
+# every change to the cell, to the protocol it shares with the hub, and to the
+# redaction rules and golden variants its tests compare byte for byte with
+# libs/runtime/redaction; and on main after the merge.
+on:
+    pull_request:
+        branches:
+            - main
+        paths:
+            - "apps/runtime-cell/**"
+            - "libs/runtime/protocol/**"
+            - "libs/runtime/redaction/**"
+            - "libs/runtime/environment/**"
+            - ".github/workflows/runtime-cell.yml"
+            - ".github/workflows/runtime-cell-release.yml"
+    push:
+        branches:
+            - main
+        paths:
+            - "apps/runtime-cell/**"
+            - "libs/runtime/protocol/**"
+            - "libs/runtime/redaction/**"
+            - "libs/runtime/environment/**"
+            - ".github/workflows/runtime-cell.yml"
+            - ".github/workflows/runtime-cell-release.yml"
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    test:
+        name: lint, vet, go test -race, govulncheck
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: apps/runtime-cell
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Set up Node for browser runner tests
+              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              with:
+                  node-version-file: .nvmrc
+
+            - name: Browser runner Node tests (no browser or install)
+              run: node --test --test-timeout=10000 browser-runner/*.test.mjs
+
+            # The privacy mask is proven in a real Chromium: the browser-runner's own lockfile pins playwright-core
+            # (1.64.1, the version of the runner image), and the same version installs the headless shell here. The
+            # step fails if any of those tests skipped or failed: a skip would be a mask nobody checked. `shell: bash` runs
+            # with pipefail, so a failing `node --test` fails the step through the `| tee`; the greps then read the report
+            # (the exit code alone is not what proves it).
+            - name: Browser runner privacy mask tests (real Chromium)
+              working-directory: apps/runtime-cell/browser-runner
+              env:
+                  PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  npm ci --ignore-scripts --no-audit --no-fund
+                  npx playwright-core install --with-deps chromium-headless-shell
+                  KODY_TEST_CHROMIUM="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+                  test -x "$KODY_TEST_CHROMIUM"
+                  export KODY_TEST_CHROMIUM
+                  node --test --test-timeout=60000 --test-reporter=tap privacy-mask.test.mjs | tee "$RUNNER_TEMP/privacy-mask.tap"
+                  grep -q '^# fail 0$' "$RUNNER_TEMP/privacy-mask.tap"
+                  grep -q '^# skipped 0$' "$RUNNER_TEMP/privacy-mask.tap"
+
+            - name: Set up Go
+              uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+              with:
+                  go-version-file: apps/runtime-cell/go.mod
+                  cache-dependency-path: apps/runtime-cell/go.sum
+
+            # go.mod/go.sum say exactly what the code imports, and the
+            # module cache matches the checksums in go.sum.
+            - name: go mod tidy (no diff)
+              run: |
+                  go mod tidy
+                  git diff --exit-code -- go.mod go.sum
+
+            - name: go mod verify
+              run: go mod verify
+
+            # Formatters (gofumpt, goimports) and linters from .golangci.yml.
+            # Built with the job's Go so it understands go.mod's language
+            # version. Bump the version here and in README.md together.
+            - name: golangci-lint run
+              uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+              with:
+                  version: v2.15.0
+                  install-mode: goinstall
+                  working-directory: apps/runtime-cell
+                  verify: true
+
+            # Prints the diff and exits 1 when a file is not formatted; fix
+            # with `golangci-lint fmt` in apps/runtime-cell.
+            - name: golangci-lint fmt (no diff)
+              run: golangci-lint fmt --diff ./...
+
+            - name: go vet
+              run: go vet ./...
+
+            # The cell's claim ceilings and protocol constants are generated from
+            # the TypeScript (HARD_EXPIRY_MINUTES and the rest): a stale or
+            # hand-edited constants_gen.go or schema fails here, in the job that
+            # tests the cell with them. Fix with the command in the error.
+            - name: Generated protocol files are current (dump-json-schema.ts --check)
+              working-directory: .
+              env:
+                  HUSKY: '0'
+              run: |
+                  corepack enable
+                  pnpm install --frozen-lockfile --ignore-scripts
+                  node -r ts-node/register/transpile-only -r tsconfig-paths/register libs/runtime/protocol/scripts/dump-json-schema.ts --check
+
+            - name: go test -race
+              # Go deduplicates overlapping patterns. Start the longest package first.
+              run: go test -race -count=1 ./internal/drivers/dockergvisor ./...
+
+            # Known vulnerabilities in the cell's dependencies and the Go
+            # standard library it is built with: the cell runs untrusted code.
+            # Same version as runtime-supply-chain.yml.
+            - name: govulncheck
+              run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...

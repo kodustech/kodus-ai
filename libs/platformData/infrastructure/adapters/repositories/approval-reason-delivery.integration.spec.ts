@@ -11,7 +11,7 @@ import {
     PullRequestsSchema,
 } from './schemas/pullRequests.model';
 
-const gate = resolveMongoTestGate();
+const gate = resolveMongoTestGate('kodus_test', false);
 const describeMongo = gate.shouldSkip ? describe.skip : describe;
 
 describeMongo('approval reason delivery ordering on real Mongo', () => {

@@ -13,6 +13,7 @@ import { PermissionsModel } from '../../../../identity/infrastructure/adapters/r
 import { ProfileModel } from '../../../../identity/infrastructure/adapters/repositories/schemas/profile.model';
 import { ProfileConfigModel } from '../../../../identity/infrastructure/adapters/repositories/schemas/profileConfig.model';
 import { UserModel } from '../../../../identity/infrastructure/adapters/repositories/schemas/user.model';
+import { UserConnectionAccessModel } from '../../../../identity/infrastructure/adapters/repositories/schemas/userConnectionAccess.model';
 import { AuthIntegrationModel } from '../../../../integrations/infrastructure/adapters/repositories/schemas/authIntegration.model';
 import { IntegrationModel } from '../../../../integrations/infrastructure/adapters/repositories/schemas/integration.model';
 import { IntegrationConfigModel } from '../../../../integrations/infrastructure/adapters/repositories/schemas/integrationConfig.model';
@@ -38,6 +39,20 @@ import { SSOTestSessionModel } from '@libs/ee/sso/repositories/ssoTestSession.mo
 import { NotificationDeliveryModel } from '../../../../notifications/infrastructure/repositories/schemas/notification-delivery.model';
 import { UserNotificationModel } from '../../../../notifications/infrastructure/repositories/schemas/user-notification.model';
 import { RoutingRuleModel } from '../../../../notifications/infrastructure/repositories/schemas/routing-rule.model';
+import {
+    RuntimeEnvironmentModel,
+    RuntimeEnvironmentRepositoryModel,
+    RuntimeFindingFeedbackModel,
+    RuntimeFindingIntentModel,
+    RuntimeKeptCheckModel,
+    RuntimePrAuthorDescriptionModel,
+    RuntimeRepositorySettingsModel,
+    RuntimeSettingsModel,
+} from '../../../../runtime/api/infrastructure/runtime-product.models';
+import { RuntimeRunTargetModel } from '../../../../runtime-publish/infrastructure/runtime-run-target.model';
+import { RuntimeExternalMessageModel, RuntimeExternalSubmissionModel } from '../../../../runtime/api/infrastructure/runtime-external-finding.models';
+import { RUNTIME_PRODUCT_STATE_MODELS } from '../../../../runtime/api/infrastructure/runtime-product-state.models';
+import { RUNTIME_PUBLICATION_MODELS } from '../../../../runtime-publish/infrastructure/runtime-publication.models';
 
 export const ENTITIES = [
     TeamModel,
@@ -62,6 +77,7 @@ export const ENTITIES = [
     GlobalParametersModel,
     TeamAutomationModel,
     PermissionsModel,
+    UserConnectionAccessModel,
     IssuesModel,
     AutomationExecutionModel,
     ProfileConfigModel,
@@ -80,4 +96,17 @@ export const ENTITIES = [
     NotificationDeliveryModel,
     UserNotificationModel,
     RoutingRuleModel,
+    RuntimeEnvironmentModel,
+    RuntimeEnvironmentRepositoryModel,
+    RuntimeSettingsModel,
+    RuntimeRepositorySettingsModel,
+    RuntimeFindingFeedbackModel,
+    RuntimeFindingIntentModel,
+    RuntimeKeptCheckModel,
+    RuntimePrAuthorDescriptionModel,
+    RuntimeRunTargetModel,
+    RuntimeExternalMessageModel,
+    RuntimeExternalSubmissionModel,
+    ...RUNTIME_PRODUCT_STATE_MODELS,
+    ...RUNTIME_PUBLICATION_MODELS,
 ];

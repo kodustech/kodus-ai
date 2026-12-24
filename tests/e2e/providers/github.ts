@@ -68,7 +68,7 @@ export function classifyKodyComment(
     // your plan" / "BYOK" wording. Loose match so minor
     // copy edits don't silently flip the classification.
     if (
-        /trial.*ended|trial.*expired|byok|activate.*plan|talk.*to.*our.*founders|kodus credits/i.test(
+        /trial.*ended|trial.*expired|byok|activate.*plan|talk.*to.*our.*founders|kodus credits|kodus license not found/i.test(
             body,
         )
     ) {
@@ -407,29 +407,6 @@ export class GitHubProvider extends BaseProvider {
             baseBranch: args.base,
             keepBranchOnClose: false,
         };
-    }
-
-    private async closeOpenPRsBetween(
-        head: string,
-        base: string,
-    ): Promise<void> {
-        // GitHub's list-PRs `head` filter expects `owner:branch` form.
-        const owner = this.repoFullName.split('/')[0];
-        const headRef = `${owner}:${head}`;
-        const resp = await http<Array<{ number: number; state: string }>>(
-            `${this.apiBase}/repos/${this.repoFullName}/pulls?state=open&head=${encodeURIComponent(headRef)}&base=${encodeURIComponent(base)}&per_page=10`,
-            { headers: this.headers() },
-        );
-        for (const pr of resp.body ?? []) {
-            await http(
-                `${this.apiBase}/repos/${this.repoFullName}/pulls/${pr.number}`,
-                {
-                    method: 'PATCH',
-                    headers: this.headers(),
-                    body: { state: 'closed' },
-                },
-            );
-        }
     }
 
     async cleanupStaleE2EArtifacts(): Promise<{ closed: number }> {

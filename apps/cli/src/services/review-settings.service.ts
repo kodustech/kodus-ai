@@ -140,7 +140,7 @@ export function readLeaf(
         if (typeof cursor !== 'object' || cursor === null) {
             return undefined;
         }
-        // A key the default config lacks (suggestionControl.severityLimits)
+        // A key the default config lacks
         // comes back as ONE leaf holding the whole object, not one leaf per
         // field (formatLevel in get-code-review-parameter.use-case.ts only
         // recurses where the default has a node). Its fields share its level.

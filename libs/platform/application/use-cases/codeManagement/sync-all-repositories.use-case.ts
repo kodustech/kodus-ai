@@ -98,7 +98,10 @@ export class SyncAllRepositoriesUseCase {
         const targets = (await this.findTargets()).filter(
             (target) =>
                 target.organizationAndTeamData.teamId ===
-                organizationAndTeamData.teamId,
+                    organizationAndTeamData.teamId &&
+                (!organizationAndTeamData.integrationId ||
+                    target.integrationId ===
+                        organizationAndTeamData.integrationId),
         );
 
         if (!targets.length) {
@@ -153,7 +156,7 @@ export class SyncAllRepositoriesUseCase {
      */
     async preview(
         organizationAndTeamData: OrganizationAndTeamData,
-        options: { includeForksAndMirrors?: boolean },
+        options: { includeForksAndMirrors?: boolean; platform?: PlatformType },
     ): Promise<{
         visible: number;
         eligible: number;
@@ -161,23 +164,35 @@ export class SyncAllRepositoriesUseCase {
         toAdd: number;
         skipped: { archived: number; forksAndMirrors: number };
     }> {
-        const visible = await this.codeManagementService.getRepositories({
-            organizationAndTeamData,
-        });
+        const visible = await this.codeManagementService.getRepositories(
+            { organizationAndTeamData },
+            options.platform,
+        );
         const { eligible, skipped } = filterDiscoveredRepositories(
             visible,
             options,
         );
         const selectedIds = await this.selectedIds(organizationAndTeamData);
+        const listedElsewhere = organizationAndTeamData.integrationId
+            ? await this.listedElsewhereIds(
+                  organizationAndTeamData,
+                  options.platform,
+              )
+            : new Set<string>();
         const alreadySelected = eligible.filter((repo) =>
             selectedIds.has(String(repo.id)),
+        ).length;
+        const toAdd = eligible.filter(
+            (repo) =>
+                !selectedIds.has(String(repo.id)) &&
+                !listedElsewhere.has(String(repo.id)),
         ).length;
 
         return {
             visible: visible.length,
             eligible: eligible.length,
             alreadySelected,
-            toAdd: eligible.length - alreadySelected,
+            toAdd,
             skipped,
         };
     }
@@ -201,9 +216,12 @@ export class SyncAllRepositoriesUseCase {
                     organizationOf(row),
             )
             .map((row) => ({
+                // The selection belongs to one Git connection; every listing
+                // and write of the sync goes to that connection.
                 organizationAndTeamData: {
                     organizationId: organizationOf(row),
                     teamId: row.team.uuid,
+                    integrationId: row.integration?.uuid,
                 },
                 integrationId: row.integration?.uuid,
                 platform: row.integration?.platform as PlatformType,
@@ -237,7 +255,10 @@ export class SyncAllRepositoriesUseCase {
             }
 
             const groupKey =
-                fingerprint ?? `team:${target.organizationAndTeamData.teamId}`;
+                fingerprint ??
+                (target.integrationId
+                    ? `integration:${target.integrationId}`
+                    : `team:${target.organizationAndTeamData.teamId}`);
             groups.set(groupKey, [...(groups.get(groupKey) ?? []), target]);
         }
 
@@ -260,7 +281,9 @@ export class SyncAllRepositoriesUseCase {
                     message: 'Error acquiring the repository sync lock',
                     context: SyncAllRepositoriesUseCase.name,
                     error,
-                    metadata: { teams: group.map((t) => t.organizationAndTeamData) },
+                    metadata: {
+                        teams: group.map((t) => t.organizationAndTeamData),
+                    },
                 });
                 return null;
             });
@@ -284,7 +307,10 @@ export class SyncAllRepositoriesUseCase {
 
             try {
                 listing = await this.codeManagementService.getRepositories(
-                    { organizationAndTeamData: group[0].organizationAndTeamData },
+                    {
+                        organizationAndTeamData:
+                            group[0].organizationAndTeamData,
+                    },
                     group[0].platform,
                 );
             } catch (error) {
@@ -354,11 +380,26 @@ export class SyncAllRepositoriesUseCase {
             const current =
                 (await this.integrationConfigService.findIntegrationConfigFormatted<
                     Repositories[]
-                >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData)) ??
-                [];
+                >(
+                    IntegrationConfigKey.REPOSITORIES,
+                    organizationAndTeamData,
+                )) ?? [];
             const currentIds = new Set(current.map((repo) => String(repo.id)));
+            // A repository is reviewed by one connection: one another
+            // connection on the same server lists stays with it, as a
+            // manual selection would be refused.
+            const listedElsewhere = organizationAndTeamData.integrationId
+                ? await this.listedElsewhereIds(
+                      organizationAndTeamData,
+                      target.platform,
+                  )
+                : new Set<string>();
             const added = eligible
-                .filter((repo) => !currentIds.has(String(repo.id)))
+                .filter(
+                    (repo) =>
+                        !currentIds.has(String(repo.id)) &&
+                        !listedElsewhere.has(String(repo.id)),
+                )
                 .map((repo) => ({ ...repo, selected: true }));
 
             const pendingWebhookIds = new Set(
@@ -388,7 +429,8 @@ export class SyncAllRepositoriesUseCase {
                 added: added.length,
                 total: webhookTargets.length,
                 done: 0,
-                pendingAstRepositoryIds: previous?.pendingAstRepositoryIds ?? [],
+                pendingAstRepositoryIds:
+                    previous?.pendingAstRepositoryIds ?? [],
                 pendingAstAttempts: previous?.pendingAstAttempts ?? {},
                 pendingBackfillRepositoryIds:
                     previous?.pendingBackfillRepositoryIds ?? [],
@@ -409,13 +451,20 @@ export class SyncAllRepositoriesUseCase {
                     target.platform,
                 );
 
-                await this.updateCodeReviewParameterRepositoriesUseCase.execute({
-                    organizationAndTeamData,
-                    actor: {
-                        source: 'sync',
-                        organizationId: organizationAndTeamData.organizationId,
+                // The review config covers the whole workspace: it is built
+                // from every connection's repositories, not only this one's.
+                const { integrationId: _connection, ...workspace } =
+                    organizationAndTeamData;
+                await this.updateCodeReviewParameterRepositoriesUseCase.execute(
+                    {
+                        organizationAndTeamData: workspace,
+                        actor: {
+                            source: 'sync',
+                            organizationId:
+                                organizationAndTeamData.organizationId,
+                        },
                     },
-                });
+                );
 
                 await this.repositoryConnectionService.registerRepositoryRecords(
                     {
@@ -509,7 +558,11 @@ export class SyncAllRepositoriesUseCase {
         const { organizationAndTeamData, integrationId } = target;
         const batchSize = SyncAllRepositoriesUseCase.WEBHOOK_BATCH_SIZE;
 
-        for (let offset = 0; offset < repositories.length; offset += batchSize) {
+        for (
+            let offset = 0;
+            offset < repositories.length;
+            offset += batchSize
+        ) {
             const batch = repositories.slice(offset, offset + batchSize);
             const startedAt = new Date().toISOString();
             let result: WebhookSetupResult =
@@ -568,15 +621,19 @@ export class SyncAllRepositoriesUseCase {
             return;
         }
 
-        const batchIds = pending.slice(0, SyncAllRepositoriesUseCase.BACKFILL_PER_RUN);
+        const batchIds = pending.slice(
+            0,
+            SyncAllRepositoriesUseCase.BACKFILL_PER_RUN,
+        );
         const batch = batchIds
             .map((id) => known.get(id))
             .filter((repo): repo is Repositories => Boolean(repo));
 
-        const started = this.repositoryConnectionService.startHistoricalBackfill(
-            target.organizationAndTeamData,
-            batch,
-        );
+        const started =
+            this.repositoryConnectionService.startHistoricalBackfill(
+                target.organizationAndTeamData,
+                batch,
+            );
 
         if (started || !batch.length) {
             state.pendingBackfillRepositoryIds = pending.slice(batchIds.length);
@@ -645,6 +702,7 @@ export class SyncAllRepositoriesUseCase {
                     await this.repositoryConnectionService.findRepositoryRecord(
                         target.platform,
                         id,
+                        target.organizationAndTeamData,
                     );
                 if (!record) {
                     failed(id, 'repository record not found');
@@ -679,13 +737,65 @@ export class SyncAllRepositoriesUseCase {
         state.pendingAstAttempts = attempts;
     }
 
+    private async listedElsewhereIds(
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform?: PlatformType,
+    ): Promise<Set<string>> {
+        const integrationId = organizationAndTeamData.integrationId;
+        if (!integrationId) {
+            return new Set();
+        }
+        const ownServer = await this.resolveConnectionServer(
+            organizationAndTeamData,
+            platform,
+        );
+        return this.integrationConfigService.repositoryIdsListedByOtherConnections(
+            organizationAndTeamData.organizationId,
+            integrationId,
+            ownServer,
+        );
+    }
+
+    private async resolveConnectionServer(
+        organizationAndTeamData: OrganizationAndTeamData,
+        platform?: PlatformType,
+    ): Promise<{ platform: PlatformType; host?: string | null }> {
+        let resolvedPlatform = platform;
+        if (!resolvedPlatform && organizationAndTeamData.integrationId) {
+            const integration = await this.integrationService.findOne?.({
+                uuid: organizationAndTeamData.integrationId,
+            });
+            resolvedPlatform = integration?.platform as
+                PlatformType | undefined;
+        }
+        if (!resolvedPlatform) {
+            throw new Error(
+                'Could not resolve the connection platform for repository sync',
+            );
+        }
+        const authDetails =
+            await this.integrationService.getPlatformAuthDetails<{
+                host?: string | null;
+            }>(organizationAndTeamData, resolvedPlatform);
+        if (!authDetails) {
+            throw new Error(
+                'Could not load connection credentials to resolve the server host',
+            );
+        }
+        return {
+            platform: resolvedPlatform,
+            host: authDetails.host ?? null,
+        };
+    }
+
     private async selectedIds(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<Set<string>> {
         const current =
             (await this.integrationConfigService.findIntegrationConfigFormatted<
                 Repositories[]
-            >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData)) ?? [];
+            >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData)) ??
+            [];
         return new Set(current.map((repo) => String(repo.id)));
     }
 

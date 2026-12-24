@@ -26,4 +26,21 @@ export interface IAuthIntegrationRepository {
         authDetails: any,
         platformType?: PlatformType,
     ): Promise<string | undefined>;
+
+    /**
+     * Records that every webhook of the integration carries its secret, so
+     * unsigned deliveries for it can be refused.
+     */
+    markWebhooksSigned(integrationId: string): Promise<void>;
+
+    /**
+     * Claims the right to reinstall the integration's webhook secrets, for
+     * the whole fleet: true for one caller at most once per `retryAfterMs`,
+     * so workers never run the same setup together or repeat it after a
+     * restart.
+     */
+    claimWebhookUpgrade(
+        integrationId: string,
+        retryAfterMs: number,
+    ): Promise<boolean>;
 }

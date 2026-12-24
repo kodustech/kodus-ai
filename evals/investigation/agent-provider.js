@@ -62,6 +62,7 @@ function summarizeInput(value) {
 
 const { resolveRoute, evalPermissionService, NotAProductionRoute } = require('../shared/model-route');
 const { reviewPullRequest } = require('../shared/review-stage');
+const { callGraphOverride } = require('./callgraph-context');
 const { filesBetween } = require('../shared/repo-mirror');
 
 // RECALL_CATEGORIES=bug,security: the team's category toggles (reviewOptions),
@@ -133,6 +134,9 @@ function prOf(caseData) {
         targetBranchFiles: instructionFilesOf(caseData),
         // RECALL_HEAVY=1: the review a `@kody review --heavy` comment asks for.
         heavy: process.env.RECALL_HEAVY === '1',
+        // run-recall --call-graph: no graph, or the captured one, in place
+        // of the one the stage builds from the checkout.
+        callGraph: callGraphOverride(caseData),
     };
 }
 

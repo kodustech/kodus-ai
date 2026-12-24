@@ -52,11 +52,24 @@ export const PipelineReasons = {
             description:
                 'The rebase changed nothing in the code already reviewed',
         } as PipelineReason,
+        REBASE_ONLY_REMOVALS: {
+            message: 'Rebase Only Removed Changes',
+            description:
+                'The rebase took reviewed changes out of the PR and added nothing to review',
+        } as PipelineReason,
         PROVIDER_RATE_LIMITED: {
             message: 'Provider Rate Limited',
             description:
                 'The Git provider throttled the commit fetch (HTTP 429); the review was not run',
             action: 'Re-run the review once the provider rate-limit window refills',
+        } as PipelineReason,
+    },
+    CODE_HOST: {
+        CREDENTIAL_REJECTED: {
+            message: 'Git Provider Rejected the Credential',
+            description:
+                "The Git provider refused Kodus's credential; the review was not run",
+            action: 'Update the credential in Settings → Git',
         } as PipelineReason,
     },
     PREREQUISITES: {

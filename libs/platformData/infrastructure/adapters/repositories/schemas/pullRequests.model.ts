@@ -18,6 +18,11 @@ import { RELEASE_INDEX } from '@libs/core/infrastructure/database/mongo/release-
     timestamps: true,
 })
 export class PullRequestsModel extends CoreDocument {
+    /** Set by mongoose (`timestamps: true`); declared so filters, sorts and
+     *  writes that name them type-check. Emits nothing. */
+    declare createdAt?: Date;
+    declare updatedAt?: Date;
+
     @Prop({ type: Object, required: false, default: null })
     public approvalReasonDeliveryFailure?: IApprovalReasonDeliveryFailure | null;
 
@@ -46,6 +51,11 @@ export class PullRequestsModel extends CoreDocument {
     @Prop({ type: Boolean, required: false })
     public heavy?: boolean;
 
+    // Saved while the code host refused the credential: the files and
+    // commits were not read, and the next event of the PR reads them.
+    @Prop({ type: Boolean, required: false })
+    public filesPending?: boolean;
+
     @Prop({ type: String, required: false })
     public url: string;
 
@@ -60,6 +70,10 @@ export class PullRequestsModel extends CoreDocument {
 
     @Prop({ type: String, required: false })
     public closedAt: string;
+
+    /** Last time the state reconciliation compared this PR with its provider. */
+    @Prop({ type: Date, required: false })
+    public stateCheckedAt?: Date;
 
     @Prop({ type: Object, required: false })
     public repository: {
@@ -119,6 +133,7 @@ export class PullRequestsModel extends CoreDocument {
             };
             priorityStatus: PriorityStatus;
             deliveryStatus: DeliveryStatus;
+            executionId?: string;
             brokenKodyRulesIds?: string[];
             implementationStatus: {
                 type: string;
@@ -131,6 +146,15 @@ export class PullRequestsModel extends CoreDocument {
             };
             // The last implementation check that looked at the suggestion.
             implementationCheck?: ImplementationCheckRecord;
+            // The custom agent that made the finding (#2172).
+            customAgent?: {
+                id: string;
+                name: string;
+                color?: string;
+            };
+            // PR-level suggestion that delivered it, for a `single-comment`
+            // agent: the finding has no comment of its own (#2964).
+            singleCommentId?: string;
             comment: {
                 id: number;
                 pullRequestReviewId: number;
@@ -201,6 +225,7 @@ export class PullRequestsModel extends CoreDocument {
         brokenKodyRulesIds?: string[];
         priorityStatus?: PriorityStatus;
         deliveryStatus: DeliveryStatus;
+        executionId?: string;
         comment?: {
             id: number;
             pullRequestReviewId: number;

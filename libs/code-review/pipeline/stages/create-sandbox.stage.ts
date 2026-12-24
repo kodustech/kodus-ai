@@ -8,8 +8,10 @@ import {
 } from '@libs/organization/domain/organization/contracts/organization.service.contract';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { findFixedEgressIpUnavailable } from '@libs/sandbox/domain/egress-plan';
+import { isRepositoryAccessFailure } from '@libs/sandbox/domain/repository-access-failure';
 import {
     CustomAgentCliProvisioning,
+    planRuntimeCliInstalls,
     provisionCustomAgentClis,
 } from '@libs/code-review/infrastructure/agents/custom-agent-cli/custom-agent-cli.provisioner';
 import {
@@ -21,6 +23,7 @@ import {
     ISandboxLeaseManager,
     SANDBOX_LEASE_MANAGER_TOKEN,
     SandboxCircuitOpenError,
+    SandboxCapacityTimeoutError,
     SandboxWaitAbortedError,
     SandboxInvalidatedError,
 } from '@libs/sandbox/domain/contracts/sandbox-lease-manager.contract';
@@ -41,6 +44,10 @@ import { ULTRA_RUN_LEASE_TTL_MS } from '@libs/ee/ultra-review/ultra-review.execu
  * concurrent slot; this window is spent running, not paused.)
  */
 const REVIEW_IDLE_TIMEOUT_MS = 30_000;
+
+/** Why there is no sandbox when the Git host refused the integration. */
+const REPOSITORY_ACCESS_DETAIL =
+    "The Git host refused Kodus's credentials for this repository: check that the Git integration is still connected and can read this repository.";
 
 /**
  * Creates and stores a sandbox instance in the pipeline context.
@@ -68,10 +75,10 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
         // Optional so specs that build the stage by hand keep compiling;
         // without them no team CLI is installed.
         @Optional()
-        private readonly featureGate?: FeatureGateService,
+        _featureGate?: FeatureGateService,
         @Optional()
         @Inject(ORGANIZATION_SERVICE_TOKEN)
-        private readonly organizationService?: IOrganizationService,
+        _organizationService?: IOrganizationService,
     ) {
         super();
     }
@@ -179,6 +186,9 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                     checkoutSha: cloneInfo.checkoutSha,
                     unifiedDiff: cliContext?.cliRawDiff,
                     sandboxMetadata: { stage: 'review' },
+                    // Only the Kody Runtime sandbox uses it: it installs these
+                    // before its egress seal (it has no root and no network after).
+                    ...(isCliMode ? {} : this.runtimeCliInstalls(context)),
                     organizationId:
                         context.organizationAndTeamData?.organizationId,
                     teamId: context.organizationAndTeamData?.teamId,
@@ -293,6 +303,25 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
             // sandbox (a worker slot or room in the E2B plan). The review
             // never skips its sandbox for lack of capacity; it only stops
             // waiting once its job is gone.
+            // The wait for capacity outlasted SANDBOX_QUEUE_MAX_WAIT_MS: the
+            // review goes on without a sandbox and the SANDBOX_UNAVAILABLE
+            // warning says why, instead of a generic checkout failure.
+            if (err instanceof SandboxCapacityTimeoutError) {
+                const minutes = Math.max(1, Math.round(err.waitedMs / 60_000));
+                this.logger.warn({
+                    message: `No sandbox capacity for ${label} after ${err.waitedMs}ms (${err.waitingFor}); continuing without it`,
+                    context: this.stageName,
+                    metadata: {
+                        organizationAndTeamData:
+                            context?.organizationAndTeamData,
+                        prNumber: context?.pullRequest?.number,
+                        waitedMs: err.waitedMs,
+                    },
+                });
+                return this.updateContext(context, (draft) => {
+                    draft.sandboxUnavailableReason = `no sandbox capacity: waited about ${minutes} min for ${err.waitingFor}`;
+                });
+            }
             if (err instanceof SandboxWaitAbortedError) {
                 this.logger.warn({
                     message: `Job aborted while ${label} waited for a sandbox`,
@@ -336,8 +365,12 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 });
                 return this.updateContext(context, (draft) => {
                     draft.sandboxUnavailableDetail = egressBlocked.message;
+                    draft.sandboxUnavailableCause = 'git_host_blocked';
                 });
             }
+            // The host refused the integration's credentials, or will not show
+            // the repository to them: theirs to fix, so the review says so.
+            const accessRefused = isRepositoryAccessFailure(err);
             this.logger.error({
                 message: `Failed to acquire sandbox lease for ${label} (all retries exhausted), continuing without it`,
                 context: this.stageName,
@@ -345,15 +378,39 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 metadata: {
                     organizationAndTeamData: context?.organizationAndTeamData,
                     prNumber: context?.pullRequest?.number,
+                    cause: accessRefused ? 'repository_access' : undefined,
                 },
             });
+            if (accessRefused) {
+                return this.updateContext(context, (draft) => {
+                    draft.sandboxUnavailableCause = 'repository_access';
+                    draft.sandboxUnavailableDetail = REPOSITORY_ACCESS_DETAIL;
+                });
+            }
             return context;
         }
     }
 
+    private runtimeCliInstalls(context: CodeReviewPipelineContext) {
+        const cliInstalls = planRuntimeCliInstalls({
+            agents: context.codeReviewConfig?.customAgents,
+            onlyCustomAgent: context.onlyCustomAgent,
+            riskAssessment: context.riskAssessment,
+            pullRequest: context.pullRequest,
+            changedFiles: (context.changedFiles ?? [])
+                .map((file) => file?.filename)
+                .filter(Boolean),
+            ignoredFiles: (context.ignoredFileChanges ?? [])
+                .filter((file) => file?.status !== 'removed')
+                .map((file) => file?.filename)
+                .filter(Boolean),
+        });
+        return cliInstalls.length ? { cliInstalls } : {};
+    }
+
     /**
      * Install the team CLIs of the custom agents that will run (#2172), before
-     * any agent or secret touches the sandbox. Only E2B installs them; on the
+     * any agent or secret touches the sandbox. E2B installs them as root here, the Kody Runtime before its seal; on the
      * local sandbox the review gets a warning per CLI instead. A failure here
      * never fails the review.
      */
@@ -366,6 +423,7 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
             context.codeReviewConfig?.customAgents,
             context.onlyCustomAgent,
             context.riskAssessment,
+            context.pullRequest,
         );
         if (
             !agents.some(
@@ -392,6 +450,7 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 agents,
                 onlyCustomAgent: context.onlyCustomAgent,
                 riskAssessment: context.riskAssessment,
+                pullRequest: context.pullRequest,
                 skipReason,
                 changedFiles: (context.changedFiles ?? [])
                     .map((file) => file?.filename)

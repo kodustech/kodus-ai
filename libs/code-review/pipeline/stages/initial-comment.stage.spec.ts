@@ -4,6 +4,8 @@ import { PullRequestMessageStatus } from '@libs/core/infrastructure/config/types
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { UpdateCommentsAndGenerateSummaryStage } from './finish-comments.stage';
 import { InitialCommentStage } from './initial-comment.stage';
+import { PipelineExecutor } from '@libs/core/infrastructure/pipeline/services/pipeline-executor.service';
+import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 
 describe('InitialCommentStage GitLab status note reuse (#1721)', () => {
     const createInitialComment = jest.fn().mockResolvedValue({
@@ -28,6 +30,38 @@ describe('InitialCommentStage GitLab status note reuse (#1721)', () => {
             platformType: PlatformType.GITLAB,
             lastExecution,
         } as CodeReviewPipelineContext);
+
+    it("logs where the previous comment is, never the run's eligibility text", async () => {
+        const log = jest
+            .spyOn((stage as any).logger, 'log')
+            .mockImplementation(() => undefined);
+        const context = {
+            organizationAndTeamData: { organizationId: 'org-1', teamId: 't' },
+            pullRequest: { number: 42 },
+            repository: { id: 'repo-1', name: 'repo' },
+            changedFiles: [],
+            platformType: PlatformType.GITHUB,
+            lastExecution: {
+                commentId: 5,
+                lastAnalyzedCommit: 'abc',
+                approvalPolicyEligibility: {
+                    k: { status: 'unavailable', rationale: 'MODEL-TEXT' },
+                },
+            },
+        } as unknown as CodeReviewPipelineContext;
+        (stage as any).commentManagerService.minimizeLastReviewComment =
+            jest.fn();
+
+        await (stage as any).executeStage(context);
+
+        expect(log).toHaveBeenCalledTimes(1);
+        expect((log.mock.calls[0][0] as any).metadata.lastExecution).toEqual({
+            commentId: 5,
+            lastAnalyzedCommit: 'abc',
+        });
+        expect(JSON.stringify(log.mock.calls)).not.toContain('MODEL-TEXT');
+        log.mockRestore();
+    });
 
     it('reuses a numeric plain note from the preceding review', async () => {
         const result = await run({ commentId: 11, noteId: 11 });
@@ -161,5 +195,82 @@ describe('InitialCommentStage GitLab status note reuse (#1721)', () => {
             first.initialCommentData.noteId,
         );
         expect(manager.updateOverallComment).toHaveBeenCalledTimes(1);
+    });
+});
+
+/**
+ * Only a review without errors is a base for the next push, so a start comment
+ * the host refused must not leave one once the result reached the PR.
+ */
+describe('a refused start comment, through the pipeline', () => {
+    const run = async (resultPosted: boolean) => {
+        const manager = {
+            createInitialComment: jest
+                .fn()
+                .mockRejectedValue(new Error('body is too long')),
+            updateOverallComment: resultPosted
+                ? jest.fn().mockResolvedValue(undefined)
+                : jest.fn().mockRejectedValue(new Error('refused')),
+        };
+        const onStageError = jest.fn();
+        const result = await new PipelineExecutor().execute(
+            {
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                pullRequest: { number: 42 },
+                repository: { id: 'repo-1', name: 'repo' },
+                changedFiles: [],
+                lineComments: [],
+                errors: [],
+                codeReviewConfig: { languageResultPrompt: 'en-US' },
+                platformType: PlatformType.GITHUB,
+                statusInfo: { status: AutomationStatus.IN_PROGRESS },
+            } as unknown as CodeReviewPipelineContext,
+            [
+                new InitialCommentStage(manager as any),
+                new UpdateCommentsAndGenerateSummaryStage(
+                    manager as any,
+                    {} as any,
+                    {} as any,
+                    {} as any,
+                ),
+            ],
+            'test',
+            undefined,
+            undefined,
+            [{ onStageError } as any],
+        );
+        return {
+            errors: result.errors.map(({ stage, severity }) => ({
+                stage,
+                severity,
+            })),
+            failedStages: onStageError.mock.calls.map(([stage]) => stage),
+        };
+    };
+
+    it('leaves no error when the result was posted, and the stage log keeps it', async () => {
+        expect(await run(true)).toEqual({
+            errors: [],
+            failedStages: ['InitialCommentStage'],
+        });
+    });
+
+    it('is a failed review when the result could not be posted either', async () => {
+        expect(await run(false)).toEqual({
+            errors: [
+                { stage: 'InitialCommentStage', severity: 'partial' },
+                {
+                    stage: 'UpdateCommentsAndGenerateSummaryStage',
+                    severity: 'critical',
+                },
+            ],
+            failedStages: [
+                'InitialCommentStage',
+                'UpdateCommentsAndGenerateSummaryStage',
+            ],
+        });
     });
 });

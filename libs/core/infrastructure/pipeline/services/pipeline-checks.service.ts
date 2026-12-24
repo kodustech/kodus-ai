@@ -1,6 +1,10 @@
 import { createLogger } from '@libs/core/log/logger';
+import { retryWithBackoff } from '@libs/common/utils/polling';
 import { CodeReviewPipelineContext } from '@libs/code-review/pipeline/context/code-review-pipeline.context';
-import { IPipelineChecksService } from '@libs/core/infrastructure/pipeline/interfaces/pipeline-checks-service.interface';
+import {
+    CheckFinalization,
+    IPipelineChecksService,
+} from '@libs/core/infrastructure/pipeline/interfaces/pipeline-checks-service.interface';
 import { Injectable } from '@nestjs/common';
 import {
     CheckConclusion,
@@ -9,11 +13,9 @@ import {
 import { PipelineObserverContext } from '../interfaces/pipeline-observer.interface';
 import { ChecksAdapterFactory } from './checks-adapter.factory';
 
-// Single stable check-run name for every pipeline execution. The platform
-// groups check runs by (name, head_sha) and only surfaces the most recent
-// one, so a stable name guarantees one check per commit whose status is
-// always the latest run's outcome — state lives in title/summary instead.
-export const KODY_CHECK_RUN_NAME = 'Kody Code Review';
+import { KODY_CHECK_RUN_NAME } from '../interfaces/checks-adapter.interface';
+
+export { KODY_CHECK_RUN_NAME };
 
 export const checkStageMap = {
     _pipelineStart: {
@@ -32,6 +34,10 @@ export const checkStageMap = {
             'Reviewing file-level changes: analyzing each modified file for issues and improvement suggestions.',
     },
 
+    _humanApprovalRequired: {
+        title: 'Kody review passed · Human approval required',
+        summary: 'Human approval required.',
+    },
     _pipelineEndSuccess: {
         title: 'Code Review Complete',
         summary:
@@ -68,31 +74,6 @@ export class PipelineChecksService implements IPipelineChecksService {
     private readonly logger = createLogger(PipelineChecksService.name);
 
     constructor(private readonly checksAdapterFactory: ChecksAdapterFactory) {}
-
-    private formatPipelineErrorDetail(
-        errorItem: CodeReviewPipelineContext['errors'][number] | undefined,
-    ): string | undefined {
-        const message = errorItem?.error?.message?.trim();
-        if (!message) {
-            return undefined;
-        }
-
-        let stage = errorItem.stage;
-        if (stage === 'PRLevelReviewStage') stage = 'PR Analysis';
-        if (stage === 'FileAnalysisStage') stage = 'File Analysis';
-        if (stage === 'FetchChangedFilesStage') stage = 'Fetch Files';
-
-        let substage = errorItem.substage;
-        if (
-            substage === 'executeStage' ||
-            substage === 'AnalyzeChangedFilesInBatches'
-        ) {
-            substage = undefined;
-        }
-
-        const location = [stage, substage].filter(Boolean).join(': ');
-        return location ? `[${location}] ${message}` : message;
-    }
 
     private isGenericFailureMessage(message: string): boolean {
         const normalized = message.trim().toLowerCase();
@@ -409,9 +390,9 @@ export class PipelineChecksService implements IPipelineChecksService {
         conclusion: CheckConclusion,
         stageName?: string,
         reason?: string,
-    ): Promise<void> {
+    ): Promise<CheckFinalization | null> {
         const data = this.getContextData(observerContext, context);
-        if (!data) return;
+        if (!data) return null;
 
         const {
             checkRunId,
@@ -426,7 +407,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 message: 'No checkRunId found in context for finalizeCheck',
                 context: PipelineChecksService.name,
             });
-            return;
+            return null;
         }
 
         const adapter = this.checksAdapterFactory.getAdapter(platformType);
@@ -435,7 +416,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 message: `No checks adapter found for platform type: ${platformType}`,
                 context: PipelineChecksService.name,
             });
-            return;
+            return null;
         }
 
         let title: string | undefined;
@@ -461,25 +442,40 @@ export class PipelineChecksService implements IPipelineChecksService {
             }
         }
 
+        const output = summary
+            ? { title: title ?? 'Code Review', summary }
+            : undefined;
+
         try {
-            await adapter.updateCheckRun({
-                checkRunId,
-                organizationAndTeamData,
-                repository,
-                status: CheckStatus.COMPLETED,
-                conclusion,
-                output: summary
-                    ? { title: title ?? 'Code Review', summary }
-                    : undefined,
-            });
+            await retryWithBackoff(
+                async () => {
+                    const written = await adapter.updateCheckRun({
+                        checkRunId,
+                        organizationAndTeamData,
+                        repository,
+                        status: CheckStatus.COMPLETED,
+                        conclusion,
+                        output,
+                    });
+
+                    // Adapters also signal a failed write by returning false.
+                    if (!written) {
+                        throw new Error('Check status update was unsuccessful');
+                    }
+                },
+                { maxAttempts: 3 },
+            );
 
             observerContext.checkRunId = undefined;
-        } catch (e) {
+            return { checkRunId, conclusion, output, written: true };
+        } catch (error) {
             this.logger.error({
                 message: 'Failed to finalize check',
-                error: e as Error,
+                error: error as Error,
                 context: PipelineChecksService.name,
+                metadata: { checkRunId, platformType, conclusion },
             });
+            return { checkRunId, conclusion, output, written: false };
         }
     }
 }

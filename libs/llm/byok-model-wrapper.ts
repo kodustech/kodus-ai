@@ -17,9 +17,17 @@ type ByokGenerateResult = Awaited<ReturnType<WrappedModel['doGenerate']>>;
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import {
+    type KodusAttempt,
+    kodusAttempt,
+    KodusRouteCooling,
+    KodusRouteNotStarted,
+    KodusRouteSaturated,
+} from './providers/kodus/route-error';
+import {
     runWithBYOKLimiter,
     getLimiterForSlot,
 } from '@libs/llm/byok-to-vercel';
+import { BYOKQueueAborted } from './byok-limiter';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import {
     readAiSdkUsageFromError,
@@ -33,11 +41,17 @@ import {
 import {
     attachClassification,
     classifyLLMError,
+    providerRetryDelayMs,
     extractHttpStatus,
     LlmErrorCategory,
     type ClassifiedErrorInfo,
 } from '@libs/llm/error-classifier';
 import { extractProviderMessage } from '@libs/llm/review-error-diagnostics';
+import {
+    noteAnswered,
+    rateLimitKey,
+    rateLimitReportHolder,
+} from '@libs/llm/rate-limit-window';
 import { createLogger } from '@libs/core/log/logger';
 import {
     MAX_REFUSAL_RETRIES,
@@ -89,6 +103,18 @@ function promptTokensUpperBound(prompt: unknown): number {
     return Buffer.byteLength(text ?? '', 'utf8') + PROVIDER_FRAMING_TOKENS;
 }
 
+function cancelledByCaller(error: unknown, signal?: AbortSignal): boolean {
+    if (!signal?.aborted) return false;
+    return (
+        error === signal.reason ||
+        error instanceof BYOKQueueAborted ||
+        (typeof error === 'object' &&
+            error !== null &&
+            'cause' in error &&
+            error.cause === signal.reason)
+    );
+}
+
 /**
  * The provider turned the request away before running it, so nothing was
  * billed: a client error (bad request, auth, not found, rate limit), or
@@ -99,6 +125,8 @@ function promptTokensUpperBound(prompt: unknown): number {
  * timeout (408) or a closed request (499).
  */
 function refusedByProvider(err: unknown): boolean {
+    // The gateway rejected the request before dispatching a completion.
+    if (err instanceof KodusRouteNotStarted) return true;
     const status = extractHttpStatus(err);
     if (typeof status !== 'number') return false;
     return (
@@ -201,6 +229,8 @@ export function wrapByokModel(
                         try {
                             return await call(attempt);
                         } catch (err) {
+                            if (cancelledByCaller(err, params?.abortSignal))
+                                throw err;
                             const refusal = rejectedReasoning(err);
                             const retry =
                                 refusal && retries < MAX_REFUSAL_RETRIES
@@ -242,10 +272,26 @@ export function wrapByokModel(
                         }
                     }
                 };
+                // Read here, in the call's own context: the limiter may start
+                // `run` from another call's.
+                const holdReport = rateLimitReportHolder();
                 const run = async () => {
                     try {
-                        return await generate();
+                        const answer = await generate();
+                        // The limit this slot shares is admitting requests:
+                        // calls it holds back are in a queue, not refused.
+                        noteAnswered(rateLimitKey(slot, opts.organizationId));
+                        return answer;
                     } catch (err) {
+                        // Only ignore the caller's cancellation. A provider
+                        // error racing an abort must still reach the counter.
+                        const signal = params?.abortSignal;
+                        if (
+                            cancelledByCaller(err, signal) &&
+                            signal?.reason?.name !== 'TimeoutError'
+                        ) {
+                            throw err;
+                        }
                         // Classify (so downstream can read the canonical category)
                         // and report — never let the reporter mask the LLM error.
                         let classified: ClassifiedErrorInfo | undefined;
@@ -263,6 +309,12 @@ export function wrapByokModel(
                             // this catch — no re-classification.
                             const cooldownSlot = opts.byokConfig;
                             const cooldownMs = cooldownSlot?.cooldownMs;
+                            // A per-minute 429 says how long to wait (Google:
+                            // "Please retry in 17s", no header). The AI SDK's
+                            // retry waits a \`retry-after-ms\` header when it
+                            // has one, so the agent loop's next attempt lands
+                            // after the window, not 2 s into it (#2130).
+                            withProviderRetryDelay(err, classified.category);
                             if (
                                 classified.category ===
                                     LlmErrorCategory.RATE_LIMIT &&
@@ -275,7 +327,7 @@ export function wrapByokModel(
                                 })?.armCooldown(cooldownMs);
                             }
                         }
-                        try {
+                        const report = () =>
                             opts.reporter?.({
                                 organizationId: opts.organizationId,
                                 provider:
@@ -294,6 +346,17 @@ export function wrapByokModel(
                                 httpStatus: classified?.httpStatus,
                                 routingRefusal: classified?.routingRefusal,
                             });
+                        try {
+                            // A recovered wait must not count toward the org's
+                            // error alert. Keep only the final failed attempt.
+                            const wait =
+                                err instanceof KodusRouteCooling ||
+                                err instanceof KodusRouteSaturated ||
+                                classified?.category ===
+                                    LlmErrorCategory.RATE_LIMIT;
+                            if (!wait || !holdReport(err, report)) {
+                                report();
+                            }
                         } catch {
                             /* reporter failures must not surface */
                         }
@@ -351,6 +414,14 @@ export function wrapByokModel(
                     };
                 }
                 const settle = admission.settle;
+                // A standalone spend meter needs the same dispatch evidence
+                // as an agent lease, even when no agent budget is installed.
+                const budget = kodusAttempt.getStore();
+                const attempt: KodusAttempt | undefined =
+                    budget ??
+                    (slot?.provider === 'kodus' && meterAdmitsRequests()
+                        ? { dispatched: false, localThrottle: false }
+                        : undefined);
 
                 // Pin T to the SDK's generate-result type so inference doesn't
                 // collapse to `unknown` (the middleware return type would then
@@ -369,7 +440,9 @@ export function wrapByokModel(
                                 ? extractUsageTotal
                                 : undefined,
                         },
-                        run,
+                        attempt && !budget
+                            ? () => kodusAttempt.run(attempt, run)
+                            : run,
                         'llm-call',
                     );
                 } catch (err) {
@@ -378,10 +451,25 @@ export function wrapByokModel(
                     // the provider refused with an error status, cost
                     // nothing; a lost connection or a cut stream may have
                     // been billed, so its totals are unknown, not zero.
-                    const billed = readAiSdkUsageFromError(err)?.usage;
+                    // A parent can cancel a sibling with the first call's
+                    // error. Its status and token counts belong to that call.
+                    const signal = params?.abortSignal;
+                    const cancelled = cancelledByCaller(err, signal);
+                    const billed = readAiSdkUsageFromError(err, signal)?.usage;
+                    // Parallel repairs share a signal. Only this request's
+                    // own admission and dispatch can release its reservation.
+                    if (
+                        attempt &&
+                        !attempt.dispatched &&
+                        (!reachedProvider || attempt.enteredGateway)
+                    ) {
+                        attempt.stoppedBeforeDispatch = true;
+                        reachedProvider = false;
+                    }
                     settle(
                         billed ??
-                            (reachedProvider && !refusedByProvider(err)
+                            (reachedProvider &&
+                            (cancelled || !refusedByProvider(err))
                                 ? {}
                                 : undefined),
                     );
@@ -403,4 +491,36 @@ export function wrapByokModel(
             },
         },
     });
+}
+
+/**
+ * Sets `retry-after-ms` on a rate-limited APICallError that came without a
+ * retry header, from the delay the provider wrote in its body. The AI SDK
+ * reads that header (`getRetryDelayInMs`) and waits it, under a minute, for
+ * its next attempt. A header the provider sent is left as it is.
+ */
+/** The longest retry header the AI SDK honors: `getRetryDelayInMs` takes
+ *  it only under 60 s and otherwise retries on its own 2 s backoff, inside
+ *  the window a "retry in 60s" names. */
+const SDK_RETRY_HEADER_MAX_MS = 59_999;
+
+function withProviderRetryDelay(
+    err: unknown,
+    category: LlmErrorCategory,
+): void {
+    if ((err as { name?: unknown })?.name !== 'AI_APICallError') return;
+    const call = err as { responseHeaders?: Record<string, string> };
+    const headers = call.responseHeaders ?? {};
+    if (headers['retry-after-ms'] || headers['retry-after']) return;
+    const ms = providerRetryDelayMs(err, category);
+    // A window open now (0) keeps the SDK's own short backoff.
+    if (!ms) return;
+    try {
+        call.responseHeaders = {
+            ...headers,
+            'retry-after-ms': String(Math.min(ms, SDK_RETRY_HEADER_MAX_MS)),
+        };
+    } catch {
+        // A frozen error keeps the SDK's own backoff.
+    }
 }

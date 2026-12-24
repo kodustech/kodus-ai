@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOneOptions, Repository, UpdateQueryBuilder } from 'typeorm';
+import { FindOneOptions, Repository } from 'typeorm';
 
 import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/mappers';
 import { IAuthRepository } from '@libs/identity/domain/auth/contracts/auth.repository.contracts';
@@ -42,38 +42,26 @@ export class AuthRepository implements IAuthRepository {
         return undefined;
     }
 
-    async updateRefreshToken(auth: Partial<IAuth>): Promise<AuthEntity> {
-        try {
-            if (!auth?.uuid) return undefined;
+    /**
+     * Exchanges the token for its successor: true only for the one request
+     * that turned it, so two renewals of the same token cannot both pass.
+     */
+    async spendRefreshToken(uuid: string): Promise<boolean> {
+        if (!uuid) return false;
 
-            const queryBuilder: UpdateQueryBuilder<AuthModel> =
-                this.authRepository
-                    .createQueryBuilder('auth')
-                    .update(AuthModel)
-                    .set(auth)
-                    .where('uuid = :uuid', { uuid: auth.uuid });
+        const result = await this.authRepository.update(
+            { uuid, used: false },
+            { used: true, rotatedAt: new Date() },
+        );
 
-            const authSelected = await queryBuilder.execute();
+        return (result.affected ?? 0) > 0;
+    }
 
-            if (authSelected) {
-                const findOneOptions: FindOneOptions<AuthModel> = {
-                    where: {
-                        uuid: auth.uuid,
-                    },
-                };
+    /** Ends one session. The row keeps no renewal time: it was not exchanged. */
+    async endRefreshToken(uuid: string): Promise<void> {
+        if (!uuid) return;
 
-                const insertedAuth =
-                    await this.authRepository.findOne(findOneOptions);
-
-                if (insertedAuth) {
-                    return mapSimpleModelToEntity(insertedAuth, AuthEntity);
-                }
-            }
-
-            return undefined;
-        } catch (error) {
-            console.log(error);
-        }
+        await this.authRepository.update({ uuid, used: false }, { used: true });
     }
 
     async findRefreshToken(auth: Partial<IAuth>): Promise<AuthModel> {
@@ -91,6 +79,22 @@ export class AuthRepository implements IAuthRepository {
         }
 
         return undefined;
+    }
+
+    async revokeAllForUser(userId: string): Promise<void> {
+        if (!userId) return;
+
+        // Live rows end, and rows a renewal had exchanged forget when: after
+        // this, none of the account's earlier tokens reads as a replay.
+        await this.authRepository
+            .createQueryBuilder()
+            .update(AuthModel)
+            .set({ used: true, rotatedAt: null })
+            .where(
+                '"userUuid" = :userId AND ("used" = false OR "rotatedAt" IS NOT NULL)',
+                { userId },
+            )
+            .execute();
     }
 
     async deactivateRefreshToken(auth: Partial<IAuth>): Promise<void> {

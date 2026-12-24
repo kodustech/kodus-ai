@@ -115,7 +115,10 @@ describe('LocalSandboxService exec — flag/path boundary', () => {
             "ast-grep run --follow -p 'const secret = $V' -l js .",
             'find . -L', // find follow (control — already blocked)
             'fd --follow secret', // fd follow (control — already blocked)
+            'fd --dereference secret', // fd's other name for --follow
             'grep -R SECRET .', // grep recurse-follow (control — already blocked)
+            'grep -rS SECRET .', // BSD grep's follow switch, clustered
+            'grep -r -S SECRET .', // and on its own
         ])('refuses the follow flag in %s', async (cmd) => {
             const r = await exec(cmd);
             expect(isBlocked(r)).toBe(true);

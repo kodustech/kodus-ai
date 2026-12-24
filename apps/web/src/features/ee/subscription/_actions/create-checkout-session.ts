@@ -2,7 +2,9 @@
 
 import { captureCheckoutStarted } from "src/core/utils/gate-hit";
 
+import { getBillingConnectionId } from "../_services/billing/billing-connection.server";
 import { createCheckoutSession } from "../_services/billing/fetch";
+import { canManageBilling } from "../_services/billing/permission";
 
 export const createCheckoutSessionAction = async ({
     teamId,
@@ -16,11 +18,14 @@ export const createCheckoutSessionAction = async ({
     /** The plan the org is leaving, so upgrades and downgrades differ. */
     planTypeBefore?: string;
 }) => {
+    if (!(await canManageBilling())) throw new Error("FORBIDDEN");
+
     try {
         const { url } = await createCheckoutSession({
             teamId,
             quantity,
             planId,
+            connectionId: await getBillingConnectionId(teamId),
         });
 
         // Everything after this happens on Stripe and comes back as the

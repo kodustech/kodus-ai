@@ -424,8 +424,11 @@ export function RichTextEditor(props: RichTextEditorProps) {
 
     // Keep editable state in sync when disabled prop changes after creation
     React.useEffect(() => {
-        if (editor && !editor.isDestroyed) {
-            editor.setEditable(!disabled);
+        // setEditable emits an update by default, which reached onChange on
+        // every mount: the form saw a change nobody made and validated the
+        // empty field ("Instructions are required" on open).
+        if (editor && !editor.isDestroyed && editor.isEditable === disabled) {
+            editor.setEditable(!disabled, false);
         }
     }, [editor, disabled]);
 

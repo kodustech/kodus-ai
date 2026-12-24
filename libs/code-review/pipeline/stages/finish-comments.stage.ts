@@ -1,12 +1,15 @@
+import { formatHeavyLensesNotices } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
     ultraDegradedNotice,
     ultraFallbackInfoLine,
 } from '@libs/ee/ultra-review/ultra-review-messages';
+import { KODY_RULES_REUSED_LINE } from '../services/kody-rules-reuse.service';
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import { Injectable, Inject } from '@nestjs/common';
 import {
     COMMENT_MANAGER_SERVICE_TOKEN,
     ICommentManagerService,
+    type StatusCommentIds,
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 import {
     PULL_REQUEST_MANAGER_SERVICE_TOKEN,
@@ -21,6 +24,7 @@ import {
 import {
     extractHttpStatus,
     getClassification,
+    LlmErrorCategory,
     llmErrorLogLevel,
 } from '@libs/llm/error-classifier';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
@@ -31,6 +35,7 @@ import {
     resolvedProvider,
 } from '../context/code-review-pipeline.context';
 import { buildReviewErrorMessage } from '@libs/llm/review-error-diagnostics';
+import { failedPrimaryReviewers } from './primary-review-agents';
 import { PipelineError } from '@libs/core/infrastructure/pipeline/interfaces/pipeline-context.interface';
 import { formatLinkedReposSummaryLine } from '@libs/ee/linked-repositories';
 import { PostTracePrCommentUseCase } from '@libs/cli-review/application/use-cases/post-trace-pr-comment.use-case';
@@ -53,7 +58,11 @@ import {
  * so a summary-only failure has nothing to do with whether the review itself
  * is trustworthy. #1844.
  */
-import { SUMMARY_GENERATION_FAILED_REASON } from '../constants/error-reasons';
+import {
+    INITIAL_COMMENT_STAGE_NAME,
+    SUMMARY_GENERATION_FAILED_REASON,
+} from '../constants/error-reasons';
+import { riskNoAccessLine } from '@libs/code-review/domain/risk/risk-assessment';
 import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
 
 /** The steps of the PR summary: read the PR and its changes, ask the model, write it to the PR. */
@@ -64,6 +73,21 @@ const SUMMARY_STEP_FAILURE: Record<SummaryStep, string> = {
     generate: 'Failed to generate summary',
     publish: 'Failed to publish summary to the pull request',
     confirm: 'Could not confirm the published summary',
+};
+
+/**
+ * What the final comment says when the summary is missing (#1844 QA): the
+ * review itself completed, so without this line a clean run read "No issues
+ * were found" while the PR description stayed without its summary. A failed
+ * confirmation says nothing: the summary was written.
+ */
+const SUMMARY_MISSING_LINE: Partial<Record<SummaryStep, string>> = {
+    collect:
+        '> PR summary: not generated, since the pull request could not be read.',
+    generate:
+        '> PR summary: not generated, so the description was left as it was.',
+    publish:
+        '> PR summary: generated, but it could not be written to the pull request description.',
 };
 
 class SummaryPrUnavailableError extends Error {
@@ -90,6 +114,9 @@ function isTransientCodeHostError(error: unknown): boolean {
         isTransientFetchError(error)
     );
 }
+
+const isStartCommentError = (error: PipelineError): boolean =>
+    error?.stage === INITIAL_COMMENT_STAGE_NAME;
 
 @Injectable()
 export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -131,7 +158,6 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
             repository: context.repository,
             decisions: context.traceDecisions,
             platformType: context.platformType,
-            dryRun: context.dryRun,
         });
 
         this.logger.log({
@@ -165,9 +191,48 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         );
     }
 
+    /**
+     * A refused start comment costs nothing once the result is on the PR, or
+     * when the team turned the result comment off, and an error left here would
+     * make the next push read the whole PR again. The stage log and the error
+     * log keep the failure. A result that could not be posted throws before
+     * this point.
+     */
     protected async executeStage(
         context: CodeReviewPipelineContext,
     ): Promise<CodeReviewPipelineContext> {
+        const finished = await this.publishResult(context);
+        if (!finished.errors?.some(isStartCommentError)) return finished;
+
+        this.logger.warn({
+            message: `Review of PR#${context.pullRequest.number} finished without its start comment`,
+            context: this.stageName,
+            metadata: {
+                organizationAndTeamData: context.organizationAndTeamData,
+                prNumber: context.pullRequest.number,
+                repositoryId: context.repository.id,
+            },
+        });
+        return this.updateContext(finished, (draft) => {
+            draft.errors = draft.errors.filter((e) => !isStartCommentError(e));
+        });
+    }
+
+    /** A result posted in its own comment is the status comment the next run reuses. */
+    private withStatusComment(
+        context: CodeReviewPipelineContext,
+        posted: StatusCommentIds | undefined,
+    ): CodeReviewPipelineContext {
+        if (!posted) return context;
+        return this.updateContext(context, (draft) => {
+            draft.initialCommentData = posted;
+        });
+    }
+
+    private async publishResult(
+        context: CodeReviewPipelineContext,
+    ): Promise<CodeReviewPipelineContext> {
+        const startCommentFailed = !!context.errors?.some(isStartCommentError);
         const {
             lastExecution,
             codeReviewConfig,
@@ -213,7 +278,9 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         // real and does block approval.
         const classifyErrors = (ctx: CodeReviewPipelineContext) => {
             const errors = (ctx.errors ?? []).filter(
-                (e) => e?.metadata?.reason !== SUMMARY_GENERATION_FAILED_REASON,
+                (e) =>
+                    e?.metadata?.reason !== SUMMARY_GENERATION_FAILED_REASON &&
+                    !isStartCommentError(e),
             );
             const reviewFailed = errors.some(
                 (e) => (e?.severity ?? 'critical') === 'critical',
@@ -256,6 +323,7 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
 
         if (
             !initialCommentData &&
+            !startCommentFailed &&
             !context.pullRequestMessagesConfig?.startReviewMessage
         ) {
             this.logger.warn({
@@ -265,6 +333,7 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
             return context;
         }
 
+        let summaryMissingLine: string | undefined;
         if (shouldGenerateOrUpdateSummary) {
             // Which step of the summary failed. Only the model call may be
             // read as an LLM failure: the steps around it talk to the git
@@ -476,6 +545,17 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 // platform's, the slot stays empty and the run reports the
                 // platform's own message.
                 const classification = getClassification(summaryError);
+                // Only a failed model call carries a classification, so only
+                // there does the line name a cause, and only a known one: an
+                // unknown category reads "Unexpected error while running the
+                // code review", as if the review had failed (#2802 review).
+                const missing = SUMMARY_MISSING_LINE[summaryStep];
+                const cause =
+                    classification?.category === LlmErrorCategory.UNKNOWN
+                        ? undefined
+                        : classification?.friendlyMessage;
+                summaryMissingLine =
+                    missing && [missing, cause].filter(Boolean).join(' ');
 
                 // The pipeline context is Immer-frozen once an earlier stage
                 // (e.g. agent-review) ran updateContext, so a direct
@@ -510,6 +590,24 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
 
         await this.postTraceComment(context);
 
+        const kodyRulesReusedLine = context.kodyRulesReusedFrom
+            ? KODY_RULES_REUSED_LINE
+            : undefined;
+        const heavyLensLines = formatHeavyLensesNotices(
+            context.reviewWarnings,
+            { ultra: Boolean(context.ultra) },
+        ).map((line) => `> ${line}`);
+        const extraLine =
+            [
+                ultraInfoLine,
+                ...heavyLensLines,
+                kodyRulesReusedLine,
+                summaryMissingLine,
+                riskNoAccessLine(context.riskAssessment),
+            ]
+                .filter(Boolean)
+                .join('\n\n') || undefined;
+
         const { reviewFailed, reviewHasPartialErrors } =
             classifyErrors(context);
         // Everything the classifier learned, not just its sentence. This line
@@ -527,30 +625,39 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         const endReviewMessage =
             context.pullRequestMessagesConfig?.endReviewMessage;
 
+        const hideNewComment =
+            context.pullRequestMessagesConfig?.globalSettings?.hideComments;
+
         if (!endReviewMessage) {
-            await this.commentManagerService.updateOverallComment(
-                organizationAndTeamData,
-                pullRequest.number,
-                repository,
-                initialCommentData.commentId,
-                initialCommentData.noteId,
-                platformType,
-                lineComments,
-                codeReviewConfig,
-                initialCommentData.threadId,
-                undefined,
-                reviewFailed,
-                reviewErrorMessage,
-                reviewHasPartialErrors,
-                reviewErrorCustomMessage,
-                context.linkedRepositoriesMetadata,
-                context.reviewWarnings,
-                !!context.onlyCustomAgent,
-                undefined,
-                ultraInfoLine,
-                context.prLevelCommentResults ?? [],
-            );
-            return context;
+            const posted =
+                await this.commentManagerService.updateOverallComment(
+                    organizationAndTeamData,
+                    pullRequest.number,
+                    repository,
+                    initialCommentData?.commentId,
+                    initialCommentData?.noteId,
+                    platformType,
+                    lineComments,
+                    codeReviewConfig,
+                    initialCommentData?.threadId,
+                    undefined,
+                    reviewFailed,
+                    reviewErrorMessage,
+                    reviewHasPartialErrors,
+                    reviewErrorCustomMessage,
+                    context.linkedRepositoriesMetadata,
+                    context.reviewWarnings,
+                    !!context.onlyCustomAgent,
+                    undefined,
+                    extraLine,
+                    context.prLevelCommentResults ?? [],
+                    failedPrimaryReviewers(
+                        context.lastReviewError?.agentName,
+                        context.errors,
+                    ),
+                    hideNewComment,
+                );
+            return this.withStatusComment(context, posted);
         }
 
         if (
@@ -575,11 +682,12 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 (endReviewMessage.status ===
                     PullRequestMessageStatus.ONLY_WHEN_OPENED &&
                     !context.lastExecution)) &&
-            startReviewMessage &&
-            (startReviewMessage.status === PullRequestMessageStatus.ACTIVE ||
-                startReviewMessage.status ===
+            (startCommentFailed ||
+                startReviewMessage?.status ===
+                    PullRequestMessageStatus.ACTIVE ||
+                startReviewMessage?.status ===
                     PullRequestMessageStatus.EVERY_PUSH ||
-                (startReviewMessage.status ===
+                (startReviewMessage?.status ===
                     PullRequestMessageStatus.ONLY_WHEN_OPENED &&
                     !context.lastExecution))
         ) {
@@ -603,29 +711,35 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 ? `${finalCommentBody}${linkedLine}`
                 : finalCommentBody;
 
-            await this.commentManagerService.updateOverallComment(
-                organizationAndTeamData,
-                pullRequest.number,
-                repository,
-                initialCommentData.commentId,
-                initialCommentData.noteId,
-                platformType,
-                lineComments,
-                codeReviewConfig,
-                initialCommentData.threadId,
-                bodyWithLinked,
-                reviewFailed,
-                reviewErrorMessage,
-                reviewHasPartialErrors,
-                reviewErrorCustomMessage,
-                context.linkedRepositoriesMetadata,
-                context.reviewWarnings,
-                !!context.onlyCustomAgent,
-                undefined,
-                ultraInfoLine,
-                context.prLevelCommentResults ?? [],
-            );
-            return context;
+            const posted =
+                await this.commentManagerService.updateOverallComment(
+                    organizationAndTeamData,
+                    pullRequest.number,
+                    repository,
+                    initialCommentData?.commentId,
+                    initialCommentData?.noteId,
+                    platformType,
+                    lineComments,
+                    codeReviewConfig,
+                    initialCommentData?.threadId,
+                    bodyWithLinked,
+                    reviewFailed,
+                    reviewErrorMessage,
+                    reviewHasPartialErrors,
+                    reviewErrorCustomMessage,
+                    context.linkedRepositoriesMetadata,
+                    context.reviewWarnings,
+                    !!context.onlyCustomAgent,
+                    undefined,
+                    extraLine,
+                    context.prLevelCommentResults ?? [],
+                    failedPrimaryReviewers(
+                        context.lastReviewError?.agentName,
+                        context.errors,
+                    ),
+                    hideNewComment,
+                );
+            return this.withStatusComment(context, posted);
         }
 
         if (
@@ -663,7 +777,11 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 reviewErrorCustomMessage,
                 context.reviewWarnings,
                 undefined,
-                ultraInfoLine,
+                failedPrimaryReviewers(
+                    context.lastReviewError?.agentName,
+                    context.errors,
+                ),
+                extraLine,
             );
         }
 

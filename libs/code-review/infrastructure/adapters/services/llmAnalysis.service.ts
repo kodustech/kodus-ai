@@ -73,7 +73,7 @@ export class LLMAnalysisService implements IAIAnalysisService {
     private readonly llmResponseProcessor: LLMResponseProcessor;
 
     constructor(
-        private readonly observability: ObservabilityService,
+        observability: ObservabilityService,
         private readonly safeguardPipeline: SafeguardPipelineService,
     ) {
         this.llmResponseProcessor = new LLMResponseProcessor();

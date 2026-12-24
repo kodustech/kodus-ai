@@ -24,11 +24,14 @@ jest.mock('@libs/llm/model-invocation', () => ({
 // `propagateAttributes` only sets OTel context, so there is nothing to assert
 // on without intercepting it here.
 const propagated: { params: any[] } = { params: [] };
+const rootUpdates: { name: string; arg: any }[] = [];
 jest.mock('@langfuse/tracing', () => ({
     propagateAttributes: (params: any, fn: () => unknown) => {
         propagated.params.push(params);
         return fn();
     },
+    startActiveObservation: (name: string, cb: (o: any) => unknown) =>
+        cb({ update: (arg: any) => rootUpdates.push({ name, arg }) }),
 }));
 
 import { setLlmObservability } from '@libs/llm/llm-observability';
@@ -113,7 +116,7 @@ function build(slot: Record<string, unknown> | null = null) {
         permissionValidationService as any,
         mcpManagerService as any,
     );
-    return { provider, runAiSdkLLMInSpan };
+    return { provider, runAiSdkLLMInSpan, mcpManagerService };
 }
 
 const ctx = {
@@ -188,6 +191,59 @@ describe('ConversationAgentProvider (harness wiring)', () => {
         }
     });
 
+    // Review of #2793, round 2: on a small slot a question written above a
+    // pasted stack trace was dropped, the long PR description kept.
+    it('sends the developer question whole beside a PR description far over a small window', async () => {
+        const prompts: unknown[] = [];
+        modelRef.model = new MockLanguageModelV3({
+            doGenerate: async (options: any) => {
+                prompts.push(options.prompt);
+                return {
+                    content: [{ type: 'text', text: 'answered' }],
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                        inputTokens: {
+                            total: 10,
+                            noCache: 10,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                        },
+                        outputTokens: { total: 5, text: 5, reasoning: 0 },
+                    },
+                    warnings: [],
+                } as any;
+            },
+        });
+        const { provider } = build({
+            provider: 'openai_compatible',
+            model: 'local-open-weights',
+            apiKey: '',
+            maxInputTokens: 12_000,
+        });
+        const question = 'Why does the second sibling pay full price?';
+        const trace = Array.from(
+            { length: 500 },
+            (_, i) => `    at fee.service.ts:${i + 10}:17`,
+        ).join('\n');
+
+        await provider.execute(`${question}\n\n${trace}`, {
+            ...ctx,
+            prepareContext: {
+                pullRequest: { pullRequestNumber: 37 },
+                repository: { id: 'r1', name: 'school' },
+                pullRequestDescription:
+                    'The fee applies a sibling discount. '.repeat(3_000),
+            },
+        });
+
+        expect(prompts.length).toBeGreaterThan(0);
+        const sent = JSON.stringify(prompts[0]);
+        expect(sent).toContain(question);
+        expect(
+            estimateTextTokens(sent, { worstCase: true }),
+        ).toBeLessThanOrEqual(12_000);
+    });
+
     it('falls back when the model produces no usable text', async () => {
         modelRef.model = makeModel('');
         const { provider } = build();
@@ -204,11 +260,22 @@ describe('ConversationAgentProvider (harness wiring)', () => {
         process.env.LANGFUSE_PUBLIC_KEY = 'pk-test';
         process.env.LANGFUSE_SECRET_KEY = 'sk-test';
         propagated.params = [];
+        rootUpdates.length = 0;
         modelRef.model = makeModel('answer');
         const { provider } = build();
 
         await provider.execute('hi', ctx);
 
+        // Langfuse v4 reads the trace input from the root observation: the
+        // developer's raw message, not the assembled context block.
+        expect(rootUpdates[0]).toEqual({
+            name: 'conversationAgent',
+            arg: { input: 'hi' },
+        });
+        expect(rootUpdates[1]).toEqual({
+            name: 'conversationAgent',
+            arg: { output: 'answer' },
+        });
         expect(propagated.params).toHaveLength(1);
         expect(propagated.params[0]).toMatchObject({
             traceName: 'conversationAgent',
@@ -245,14 +312,66 @@ describe('ConversationAgentProvider (harness wiring)', () => {
             append: jest.fn().mockResolvedValue(undefined),
         };
 
-        const history = await (provider as any).loadThreadHistory({
-            id: 'th1',
-        });
+        const history = await (provider as any).loadThreadHistory(
+            { id: 'th1' },
+            { organizationId: 'org-1', teamId: 'team-1' },
+        );
 
-        expect(load).toHaveBeenCalledWith('th1');
+        // The record of the asking organization, not any record of the thread.
+        expect(load).toHaveBeenCalledWith('th1', { organizationId: 'org-1' });
         expect(history).toHaveLength(10);
         expect(history.at(0).content).toBe('turn-20');
         expect(history.at(-1).content).toBe('turn-29');
+    });
+
+    it('reads a conversation stored under the earlier thread id, within the organization, before the current turns', async () => {
+        const { provider } = build();
+        const records: Record<
+            string,
+            Array<{ role: string; content: string }>
+        > = {
+            'TR-old': [
+                { role: 'user', content: 'offer?' },
+                { role: 'assistant', content: 'shall I?' },
+            ],
+            'th1': [{ role: 'user', content: 'yes' }],
+        };
+        const load = jest.fn(async (id: string) => records[id] ?? []);
+        (provider as any).conversationStore = {
+            load,
+            append: jest.fn().mockResolvedValue(undefined),
+        };
+
+        const history = await (provider as any).loadThreadHistory(
+            { id: 'th1', metadata: { legacyThreadId: 'TR-old' } },
+            { organizationId: 'org-1', teamId: 'team-1' },
+        );
+
+        expect(load).toHaveBeenCalledWith('TR-old', {
+            organizationId: 'org-1',
+        });
+        expect(history.map((m: { content: string }) => m.content)).toEqual([
+            'offer?',
+            'shall I?',
+            'yes',
+        ]);
+    });
+
+    it('does not read the earlier thread id without an organization', async () => {
+        const { provider } = build();
+        const load = jest.fn().mockResolvedValue([]);
+        (provider as any).conversationStore = {
+            load,
+            append: jest.fn().mockResolvedValue(undefined),
+        };
+
+        await (provider as any).loadThreadHistory(
+            { id: 'th1', metadata: { legacyThreadId: 'TR-old' } },
+            {},
+        );
+
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(load).not.toHaveBeenCalledWith('TR-old', expect.anything());
     });
 
     it('answers without history when the store fails', async () => {
@@ -276,6 +395,47 @@ describe('ConversationAgentProvider (harness wiring)', () => {
                 organizationAndTeamData: { organizationId: 'o' },
             } as any),
         ).rejects.toThrow();
+    });
+});
+
+describe("ConversationAgentProvider — the organization's MCP servers", () => {
+    it('connects to none of them when the caller grants no access', async () => {
+        modelRef.model = makeModel('answer');
+        const { provider, mcpManagerService } = build();
+
+        await expect(provider.execute('hi', ctx)).resolves.toContain('answer');
+
+        expect(mcpManagerService.getConnections).not.toHaveBeenCalled();
+    });
+
+    it('connects for the repositories the caller grants', async () => {
+        modelRef.model = makeModel('answer');
+        const { provider, mcpManagerService } = build();
+        const repositories = [{ id: '42', names: ['api', 'acme/api'] }];
+
+        await provider.execute('hi', {
+            ...ctx,
+            organizationAccess: { repositories },
+        });
+
+        expect(mcpManagerService.getConnections).toHaveBeenCalledWith(
+            ctx.organizationAndTeamData,
+            true,
+            { repositories },
+        );
+    });
+
+    it('connects for every repository when the caller grants the organization', async () => {
+        modelRef.model = makeModel('answer');
+        const { provider, mcpManagerService } = build();
+
+        await provider.execute('hi', { ...ctx, organizationAccess: {} });
+
+        expect(mcpManagerService.getConnections).toHaveBeenCalledWith(
+            ctx.organizationAndTeamData,
+            true,
+            { repositories: undefined },
+        );
     });
 });
 
@@ -428,6 +588,46 @@ describe('ConversationAgentProvider — fail-safe & return-shape contract (execu
 
         await expect(provider.execute('hi', ctx)).resolves.toBe(
             'recovered on retry',
+        );
+    });
+
+    it('tells the forceAnswer retry which host the thread is on', async () => {
+        const prompts: string[] = [];
+        const texts = ['', 'recovered on retry'];
+        modelRef.model = new MockLanguageModelV3({
+            doGenerate: async (options: any) => {
+                const user = options.prompt.find((m: any) => m.role === 'user');
+                prompts.push(
+                    user.content.map((part: any) => part.text).join(''),
+                );
+                const text = texts[prompts.length - 1] ?? '';
+                return {
+                    content: text ? [{ type: 'text', text }] : [],
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                        inputTokens: {
+                            total: 10,
+                            noCache: 10,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                        },
+                        outputTokens: { total: 5, text: 5, reasoning: 0 },
+                    },
+                    warnings: [],
+                } as any;
+            },
+        });
+        const { provider } = build();
+
+        await expect(
+            provider.execute('hi', {
+                ...ctx,
+                prepareContext: { platformType: 'FORGEJO' },
+            }),
+        ).resolves.toBe('recovered on retry');
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toBe(
+            "Reply to the user's message below. Write your reply in en-US — do NOT switch to the language the user wrote in:\n\nThis thread is on FORGEJO.\n\nhi",
         );
     });
 

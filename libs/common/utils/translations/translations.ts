@@ -105,6 +105,17 @@ interface PullRequestFinishSummaryMarkdown {
      */
     partialErrorsNotice?: string;
     /**
+     * Appended to a partial run when a primary reviewer did not run. Must
+     * include `{{agentName}}` and `{{reason}}`. Optional; the resolver falls
+     * back to en-US.
+     */
+    primaryAgentDidNotRun?: string;
+    /**
+     * Plural of `primaryAgentDidNotRun` for two or more reviewers sharing one
+     * failure. Must include `{{agentNames}}` and `{{reason}}`.
+     */
+    primaryAgentsDidNotRun?: string;
+    /**
      * Shown instead of `withoutComments` when the review produced findings
      * but none could be posted (e.g. the platform rate-limited every post).
      * Must include `{{count}}`. Optional; the resolver falls back to en-US.
@@ -118,6 +129,26 @@ interface PullRequestFinishSummaryMarkdown {
      * en-US when missing.
      */
     skippedRulesNotice?: string;
+    /**
+     * A rule of the skipped-rules notice that was judged on some files and
+     * not evaluated on others (#2947). Must include `{{title}}`, `{{skipped}}`
+     * and `{{of}}`.
+     */
+    skippedRulesPartly?: string;
+    /**
+     * One sentence per cause of a skipped Kody Rule (issue #2947), rendered
+     * above the rules skipped for it inside `skippedRulesNotice`'s
+     * `{{ruleTitles}}`. A cause without a sentence lists its rules plainly.
+     */
+    skippedRulesCauses?: Partial<
+        Record<
+            | 'repository_access'
+            | 'git_host_blocked'
+            | 'sandbox_unavailable'
+            | 'lookup_failed',
+            string
+        >
+    >;
 }
 
 interface PullRequestSummaryMarkdown {

@@ -1,0 +1,25 @@
+[
+ {
+  "sha": "5f50188d0e9096a5dc72720073ad2cb9f1084aeb",
+  "filename": "qa2671/Telemetry/SessionTelemetryClient.cs",
+  "status": "renamed",
+  "additions": 0,
+  "deletions": 0,
+  "changes": 0,
+  "blob_url": "https://github.com/kodus-olimpo/claude-ares/blob/cc2f26871939e78f0426836ff137426fbc811c8a/qa2671%2FTelemetry%2FSessionTelemetryClient.cs",
+  "raw_url": "https://github.com/kodus-olimpo/claude-ares/raw/cc2f26871939e78f0426836ff137426fbc811c8a/qa2671%2FTelemetry%2FSessionTelemetryClient.cs",
+  "contents_url": "https://api.github.com/repos/kodus-olimpo/claude-ares/contents/qa2671%2FTelemetry%2FSessionTelemetryClient.cs?ref=cc2f26871939e78f0426836ff137426fbc811c8a",
+  "previous_filename": "qa2671/SessionTelemetry.cs"
+ },
+ {
+  "sha": null,
+  "filename": "qa2671/deploy-kiosk.sh",
+  "status": "modified",
+  "additions": 0,
+  "deletions": 0,
+  "changes": 0,
+  "blob_url": "https://github.com/kodus-olimpo/claude-ares/blob/cc2f26871939e78f0426836ff137426fbc811c8a/qa2671%2Fdeploy-kiosk.sh",
+  "raw_url": "https://github.com/kodus-olimpo/claude-ares/raw/cc2f26871939e78f0426836ff137426fbc811c8a/qa2671%2Fdeploy-kiosk.sh",
+  "contents_url": "https://api.github.com/repos/kodus-olimpo/claude-ares/contents/qa2671%2Fdeploy-kiosk.sh?ref=cc2f26871939e78f0426836ff137426fbc811c8a"
+ }
+]

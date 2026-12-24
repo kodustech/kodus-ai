@@ -278,4 +278,35 @@ describe('ApplyPendingKodyRulesUseCase', () => {
             { uuid: 'pending-standard-1', status: KodyRulesStatus.ACTIVE },
         ]);
     });
+
+    it('checks a pending rule, and the rule it replaces, stored without a repository as workspace rules', async () => {
+        findRulesUseCaseMock.execute.mockResolvedValue([
+            { uuid: 'target-1', title: 'target', rule: 'target rule' },
+            {
+                uuid: 'pending-1',
+                title: 'pending',
+                rule: 'pending rule',
+                repositoryId: 'repo-1',
+                status: KodyRulesStatus.PENDING,
+                targetRuleUuid: 'target-1',
+            },
+            {
+                uuid: 'pending-2',
+                title: 'pending',
+                rule: 'pending rule',
+                status: KodyRulesStatus.PENDING,
+            },
+        ]);
+        authorizationServiceMock.ensure.mockRejectedValueOnce(
+            new Error('refused'),
+        );
+
+        await expect(
+            useCase.execute({ ruleIds: ['pending-1', 'pending-2'] }),
+        ).rejects.toThrow();
+
+        const [{ repoIds }] = authorizationServiceMock.ensure.mock.calls[0];
+        expect([...repoIds].sort()).toEqual(['global', 'repo-1']);
+        expect(createOrUpdateUseCaseMock.execute).not.toHaveBeenCalled();
+    });
 });

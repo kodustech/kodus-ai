@@ -1,5 +1,9 @@
-import { createLogger } from '@libs/core/log/logger';
-import { Inject, Injectable } from '@nestjs/common';
+import {
+    ForbiddenException,
+    Inject,
+    Injectable,
+    NotFoundException,
+} from '@nestjs/common';
 import { z } from 'zod';
 
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -35,62 +39,44 @@ import {
     PROACTIVE_HINT_META_KEY,
 } from '../types/mcp-tool.interface';
 import { wrapToolHandler } from '../utils/mcp-protocol.utils';
+import { repositoryReach } from '../auth/mcp-repository-reach';
+import type { McpRepositoryReach } from '../auth/mcp-repository-scope';
 
+/**
+ * The fields an MCP-created rule sets, every one of them explicitly. Picked
+ * rather than omitted: the stored rule keeps growing fields the compiler and
+ * sync derive (detector, summary, atoms...), which a caller never sets.
+ */
 type KodyRuleInput = Required<
-    Omit<
+    Pick<
         IKodyRule,
-        | 'uuid'
-        | 'createdAt'
-        | 'updatedAt'
-        | 'label'
-        | 'extendedContext'
-        | 'reason'
-        | 'severity'
-        | 'centralizedConfig'
-        | 'sourcePath'
-        | 'sourceAnchor'
-        | 'contextReferenceId'
-        | 'externalReferences'
-        | 'syncErrors'
-        | 'referenceProcessingStatus'
-        | 'lastReferenceProcessedAt'
-        | 'ruleHash'
-        | 'requestType'
-        | 'targetRuleUuid'
-        | 'resolvedAt'
-        | 'resolvedBy'
-        // MCP-created rules never come from the IDE-sync flow, so
-        // the `@kody-sync` pin doesn't apply.
-        | 'pinnedSync'
+        | 'title'
+        | 'type'
+        | 'rule'
+        | 'scope'
+        | 'examples'
+        | 'origin'
+        | 'status'
+        | 'repositoryId'
+        | 'path'
+        | 'directoryId'
+        | 'inheritance'
     >
 > & {
     severity: KodyRuleSeverity;
 };
 
 type KodyRuleMemoryInput = Required<
-    Omit<
+    Pick<
         IKodyRuleMemory,
-        | 'uuid'
-        | 'createdAt'
-        | 'updatedAt'
-        | 'label'
-        | 'extendedContext'
-        | 'reason'
-        | 'severity'
-        | 'centralizedConfig'
-        | 'sourcePath'
-        | 'sourceAnchor'
-        | 'contextReferenceId'
-        | 'externalReferences'
-        | 'syncErrors'
-        | 'referenceProcessingStatus'
-        | 'lastReferenceProcessedAt'
-        | 'ruleHash'
-        | 'requestType'
-        | 'targetRuleUuid'
-        | 'resolvedAt'
-        | 'resolvedBy'
-        | 'pinnedSync'
+        | 'title'
+        | 'type'
+        | 'rule'
+        | 'origin'
+        | 'status'
+        | 'repositoryId'
+        | 'directoryId'
+        | 'path'
     >
 >;
 
@@ -174,7 +160,28 @@ interface FindMemoriesResponse extends BaseResponse {
 
 @Injectable()
 export class KodyRulesTools {
-    private readonly logger = createLogger(KodyRulesTools.name);
+    /**
+     * The repository a rule or memory is written for. A credential signed for
+     * some repositories writes only for those: with none named it writes for
+     * its only repository, and with several it must name one. Any other
+     * credential keeps the whole organization as the default.
+     */
+    private repositoryToWrite(
+        reach: McpRepositoryReach,
+        repositoryId: string | undefined,
+    ): string {
+        if (!reach.limitedWrites) return repositoryId || 'global';
+        if (repositoryId && repositoryId !== 'global') {
+            if (!reach.writesRule(repositoryId)) {
+                throw new NotFoundException('Repository not found');
+            }
+            return repositoryId;
+        }
+        if (reach.soleRepository) return reach.soleRepository;
+        throw new ForbiddenException(
+            'This credential is limited to some repositories: name the repository the rule is for',
+        );
+    }
 
     constructor(
         @Inject(KODY_RULES_SERVICE_TOKEN)
@@ -234,7 +241,10 @@ export class KodyRulesTools {
                 ),
             }),
             execute: wrapToolHandler(
-                async (args: InputType): Promise<KodyRulesResponse> => {
+                async (
+                    args: InputType,
+                    extra?: unknown,
+                ): Promise<KodyRulesResponse> => {
                     const params = {
                         organizationAndTeamData: {
                             organizationId: args.organizationId,
@@ -248,10 +258,14 @@ export class KodyRulesTools {
 
                     const allRules: Partial<IKodyRule>[] = entity?.rules || [];
 
+                    // The rules of the repositories the credential reaches,
+                    // and the ones that apply to every repository.
+                    const reach = await repositoryReach(args, extra);
                     const rules: Partial<IKodyRule>[] = allRules.filter(
                         (rule: Partial<IKodyRule>) =>
-                            rule.status === KodyRulesStatus.ACTIVE ||
-                            rule.status === KodyRulesStatus.PENDING,
+                            (rule.status === KodyRulesStatus.ACTIVE ||
+                                rule.status === KodyRulesStatus.PENDING) &&
+                            reach.holdsRule(rule.repositoryId),
                     );
 
                     return {
@@ -491,7 +505,15 @@ export class KodyRulesTools {
                     ),
             }),
             execute: wrapToolHandler(
-                async (args: InputType): Promise<CreateKodyRuleResponse> => {
+                async (
+                    args: InputType,
+                    extra?: unknown,
+                ): Promise<CreateKodyRuleResponse> => {
+                    const writeReach = await repositoryReach(args, extra);
+                    const createRepositoryId = this.repositoryToWrite(
+                        writeReach,
+                        args.kodyRule.repositoryId,
+                    );
                     const params: {
                         organizationAndTeamData: OrganizationAndTeamData;
                         kodyRule: KodyRuleInput;
@@ -512,8 +534,7 @@ export class KodyRulesTools {
                                 []) as IKodyRulesExample[],
                             origin: KodyRulesOrigin.MCP_AGENT,
                             status: KodyRulesStatus.PENDING,
-                            repositoryId:
-                                args.kodyRule.repositoryId || 'global',
+                            repositoryId: createRepositoryId,
                             path:
                                 (args.kodyRule.scope === KodyRulesScope.FILE
                                     ? args.kodyRule.path
@@ -744,7 +765,10 @@ export class KodyRulesTools {
                     ),
             }),
             execute: wrapToolHandler(
-                async (args: InputType): Promise<CreateKodyRuleResponse> => {
+                async (
+                    args: InputType,
+                    extra?: unknown,
+                ): Promise<CreateKodyRuleResponse> => {
                     const organizationAndTeamData = {
                         organizationId: args.organizationId,
                         ...(args.kodyRule.teamId
@@ -793,13 +817,23 @@ export class KodyRulesTools {
                         args.organizationId,
                     );
 
-                    if (!existingRule) {
-                        return {
-                            success: false,
-                            count: 0,
-                            data: { uuid: args.ruleId },
-                            message: `Rule with ID ${args.ruleId} not found.`,
-                        };
+                    // The rule as it is stored decides whether the credential
+                    // reaches it; the repository the call names is where it
+                    // would go, and the authorizer checked that one.
+                    const reach = await repositoryReach(args, extra);
+                    if (
+                        !existingRule ||
+                        !reach.writesRule(existingRule.repositoryId)
+                    ) {
+                        // Answered as an error, like the delete: a result
+                        // without the rule would not match this tool's output.
+                        throw new NotFoundException(
+                            `Rule with ID ${args.ruleId} not found.`,
+                        );
+                    }
+
+                    if (kodyRule.repositoryId) {
+                        this.repositoryToWrite(reach, kodyRule.repositoryId);
                     }
 
                     const mergedRule = {
@@ -941,9 +975,26 @@ export class KodyRulesTools {
                 prUrl: z.string().optional(),
             }),
             execute: wrapToolHandler(
-                async (args: InputType): Promise<DeleteKodyRuleResponse> => {
+                async (
+                    args: InputType,
+                    extra?: unknown,
+                ): Promise<DeleteKodyRuleResponse> => {
                     // organizationId and teamId were already checked against
-                    // the caller's credential by McpToolAuthorizer.
+                    // the caller's credential by McpToolAuthorizer. A
+                    // credential bound to some repositories deletes a rule
+                    // stored for one of them, or for every repository; any
+                    // other rule answers like a missing one.
+                    const reach = await repositoryReach(args, extra);
+                    if (reach.ids) {
+                        const stored = await this.kodyRulesService.findById(
+                            args.ruleId,
+                            args.organizationId,
+                        );
+                        if (!stored || !reach.writesRule(stored.repositoryId)) {
+                            throw new NotFoundException('Rule not found');
+                        }
+                    }
+
                     const result =
                         await this.deleteRuleInOrganizationByIdKodyRulesUseCase.execute(
                             args.ruleId,
@@ -1057,7 +1108,10 @@ export class KodyRulesTools {
                 prUrl: z.string().optional(),
             }),
             execute: wrapToolHandler(
-                async (args: InputType): Promise<CreateMemoryRuleResponse> => {
+                async (
+                    args: InputType,
+                    extra?: unknown,
+                ): Promise<CreateMemoryRuleResponse> => {
                     const params: {
                         organizationAndTeamData: OrganizationAndTeamData;
                         kodyRule: KodyRuleMemoryInput;
@@ -1072,13 +1126,26 @@ export class KodyRulesTools {
                             rule: args.kodyRule.rule,
                             origin: KodyRulesOrigin.MCP_AGENT,
                             status: KodyRulesStatus.ACTIVE,
-                            repositoryId:
-                                args.kodyRule.repositoryId || 'global',
+                            repositoryId: this.repositoryToWrite(
+                                await repositoryReach(args, extra),
+                                args.kodyRule.repositoryId,
+                            ),
                             directoryId: args.kodyRule.directoryId || null,
                             path: args.kodyRule.path || null,
                         },
                     };
 
+                    // A new memory is compared with the stored ones, and may
+                    // be merged into one of them or answered by it: for a
+                    // credential bound to some repositories, the stored ones
+                    // are those it reaches.
+                    const reach = await repositoryReach(args, extra);
+                    const comparable = reach.ids
+                        ? [
+                              (stored: Partial<IKodyRule>) =>
+                                  reach.writesRule(stored.repositoryId),
+                          ]
+                        : [];
                     const result: CreateOrUpdateMemoryResult | null =
                         await this.kodyRulesService.createOrUpdateMemory(
                             params.organizationAndTeamData,
@@ -1087,6 +1154,7 @@ export class KodyRulesTools {
                                 userId: 'kody-memory-mcp-tool',
                                 userEmail: 'kody@kodus.io',
                             },
+                            ...comparable,
                         );
 
                     const resultStatus = result?.rule?.status;
@@ -1198,12 +1266,22 @@ export class KodyRulesTools {
                 ),
             }),
             execute: wrapToolHandler(
-                async (args: InputType): Promise<FindMemoriesResponse> => {
-                    const memories = await this.kodyRulesService.findMemories(
-                        {
-                            organizationId: args.organizationId,
-                            teamId: args.teamId,
-                        },
+                async (
+                    args: InputType,
+                    extra?: unknown,
+                ): Promise<FindMemoriesResponse> => {
+                    // A repository's search sees its own connection's
+                    // memories, not another connection's own global ones.
+                    const organizationAndTeamData =
+                        await this.centralizedConfigPrService.scopeToRepositoryConnection(
+                            {
+                                organizationId: args.organizationId,
+                                teamId: args.teamId,
+                            },
+                            args.repositoryId,
+                        );
+                    const found = await this.kodyRulesService.findMemories(
+                        organizationAndTeamData,
                         {
                             repositoryId: args.repositoryId,
                             directoryId: args.directoryId,
@@ -1211,6 +1289,13 @@ export class KodyRulesTools {
                             keywords: args.keywords,
                             limit: args.limit,
                         },
+                    );
+                    // A search with no repository covers every one: keep the
+                    // memories of the repositories the credential reaches,
+                    // and the ones that apply to every repository.
+                    const reach = await repositoryReach(args, extra);
+                    const memories = found.filter((memory) =>
+                        reach.holdsRule(memory.repositoryId),
                     );
 
                     return {

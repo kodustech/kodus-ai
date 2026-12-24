@@ -39,7 +39,7 @@ export class GithubController {
     // handshake. The user lands here after a cross-domain redirect from
     // github.com and the NextAuth session may not be re-established yet, so
     // requiring auth would intermittently 403 the handshake. The path is
-    // already listed in JwtAuthGuard.excludePaths (jwt-auth.guard.ts) for the
+    // already listed in SESSION_EXEMPT_ROUTES (session-exempt-routes.ts) for the
     // same reason; @Public() makes that decision explicit at the handler.
     // The response only exposes the install status: the GitHub org login is
     // left out, or any caller could map installation ids to organizations.
@@ -69,10 +69,21 @@ export class GithubController {
             "Returns GitHub's authorization page for the Kodus App, with a state bound to the signed-in user. Linking an installation requires the code GitHub returns from it.",
     })
     @ApiQuery({ name: 'installationId', required: true, type: String })
+    @ApiQuery({
+        name: 'newConnection',
+        required: false,
+        type: Boolean,
+        description:
+            "Link the installation as a new Git connection beside the workspace's others; carried through GitHub in the sealed state.",
+    })
     public getInstallationAuthorization(
         @Query('installationId') installationId: string,
+        @Query('newConnection') newConnection?: string,
     ) {
-        return this.getInstallationAuthorizationUseCase.execute(installationId);
+        return this.getInstallationAuthorizationUseCase.execute(
+            installationId,
+            newConnection === 'true',
+        );
     }
 
     @Get('/organization-name')

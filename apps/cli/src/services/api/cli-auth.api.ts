@@ -26,10 +26,17 @@ export interface CliLoginPollResponse {
 }
 
 export const cliAuthApi = {
-    initLoopback(port: number): Promise<CliLoginInitResponse> {
+    initLoopback(
+        port: number,
+        codeChallenge: string,
+    ): Promise<CliLoginInitResponse> {
         return request<CliLoginInitResponse>('/cli/auth/login-init', {
             method: 'POST',
-            body: JSON.stringify({ port }),
+            body: JSON.stringify({
+                port,
+                code_challenge: codeChallenge,
+                code_challenge_method: 'S256',
+            }),
         });
     },
     initDevice(): Promise<CliDeviceInitResponse> {
@@ -52,5 +59,20 @@ export const cliAuthApi = {
             `/cli/auth/login-poll?${search.toString()}`,
             { method: 'GET' },
         );
+    },
+    /** Browser login: redeem the session with the callback code and the PKCE verifier. */
+    redeem(params: {
+        state: string;
+        code: string;
+        codeVerifier: string;
+    }): Promise<CliLoginPollResponse> {
+        return request<CliLoginPollResponse>('/cli/auth/login-poll', {
+            method: 'POST',
+            body: JSON.stringify({
+                state: params.state,
+                code: params.code,
+                code_verifier: params.codeVerifier,
+            }),
+        });
     },
 };

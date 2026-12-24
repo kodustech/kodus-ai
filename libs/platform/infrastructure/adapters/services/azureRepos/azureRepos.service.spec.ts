@@ -15,7 +15,9 @@ import { PullRequestReviewState } from '@libs/platform/domain/platformIntegratio
  */
 describe('AzureReposService.getPullRequestByNumber — body/description normalization (issue #1045)', () => {
     let service: AzureReposService;
-    let azureReposRequestHelper: { getPullRequestDetails: jest.Mock };
+    let azureReposRequestHelper: {
+        getPullRequestDetails: jest.Mock;
+    };
 
     const stubRepository = {
         id: 'repo-uuid-123',
@@ -166,6 +168,47 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
         expect(result?.head?.ref).toBe('feature/anchors');
     });
 
+    it('keeps the PR snapshot usable when Azure labels are unavailable', async () => {
+        const details = {
+            pullRequestId: 248,
+            title: 'Change',
+            repository: stubRepository,
+        };
+        azureReposRequestHelper.getPullRequestDetails
+            .mockResolvedValueOnce(details)
+            .mockResolvedValueOnce({ ...details, agentLabels: ['bug'] })
+            .mockResolvedValueOnce(details);
+        const params = {
+            organizationAndTeamData: stubOrg,
+            repository: stubRepository,
+            prNumber: 248,
+        };
+        const approval = await service.getPullRequest({
+            ...params,
+            includeLabels: true,
+        });
+        expect(approval?.labels).toBeUndefined();
+        const request = {
+            orgName: 'fake-org',
+            token: 'fake-token',
+            projectId: stubRepository.project.id,
+            repositoryId: stubRepository.id,
+            prId: 248,
+        };
+        const agentRequest = { ...params, includeAgentLabels: true };
+        const labeled = await service.getPullRequest(agentRequest);
+        expect(labeled?.labels).toEqual(['bug']);
+        expect(
+            azureReposRequestHelper.getPullRequestDetails.mock.calls,
+        ).toStrictEqual([
+            [request],
+            [{ ...request, includeAgentLabels: true }],
+        ]);
+        const snapshot = await service.getPullRequest(agentRequest);
+        expect(snapshot?.title).toBe('Change');
+        expect(snapshot?.labels).toBeUndefined();
+    });
+
     it('normalizes a missing source commit to an empty sha, not an invented one', async () => {
         // `transformPullRequest` maps `lastMergeSourceCommit?.commitId ?? ''`
         // (main's normalization), and an empty string is what keeps the pin off:
@@ -284,6 +327,37 @@ describe('AzureReposService.getCommitsForPullRequestForCodeReview — transient-
     it('still returns null (historical contract) for a non-transient error', async () => {
         azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
             new Error('Repository not found'),
+        );
+
+        await expect(
+            service.getCommitsForPullRequestForCodeReview(params as any),
+        ).resolves.toBeNull();
+    });
+
+    it.each([401, 403])(
+        'rethrows when Azure refuses the credential (%s), not "no commits"',
+        async (status) => {
+            // Axios error shape from the request helper.
+            const refusal = Object.assign(new Error('Unauthorized'), {
+                isAxiosError: true,
+                response: { status },
+            });
+            azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
+                refusal,
+            );
+
+            await expect(
+                service.getCommitsForPullRequestForCodeReview(params as any),
+            ).rejects.toBe(refusal);
+        },
+    );
+
+    it('still returns null for a 404', async () => {
+        azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
+            Object.assign(new Error('Not Found'), {
+                isAxiosError: true,
+                response: { status: 404 },
+            }),
         );
 
         await expect(

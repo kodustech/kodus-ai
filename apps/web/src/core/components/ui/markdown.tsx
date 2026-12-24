@@ -36,6 +36,11 @@ export const Markdown = (props: Props) => {
                 props.className,
             )}
             options={{
+                // The text often comes from a review, a rule file or a model
+                // answer, so HTML written in it is shown as text, not built
+                // into the page. A caller that renders text of its own
+                // (a comment template preview) turns it back on.
+                disableParsingRawHTML: true,
                 ...props.options,
                 overrides: {
                     iframe: () => null,

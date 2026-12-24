@@ -20,8 +20,12 @@ export function splitUnifiedDiff(diff: string): UnifiedDiffFile[] {
             const hunkStart = section.search(/^@@ /m);
             const head =
                 hunkStart === -1 ? section : section.slice(0, hunkStart);
+            // Only the line breaks before the next file go: a final blank
+            // context line is a lone space, and the hunk counts it.
             const patch =
-                hunkStart === -1 ? '' : section.slice(hunkStart).trimEnd();
+                hunkStart === -1
+                    ? ''
+                    : section.slice(hunkStart).replace(/[\r\n]+$/, '');
 
             const filename = newPath(head);
             if (!filename) return null;

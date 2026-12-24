@@ -415,6 +415,7 @@ kodus config centralized download --out ./centralized-config.zip
 | ------------------------------ | --------------------------- | --------------------------------- |
 | `--sync-option <pr or manual>` | `init`                      | Sync strategy. Default is `pr`    |
 | `--out <path>`                 | `download`                  | Required output path for ZIP file |
+| `--connection <id>`            | all centralized subcommands | The Git connection, when the workspace has several. See [Git Connections](/en/how_to_use/organization/git_connections#centralized-config) |
 | `--json`                       | all centralized subcommands | Output structured JSON            |
 
 For a complete walkthrough, see the [Centralized Config guide](/en/how_to_use/code_review/configs/centralized_config#cli).
@@ -509,6 +510,10 @@ List, create, edit, turn on and off, delete, and try [custom agents](/en/how_to_
 
 Sign in to a workspace with [custom agent access](/en/how_to_use/code_review/custom_agents). To create or change agents, use an Owner account or a Repo Admin account for an assigned repository.
 
+<Warning>
+  Use CLI 0.4.23 or later to edit agents with pull-request conditions. Version 0.4.22 can erase conditions from every agent at the same settings level, even when you only disable one agent. If you have 0.4.22, edit agents in the web app.
+</Warning>
+
 ### Usage
 
 ```bash
@@ -556,6 +561,8 @@ Every subcommand takes these:
 | `--from-file <file>`        | Read agent fields from a `.json` file, or the instructions from any other file |
 | `--include <glob>`          | Run only on changed files matching the glob. Repeatable           |
 | `--exclude <glob>`          | Skip changed files matching the glob. Repeatable                  |
+| `--pr-condition <condition>` | Run only on pull requests matching `<field> <operator> <value>[,<value>…]`, e.g. `"title-or-description contains PROJ-"` or `"label is-one-of bug,hotfix"`. Fields: `title`, `description`, `title-or-description`, `branch`, `label`. Repeatable; all must match. Replaces the agent's conditions. Not with `--run-when risk-found` |
+| `--clear-pr-conditions`     | Remove the agent's pull-request conditions                        |
 | `--color <hex>`             | Tag color of its comments                                         |
 | `--comment-format <format>` | `inline` or `single-comment`                                      |
 | `--min-severity <severity>` | Lowest severity it posts: `low`, `medium`, `high`, `critical`, or `none` |

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage } from 'mongoose';
+import { Model, PipelineStage, QueryFilter } from 'mongoose';
 
 import {
     mapSimpleModelsToEntities,
@@ -10,10 +10,12 @@ import { IKodyRulesRepository } from '@libs/kodyRules/domain/contracts/kodyRules
 import { KodyRulesEntity } from '@libs/kodyRules/domain/entities/kodyRules.entity';
 import {
     IKodyRule,
+    KodyRuleActivity,
     KodyRuleCompileInput,
     IKodyRules,
     KodyRulesStatus,
     IKodyRuleIndexEntry,
+    RULE_ACTIVITY_STAMP_INTERVAL_MS,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { KodyRulesModel } from '@libs/kodyRules/infrastructure/adapters/repositories/schemas/kodyRules.model';
 import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
@@ -75,15 +77,11 @@ function compilerWriteFilter(
 
 @Injectable()
 export class KodyRulesRepository implements IKodyRulesRepository {
-    private readonly kodyRulesValidationService: KodyRulesValidationService;
-
     constructor(
         @InjectModel(KodyRulesModel.name)
         private readonly kodyRulesModel: Model<KodyRulesModel>,
-        kodyRulesValidationService: KodyRulesValidationService,
-    ) {
-        this.kodyRulesValidationService = kodyRulesValidationService;
-    }
+        _kodyRulesValidationService: KodyRulesValidationService,
+    ) {}
 
     getNativeCollection() {
         return this.kodyRulesModel.db.collection('kodyRules');
@@ -125,7 +123,11 @@ export class KodyRulesRepository implements IKodyRulesRepository {
     async findOne(
         filter?: Partial<IKodyRules>,
     ): Promise<KodyRulesEntity | null> {
-        const doc = await this.kodyRulesModel.findOne(filter).exec();
+        // The domain filter names the stored fields; mongoose 9 types filters
+        // by the model, whose embedded rules are complete documents.
+        const doc = await this.kodyRulesModel
+            .findOne(filter as QueryFilter<KodyRulesModel>)
+            .exec();
         return doc ? mapSimpleModelToEntity(doc, KodyRulesEntity) : null;
     }
 
@@ -351,6 +353,12 @@ export class KodyRulesRepository implements IKodyRulesRepository {
                     directoryId: '$rules.directoryId',
                     type: '$rules.type',
                     status: '$rules.status',
+                    centralizedConfig: {
+                        connectionScoped:
+                            '$rules.centralizedConfig.connectionScoped',
+                        sourceConnectionId:
+                            '$rules.centralizedConfig.sourceConnectionId',
+                    },
                 },
             },
         ];
@@ -455,7 +463,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { _id: uuid },
                 { $set: updateData },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
         return updated
@@ -471,7 +479,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { _id: uuid },
                 { $push: { rules: newRule } },
-                { new: true },
+                { returnDocument: 'after' },
             )
             .exec();
 
@@ -514,7 +522,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
             .findOneAndUpdate(
                 { '_id': uuid, 'rules.uuid': { $eq: ruleId } },
                 { $set: setFields },
-                { new: true, projection },
+                { returnDocument: 'after', projection },
             )
             .lean()
             .exec();
@@ -560,7 +568,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
                   .findOneAndUpdate(
                       filter,
                       { $set: setFields },
-                      { new: true, projection },
+                      { returnDocument: 'after', projection },
                   )
                   .lean()
                   .exec();
@@ -657,6 +665,40 @@ export class KodyRulesRepository implements IKodyRulesRepository {
         return result.modifiedCount > 0;
     }
 
+    async recordRuleActivity(
+        organizationId: string,
+        activity: KodyRuleActivity,
+        at: Date,
+    ): Promise<void> {
+        if (!activity.evaluated.length) return;
+        const since = new Date(at.getTime() - RULE_ACTIVITY_STAMP_INTERVAL_MS);
+        const $set: Record<string, Date> = {
+            'rules.$[evaluated].lastEvaluatedAt': at,
+            'rules.$[tracked].activityTrackedSince': at,
+        };
+        const arrayFilters: Record<string, unknown>[] = [
+            {
+                'evaluated.uuid': { $in: activity.evaluated },
+                'evaluated.lastEvaluatedAt': { $not: { $gte: since } },
+            },
+            {
+                'tracked.uuid': { $in: activity.evaluated },
+                'tracked.activityTrackedSince': null,
+            },
+        ];
+        // Mongo rejects an array filter the update does not use.
+        if (activity.fired.length) {
+            $set['rules.$[fired].lastFiredAt'] = at;
+            arrayFilters.push({
+                'fired.uuid': { $in: activity.fired },
+                'fired.lastFiredAt': { $not: { $gte: since } },
+            });
+        }
+        await this.kodyRulesModel
+            .updateOne({ organizationId }, { $set }, { arrayFilters })
+            .exec();
+    }
+
     async updateRulesStatusByFilter(
         organizationId: string,
         repositoryId: string,
@@ -682,7 +724,7 @@ export class KodyRulesRepository implements IKodyRulesRepository {
                     },
                 },
                 {
-                    new: true,
+                    returnDocument: 'after',
                     arrayFilters: [
                         {
                             'elem.repositoryId': repositoryId,

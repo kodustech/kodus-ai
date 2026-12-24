@@ -17,6 +17,10 @@ import { signIn } from "next-auth/react";
 import { Controller, useForm } from "react-hook-form";
 import { Button } from "src/core/components/ui/button";
 import { Input } from "src/core/components/ui/input";
+import {
+    githubInstallReturnPath,
+    pathAfterSignIn,
+} from "src/core/utils/path-after-sign-in";
 import { ssoCheck, ssoLogin } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
@@ -72,6 +76,8 @@ export function UserAuthForm() {
                 return "The SSO request expired. Start sign in again.";
             case "sso-auth-failed":
                 return "SSO authentication failed. Please try again or contact your administrator.";
+            case "invite-only":
+                return "Sign-up on this instance is by invitation only. Ask an admin of your organization for an invite.";
             default:
                 return null;
         }
@@ -94,14 +100,8 @@ export function UserAuthForm() {
     const displayReasonMessage = detailedReasonMessage || reasonMessage;
 
     useEffect(() => {
-        if (callbackUrl?.includes("setup_action=install")) {
-            const urlParams = new URL(callbackUrl);
-            const installationId =
-                urlParams.searchParams.get("installation_id");
-            router.push(
-                `/github-integration?installation_id=${installationId}`,
-            );
-        }
+        const installReturn = githubInstallReturnPath(callbackUrl);
+        if (installReturn) router.push(installReturn);
     }, [callbackUrl, router]);
 
     const form = useForm<SignInFormSchema>({
@@ -166,7 +166,7 @@ export function UserAuthForm() {
                 email,
                 password,
                 redirect: true,
-                redirectTo: callbackUrl ?? "/",
+                redirectTo: pathAfterSignIn(callbackUrl),
             });
             setIsSubmitting(false);
         },

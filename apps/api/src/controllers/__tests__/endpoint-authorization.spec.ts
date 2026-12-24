@@ -44,9 +44,7 @@ const INTENTIONALLY_UNGATED = new Set<string>([
     'user.controller.ts#show', // caller's own profile
     'user.controller.ts#saveMarketingSurvey', // caller's own marketing survey
     'auth.controller.ts#logout', // self logout
-    'auth.controller.ts#getHelpdeskToken', // helpdesk token for the caller
     'cli-auth.controller.ts#complete', // device-auth completion for the logged-in user
-    'agent.controller.ts#conversation', // per-user agent conversation
     'ruleLike.controller.ts#setFeedback', // caller's own rule feedback
     'ruleLike.controller.ts#removeFeedback', // caller's own rule feedback
     'notification.controller.ts#list', // per-user notification bell
@@ -58,6 +56,7 @@ const INTENTIONALLY_UNGATED = new Set<string>([
 
     // --- Static catalog / low-sensitivity metadata for the caller's own org ---
     'notification.controller.ts#getNotificationConfig', // static notification catalog for the UI
+    'runtime-entitlement.controller.ts#get', // { enabled } for the caller's own org (req.user only); every role's nav needs it
     'organizationParameters.controller.ts#listProviders', // static LLM provider catalog
     'organizationParameters.controller.ts#listModels', // static LLM model catalog
     'organization.controller.ts#getOrganizationName', // org name for caller's org
@@ -73,7 +72,6 @@ const INTENTIONALLY_UNGATED = new Set<string>([
     // TODO(rbac): confirm these stay ungated or get a read gate in PR2.
     'codeManagement.controller.ts#getWebhookStatus', // webhook connectivity status
     'organization.controller.ts#getOrganizationsByDomain', // domain→org lookup (onboarding/SSO discovery)
-
 ]);
 
 type Handler = {
@@ -175,10 +173,7 @@ describe('controller endpoint authorization', () => {
 
         if (offenders.length > 0) {
             const lines = offenders
-                .map(
-                    (h) =>
-                        `  - ${h.key} (@${h.httpDecorators.join(', @')})`,
-                )
+                .map((h) => `  - ${h.key} (@${h.httpDecorators.join(', @')})`)
                 .sort()
                 .join('\n');
             throw new Error(

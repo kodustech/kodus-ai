@@ -25,6 +25,15 @@ import {
     type DedupTiebreak,
     type FindingDedupDeps,
 } from '@libs/code-review/infrastructure/agents/engine/finding-dedup';
+import {
+    calculateCommentEndLine,
+    calculateCommentStartLine,
+    normalizeLines,
+} from '@libs/common/utils/comment-builder.utils';
+import {
+    resolveAddedLineAnchor,
+    touchesRemovedLine,
+} from '@libs/common/utils/resolve-added-line-anchor';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
 import {
     fullSuggestionTitle,
@@ -75,6 +84,7 @@ import {
     type ReviewKnowledge,
 } from '@libs/code-review/infrastructure/agents/knowledge/review-knowledge';
 import { resolveAgentReviewSettings } from './agent-review-settings';
+import { PRIMARY_REVIEW_AGENTS as CATEGORY_AGENTS } from './primary-review-agents';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { FeatureGateService } from '@libs/feature-gate';
 import {
@@ -151,6 +161,13 @@ import {
     SeverityLevel,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { KodyRuleSummaryService } from '@libs/kodyRules/infrastructure/adapters/services/kody-rule-summary.service';
+import {
+    KodyRulesReuseDecision,
+    KodyRulesReuseService,
+    kodyRulesCheckedCount,
+    reviewedBaseRef,
+    reviewedHeadSha,
+} from '../services/kody-rules-reuse.service';
 import {
     collectRepoInstructions,
     shouldCollectRepoInstructions,
@@ -420,6 +437,8 @@ export interface ReviewPassShared {
 
 interface CallGraphBuild {
     callGraph: string;
+    /** Nodes/edges of the changed files, read from graph.json for ranking. */
+    callGraphJson?: { nodes: any[]; edges: any[] };
     failed: boolean;
 }
 
@@ -489,14 +508,6 @@ export function categoryAgentsCompletion(
     return { completed: true };
 }
 
-/** The review's primary agents; Kody Rules and custom agents are auxiliary. */
-const CATEGORY_AGENTS: ReadonlySet<string> = new Set([
-    'generalist',
-    'bug',
-    'security',
-    'performance',
-]);
-
 @Injectable()
 export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContext> {
     readonly stageName = 'AgentReviewStage';
@@ -521,11 +532,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         @Inject(REPOSITORY_SERVICE_TOKEN)
         private readonly repositoryService: IRepositoryService,
         private readonly reviewOrchestrator: ReviewOrchestratorService,
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         private readonly graphContext: GraphContextService,
-        private readonly featureGate: FeatureGateService,
+        featureGate: FeatureGateService,
         @Inject(ORGANIZATION_SERVICE_TOKEN)
-        private readonly organizationService: IOrganizationService,
+        organizationService: IOrganizationService,
         private readonly codeManagementService: CodeManagementService,
         // Optional: specs construct the stage manually; when absent the
         // review simply runs on the full rule texts.
@@ -550,6 +561,10 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         @Optional()
         @Inject(CUSTOM_AGENT_RUN_LOG_TOKEN)
         private readonly customAgentRunLog?: ICustomAgentRunLog,
+        // Optional so specs that construct the stage manually still compile;
+        // without it a retry always runs the Kody Rules.
+        @Optional()
+        private readonly kodyRulesReuse?: KodyRulesReuseService,
     ) {
         super();
     }
@@ -867,6 +882,41 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
      * the review never blocks on summarization. The frozen context is never
      * mutated — callers pass the result via OrchestratorInputComputed.
      */
+    /**
+     * Whether this run reuses the Kody Rules a failed attempt on the same
+     * commit already checked (#2412). Undefined when there are no rules to
+     * reuse or the service is absent; a failed lookup runs the rules.
+     */
+    private async decideKodyRulesReuse(
+        context: CodeReviewPipelineContext,
+    ): Promise<KodyRulesReuseDecision | undefined> {
+        if (
+            !this.kodyRulesReuse ||
+            context.onlyCustomAgent ||
+            !context.codeReviewConfig?.kodyRules?.length
+        ) {
+            return undefined;
+        }
+        try {
+            return await this.kodyRulesReuse.decide(context);
+        } catch (error) {
+            this.logger.warn({
+                message: `[kody-rules-reuse] decision failed for PR#${context.pullRequest?.number}; running the rules`,
+                context: this.stageName,
+                error,
+                metadata: {
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                    teamId: context.organizationAndTeamData?.teamId,
+                    prNumber: context.pullRequest?.number,
+                    executionUuid:
+                        context.pipelineMetadata?.lastExecution?.uuid,
+                },
+            });
+            return { reused: false, reason: 'lookup_failed' };
+        }
+    }
+
     private async prepareKodyRulesForReview(
         context: CodeReviewPipelineContext,
     ): Promise<Partial<IKodyRule>[] | undefined> {
@@ -1033,6 +1083,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 customAgents,
                 context.onlyCustomAgent,
                 context.riskAssessment,
+                context.pullRequest,
             ),
             changedFiles,
             baseBranch:
@@ -1276,6 +1327,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 stageWarnings.push(
                     buildSandboxUnavailableWarning({
                         modelName: effectiveModelName || 'unknown',
+                        reason: context.sandboxUnavailableReason,
                         cause: context.sandboxUnavailableDetail,
                     }),
                 );
@@ -1286,6 +1338,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     ? (pass.shared.callGraph ??= this.buildCallGraph(context))
                     : this.buildCallGraph(context));
                 callGraph = built.callGraph;
+                if (built.callGraphJson) {
+                    context = this.updateContext(context, (draft) => {
+                        draft.callGraphJson = built.callGraphJson;
+                    });
+                }
                 // Without a checkout the graph cannot build; that loss is
                 // already SANDBOX_UNAVAILABLE.
                 if (built.failed && hasCheckout) {
@@ -1342,6 +1399,22 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 changedFiles,
             );
             stageWarnings.push(...reviewKnowledge.warnings);
+            const kodyRulesReuse =
+                scope === 'native'
+                    ? undefined
+                    : await this.decideKodyRulesReuse(context);
+            if (kodyRulesReuse?.reused) {
+                const reusedFrom = kodyRulesReuse.mark.reusedFrom;
+                context = this.updateContext(context, (draft) => {
+                    draft.kodyRulesReusedFrom = reusedFrom;
+                });
+                // Written now, so a further retry reuses them even if this
+                // one fails before its end.
+                await this.kodyRulesReuse!.writeMark(
+                    context,
+                    kodyRulesReuse.mark,
+                );
+            }
             let result: OrchestratorOutput;
             try {
                 result = await this.reviewOrchestrator.execute({
@@ -1354,8 +1427,10 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                         gitHubToken: await this.resolveGitHubToken(context),
                         callGraph,
                         adaptiveProfile,
+                        // A reuse leaves codeReviewConfig.kodyRules alone:
+                        // severity, anchoring and the repeat check read it.
                         kodyRules:
-                            scope === 'native'
+                            scope === 'native' || kodyRulesReuse?.reused
                                 ? []
                                 : await this.prepareKodyRulesForReview(context),
                         linkedRepoAccess,
@@ -1370,6 +1445,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     agentScope: scope,
                     customAgents,
                     onlyCustomAgent: context.onlyCustomAgent,
+                    pullRequest: context.pullRequest,
                     ignoredChangedFiles,
                     knowledgeByTarget: reviewKnowledge.byTarget,
                     knowledgeReader: reviewKnowledge.reader,
@@ -1385,6 +1461,19 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 if (scope === 'all') void this.releaseSandbox(context);
             }
             pass.onLoopEnd?.();
+
+            if (kodyRulesReuse && !kodyRulesReuse.reused) {
+                const ruleFindings = kodyRulesCheckedCount(result);
+                const headSha = reviewedHeadSha(context);
+                const baseRef = reviewedBaseRef(context);
+                if (ruleFindings !== undefined && headSha && baseRef) {
+                    await this.kodyRulesReuse!.writeMark(context, {
+                        headSha,
+                        baseRef,
+                        ruleFindings,
+                    });
+                }
+            }
 
             // Snapshot linked-repo metadata after the review so clone status
             // (ready/failed) reflects what the agent actually used. When the
@@ -1451,12 +1540,8 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 },
             });
 
-            // Classify agent failures so the pipeline's final conclusion
-            // reflects them. Core agents (bug / security / performance /
-            // generalist) are the primary output — losing one of them is a
-            // critical error and should red-flag the check. Kody-rules is
-            // auxiliary: the review still has value from the core agents,
-            // so its failure is partial (maps to NEUTRAL on GitHub).
+            // Core agents supply the main review. Failures in Kody Rules
+            // and custom agents are always partial.
             const CRITICAL_AGENTS = CATEGORY_AGENTS;
             const generalistCompletion = categoryAgentsCompletion(
                 result,
@@ -1471,6 +1556,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             );
 
             const failures = result.failures ?? [];
+            const criticalFailures: typeof failures = [];
 
             // Classify against the provider that ANSWERED, not the one
             // resolved before the run. The friendly sentence names the
@@ -1484,12 +1570,34 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 getClassification(f.error) ??
                 classifyLLMError(f.error, resolvedProvider(context, f.error));
 
+            // Fulfilled tasks include auxiliary agents and reviewers that
+            // stopped early or lost findings during verification.
+            const completedPrimaryAgents = (result.agentResults ?? []).filter(
+                (agent) =>
+                    CRITICAL_AGENTS.has(agent.agentCategory) &&
+                    agent.finishReason === 'stop' &&
+                    !agent.hitHardLimit &&
+                    !agent.discardedByVerifyError?.length,
+            );
+
             for (const failure of failures) {
-                // A custom agent is auxiliary, like kody-rules: its failure
-                // leaves the review partial, not failed.
-                const severity = CRITICAL_AGENTS.has(failure.agentName)
-                    ? 'critical'
-                    : 'partial';
+                const errorCategory = classifyFailure(failure).category;
+                const orgOwnedKey = usesOrgOwnedKey(context, failure.error);
+                // A sibling's review still counts when the org's credits run out.
+                const partialQuotaFailure =
+                    errorCategory === LlmErrorCategory.QUOTA_EXCEEDED &&
+                    orgOwnedKey &&
+                    completedPrimaryAgents.some(
+                        (agent) => agent.agentCategory !== failure.agentName,
+                    );
+                const severity =
+                    CRITICAL_AGENTS.has(failure.agentName) &&
+                    !partialQuotaFailure
+                        ? 'critical'
+                        : 'partial';
+                if (severity === 'critical') {
+                    criticalFailures.push(failure);
+                }
 
                 context = this.updateContext(context, (draft) => {
                     if (!draft.errors) {
@@ -1504,11 +1612,8 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                         metadata: {
                             agentName: failure.agentName,
                             category: failure.category,
-                            errorCategory: classifyFailure(failure).category,
-                            orgOwnedKey: usesOrgOwnedKey(
-                                context,
-                                failure.error,
-                            ),
+                            errorCategory,
+                            orgOwnedKey,
                             prNumber,
                         },
                     });
@@ -1592,13 +1697,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             // UNKNOWN) classification wins; fall back to any critical, then
             // any failure.
             if (failures.length > 0) {
-                const criticalFailures = failures.filter((f) =>
-                    CRITICAL_AGENTS.has(f.agentName),
-                );
                 const ranked = (
                     criticalFailures.length > 0 ? criticalFailures : failures
                 ).slice();
                 ranked.sort((a, b) => {
+                    // A partial run has no critical failure; the primary
+                    // reviewer that did not run is the one the notice names,
+                    // not an auxiliary agent (Kody Rules, a custom agent).
+                    const aPrimary = CRITICAL_AGENTS.has(a.agentName);
+                    const bPrimary = CRITICAL_AGENTS.has(b.agentName);
+                    if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
                     const aMapped =
                         classifyFailure(a).category !==
                         LlmErrorCategory.UNKNOWN;
@@ -1786,10 +1894,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 telemetryMeta,
             );
             let severityNormalized = repeatCheck.kept;
+            // A line-less rule finding is posted PR-level, with or without a
+            // file, and its text is cited and linked below: the record keeps
+            // the claim as the next round's repeat check will compare it.
             for (const s of severityNormalized) {
                 if (
                     s.label === 'kody_rules' &&
-                    s.relevantFile &&
                     !s.relevantLinesStart &&
                     s.suggestionContent
                 ) {
@@ -2164,7 +2274,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 return context;
             }
 
-            return this.publishFindings(context, {
+            const reviewed = this.updateContext(context, (draft) => {
+                draft.mainReviewCompleted =
+                    scope === 'all' &&
+                    generalistCompletion.completed &&
+                    completedPrimaryAgents.length > 0 &&
+                    !result.incomplete?.length &&
+                    !result.unverified?.length &&
+                    !result.failures?.length;
+            });
+            return this.publishFindings(reviewed, {
                 deduped,
                 allDiscarded,
                 customAgentsById,
@@ -2256,6 +2375,67 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
     }
 
     /**
+     * GitLab discards a finding whose comment span holds no added line, and a
+     * removal-only hunk has none, so a finding about the lines a change
+     * removed was lost without a trace. Those findings are delivered as an MR
+     * comment citing file:line instead (#2941). A finding on unchanged code
+     * with no removal next to it is still discarded.
+     */
+    private findingsRoutedByRemoval(
+        context: CodeReviewPipelineContext,
+        findings: Partial<CodeSuggestion>[],
+        changedFilesByName: Map<string, FileChange>,
+        prNumber: number,
+    ): Set<Partial<CodeSuggestion>> {
+        const routed = new Set<Partial<CodeSuggestion>>();
+        if (context.platformType !== PlatformType.GITLAB) {
+            return routed;
+        }
+
+        for (const s of findings) {
+            const patch = s.relevantFile
+                ? changedFilesByName.get(s.relevantFile)?.patch
+                : undefined;
+            if (!patch || !(s.relevantLinesStart > 0)) continue;
+
+            // Same reduced span CreateFileCommentsStage resolves, so both
+            // stages agree on what would be discarded.
+            const spanStart = calculateCommentStartLine(s);
+            const spanEnd = calculateCommentEndLine(s);
+            if (typeof spanEnd !== 'number') continue;
+            if (
+                resolveAddedLineAnchor(patch, s.relevantFile, {
+                    startLine: spanStart,
+                    line: spanEnd,
+                })
+            ) {
+                continue;
+            }
+
+            const { start, end } = normalizeLines(s);
+            if (typeof start !== 'number' || typeof end !== 'number') continue;
+            if (!touchesRemovedLine(patch, { start, end })) continue;
+
+            routed.add(s);
+            this.logger.log({
+                message: `[AGENT] Finding for ${s.relevantFile}: comment span ${spanStart ?? spanEnd}-${spanEnd} holds no added line and lines ${start}-${end} touch removed lines — delivering it as a PR-level comment (GitLab)`,
+                context: this.stageName,
+                metadata: {
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                    teamId: context.organizationAndTeamData?.teamId,
+                    prNumber,
+                    relevantFile: s.relevantFile,
+                    commentSpan: [spanStart ?? spanEnd, spanEnd],
+                    findingLines: [start, end],
+                },
+            });
+        }
+
+        return routed;
+    }
+
+    /**
      * Posts the review's findings: a PR-level comment for what has no line in
      * the diff, a line comment for the rest, and every discarded finding kept
      * for the record. The last step of a review pass, and of an Ultra review
@@ -2321,8 +2501,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         // similarity rename has no hunks at all, and the host rejects the
         // comment with "could not be resolved". A patch can also be there
         // and still hold no hunk: GitLab sends "Binary files ... differ"
-        // for a binary rename, and a mode-only change comes as GitHub
-        // `changed` with no patch or GitLab `modified` with an empty one.
+        // for a binary rename, and a mode-only change comes as `modified`
+        // with an empty patch (the GitHub adapter turns GitHub's missing
+        // patch on a file with no changed line into an empty one).
         // Route those PR-level, citing file:line, whoever found it. A plain
         // edit with no patch at all is only withheld (analyzers alone).
         const allChanges = [
@@ -2346,6 +2527,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 .map((f) => f.filename),
         );
         const isPrLevelSuggestion = (s: Partial<CodeSuggestion>): boolean =>
+            removalRouted.has(s) ||
             (!!s.relevantFile &&
                 (withoutHunks.has(s.relevantFile) ||
                     (isAnalyzerSuggestion(s) &&
@@ -2359,6 +2541,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         // gathering their findings instead of inline comments (#2172).
         const singleComments = collectSingleComments(deduped, customAgentsById);
         deduped = singleComments.inline;
+        const removalRouted = this.findingsRoutedByRemoval(
+            context,
+            deduped,
+            changedFilesByName,
+            prNumber,
+        );
         const customAgentSummaries = summarizeCustomAgentRuns(
             customAgentRuns,
             [...deduped, ...singleComments.grouped],
@@ -2520,9 +2708,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     s: Partial<CodeSuggestion>,
                     text: string,
                 ): string => {
-                    const where = s.relevantLinesStart
-                        ? `\`${s.relevantFile}:${s.relevantLinesStart}\``
-                        : `\`${s.relevantFile}\``;
+                    // A negative line is a model's "no line", not a place.
+                    const where =
+                        s.relevantLinesStart > 0
+                            ? `\`${s.relevantFile}:${s.relevantLinesStart}\``
+                            : `\`${s.relevantFile}\``;
                     return isAnalyzerSuggestion(s)
                         ? `${where}\n\n${withoutTitle(text, s.oneSentenceSummary)}`
                         : `${where} — ${text}`;
@@ -2579,6 +2769,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     draft.validSuggestionsByPR = [];
                 }
                 draft.validSuggestionsByPR.push(...singleComments.prLevel);
+                draft.singleCommentFindings = singleComments.grouped;
             }
 
             draft.dedupTrace = dedupTrace;
@@ -3490,12 +3681,14 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             (r) => r.earlier.answered,
         ).length;
         this.logger.log({
-            message: `[REPEAT-CHECK] PR#${prNumber}: ${result.repeats.length} repeats (${answeredRepeats} of answered threads), ${result.reversals.length} reversals, ${result.withheld.length} withheld without a verdict, ${result.kept.length} kept, ${result.revisions.length} linked revisions (history ${history.length}, model ${result.model})`,
+            message: `[REPEAT-CHECK] PR#${prNumber}: ${result.repeats.length} repeats (${answeredRepeats} of answered threads), ${result.reversals.length} reversals, ${result.withheld.length} withheld without a verdict, ${result.kept.length} kept, ${result.revisions.length} linked revisions (history ${history.length}, model ${result.model} in ${result.durationMs} ms, slowest call ${result.slowestCallMs} ms)`,
             context: this.stageName,
             metadata: {
                 organizationId: context.organizationAndTeamData?.organizationId,
                 prNumber,
                 teamId: context.organizationAndTeamData.teamId,
+                durationMs: result.durationMs,
+                slowestCallMs: result.slowestCallMs,
                 discarded: {
                     reversesEarlier: result.reversals.length,
                     answeredThread: answeredRepeats,
@@ -4103,10 +4296,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             if (!context.sandboxHandle?.run) {
                 return { callGraph: '', failed: false };
             }
-            const repo = await this.repositoryService.findByExternalId(
-                context.platformType,
-                String(context.repository?.id || ''),
-            );
+            const repo = await this.repositoryService.findForConnection({
+                platform: context.platformType,
+                externalId: String(context.repository?.id || ''),
+                teamId: context.organizationAndTeamData?.teamId,
+                integrationId: context.organizationAndTeamData?.integrationId,
+            });
             const baseBranch =
                 context.sandboxHandle?.baseBranch ||
                 context.pullRequest?.base?.ref ||
@@ -4124,7 +4319,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                           changedFiles,
                           baseBranch,
                       );
-            return { callGraph, failed: false };
+            // Ranking reads the graph.json the context build left in the
+            // sandbox. Mocks of an older service omit this method.
+            const callGraphJson = await this.graphContext.readGraphJson?.(
+                context.sandboxHandle,
+            );
+            return {
+                callGraph,
+                ...(callGraphJson ? { callGraphJson } : {}),
+                failed: false,
+            };
         } catch (err) {
             this.logger.warn({
                 message: `[AGENT] Call graph failed for PR#${context.pullRequest?.number}, proceeding without it`,

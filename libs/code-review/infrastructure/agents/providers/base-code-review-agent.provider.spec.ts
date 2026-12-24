@@ -541,6 +541,38 @@ describe('request assembly + byokConfig threading', () => {
         expect(loopParams.contextWindowTokens).toBe(200_000);
     });
 
+    // QA of #2681: a 1M primary with a 24k GLM fallback logged
+    // `context window: 1000000` and planned the review and its verify at 1M.
+    it("sizes the review and its verify to a smaller fallback's window", async () => {
+        resolveModelMock.mockResolvedValue(
+            makeModel({
+                main: { maxInputTokens: 1_000_000 },
+                byokConfig: {
+                    provider: 'openai',
+                    model: 'gpt-4o',
+                    maxInputTokens: 1_000_000,
+                    fallback: {
+                        provider: 'openai_compatible',
+                        model: 'glm-x',
+                        maxInputTokens: 24_000,
+                    },
+                },
+            }),
+        );
+        const agent = newAgent();
+        const log = jest.spyOn((agent as any).agentLogger, 'log');
+        await agent.execute(makeInput());
+        const [loopParams] = runLoopMock.mock.calls[0];
+        expect(loopParams.contextWindowTokens).toBe(24_000);
+        const entry = log.mock.calls
+            .map(([e]: any[]) => e)
+            .find((e: any) => /context window:/.test(e.message));
+        expect(entry.metadata).toMatchObject({
+            contextWindowTokens: 24_000,
+            contextWindowSource: 'fallback',
+        });
+    });
+
     it('sizes the context window by the bare model id, not the provider-prefixed label', async () => {
         // `openai:gpt-6.1-sol` misses the mirror's exact and normalized keys
         // and resolves by substring to `bedrock_mantle/openai.gpt-6.1-sol`
@@ -1061,6 +1093,36 @@ describe('heavy mode lenses on the timeline (#2578)', () => {
         );
         expect(generalist?.findings).toBe(1);
         expect(generalist?.suggestionsPreview).toHaveLength(1);
+    });
+
+    it('hands the failed and the ran lenses out, a no-result lens counting as ran (#2364)', async () => {
+        const outcome = (label: string, status: any) => ({
+            label,
+            status,
+            found: 0,
+            ms: 1,
+            steps: 1,
+            toolCalls: 0,
+        });
+        runLoopMock.mockImplementation(async () =>
+            makeHarnessResult({
+                heavyLensOutcomes: [
+                    outcome('lens-a', 'success'),
+                    outcome('lens-b', 'failed'),
+                    outcome('lens-c', 'no-result'),
+                ],
+            }),
+        );
+
+        const out = await new LensAgent({} as any, {} as any).execute(
+            makeInput({ heavy: true }),
+        );
+
+        expect(out.heavyLenses).toEqual({
+            modelName: 'openai:gpt-4o',
+            failed: ['lens-b'],
+            ran: ['lens-a', 'lens-c'],
+        });
     });
 
     it('reports the lenses as stopped when the generalist fails', async () => {

@@ -32,6 +32,7 @@ import { CreateIntegrationDto } from './dto/create-integration.dto';
 import { FinishOAuthDto } from './dto/finish-oauth.dto';
 import { InitiateConnectionDto } from './dto/initiate-connection.dto';
 import { InitiateOAuthDto } from './dto/initiate-oauth.dto';
+import { withoutHeaderValues } from '../integrations/header-values';
 import { QueryDto } from './dto/query.dto';
 import { UpdateConnectionDto } from './dto/update-connection.dto';
 import {
@@ -110,7 +111,7 @@ export class McpService {
         @InjectRepository(MCPConnectionEntity)
         private connectionRepository: Repository<MCPConnectionEntity>,
         private readonly integrationsService: IntegrationsService,
-        private readonly configService: ConfigService,
+        configService: ConfigService,
         private readonly integrationOAuthService: IntegrationOAuthService,
     ) {}
 
@@ -521,10 +522,11 @@ export class McpService {
         organizationId: string,
         active: boolean = true,
     ) {
-        return this.integrationsService.find({
+        const integrations = await this.integrationsService.find({
             organizationId,
             active,
         });
+        return integrations.map(withoutStoredSecrets);
     }
 
     async getCustomIntegration(
@@ -532,11 +534,12 @@ export class McpService {
         integrationId: string,
         active: boolean = true,
     ) {
-        return this.integrationsService.findOne({
+        const integration = await this.integrationsService.findOne({
             organizationId,
             id: integrationId,
             active,
         });
+        return integration ? withoutStoredSecrets(integration) : null;
     }
 
     async getCustomIntegrationConnectionConfig(
@@ -562,7 +565,8 @@ export class McpService {
                 return integration;
             }
 
-            const { oauthScopes, tokens, ...rest } = integration as any;
+            const { oauthScopes, tokens, ...stored } = integration as any;
+            const rest = withoutAuthorizationFlowValues(stored);
 
             return {
                 ...rest,
@@ -828,9 +832,11 @@ export class McpService {
                 );
             }
 
-            return this.integrationsService.createIntegration(
-                organizationId,
-                createIntegrationDto,
+            return withoutStoredColumns(
+                await this.integrationsService.createIntegration(
+                    organizationId,
+                    createIntegrationDto,
+                ),
             );
         }
 
@@ -937,10 +943,12 @@ export class McpService {
             );
         }
 
-        return this.integrationsService.editIntegration(
-            organizationId,
-            integrationId,
-            updateIntegrationDto,
+        return withoutStoredColumns(
+            await this.integrationsService.editIntegration(
+                organizationId,
+                integrationId,
+                updateIntegrationDto,
+            ),
         );
     }
 
@@ -1077,4 +1085,61 @@ export class McpService {
 
         throw new Error(`Provider ${provider} does not support OAuth flow`);
     }
+}
+
+/**
+ * What the authorization step of an OAuth integration keeps between its start
+ * and its callback. Only that step reads them, from the store: no response
+ * carries them, the connection config of the service caller included.
+ */
+const AUTHORIZATION_FLOW_VALUES = [
+    'codeVerifier',
+    'codeChallenge',
+    'state',
+] as const;
+
+/**
+ * The credentials an integration was saved with are only ever written: the
+ * edit form asks for them again, and the calls to the server read them from
+ * the store. A response never carries them back, nor its header values.
+ */
+const STORED_SECRETS = [
+    'bearerToken',
+    'apiKey',
+    'basicPassword',
+    'clientSecret',
+    'tokens',
+    ...AUTHORIZATION_FLOW_VALUES,
+] as const;
+
+function without<T extends object>(integration: T, keys: readonly string[]): T {
+    const copy = { ...integration } as Record<string, unknown>;
+    for (const key of keys) {
+        delete copy[key];
+    }
+    return copy as T;
+}
+
+export function withoutAuthorizationFlowValues<T extends object>(
+    integration: T,
+): T {
+    return without(integration, AUTHORIZATION_FLOW_VALUES);
+}
+
+/**
+ * The saved row, as create and edit return it, holds the credentials and the
+ * headers encrypted in `auth` and `headers`; the response leaves both out.
+ */
+function withoutStoredColumns<T extends object>(row: T): T {
+    return row ? without(row, ['auth', 'headers']) : row;
+}
+
+export function withoutStoredSecrets<T extends object>(integration: T): T {
+    const copy = without(integration, STORED_SECRETS) as T & {
+        headers?: Record<string, string>;
+    };
+    if ('headers' in copy) {
+        copy.headers = withoutHeaderValues(copy.headers);
+    }
+    return copy;
 }

@@ -1,4 +1,5 @@
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
+import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 
 export interface StaleWorkflowJobReapResult {
     uuid: string;
@@ -11,7 +12,12 @@ export interface StaleWorkflowJobReapResult {
 
 export interface IWorkflowJobRepository {
     create(job: any, transactionManager?: unknown): Promise<any>;
-    update(id: string, data: any): Promise<any>;
+    update(
+        id: string,
+        data: any,
+        expectedStatus?: JobStatus | JobStatus[],
+        expectedAttemptId?: string | null,
+    ): Promise<any>;
     findOne(id: string): Promise<any>;
     findMany(query: any): Promise<{ data: any[]; total?: number }>;
     prunePayloadForFinalizedJobs?(params: {
@@ -51,6 +57,24 @@ export interface IWorkflowJobRepository {
     }): Promise<{
         deleted: number;
         /** Rows the batch read; fewer than `batchSize` means nothing is left. */
+        candidates: number;
+        lastUpdatedAt?: string;
+        lastId?: string;
+    }>;
+    /**
+     * Trims one batch of finished CLI review jobs last updated before
+     * `olderThan` down to what a share link reads (`publicPr`, `publicDiff`),
+     * oldest first. Pass `lastUpdatedAt`/`lastId` back as `after`/`afterId`
+     * so the next batch starts after the rows this one read.
+     */
+    trimCliReviewPayloadsOlderThan(params: {
+        olderThan: Date;
+        batchSize: number;
+        after?: string;
+        afterId?: string;
+    }): Promise<{
+        trimmed: number;
+        /** Rows the batch read; fewer than `batchSize` means none is left. */
         candidates: number;
         lastUpdatedAt?: string;
         lastId?: string;

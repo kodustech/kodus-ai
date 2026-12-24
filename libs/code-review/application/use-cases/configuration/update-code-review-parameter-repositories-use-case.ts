@@ -103,7 +103,12 @@ export class UpdateCodeReviewParameterRepositoriesUseCase {
             const codeRepositories =
                 await this.integrationConfigService.findIntegrationConfigFormatted<
                     ICodeRepository[]
-                >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData);
+                >(IntegrationConfigKey.REPOSITORIES, {
+                    // Every Git connection's repositories: the review config
+                    // keeps an entry for each of them.
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: organizationAndTeamData.teamId,
+                });
 
             const filteredRepositories = codeRepositories.map((repository) => {
                 return {
@@ -231,26 +236,6 @@ export class UpdateCodeReviewParameterRepositoriesUseCase {
             throw new Error('Error creating or updating parameters', {
                 cause: error,
             });
-        }
-    }
-
-    private async ensureManualChangesAllowed(
-        organizationAndTeamData: OrganizationAndTeamData,
-        source?: 'cli' | 'web' | 'sync',
-    ): Promise<void> {
-        if (source === 'sync') {
-            return;
-        }
-
-        const centralizedConfig = await this.parametersService.findByKey(
-            ParametersKey.CENTRALIZED_CONFIG,
-            organizationAndTeamData,
-        );
-
-        if (centralizedConfig?.configValue?.enabled === true) {
-            throw new ForbiddenException(
-                'Code review settings are locked while centralized configuration is enabled.',
-            );
         }
     }
 

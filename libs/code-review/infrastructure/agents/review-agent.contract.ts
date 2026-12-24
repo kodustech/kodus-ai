@@ -161,6 +161,10 @@ export interface PrReviewContext {
     /** Diffs were requested relative to the last reviewed commit. */
     incrementalDiff?: boolean;
     prFilePaths?: string[];
+    /** Every file the pull request changes, in every round and ignored ones
+     *  included, when a custom agent links a spec (#2921): a spec counts only
+     *  for the pull request it belongs to. */
+    specPullRequestFiles?: string[];
     prNumber: number;
     repositoryId?: string;
     repositoryFullName: string;
@@ -438,6 +442,12 @@ export interface ReviewAgentOutput {
     /** Of `suggestions`, how many heavy mode's lenses produced. The agent's
      *  own count leaves them out. */
     specialistFindings?: number;
+    /** Heavy mode lenses that failed (the call threw) and that ran, by label,
+     *  for the model this output ran on. Carried as data, not a warning: a
+     *  batch with no failed lens must still say which lenses ran, so the
+     *  batch runner can tell a lens that failed everywhere from one that
+     *  failed on part of the PR. Absent when no lens ran. */
+    heavyLenses?: { modelName: string; failed: string[]; ran: string[] };
     /** Fidelity warnings emitted by this agent's loop (small context window
      *  forced compact prompt, dropped callGraph, etc). Empty when no
      *  adaptive strategy fired. */
@@ -461,6 +471,12 @@ export interface ReviewAgentOutput {
      *  instead. Carried alongside hitHardLimit for telemetry and for the
      *  "review was cut short" notice. */
     finishReason?: 'max-steps' | 'truncated' | 'no-result' | 'stop';
+    /** Kody Rules only: the judge calls made and how many of them failed.
+     *  A retry of the same commit reuses the rules only when none failed. */
+    shardsRun?: number;
+    shardsErrored?: number;
+    /** Kody Rules only: candidates the evidence time budget left unchecked. */
+    evidenceSkipped?: number;
 }
 
 // ─── Agent-loop contracts (the low-level harness/agent boundary) ─────────────
@@ -547,6 +563,14 @@ export interface AgentLoopInput {
      *  take the quote check (target branch, via the sandbox) and the
      *  convention verifier instead of HV2. Unset for every other agent. */
     conventionGuides?: string[];
+    /** Custom agents only: the spec patterns linked to this agent (#2921).
+     *  Set and non-empty → readFile's outputs are recorded, and a spec the
+     *  agent read that belongs to this pull request is quotable. */
+    conventionSpecs?: string[];
+    /** Custom agents with specs only: the pull request a spec must belong
+     *  to, its files (every round, ignored ones included) and its title and
+     *  description. */
+    specPullRequest?: { files: string[]; text: string };
     /** Custom agents only: the knowledge reader, which also reads the
      *  guides of other repositories (`owner/repo:path`) for the quote check,
      *  and the reviewed repository's guides when there is no sandbox. */

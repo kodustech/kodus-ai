@@ -1,0 +1,60 @@
+# apps/runtime/src/shared/evidence
+
+The evidence object store of a Run: where each step's output and the cells' artifacts live, under the key `{orgId}/{runId}/{side}/{stepId}/{type}`. It runs in the runtime-worker (writes, takes uploads, presigns) and its local adapter is also read by the worker's evidence server. Two adapters of one port, chosen by `RUNTIME_EVIDENCE_STORE`; the flows are in [README.md "Evidence"](../../../README.md#evidence).
+
+## Owns
+- The port: `file-evidence-store.ts` `EvidenceStore` (`put`, `get`, `deletePrefix`, optional `takeUpload`), `TakenUpload`, `canonicalEvidenceKey` (the exact five-part key or `InvalidEvidenceKeyError`) and `canonicalEvidencePrefix` (`{orgId}/` or `{orgId}/{runId}/`, never empty or wide). `deletePrefix` is the organization purge's delete of its evidence: the file store removes the directory, S3 lists and deletes the prefix and its `.uploads/` staging twin.
+- The local volume adapter: `file-evidence-store.ts` `FileEvidenceStore` (one file per key, 0600 under 0700 directories, a metadata sidecar) and its retention `sweep` (`EVIDENCE_RETENTION_DAYS`).
+- The S3 adapter: `s3-evidence-store.ts` `S3EvidenceStore`, also the `EvidencePresigner` of grants and reads; `takeUpload` checks a cell's staging object (type, size, ETag) and commits it, or a redacted text, to the evidence key.
+- Source objects (`source-objects.ts`): `sourceObjectKey` (`${prefix}sources/<org>/<scope>/<sha>.tar.gz`; the scope is the product's opaque 32-hex digest of org, team, connection, host and repository, so every claim of the commit in that scope shares the object and two orgs or two scopes never do), `isSourceKeyOf` (requires `<32 hex>/<40 hex>.tar.gz` under the org's folder), `isSourceScope`, `isSourceKeyable`, `sourcesPrefixOf`, `HubSourceSchema` (`{kind:'hub', key, sha256, size}`), `LinkSourceSchema` (`{kind:'link', url}`: the forge's own signed archive URL, `SOURCE_LINK_URL_PATTERN`; never stored, logged or served by the hub) and their union `RepoSourceSchema`, `LINK_SOURCE_REFUSED` (the blocker signature on which the worker stages a link's source for the hub and asks again), `SOURCE_MAX_BYTES` (2 GiB), `SOURCE_REUSE_MAX_AGE_MS` (12 h), `SOURCE_META_SHA256`/`SOURCE_META_SIZE` (the object metadata), `SOURCE_PRIMARY`: the repository tarball the worker stages and the hub's source relay reads, in the same bucket and prefix as the evidence. They are not evidence keys and no evidence read signs them; no release deletes them: the bucket lifecycle (1 day on `${prefix}sources/`, infra) and the org purge (`S3EvidenceStore.deleteSources`) do.
+- The S3 calls: `s3-object-client.ts` `S3ObjectClient` (`head`, `get`, `getStream`, `putStreamMultipart` (a body of unknown length in 8 MiB parts, at most two in memory, its SHA-256 and size returned, the upload aborted on any failure: `UploadBodyError` for the body's own, `S3RequestError` 413 `TooLarge` / 400 `EmptyBody`) and `abortMultipart`, for the source tarballs, `head` with `lastModified`, `put`, `copy`, `delete`, `list` (ListObjectsV2) and `deleteMany` (DeleteObjects, for the purge), and `createBucket`, `putEvidenceLifecycle` for setup) signed with SigV4 over `fetch`, no SDK; `S3RequestError` names the operation and status only.
+
+## Does not own
+- Signing grants and the HTTP server cells PUT to: `apps/runtime/src/worker/evidence/`.
+- Which refs a step keeps and the canary check of an upload: `apps/runtime/src/worker/run/run-evidence.ts`.
+- SigV4 and the S3 config loader: `libs/runtime/contracts/sigv4.ts`, `evidence-s3.ts`. The key format: `libs/runtime/contracts/evidence.ts` `evidenceKey`.
+- Reads for the browser: the API, with signed URLs.
+
+## Rules and limits
+- A key is always rebuilt from its parts (`evidenceKey`), so a path from elsewhere never reaches the disk or the bucket.
+- Only the worker writes the evidence key; a cell's upload after the take changes nothing. An object stored redacted carries a marker so a retried take still reports the leak.
+- An oversized staging object is deleted unread. Errors and logs never carry a URL, a signature or a credential.
+- The file store lives on one worker's disk: one replica only. S3 retention is the bucket's lifecycle rule, not a sweep.
+- A sweep that cannot read its directory fails instead of reporting nothing past retention.
+
+## Where new code goes
+- A new evidence type: its kind and byte ceiling in `libs/runtime/contracts/evidence.ts` first, then here only if the store must treat it differently.
+- A new S3 call: `S3ObjectClient`, with the AWS-example check in `libs/runtime/contracts/sigv4.spec.ts` if signing changes.
+
+## Tests
+- Unit: `API_NODE_ENV=test npx jest apps/runtime/src/shared/evidence` (S3 against an in-memory fake behind `fetch` that re-signs each call; `InMemoryEvidenceStore` in `testing.ts`).
+- MinIO: `RUNTIME_IT_S3_ENDPOINT=http://localhost:9000 API_NODE_ENV=test npx jest apps/runtime/src/shared/evidence/s3-evidence-store.integration.spec.ts`.
+
+<!-- module-map:start (generated by scripts/runtime/module-docs.mjs; do not edit) -->
+
+## Module map
+
+Files (5, tests apart): `file-evidence-store.ts`, `s3-evidence-store.ts`, `s3-object-client.ts`, `source-objects.ts`, `testing.ts`
+
+Imports these Runtime modules:
+
+- [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)
+- [`libs/runtime/protocol`](../../../../../libs/runtime/protocol/AGENTS.md)
+
+Imported by:
+
+- [`apps/runtime/src/e2e`](../../e2e/AGENTS.md)
+- [`apps/runtime/src/hub`](../../hub/AGENTS.md)
+- [`apps/runtime/src/hub/claims`](../../hub/claims/AGENTS.md)
+- [`apps/runtime/src/hub/gateway`](../../hub/gateway/AGENTS.md)
+- [`apps/runtime/src/hub/http`](../../hub/http/AGENTS.md)
+- [`apps/runtime/src/worker`](../../worker/AGENTS.md)
+- [`apps/runtime/src/worker/commands`](../../worker/commands/AGENTS.md)
+- [`apps/runtime/src/worker/dbos`](../../worker/dbos/AGENTS.md)
+- [`apps/runtime/src/worker/env`](../../worker/env/AGENTS.md)
+- [`apps/runtime/src/worker/env-session`](../../worker/env-session/AGENTS.md)
+- [`apps/runtime/src/worker/evidence`](../../worker/evidence/AGENTS.md)
+- [`apps/runtime/src/worker/run`](../../worker/run/AGENTS.md)
+- [`apps/runtime/src/worker/suite`](../../worker/suite/AGENTS.md)
+
+<!-- module-map:end -->

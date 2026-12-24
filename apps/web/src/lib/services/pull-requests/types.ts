@@ -135,6 +135,7 @@ export type ReviewWarningKind =
     | "HEAVY_PASSES_SKIPPED"
     | "PROVIDER_FALLBACK"
     | "RULE_CONTEXT_UNAVAILABLE"
+    | "RULE_JUDGED_ON_DIFF"
     | "BAD_FIX_DOWNGRADED"
     | "SANDBOX_UNAVAILABLE"
     | "CALLGRAPH_FAILED"
@@ -151,7 +152,8 @@ export type ReviewWarningKind =
     | "CLI_INSTALL_FAILED"
     | "CROSS_REPO_UNAVAILABLE"
     | "AST_GREP_UNAVAILABLE"
-    | "CONFIG_FILE_KEY_IGNORED";
+    | "CONFIG_FILE_KEY_IGNORED"
+    | "HEAVY_LENSES_FAILED";
 
 export interface ReviewWarning {
     kind: ReviewWarningKind;
@@ -159,6 +161,9 @@ export interface ReviewWarning {
         | "small_context_window"
         | "provider_failover"
         | "lookup_unavailable"
+        | "git_host_blocked"
+        | "repository_access"
+        | "lookup_failed"
         | "unusable_fix"
         | "sandbox_unavailable"
         | "callgraph_failed"
@@ -170,7 +175,9 @@ export interface ReviewWarning {
         | "cli_install_failed"
         | "tool_unavailable"
         | "config_file"
-        | "patch_line_limit";
+        | "patch_line_limit"
+        | "no_symbol_to_search"
+        | "lens_failed";
     contextWindowTokens: number;
     modelName: string;
     detail?: string;
@@ -178,6 +185,20 @@ export interface ReviewWarning {
 }
 
 export interface PullRequestExecution {
+    /** Present when the latest review recorded an approval decision. */
+    approvalDecision?: {
+        kind: "approve" | "hold" | "out-of-scope" | "disabled";
+        reason: string;
+        matchedPolicy?: { id: string; name: string };
+        heldBy?: "risk";
+    };
+    /** The decision the PR stands on: its newest finished run that decided. */
+    prApprovalDecision?: {
+        kind: "approve" | "hold" | "out-of-scope" | "disabled";
+        reason: string;
+        matchedPolicy?: { id: string; name: string };
+        heldBy?: "risk";
+    };
     approvalReasonDeliveryFailure?: {
         decision: "hold" | "approve";
         reason: string;
@@ -327,7 +348,62 @@ export interface PullRequestFilesResponse {
     data: {
         files: PullRequestFile[];
         commits?: PullRequestCommit[];
+        commitsUnavailable?: boolean;
     };
+    statusCode: number;
+    type: string;
+}
+
+/** The approval decision a PR's latest review run stored (#2955). */
+export interface PullRequestDecision {
+    executionId: string;
+    reviewedAt?: string;
+    /** The commit the decision was made for, when the run recorded it. */
+    reviewedHeadSha?: string;
+    /** The PR's head now, from the Git provider; absent when it could not be read. */
+    currentHeadSha?: string;
+    isLatestRun?: boolean;
+    reviewInProgress?: boolean;
+    decision?: {
+        kind: "approve" | "hold" | "out-of-scope" | "disabled";
+        reason: string;
+        matchedPolicy?: { id: string; name: string };
+        heldBy?: "risk";
+        requiresHumanApproval?: boolean;
+    };
+    policies: Array<{
+        id: string;
+        name: string;
+        status:
+            | "matched"
+            | "not-matched"
+            | "unavailable"
+            | "disabled"
+            | "not-evaluated";
+        reason: string;
+        reasonText: string;
+        /** Model prose: render as plain text only. */
+        rationale?: string;
+        /** What a failed file condition found: the PR's paths and line counts. */
+        detail?: {
+            files?: string[];
+            moreFiles?: number;
+            changedLines?: number;
+            maxChangedLines?: number;
+        };
+    }>;
+    risk?: {
+        status: "disabled" | "assessed" | "unavailable";
+        riskIdentified?: boolean;
+        /** Model prose when assessed: render as plain text only. */
+        reason?: string;
+        rules?: Array<{ id: string; name: string }>;
+        reviewedHeadSha?: string;
+    };
+}
+
+export interface PullRequestDecisionResponse {
+    data: PullRequestDecision | null;
     statusCode: number;
     type: string;
 }

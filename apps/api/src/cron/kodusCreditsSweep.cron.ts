@@ -1,3 +1,6 @@
+import { reportMessageToSentry } from '@libs/core/infrastructure/config/log/sentry';
+import { inspectRoutes } from '@libs/llm/providers/kodus/gateway';
+import { kodusUpstreamKey } from '@libs/llm/providers/kodus';
 import pLimit from 'p-limit';
 
 import {
@@ -60,6 +63,14 @@ export class KodusCreditsSweepCronProvider {
         }
 
         try {
+            if (process.env.API_KODUS_PROVIDER_MODELS) {
+                await inspectRoutes(kodusUpstreamKey).catch(() =>
+                    this.logger.warn({
+                        message: 'Gateway directory check failed',
+                        context: KodusCreditsSweepCronProvider.name,
+                    }),
+                );
+            }
             const orgs =
                 await this.metering.listOrganizationsWithKodusCredential();
             if (orgs.length === 0) {
@@ -95,7 +106,9 @@ export class KodusCreditsSweepCronProvider {
                 ),
             );
 
-            const failed = results.filter((r) => r.status === 'rejected');
+            const failed = results.filter(
+                (r) => r.status === 'rejected' || (r.value?.failed ?? 0) > 0,
+            );
             const summaries = results
                 .filter((r) => r.status === 'fulfilled')
                 .map((r) => (r as PromiseFulfilledResult<any>).value)
@@ -118,6 +131,10 @@ export class KodusCreditsSweepCronProvider {
                 },
             });
             if (failed.length > 0) {
+                // One alert per tick even when a missing unique index halts every org.
+                void reportMessageToSentry('Kodus credits sweeps failed', {
+                    extra: { failed: failed.length, total: orgs.length },
+                }).catch(() => undefined);
                 this.logger.error({
                     message: 'Some Kodus credits sweeps failed',
                     context: KodusCreditsSweepCronProvider.name,

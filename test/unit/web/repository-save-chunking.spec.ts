@@ -9,8 +9,9 @@
  * process dies mid-save.
  *
  * `deferWebhooks` is the client half of the contract that prevents it. What
- * matters here is the boundary: every chunk but the last carries it, the last
- * one does not, and a single-request save (the per-row remove, the onboarding
+ * matters here is the boundary: every chunk carries it, the one request after
+ * them (the whole selection, or a stored chunk again when one failed) does
+ * not, and a single-request save (the per-row remove, the onboarding
  * save, the per-provider modals) never carries it at all.
  */
 
@@ -42,12 +43,13 @@ function bodies() {
 describe('chunked repository save — deferring webhook setup', () => {
     beforeEach(() => post.mockClear());
 
-    it('defers on every chunk except the last', async () => {
+    it('defers on every chunk, and sets webhooks up once with the request after them', async () => {
         await createOrUpdateRepositoriesInChunks(repos(200), 'team-1');
 
         const sent = bodies();
-        expect(sent).toHaveLength(4);
+        expect(sent).toHaveLength(5);
         expect(sent.map((body) => body.deferWebhooks)).toEqual([
+            true,
             true,
             true,
             true,
@@ -55,15 +57,18 @@ describe('chunked repository save — deferring webhook setup', () => {
         ]);
     });
 
-    it('keeps replace-then-append, so the selection is rebuilt and not doubled', async () => {
+    it('appends the chunks, then replaces with the whole selection once, so it is rebuilt and not doubled', async () => {
         await createOrUpdateRepositoriesInChunks(repos(200), 'team-1');
 
-        expect(bodies().map((body) => body.type)).toEqual([
+        const sent = bodies();
+        expect(sent.map((body) => body.type)).toEqual([
+            'append',
+            'append',
+            'append',
+            'append',
             'replace',
-            'append',
-            'append',
-            'append',
         ]);
+        expect(sent[4].repositories).toHaveLength(200);
     });
 
     it('does not defer when the selection fits in a single chunk', async () => {
@@ -88,8 +93,14 @@ describe('chunked repository save — deferring webhook setup', () => {
         // chunks still land.
         expect(result.failed).toBe(50);
         expect(result.success).toBe(150);
-        // And the last chunk is still the one that sets webhooks up.
-        expect(bodies()[3].deferWebhooks).toBeUndefined();
+        // The stored chunks still get their webhooks: the last request adds a
+        // stored chunk again without deferring, and nothing is replaced.
+        const sent = bodies();
+        expect(sent).toHaveLength(5);
+        expect(sent[4]).toMatchObject({ type: 'append' });
+        expect(sent[4].deferWebhooks).toBeUndefined();
+        expect(sent[4].repositories).toEqual(sent[3].repositories);
+        expect(sent.some((body) => body.type === 'replace')).toBe(false);
     });
 
     it('never defers for a single-request save', async () => {

@@ -34,7 +34,6 @@ import {
     ruleCompileHash,
 } from '@libs/common/utils/kody-rules/compile-hash';
 import { isCosmeticRule } from '@libs/common/utils/kody-rules/is-cosmetic-rule';
-import { ProgrammingLanguage } from '@libs/core/domain/enums';
 import {
     ActionType,
     UserInfo,
@@ -59,6 +58,10 @@ import {
     KODY_RULES_REPOSITORY_TOKEN,
 } from '@libs/kodyRules/domain/contracts/kodyRules.repository.contract';
 import {
+    IKodyRuleAutoPausesRepository,
+    KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+} from '@libs/kodyRules/domain/contracts/kodyRuleAutoPauses.repository.contract';
+import {
     CreateOrUpdateMemoryResult,
     IKodyRulesService,
 } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
@@ -79,6 +82,7 @@ import {
     IKodyRuleDetector,
     IKodyRuleMemory,
     IKodyRules,
+    KodyRuleActivity,
     KodyRuleCentralizedStatus,
     KodyRuleRequestType,
     KodyRulesScope,
@@ -111,6 +115,12 @@ import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+
+import {
+    keepCentralizedSource,
+    ruleAppliesToConnection,
+} from '@libs/kodyRules/domain/utils/centralized-rule-source';
+import { autoPauseRecord } from '@libs/kodyRules/domain/utils/auto-pause-record';
 
 // Full-form and sync saves may echo the whole rule. Write only changes so
 // background compiler records committed since the read survive the save.
@@ -187,9 +197,9 @@ export class KodyRulesService implements IKodyRulesService {
 
         private readonly kodyRulesValidationService: KodyRulesValidationService,
 
-        private readonly mcpManagerService: MCPManagerService,
+        mcpManagerService: MCPManagerService,
 
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
 
         private readonly permissionValidationService: PermissionValidationService,
 
@@ -210,7 +220,75 @@ export class KodyRulesService implements IKodyRulesService {
         // review path covers it).
         @Optional()
         private readonly kodyRuleSummaryService?: KodyRuleSummaryService,
+
+        // Optional for the same reason; absent = resumes close no history record.
+        @Optional()
+        @Inject(KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN)
+        private readonly autoPauses?: IKodyRuleAutoPausesRepository,
     ) {}
+
+    /**
+     * What every resume (any status to ACTIVE) writes: the auto-pause window
+     * restarts and the pause moves to `lastAutoPause`. Without it the next
+     * daily run judges the rule on its numbers from before the pause.
+     */
+    private resumeFields(
+        existingRule: Partial<IKodyRule>,
+    ): Pick<IKodyRule, 'resumedAt' | 'autoPause' | 'lastAutoPause'> {
+        return {
+            resumedAt: new Date(),
+            // `null`, not delete: updateRule only $sets defined fields.
+            autoPause: null,
+            lastAutoPause: existingRule.autoPause ?? existingRule.lastAutoPause,
+        };
+    }
+
+    /** Marks the history record of the auto-pause this resume ended. */
+    private async closeAutoPauseRecord(
+        organizationId: string,
+        rule: Partial<IKodyRule>,
+        resumedAt: Date,
+        userInfo: UserInfo | undefined,
+    ): Promise<void> {
+        if (!this.autoPauses || !rule.uuid || !rule.autoPause?.pausedAt) return;
+        try {
+            const inserted = await this.autoPauses.recordResume({
+                ...autoPauseRecord(
+                    organizationId,
+                    { ...rule, uuid: rule.uuid },
+                    rule.autoPause,
+                ),
+                resumedAt,
+                resumedBy: userInfo
+                    ? { userId: userInfo.userId, userEmail: userInfo.userEmail }
+                    : null,
+            });
+            if (inserted) {
+                this.logger.warn({
+                    message:
+                        'Resumed an auto-paused Kody Rule whose pause was never recorded; recorded it now',
+                    context: KodyRulesService.name,
+                    metadata: {
+                        organizationId,
+                        ruleId: rule.uuid,
+                        pausedAt: rule.autoPause.pausedAt,
+                    },
+                });
+            }
+        } catch (error) {
+            this.logger.error({
+                message:
+                    'Failed to record the resume of an auto-paused Kody Rule',
+                context: KodyRulesService.name,
+                error,
+                metadata: {
+                    organizationId,
+                    ruleId: rule.uuid,
+                    pausedAt: rule.autoPause.pausedAt,
+                },
+            });
+        }
+    }
 
     /**
      * Fire-and-forget summary generation for a just-written LONG rule.
@@ -455,7 +533,8 @@ export class KodyRulesService implements IKodyRulesService {
         }> = [];
 
         if (!isLimited) {
-            // Paid plan: unpause any rule that was auto-locked by a plan limit
+            // Paid plan: unpause any rule that was auto-locked by a plan
+            // limit. A locked rule is never judged, so the unlock is a resume.
             for (const r of existingRules) {
                 if (
                     r.uuid &&
@@ -467,6 +546,7 @@ export class KodyRulesService implements IKodyRulesService {
                         patch: {
                             status: KodyRulesStatus.ACTIVE,
                             lockedByPlan: false,
+                            ...this.resumeFields(r),
                             updatedAt: new Date(),
                         },
                     });
@@ -519,6 +599,24 @@ export class KodyRulesService implements IKodyRulesService {
                 metadata: { organizationId, ruleIds: failedRuleIds },
             });
         }
+
+        // A resume the plan refused kept its auto-pause; the unlock ends it.
+        const failed = new Set(failedRuleIds);
+        const resumed = changedRules.flatMap(({ ruleId, patch }) =>
+            patch.resumedAt && !failed.has(ruleId)
+                ? [{ ruleId, resumedAt: patch.resumedAt }]
+                : [],
+        );
+        await Promise.allSettled(
+            resumed.map(({ ruleId, resumedAt }) =>
+                this.closeAutoPauseRecord(
+                    organizationId,
+                    existingRules.find((r) => r.uuid === ruleId) ?? {},
+                    resumedAt,
+                    undefined,
+                ),
+            ),
+        );
 
         this.logger.log({
             message:
@@ -646,6 +744,18 @@ export class KodyRulesService implements IKodyRulesService {
             ruleId,
             pausedAts,
             digestedAt,
+        );
+    }
+
+    async recordRuleActivity(
+        organizationId: string,
+        activity: KodyRuleActivity,
+        at: Date,
+    ): Promise<void> {
+        return this.kodyRulesRepository.recordRuleActivity(
+            organizationId,
+            activity,
+            at,
         );
     }
 
@@ -923,15 +1033,7 @@ export class KodyRulesService implements IKodyRulesService {
             // auto-pause and its reason stay.
             statusOverride =
                 resolved.status === KodyRulesStatus.ACTIVE
-                    ? {
-                          ...resolved,
-                          resumedAt: new Date(),
-                          // `null`, not delete: updateRule only $sets defined fields.
-                          autoPause: null,
-                          lastAutoPause:
-                              existingRule.autoPause ??
-                              existingRule.lastAutoPause,
-                      }
+                    ? { ...resolved, ...this.resumeFields(existingRule) }
                     : resolved;
         } else if (
             kodyRule.status !== undefined &&
@@ -956,6 +1058,10 @@ export class KodyRulesService implements IKodyRulesService {
             ...detectorPatch,
             ...statusOverride,
             ...(mergedSeverity ? { severity: mergedSeverity } : {}),
+            centralizedConfig: keepCentralizedSource(
+                existingRule.centralizedConfig,
+                kodyRule.centralizedConfig ?? existingRule.centralizedConfig,
+            ),
             updatedAt: new Date(),
         };
 
@@ -1009,6 +1115,15 @@ export class KodyRulesService implements IKodyRulesService {
         const savedRule = updatedKodyRules.rules.find(
             (rule) => rule.uuid === kodyRule.uuid,
         );
+
+        if (statusOverride.resumedAt) {
+            await this.closeAutoPauseRecord(
+                organizationAndTeamData.organizationId,
+                existingRule,
+                statusOverride.resumedAt,
+                userInfo,
+            );
+        }
 
         if (ruleTextChanged || examplesChanged) {
             this.scheduleSummaryGeneration(
@@ -1457,10 +1572,17 @@ export class KodyRulesService implements IKodyRulesService {
         )?.toLowerCase();
 
         const detectorPatch = detectorEligibilityPatch(existingRule, kodyRule);
+        // The MCP update tool reactivates through here.
+        const resume =
+            kodyRule.status === KodyRulesStatus.ACTIVE &&
+            existingRule.status !== KodyRulesStatus.ACTIVE
+                ? this.resumeFields(existingRule)
+                : undefined;
         const updatedRule = {
             ...existingRule,
             ...kodyRule,
             ...detectorPatch,
+            ...resume,
             ...(mergedSeverity ? { severity: mergedSeverity } : {}),
             updatedAt: new Date(),
         };
@@ -1496,6 +1618,15 @@ export class KodyRulesService implements IKodyRulesService {
         const savedRule = updatedKodyRules.rules.find(
             (rule) => rule.uuid === kodyRule.uuid,
         );
+
+        if (resume?.resumedAt) {
+            await this.closeAutoPauseRecord(
+                organizationAndTeamData.organizationId,
+                existingRule,
+                resume.resumedAt,
+                userInfo,
+            );
+        }
 
         if (ruleTextChanged || examplesChanged) {
             this.scheduleSummaryGeneration(
@@ -1679,23 +1810,6 @@ export class KodyRulesService implements IKodyRulesService {
         }
 
         return { status: KodyRulesStatus.PAUSED, lockedByPlan: true };
-    }
-
-    private addLanguageToRule(
-        kodyRule: LibraryKodyRule,
-        language: ProgrammingLanguage,
-    ): LibraryKodyRule & { language: ProgrammingLanguage } {
-        // Returns only the necessary fields
-        return {
-            uuid: kodyRule.uuid,
-            title: kodyRule.title,
-            rule: kodyRule.rule,
-            why_is_this_important: kodyRule.why_is_this_important,
-            severity: kodyRule.severity,
-            tags: kodyRule.tags,
-            examples: kodyRule.examples || [],
-            language,
-        };
     }
 
     async getLibraryKodyRules(
@@ -1983,12 +2097,12 @@ export class KodyRulesService implements IKodyRulesService {
                     severity: rule.severity,
                 }));
 
-            // native: resolve the codeReview task to a carrier for
-            // runStructuredReviewCall; non-v2/managed/BLOCKED → env default.
+            // Recommending rules is rule work: the ruleGeneration task;
+            // non-v2/managed/BLOCKED → env default.
             const byokConfigValue =
                 await this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 );
 
             const mainRun = 'kodyRulesRecommendationFromSuggestions';
@@ -2079,11 +2193,13 @@ Analyze the suggestions and recommend the most relevant rules.`;
         organizationAndTeamData: OrganizationAndTeamData,
         memory: IKodyRuleMemory,
         userInfo?: UserInfo,
+        comparable?: (stored: Partial<IKodyRule>) => boolean,
     ): Promise<CreateOrUpdateMemoryResult | null> {
         try {
             const resolution = await this.resolveGeneratedMemoryAction(
                 organizationAndTeamData,
                 memory,
+                comparable,
             );
 
             if (resolution?.action === 'skip' && resolution.existingMemory) {
@@ -2339,6 +2455,7 @@ Analyze the suggestions and recommend the most relevant rules.`;
     private async resolveGeneratedMemoryAction(
         organizationAndTeamData: OrganizationAndTeamData,
         memory: IKodyRuleMemory,
+        comparable?: (stored: Partial<IKodyRule>) => boolean,
     ): Promise<
         | {
               action: 'create';
@@ -2367,7 +2484,8 @@ Analyze the suggestions and recommend the most relevant rules.`;
             const existingMemories = (entity?.rules || []).filter(
                 (rule) =>
                     rule.type === KodyRulesType.MEMORY &&
-                    rule.status === KodyRulesStatus.ACTIVE,
+                    rule.status === KodyRulesStatus.ACTIVE &&
+                    (!comparable || comparable(rule)),
             );
 
             if (!existingMemories.length) {
@@ -2502,12 +2620,12 @@ Analyze the suggestions and recommend the most relevant rules.`;
         memory: IKodyRuleMemory,
         existingMemories: Partial<IKodyRule>[],
     ) {
-        // native: resolve the codeReview task to a carrier for
-        // runStructuredReviewCall; non-v2/managed/BLOCKED → env default.
+        // A memory is a Kody Rule: resolving it is rule upkeep, the
+        // ruleGeneration task; non-v2/managed/BLOCKED → env default.
         const byokConfigValue =
             await this.permissionValidationService.resolveTaskSlot(
                 organizationAndTeamData,
-                LLM_TASK.codeReview,
+                LLM_TASK.ruleGeneration,
             );
         const runName = 'kodyMemoryResolution';
 
@@ -2578,6 +2696,12 @@ Analyze the suggestions and recommend the most relevant rules.`;
                 );
 
             const filteredMemories = inheritedMemories
+                .filter((rule) =>
+                    ruleAppliesToConnection(
+                        rule,
+                        organizationAndTeamData.integrationId,
+                    ),
+                )
                 .filter((rule): rule is IKodyRule => {
                     if (normalizedKeywords.length === 0) {
                         return true;

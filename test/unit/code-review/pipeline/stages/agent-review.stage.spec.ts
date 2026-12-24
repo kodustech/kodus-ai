@@ -206,7 +206,7 @@ describe('AgentReviewStage', () => {
                     provide: REPOSITORY_SERVICE_TOKEN,
                     useValue: {
                         findOrCreate: jest.fn(),
-                        findByExternalId: jest.fn(),
+                        findForConnection: jest.fn(),
                         updateStatus: jest.fn(),
                     },
                 },
@@ -309,6 +309,60 @@ describe('AgentReviewStage', () => {
                         performance: false,
                     },
                 }),
+            );
+        });
+
+        it('passes the parsed call graph JSON to the orchestrator for file ranking', async () => {
+            const graphJson = {
+                nodes: [
+                    {
+                        qualified_name: 'src/auth.ts::login',
+                        file_path: 'src/auth.ts',
+                    },
+                ],
+                edges: [
+                    {
+                        kind: 'CALLS',
+                        source_qualified: 'src/api.ts::handle',
+                        target_qualified: 'src/auth.ts::login',
+                    },
+                ],
+            };
+            const graphContext = (stage as any).graphContext;
+            graphContext.generateContextLegacy = jest
+                .fn()
+                .mockResolvedValue('graph context');
+            graphContext.readGraphJson = jest.fn().mockResolvedValue(graphJson);
+
+            const context = createBaseContext({
+                changedFiles: [
+                    { filename: 'src/auth.ts', patch: '+code' } as any,
+                    { filename: 'src/api.ts', patch: '+more code' } as any,
+                ],
+                sandboxHandle: {
+                    remoteCommands: {
+                        grep: jest.fn(),
+                        read: jest.fn(),
+                        listDir: jest.fn(),
+                    },
+                    cleanup: jest.fn(),
+                    type: 'e2b' as const,
+                    sandboxId: 'mock-sandbox-id',
+                    repoDir: '/home/user/repo',
+                    run: jest.fn().mockResolvedValue({
+                        stdout: '',
+                        stderr: '',
+                        exitCode: 0,
+                    }),
+                    readFile: jest.fn().mockResolvedValue(''),
+                    writeFile: jest.fn().mockResolvedValue(undefined),
+                },
+            });
+
+            await (stage as any).executeStage(context);
+
+            expect(mockOrchestrator.execute).toHaveBeenCalledWith(
+                expect.objectContaining({ callGraphJson: graphJson }),
             );
         });
 

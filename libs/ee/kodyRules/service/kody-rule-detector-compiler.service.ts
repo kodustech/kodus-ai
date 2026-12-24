@@ -51,7 +51,7 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
 
     constructor(
         private readonly permissionValidationService: PermissionValidationService,
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         @Inject(KODY_RULES_SERVICE_TOKEN)
         private readonly kodyRulesService: IKodyRulesService,
     ) {}
@@ -107,13 +107,12 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
         // only forwards the detector decision.
         let rawOutput: CompilerOutput | null = null;
         try {
-            // native: resolve the kody-rules (codeReview) task to a `{main}`
-            // carrier for runStructuredReviewCall. A non-v2/managed/BLOCKED
-            // config yields `null` → the managed/env default, exactly as before.
+            // Rule upkeep: resolve the ruleGeneration task. A non-v2/managed/
+            // BLOCKED config yields `null` → the managed/env default.
             const taskByok =
                 await this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 );
 
             // Local (Vercel) stack via runStructuredReviewCall — the org's
@@ -198,8 +197,16 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
                     detector,
                     rule,
                 );
-                if (saved === null)
+                if (saved === null) {
+                    // The model call happened, but its attempt belongs to the
+                    // old input and is not stored. Log it so call counts match.
+                    this.logger.log({
+                        message: `Discarded T0 detector for rule ${ruleUuid}: the rule changed during the compile`,
+                        context: KodyRuleDetectorCompilerService.name,
+                        metadata: { ruleUuid, model },
+                    });
                     return { compiled: false, declineReason: 'rule-changed' };
+                }
                 this.logger.log({
                     message: `Compiled T0 detector for rule ${ruleUuid}`,
                     context: KodyRuleDetectorCompilerService.name,
@@ -213,6 +220,7 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
                 if (context.persisted) {
                     await this.saveCompileAttempt(orgId, ruleUuid, rule, {
                         outcome: 'compiled',
+                        ...(cosmeticSource && { cosmeticSource }),
                         model,
                     });
                 }

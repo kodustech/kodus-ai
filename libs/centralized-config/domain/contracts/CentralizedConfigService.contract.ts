@@ -1,11 +1,13 @@
 import { KodusConfigFile } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import { TreeItem } from '@libs/core/infrastructure/config/types/general/tree.type';
 import {
     IKodyRule,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { DeepPartial } from 'typeorm';
 
+import { CentralizedRuleSource } from '@libs/kodyRules/domain/utils/centralized-rule-source';
 export const CENTRALIZED_CONFIG_SERVICE_TOKEN =
     'CENTRALIZED_CONFIG_SERVICE_TOKEN';
 
@@ -24,6 +26,12 @@ export interface IKodyRuleFileMeta {
     ruleType: KodyRulesType; // MEMORY or STANDARD based on subdirectory
     ruleFilePath: string; // Full path in centralized repo, e.g., "org-a/.kody-rules/memories/logging.yml"
     path: string; // Canonical centralized source path for DB tracking, e.g., "org-a/.kody-rules/memories/logging.yml"
+}
+
+/** One read of the config repository: its files, and the folder names that resolve to repositories. */
+export interface ICentralizedRepositoryTree {
+    files: TreeItem[];
+    resolvedRepoIds: Map<string, string>;
 }
 
 export interface ICentralizedConfigService {
@@ -45,13 +53,26 @@ export interface ICentralizedConfigService {
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<{ name: string; id: string }>;
 
+    /** The config repository a sync reads, its Git connection, and whether it is that connection's own config. */
+    getCentralizedSource(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<CentralizedRuleSource>;
+
     /**
      * Discovers all kodus-config.yml files in the centralized config repository
      */
     discoverConfigFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        /** A read already made; the repository is read when absent. */
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IConfigFileMeta[]>;
+
+    /** Reads the config repository's tree once, for every discovery of a sync. */
+    readRepositoryTree(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+    ): Promise<ICentralizedRepositoryTree>;
 
     /**
      * Fetches a specific config file from the repository
@@ -102,6 +123,8 @@ export interface ICentralizedConfigService {
     discoverKodyRulesFiles(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        /** A read already made; the repository is read when absent. */
+        tree?: ICentralizedRepositoryTree;
     }): Promise<IKodyRuleFileMeta[]>;
 
     /**
@@ -125,6 +148,8 @@ export interface ICentralizedConfigService {
             userEmail: string;
             userId: string;
         };
+        /** Read once by the caller; looked up when absent. */
+        source?: CentralizedRuleSource;
     }): Promise<{
         success: boolean;
         message: string;
@@ -144,12 +169,20 @@ export interface ICentralizedConfigService {
          * than an unreadable repository.
          */
         configFiles?: IConfigFileMeta[];
+        /**
+         * Files the read that found `ruleFiles` returned. Any file proves the
+         * read worked, also in a connection's own config, which holds no root
+         * `kodus-config.yml`.
+         */
+        repositoryFileCount?: number;
         actor: {
             organizationId: string;
             source: string;
             userEmail: string;
             userId: string;
         };
+        /** Read once by the caller; looked up when absent. */
+        source?: CentralizedRuleSource;
     }): Promise<{
         success: boolean;
         message: string;

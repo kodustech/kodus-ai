@@ -67,9 +67,15 @@ interface UsageCarryingError {
  */
 export function readAiSdkUsageFromError(
     err: unknown,
+    signal?: AbortSignal,
 ): { usage: AiSdkUsage; finishReason?: string } | undefined {
+    // A parallel call's failure can cancel this one. Its usage belongs to
+    // that call alone, even when the SDK wrapped the cancellation.
+    if (signal?.aborted && err === signal.reason) return;
     const e = (err ?? {}) as UsageCarryingError;
-    const cause = (e.cause ?? {}) as UsageCarryingError;
+    const cause = (
+        signal?.aborted && e.cause === signal.reason ? {} : (e.cause ?? {})
+    ) as UsageCarryingError;
     const raw = e.usage ?? cause.usage;
     if (!raw) return undefined;
 
@@ -194,8 +200,9 @@ export function createStepUsageTally(): {
 export function failedCallUsage(
     err: unknown,
     finishedSteps?: AiSdkUsageInput,
+    signal?: AbortSignal,
 ): { usage: AiSdkUsage; finishReason?: string } | undefined {
-    const own = readAiSdkUsageFromError(err);
+    const own = readAiSdkUsageFromError(err, signal);
     const tally = finishedSteps ? readAiSdkUsage(finishedSteps) : undefined;
     const size = (u?: AiSdkUsage) =>
         (u?.inputTokens ?? 0) + (u?.outputTokens ?? 0);

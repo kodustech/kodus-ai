@@ -25,7 +25,7 @@ export class ActiveCodeReviewAutomationUseCase implements IUseCase {
         private readonly teamAutomationService: ITeamAutomationService,
 
         @Inject(REQUEST)
-        private readonly request: Request & {
+        _request: Request & {
             user: { organization: { uuid: string } };
         },
     ) {}

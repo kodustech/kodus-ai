@@ -24,6 +24,10 @@ import {
     TableRow,
 } from "@components/ui/table";
 import {
+    tagMaxLengthError,
+    validateTagMaxLength,
+} from "@components/ui/tag-input";
+import {
     Tooltip,
     TooltipContent,
     TooltipTrigger,
@@ -174,7 +178,8 @@ export const BaseBranches = () => {
         <Controller
             name="baseBranches.value"
             control={form.control}
-            render={({ field }) => {
+            rules={{ validate: validateTagMaxLength(MAX_BRANCH_LENGTH) }}
+            render={({ field, fieldState }) => {
                 const [inputValue, setInputValue] = useState("");
                 const [validationError, setValidationError] = useState<
                     string | null
@@ -337,6 +342,14 @@ export const BaseBranches = () => {
                             Base branches (besides the default branch) to
                             review. 100 characters maximum per branch.
                         </FormControl.Helper>
+
+                        <FormControl.Error>
+                            {fieldState.error?.message ??
+                                tagMaxLengthError(
+                                    field.value,
+                                    MAX_BRANCH_LENGTH,
+                                )}
+                        </FormControl.Error>
                     </FormControl.Root>
                 );
             }}

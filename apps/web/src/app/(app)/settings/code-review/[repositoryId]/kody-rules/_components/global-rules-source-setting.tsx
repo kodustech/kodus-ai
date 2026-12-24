@@ -27,6 +27,14 @@ import { LockIcon, Trash2 } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 /**
+ * The sources of global rules reach every repository of the workspace, so the
+ * API asks for the grant on the workspace's own record ("global"), which a
+ * grant limited to assigned repositories does not hold.
+ */
+export const useCanChangeGlobalRuleSources = () =>
+    usePermission(Action.Create, ResourceType.KodyRules, "global");
+
+/**
  * Configuration control (global scope only) that lets the user pick one or more
  * connected repositories as sources of GLOBAL Kody Rules. Access depends on the
  * org's plan:
@@ -40,7 +48,7 @@ export const GlobalRulesSourceSetting = () => {
     const { teamId } = useSelectedTeamId();
     const { invalidateQueries, generateQueryKey } =
         useReactQueryInvalidateQueries();
-    const canEdit = usePermission(Action.Create, ResourceType.KodyRules);
+    const canEdit = useCanChangeGlobalRuleSources();
 
     const savedSources = useSuspenseGlobalRulesSourceRepositories({ teamId });
     const importStatus = useSuspenseGlobalRulesImportStatus({ teamId });

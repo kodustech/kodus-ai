@@ -50,8 +50,11 @@ services:
             # `next dev` answers 403 to any /_next/* asset request from an
             # origin it was not told about. A reviewer opens this VM by its
             # public host, so without this every chunk 403s, React never
-            # hydrates, and the app looks alive but no form works.
-            ALLOWED_DEV_ORIGINS: '${RUNO_PUBLIC_HOST}'
+            # hydrates, and the app looks alive but no form works. Next
+            # compares the hostname alone, and this box is reached by its
+            # IP and port, so the bare IP is listed too: the host with its
+            # port never matches.
+            ALLOWED_DEV_ORIGINS: '${RUNO_PUBLIC_IP},${RUNO_PUBLIC_HOST}'
             RUNO_PUBLIC_URL: '${RUNO_PUBLIC_URL}'
             RUNO_PUBLIC_HOST: '${RUNO_PUBLIC_HOST}'
 data:

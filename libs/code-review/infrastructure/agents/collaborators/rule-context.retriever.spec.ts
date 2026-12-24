@@ -49,6 +49,16 @@ function file(overrides: Partial<FileChange> = {}): FileChange {
     } as FileChange;
 }
 
+function testFileSlice(filename: string) {
+    return {
+        kind: 'sibling-file',
+        label: `companion files of ${filename}`,
+        content: `This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        truncated: false,
+        fact: true,
+    };
+}
+
 function lookup(overrides: Partial<RepoLookup> = {}): RepoLookup {
     return {
         available: true,
@@ -148,6 +158,35 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
         ]);
     });
 
+    it.each([
+        [
+            'a trailing $',
+            '+export const orders$ = (id: string) => load(id);',
+            'orders\\$',
+        ],
+        [
+            'a leading $',
+            '+export function $charge(amount: number) {',
+            '\\$charge',
+        ],
+    ])(
+        'searches a name with %s as that literal name, not as a regex anchor',
+        async (_label, added, pattern) => {
+            const grep = jest.fn(async () => '');
+
+            await retrieveForShard({
+                file: {
+                    ...file(),
+                    patch: ['@@ -1,1 +1,2 @@', added].join('\n'),
+                },
+                rules: [rule('symbol-references')],
+                lookup: lookup({ grep }),
+            });
+
+            expect(grep).toHaveBeenCalledWith(pattern);
+        },
+    );
+
     it('records an empty grep as a real absence, not as a failure', async () => {
         const result = await retrieveForShard({
             file: symbolFile,
@@ -199,25 +238,35 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
 
         expect(result.unmet).toEqual([]);
         expect(result.slices).toEqual([]);
+        expect(result.noSymbolToSearch).toBe(true);
         expect(grep).not.toHaveBeenCalled();
         expect(warn).not.toHaveBeenCalled();
     });
 
     it.each([
-        ['an async function', '+export async function charge(amount) {'],
-        ['an arrow function', '+const charge = async (amount) => {'],
-        ['a method with no modifier', '+  charge(amount: number): void {'],
-        ['a Rust function', '+pub fn charge(amount: u64) {'],
         [
-            'a method with a throws clause',
-            '+  public void x() throws IOException {',
+            'an async function',
+            '+export async function chargeCard(amount) {',
+            'chargeCard',
         ],
-        ['a signature split across lines', '+  charge('],
-        ['a C# property', '+  public int X { get; set; }'],
+        [
+            'an arrow function',
+            '+const chargeCard = async (amount) => {',
+            'chargeCard',
+        ],
+        [
+            'a method with no modifier',
+            '+  chargeCard(amount: number): void {',
+            'chargeCard',
+        ],
+        [
+            'a Rust function',
+            '+pub fn charge_card(amount: u64) {',
+            'charge_card',
+        ],
     ])(
-        'reports the rule unmet when the hunk adds %s the extractor cannot name',
-        async (_label, added) => {
-            const rules = [rule('symbol-references')];
+        'greps for the name when the hunk adds %s',
+        async (_label, added, name) => {
             const grep = jest.fn(async () => '');
 
             const result = await retrieveForShard({
@@ -227,12 +276,47 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
                         '\n',
                     ),
                 },
-                rules,
+                rules: [rule('symbol-references')],
                 lookup: lookup({ grep }),
             });
 
-            expect(result.unmet).toEqual(rules);
+            expect(grep).toHaveBeenCalledWith(name);
+            expect(result.unmet).toEqual([]);
+        },
+    );
+
+    it.each([
+        ['a signature split across lines', '+  charge('],
+        ['an anonymous default export', '+export default () => {'],
+        [
+            'a property whose name is too short to search',
+            '+  public int X { get; set; }',
+        ],
+        ['a test callback', '+  it("charges the card", () => {'],
+        ['a call whose arguments continue below', '+    expect('],
+        ['a mock function', '+  charge: jest.fn(),'],
+    ])(
+        'judges the rule on the diff when the hunk adds %s, which names nothing to search',
+        async (_label, added) => {
+            const grep = jest.fn(async () => '');
+            const warn = jest.fn();
+
+            const result = await retrieveForShard({
+                file: {
+                    ...file(),
+                    patch: ['@@ -10,2 +10,3 @@', ' const a = 1;', added].join(
+                        '\n',
+                    ),
+                },
+                rules: [rule('symbol-references')],
+                lookup: lookup({ grep }),
+                logger: { warn },
+            });
+
+            expect(result.unmet).toEqual([]);
+            expect(result.noSymbolToSearch).toBe(true);
             expect(grep).not.toHaveBeenCalled();
+            expect(warn).not.toHaveBeenCalled();
         },
     );
 
@@ -266,6 +350,99 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
         expect(result.slices).toEqual([]);
         expect(result.unmet).toEqual(rules);
     });
+
+    it('says the lookup was unavailable for the reason the sandbox gave', async () => {
+        const result = await retrieveForShard({
+            file: symbolFile,
+            rules: [rule('symbol-references')],
+            lookup: {
+                ...unavailableLookup(),
+                unavailableCause: 'git_host_blocked',
+            },
+        });
+
+        expect(result.unmetCauses).toEqual({
+            'symbol-references': 'git_host_blocked',
+        });
+    });
+
+    it('calls an unavailable lookup that gave no reason a sandbox that was unavailable', async () => {
+        const result = await retrieveForShard({
+            file: symbolFile,
+            rules: [rule('symbol-references')],
+            lookup: unavailableLookup(),
+        });
+
+        expect(result.unmetCauses).toEqual({
+            'symbol-references': 'sandbox_unavailable',
+        });
+    });
+
+    it('searches a re-signed method before the unchanged properties above it', async () => {
+        const grep = jest.fn(async (_pattern: string) => '');
+
+        const result = await retrieveForShard({
+            file: file({
+                filename: 'Billing/Subscription.cs',
+                patch: [
+                    '@@ -7,8 +7,9 @@ public class Subscription',
+                    '     public string OwnerName { get; set; } = "";',
+                    '     public DateOnly RenewsOn { get; set; }',
+                    ' ',
+                    '-    public void Renew(int months)',
+                    '+    public void Renew(int months, decimal fee)',
+                    '     {',
+                    '+        if (fee < 0) throw new ArgumentOutOfRangeException(nameof(fee));',
+                    '         RenewsOn = RenewsOn.AddMonths(months);',
+                    '     }',
+                    ' }',
+                ].join('\n'),
+            }),
+            rules: [rule('symbol-references')],
+            lookup: lookup({ grep }),
+        });
+
+        expect(grep.mock.calls.map(([pattern]) => pattern)).toEqual([
+            'Renew',
+            'Subscription',
+            'OwnerName',
+        ]);
+        expect(result.symbolsSearched).toEqual([
+            'Renew',
+            'Subscription',
+            'OwnerName',
+        ]);
+        expect(result.symbolsNamed).toBe(4);
+    });
+
+    it('reports the names it searched', async () => {
+        const result = await retrieveForShard({
+            file: symbolFile,
+            rules: [rule('symbol-references')],
+            lookup: lookup(),
+        });
+
+        expect(result.symbolsSearched).toEqual(['renderInvoice']);
+        expect(result.symbolsNamed).toBe(1);
+    });
+
+    it('reports a search that answered with an error as a failed lookup, not as occurrences', async () => {
+        const rules = [rule('symbol-references')];
+
+        const result = await retrieveForShard({
+            file: symbolFile,
+            rules,
+            lookup: lookup({
+                grep: jest.fn(async () => 'Error: rg: regex parse error'),
+            }),
+        });
+
+        expect(result.slices).toEqual([]);
+        expect(result.unmet).toEqual(rules);
+        expect(result.unmetCauses).toEqual({
+            'symbol-references': 'lookup_failed',
+        });
+    });
 });
 
 describe('retrieveForShard — sibling-file (KRC-26)', () => {
@@ -297,7 +474,7 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
         ]);
     });
 
-    it('retrieves nothing for a file that is itself a test', async () => {
+    it('names a file that is itself a test, with no lookup', async () => {
         const repo = lookup();
 
         const result = await retrieveForShard({
@@ -306,7 +483,10 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
             lookup: repo,
         });
 
-        expect(result).toEqual({ slices: [], unmet: [] });
+        expect(result).toEqual({
+            slices: [testFileSlice('src/invoice.spec.ts')],
+            unmet: [],
+        });
         expect(repo.exists).not.toHaveBeenCalled();
     });
 
@@ -341,6 +521,101 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
 
         expect(result.slices).toEqual([]);
         expect(result.unmet).toEqual(rules);
+    });
+});
+
+// A Python module's test usually lives beside it as test_<name>.py, or under a
+// tests/ directory, flat or mirrored. None of those were candidates, so a
+// companion-test rule was told the test was missing when it existed (#2313).
+describe('retrieveForShard - sibling-file, pytest layouts', () => {
+    const companionExists = (path: string) =>
+        jest.fn(async (candidate: string) => candidate === path);
+
+    it.each([
+        ['beside the module', 'app/main.py', 'app/test_main.py'],
+        [
+            'in a sibling tests directory',
+            'app/main.py',
+            'app/tests/test_main.py',
+        ],
+        [
+            'in a mirrored root tests directory',
+            'app/main.py',
+            'tests/app/test_main.py',
+        ],
+        ['in a flat root tests directory', 'app/main.py', 'tests/test_main.py'],
+        [
+            'in a root tests directory with the leading slash Azure keeps',
+            '/app/main.py',
+            '/tests/app/test_main.py',
+        ],
+        [
+            'in a flat root tests directory with the leading slash Azure keeps',
+            '/app/main.py',
+            '/tests/test_main.py',
+        ],
+    ])('finds the test %s', async (_label, filename, companion) => {
+        const result = await retrieveForShard({
+            file: file({ filename }),
+            rules: [rule('sibling-file')],
+            lookup: lookup({ exists: companionExists(companion) }),
+            changedFilenames: [filename],
+        });
+
+        expect(result.unmet).toEqual([]);
+        expect(result.slices[0].content).toContain(`- ${companion}: exists`);
+    });
+
+    it('still reports a missing test when no layout holds one', async () => {
+        const result = await retrieveForShard({
+            file: file({ filename: 'app/main.py' }),
+            rules: [rule('sibling-file')],
+            lookup: lookup({ exists: jest.fn(async () => false) }),
+            changedFilenames: ['app/main.py'],
+        });
+
+        expect(result.slices[0].content).toContain(
+            '- tests/test_main.py: does not exist',
+        );
+        expect(result.slices[0].content).toContain(
+            '- app/test_main.py: does not exist',
+        );
+    });
+
+    it.each([
+        ['modified', 'tests/test_main.py'],
+        ['modified', 'app/test_main.py'],
+        ['modified', 'conftest.py'],
+        ['modified', 'app/conftest.py'],
+        ['added', 'conftest.py'],
+        ['added', 'app/conftest.py'],
+    ])(
+        'tells the judge a %s pytest test file needs no companion: %s',
+        async (status, filename) => {
+            const repo = lookup();
+
+            const result = await retrieveForShard({
+                file: file({ filename, status }),
+                rules: [rule('sibling-file')],
+                lookup: repo,
+            });
+
+            expect(result).toEqual({
+                slices: [testFileSlice(filename)],
+                unmet: [],
+            });
+            expect(repo.exists).not.toHaveBeenCalled();
+        },
+    );
+
+    it('adds no test-file slice to an added module', async () => {
+        const result = await retrieveForShard({
+            file: file({ filename: 'app/main.py', status: 'added' }),
+            rules: [rule('sibling-file')],
+            lookup: lookup(),
+        });
+
+        expect(result).toEqual({ slices: [], unmet: [] });
     });
 });
 
@@ -455,6 +730,23 @@ describe('retrieveForShard — budget (KRC-28, KRC-29)', () => {
         expect(result.slices[1].truncated).toBe(true);
         expect(result.unmet).toEqual([]);
     });
+
+    it('keeps the test-file fact whole after the slices before it spent the budget', async () => {
+        const result = await retrieveForShard({
+            file: file({
+                filename: 'src/invoice.spec.ts',
+                patch: [
+                    '@@ -1,1 +1,2 @@',
+                    '+export function renderInvoice(order) {}',
+                ].join('\n'),
+            }),
+            rules: [rule('symbol-references'), rule('sibling-file')],
+            lookup: lookup({ grep: jest.fn(async () => 'y'.repeat(80)) }),
+            budgetChars: 50,
+        });
+
+        expect(result.slices[1]).toEqual(testFileSlice('src/invoice.spec.ts'));
+    });
 });
 
 describe('retrieveForShard — a file this PR added', () => {
@@ -552,6 +844,9 @@ describe('#1826 — a failed retrieval must not take a working rule out of enfor
         });
 
         expect(res.unmet).toHaveLength(1);
+        expect(res.unmetCauses).toEqual({
+            'symbol-references': 'lookup_failed',
+        });
     });
 
     it('still SKIPS a sibling-file rule for the same reason', async () => {
@@ -563,6 +858,7 @@ describe('#1826 — a failed retrieval must not take a working rule out of enfor
         });
 
         expect(res.unmet).toHaveLength(1);
+        expect(res.unmetCauses).toEqual({ 'sibling-file': 'lookup_failed' });
     });
 
     it('skips only the rule that reaches outside, not its full-file neighbour', async () => {

@@ -11,10 +11,12 @@ import * as path from 'path';
 import { buildRepoLookup } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 import { runStructuredReviewCall } from '@libs/llm/structured-review-call';
+import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import {
     judgeKodyRulesSharded,
     shardViolationsWireSchema,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
+import { kodyRuleEvidenceVerifier } from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
 
 // The sharded judge now runs on the LOCAL (Vercel) stack via
 // runStructuredReviewCall; mock it at that boundary (one canned response per
@@ -52,6 +54,21 @@ jest.mock(
     },
 );
 const mockJudge = judgeKodyRulesSharded as jest.Mock;
+
+// Real by default; a test swaps in a verifier that answers what it needs.
+jest.mock(
+    '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence',
+    () => {
+        const actual = jest.requireActual(
+            '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence',
+        );
+        return {
+            ...actual,
+            kodyRuleEvidenceVerifier: jest.fn(actual.kodyRuleEvidenceVerifier),
+        };
+    },
+);
+const mockEvidenceVerifier = kodyRuleEvidenceVerifier as jest.Mock;
 
 describe('KodyRulesAgentProvider — rule formatting and applicability', () => {
     let provider: KodyRulesAgentProvider;
@@ -547,6 +564,7 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
             expect(peak).toBe(4);
             expect(judge).toHaveBeenCalledTimes(5);
             expect(out.suggestions).toHaveLength(0);
+            expect(out.evidenceSkipped).toBe(11);
             expect(
                 out.warnings?.filter((w) => w.kind === 'KODY_RULES_PARTIAL'),
             ).toEqual([
@@ -596,11 +614,106 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(out.suggestions[0].relevantFile).toBe('src/a.ts');
     });
 
-    // Issue #1313 Fase 1b: this execute() override bypasses super.execute
-    // (see class docstring), so the base provider's loopParams-forwarding
-    // pattern for previousDecisions never applies here — this is the ONLY
-    // place that can thread it into the sharded judge.
-    it('forwards input.previousDecisions to judgeKodyRulesSharded (issue #1313)', async () => {
+    // QA on #2420 (Failed 5): a file-scoped PR-title rule the shard model
+    // anchors to a line (the issue's own case) was withheld as
+    // unsupported_citation, so the PR got no comment for it.
+    it.each([
+        ['PR title', 0, { relevantFile: 'qa2420/CheckinReport.cs' }, 1],
+        // A lined claim the judge places in code it never read stays out.
+        ['qa2420/CheckinReport.cs', 5, undefined, 0],
+    ])(
+        'a lined title finding judged at %s:%i',
+        async (path, line, expected, count) => {
+            // The source collection read the file, as on live Azure PR 236.
+            const runner = jest
+                .spyOn(AiSdkAgentRunner.prototype, 'run')
+                .mockImplementation(
+                    async (_spec: any, _input: any, ctx: any) => {
+                        ctx.services.readEvidence.push({
+                            path: 'qa2420/CheckinReport.cs',
+                            content: '1: using System;',
+                        });
+                        return {
+                            status: 'completed',
+                            steps: [],
+                            artifacts: [],
+                        } as never;
+                    },
+                );
+            try {
+                const { provider } = makeProvider([
+                    {
+                        violations: [
+                            {
+                                ruleId: 1,
+                                relevantLinesStart: 1,
+                                relevantLinesEnd: 1,
+                                existingCode: 'using System;',
+                                suggestionContent:
+                                    'The PR title "update" does not start with the required [qa2420-file] prefix.',
+                            },
+                        ],
+                    },
+                    {
+                        rationale: 'The title is "update".',
+                        regressionCoverageClaim: false,
+                        existingRegressionPath: '',
+                        existingRegressionLine: 0,
+                        verdict: 'violated',
+                        path,
+                        line,
+                    },
+                ]);
+                const out = await provider.execute(
+                    input({
+                        prTitle: 'update',
+                        changedFiles: [
+                            {
+                                filename: 'qa2420/CheckinReport.cs',
+                                patch: '1 +using System;',
+                                patchWithLinesStr: '1 +using System;',
+                            },
+                        ],
+                        remoteCommands: { read: async () => '' },
+                        repoLookup: {
+                            available: true,
+                            unavailableReason: '',
+                            grep: async () => '',
+                            read: async () => '',
+                            exists: async () => true,
+                            probe: async () => {},
+                        },
+                        kodyRules: [
+                            {
+                                uuid: 'qa2420-E',
+                                title: 'QA2420 PR title (file scope)',
+                                rule: 'The PR title must start with [qa2420-file].',
+                                scope: KodyRulesScope.FILE,
+                                status: 'active',
+                                severity: 'high',
+                                path: 'qa2420/**',
+                            },
+                        ],
+                    }) as any,
+                );
+                expect(out.suggestions).toHaveLength(count);
+                if (expected) {
+                    expect(out.suggestions[0]).toMatchObject(expected);
+                    expect(
+                        out.suggestions[0].relevantLinesStart,
+                    ).toBeUndefined();
+                    expect(out.suggestions[0].relevantLinesEnd).toBeUndefined();
+                    expect(out.suggestions[0].existingCode).toBeUndefined();
+                }
+            } finally {
+                runner.mockRestore();
+            }
+        },
+    );
+
+    // The repeat check at the end of the review owns repeats and reversals
+    // against the whole history; the shards no longer read it.
+    it('does not send prior-round decisions to the sharded judge', async () => {
         const { provider } = makeProvider([{ violations: [] }]);
         const previousDecisions = [
             {
@@ -629,7 +742,7 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         );
         const lastCall =
             mockJudge.mock.calls[mockJudge.mock.calls.length - 1][0];
-        expect(lastCall.previousDecisions).toBe(previousDecisions);
+        expect(lastCall).not.toHaveProperty('previousDecisions');
     });
 
     // #2509: the provider's mechanical-atom filter reads the review unit, not the
@@ -816,6 +929,31 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         const call = mockRunStructuredReviewCall.mock.calls[0][0];
         expect(call.user).toContain('Respond in');
         expect(call.user.toLowerCase()).toContain('portuguese');
+    });
+
+    // #2831 review: a cancelled review stops its shard calls, including the
+    // rate-limit windows they wait.
+    it("hands the review's cancellation to the shard call", async () => {
+        const { provider } = makeProvider([{ violations: [] }]);
+        const review = new AbortController();
+        await provider.execute(
+            input({
+                parentSignal: review.signal,
+                kodyRules: [
+                    {
+                        uuid: 'no-any',
+                        title: 'no any',
+                        rule: 'do not use any',
+                        status: 'active',
+                        severity: 'high',
+                        path: '**/*.ts',
+                    },
+                ],
+            }) as any,
+        );
+        expect(mockRunStructuredReviewCall.mock.calls[0][0].signal).toBe(
+            review.signal,
+        );
     });
 
     it('does NOT add a language instruction when languageResultPrompt is absent (no regression)', async () => {
@@ -1069,6 +1207,8 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
 
         // Survived: the second shard's finding shipped, no throw.
         expect(out.suggestions.length).toBeGreaterThanOrEqual(1);
+        // A retry of this commit must not reuse these rules (#2412).
+        expect(out).toMatchObject({ shardsRun: 2, shardsErrored: 1 });
 
         // Observable: exactly one PARTIAL-degrade warn carrying the shard
         // accounting so it's alertable per-execution (not buried in the info
@@ -1112,7 +1252,8 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
                 url: 'https://provider.example/v1/chat',
                 requestBodyValues: {},
                 statusCode: 401,
-                responseBody: '{"error":{"message":"Incorrect API key provided"}}',
+                responseBody:
+                    '{"error":{"message":"Incorrect API key provided"}}',
                 isRetryable: false,
             }),
         );
@@ -1141,9 +1282,9 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
             'Kody Rules could not be evaluated: all 12 rule check(s) failed to run. Your Kody Rules were not applied to this PR.',
         );
 
-        // The four shards already in flight (concurrency 4) fail; the other
-        // eight are skipped instead of called.
-        expect(mockRunStructuredReviewCall).toHaveBeenCalledTimes(4);
+        // The leader fails, then the sibling it handed the lead to: two refusals
+        // in a row, and the other ten are skipped instead of called.
+        expect(mockRunStructuredReviewCall).toHaveBeenCalledTimes(2);
         const refusals = warnSpy.mock.calls.filter(
             (c) =>
                 (c[0] as any)?.message ===
@@ -1203,6 +1344,11 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         expect(
             (out.warnings ?? []).some((w) => w.kind === 'KODY_RULES_PARTIAL'),
         ).toBe(false);
+        expect(out).toMatchObject({
+            shardsRun: 1,
+            shardsErrored: 0,
+            evidenceSkipped: 0,
+        });
     });
 });
 
@@ -1593,20 +1739,67 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
         expect(call.byokConfig).toBeUndefined();
     });
 
-    it('declares the shard head as a shared prompt-cache prefix', async () => {
+    it("declares the shard's prefixes for the prompt cache", async () => {
         const runJudge = await captureRunJudge('anthropic');
         mockRunStructuredReviewCall.mockResolvedValueOnce({ violations: [] });
-        await invoke(runJudge, { user: 'HEAD\nTAIL', cachePrefix: 'HEAD\n' });
+        await invoke(runJudge, {
+            user: 'RULES\nHEAD\nTAIL',
+            cachePrefixes: ['RULES\n', 'RULES\nHEAD\n'],
+        });
         const call = mockRunStructuredReviewCall.mock.calls[0][0];
-        expect(call.promptCache).toEqual({ userPrefix: 'HEAD\n' });
+        expect(call.promptCache).toEqual({
+            userPrefixes: ['RULES\n', 'RULES\nHEAD\n'],
+        });
     });
 
-    it('declares nothing for a shard that shares no head', async () => {
+    it('declares nothing for a shard with nothing to mark', async () => {
         const runJudge = await captureRunJudge('anthropic');
         mockRunStructuredReviewCall.mockResolvedValueOnce({ violations: [] });
-        await invoke(runJudge);
+        await invoke(runJudge, { cachePrefixes: [] });
         const call = mockRunStructuredReviewCall.mock.calls[0][0];
         expect(call.promptCache).toBeUndefined();
+    });
+
+    it("tells the judge the model answered before it checks the findings' evidence", async () => {
+        const provider = makeBoundaryProvider('anthropic');
+        let runJudge: CapturedRunJudge | undefined;
+        mockJudge.mockImplementationOnce(async (args: any) => {
+            runJudge = args.runJudge;
+            return { violations: [], shardsRun: 1, shardsErrored: 0 };
+        });
+        await provider.execute(boundaryInput() as any);
+        const order: string[] = [];
+        jest.spyOn((provider as any).shardLogger, 'log').mockImplementation(
+            (entry: any) => {
+                if (/withheld without verified evidence/.test(entry.message))
+                    order.push('evidence');
+            },
+        );
+        mockRunStructuredReviewCall.mockResolvedValueOnce({
+            violations: [
+                {
+                    ruleId: 1,
+                    needsRepositoryEvidence: true,
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 1,
+                    suggestionContent: 'defined nowhere',
+                },
+            ],
+        });
+        await invoke(runJudge!, {
+            ruleUnits: [{ uuid: RULE_UUID, rule: 'r' }],
+            onAnswered: () => order.push('answered'),
+        });
+        expect(order).toEqual(['answered', 'evidence']);
+    });
+
+    it('does not tell the judge the model answered when the call failed: nothing was cached', async () => {
+        const runJudge = await captureRunJudge('anthropic');
+        const boom = new Error('boom');
+        mockRunStructuredReviewCall.mockRejectedValueOnce(boom);
+        const onAnswered = jest.fn();
+        await expect(invoke(runJudge, { onAnswered })).rejects.toBe(boom);
+        expect(onAnswered).not.toHaveBeenCalled();
     });
 
     it('logs how the shards were grouped for the prompt cache, with the org and PR', async () => {
@@ -1619,6 +1812,10 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
             siblings: 3,
             siblingsAfterLeader: 2,
             siblingsEarly: 1,
+            idleWaits: 1,
+            idleWaitMs: 800,
+            leadersReleasedAtAnswer: 1,
+            leaderHandovers: 0,
         };
         mockJudge.mockImplementationOnce(async () => ({
             violations: [],
@@ -1630,7 +1827,9 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
         const entry = log.mock.calls
             .map((c: any[]) => c[0])
             .find((e: any) => /prompt cache/.test(e.message));
-        expect(entry).toBeDefined();
+        expect(entry.message).toBe(
+            "[kody-rules-shard] prompt cache: 5 file shard(s) in 2 head group(s), 1 shared; 2 of 3 sibling(s) read their leader, 1 sent early; 1 wait(s), 800 ms; 1 leader(s) released at the model's answer",
+        );
         expect(entry.metadata).toMatchObject({
             organizationAndTeamData: {
                 organizationId: 'org-xyz',
@@ -2277,12 +2476,399 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
 
         expect(out.warnings).toHaveLength(1);
         expect(out.warnings![0].kind).toBe('RULE_CONTEXT_UNAVAILABLE');
-        expect(out.warnings![0].reason).toBe('lookup_unavailable');
+        expect(out.warnings![0].reason).toBe('sandbox_unavailable');
         expect(out.warnings![0].contextWindowTokens).toBe(0);
         expect(out.warnings![0].detail).toContain('1 Kody Rule(s)');
         expect(out.warnings![0].detail).toContain(
             'endpoints keep their symbol usage consistent',
         );
+    });
+
+    const withDiffOnlyNeighbour = (over: any = {}) =>
+        needyInput({
+            kodyRules: [
+                needyRule(),
+                {
+                    uuid: 'rule-diff-only',
+                    title: 'no any',
+                    rule: 'do not use any',
+                    status: 'active',
+                    severity: 'high',
+                    path: '**/*.ts',
+                },
+            ],
+            ...over,
+        });
+
+    it('says the rule was skipped because the Git host refused the credentials (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            withDiffOnlyNeighbour({
+                repoLookup: buildRepoLookup(undefined, undefined, {
+                    cause: 'repository_access',
+                }),
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0]).toMatchObject({
+            kind: 'RULE_CONTEXT_UNAVAILABLE',
+            reason: 'repository_access',
+            ruleTitles: ['endpoints keep their symbol usage consistent'],
+        });
+    });
+
+    it("names the cause in Kodus's words, never the lookup's own reason text (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const leaky = {
+            ...workingLookup(),
+            available: false,
+            unavailableReason:
+                "fatal: could not read Username for 'https://jdoe-bot@git.example/acme-corp/billing.git'",
+            unavailableCause: 'repository_access',
+            grep: async () => {
+                throw new Error('unavailable');
+            },
+        };
+
+        const thrown = await provider
+            .execute(needyInput({ repoLookup: leaky }) as any)
+            .then(
+                () => null,
+                (err) => err,
+            );
+        expect(thrown).toBeInstanceOf(AgentDegradedError);
+        const shown = [
+            thrown.message,
+            ...thrown.warnings.map((w: any) => w.detail),
+        ].join('\n');
+        expect(shown).toContain("refused Kodus's credentials");
+        for (const leaked of ['git.example', 'acme-corp', 'jdoe', 'fatal:']) {
+            expect(shown).not.toContain(leaked);
+        }
+    });
+
+    it('says the rule was skipped because reading the repository failed, when the search answered with an error (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            withDiffOnlyNeighbour({
+                repoLookup: workingLookup({
+                    grep: async () => 'Error: rg: regex parse error',
+                }),
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0].reason).toBe('lookup_failed');
+    });
+
+    it('judges the rule when the hunk only passes callbacks, with nothing to search (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup();
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/invoice-list.tsx',
+                        patch: [
+                            '@@ -10,2 +10,4 @@',
+                            '   const rows = useRows();',
+                            '+  const ids = rows.map((row) => row.id);',
+                            '+  useEffect(() => refresh(ids), [ids]);',
+                        ].join('\n'),
+                    },
+                ],
+                kodyRules: [needyRule({ path: '**/*.tsx' })],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(grep).not.toHaveBeenCalled();
+        expect(
+            mockRunStructuredReviewCall.mock.calls
+                .map((call) => call[0]?.user as string)
+                .join('\n'),
+        ).toContain('endpoints keep their symbol usage consistent');
+        // Judged, so nothing on the PR; the app records that it was judged
+        // on the diff alone, so a miss can be explained.
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_JUDGED_ON_DIFF',
+                reason: 'no_symbol_to_search',
+                ruleTitles: ['endpoints keep their symbol usage consistent'],
+            }),
+        ]);
+    });
+
+    it('logs which names each file searched and how many files named more than it could search', async () => {
+        const provider = makeBoundaryProvider();
+        const log = jest.spyOn((provider as any).shardLogger, 'log');
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: [
+                            '@@ -1,1 +1,4 @@',
+                            '+export function chargeCustomer(order) {}',
+                            '+export function refundCustomer(order) {}',
+                            '+export function voidInvoice(order) {}',
+                            '+export function closeInvoice(order) {}',
+                        ].join('\n'),
+                    },
+                ],
+                repoLookup: workingLookup(),
+            }) as any,
+        );
+
+        const done = log.mock.calls
+            .map((c: any[]) => c[0])
+            .find((e: any) => /\(sharded\) done/.test(e.message));
+        expect(done.metadata.symbolsSearched).toEqual({
+            'src/a.ts': ['renderInvoice'],
+            'src/b.ts': ['chargeCustomer', 'refundCustomer', 'voidInvoice'],
+        });
+        expect(done.metadata.symbolReferencesOverCap).toBe(1);
+    });
+
+    it('reports a rule not evaluated on some files though judged on others, with the file count (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_CONTEXT_UNAVAILABLE',
+                reason: 'lookup_failed',
+                ruleTitles: ['endpoints keep their symbol usage consistent'],
+                ruleSkippedFiles: {
+                    'endpoints keep their symbol usage consistent': {
+                        skipped: 1,
+                        of: 2,
+                        files: ['src/b.ts'],
+                    },
+                },
+            }),
+        ]);
+        expect(mockRunStructuredReviewCall).toHaveBeenCalled();
+    });
+
+    it('gives no file count to a title two skipped rules share, since one count cannot speak for both (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                ],
+                // Same title: one judged on a.ts and skipped on b.ts, the other
+                // covering only b.ts and so skipped everywhere.
+                kodyRules: [
+                    needyRule(),
+                    needyRule({ uuid: 'rule-b', path: 'src/b.ts' }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0].ruleSkippedFiles).toBeUndefined();
+        expect(out.warnings![0].detail).not.toMatch(/of \d+ files/);
+    });
+
+    const scopedTo = (extensions: string[]) => ({
+        extensions,
+        sourceHash: 'h',
+        source: 'compiler',
+        inferredAt: new Date(0),
+    });
+
+    it("counts only the files the rule's language scope covers, and searches nothing for the others (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                    {
+                        filename: 'scripts/settle.py',
+                        patch: '@@ -1,1 +3,2 @@\n+def settle_invoice(order):',
+                    },
+                ],
+                kodyRules: [
+                    needyRule({ path: '**/*', fileScope: scopedTo(['.ts']) }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(grep.mock.calls.map(([pattern]) => pattern)).not.toContain(
+            'settle_invoice',
+        );
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_CONTEXT_UNAVAILABLE',
+                ruleSkippedFiles: {
+                    'endpoints keep their symbol usage consistent': {
+                        skipped: 1,
+                        of: 2,
+                        files: ['src/b.ts'],
+                    },
+                },
+            }),
+        ]);
+    });
+
+    it('never records a rule as judged on the diff for files its language scope leaves out (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/invoice-list.tsx',
+                        patch: [
+                            '@@ -10,2 +10,3 @@',
+                            '   const rows = useRows();',
+                            '+  const ids = rows.map((row) => row.id);',
+                        ].join('\n'),
+                    },
+                ],
+                kodyRules: [
+                    needyRule({ path: '**/*', fileScope: scopedTo(['.py']) }),
+                ],
+                repoLookup: workingLookup(),
+            }) as any,
+        );
+
+        expect(out.warnings).toBeUndefined();
+    });
+
+    it("leaves out files where the rule's detector found nothing, so they are neither searched nor counted (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) { console.log(order); }',
+                        patchWithLinesStr:
+                            '3 +export function renderInvoice(order) { console.log(order); }',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                        patchWithLinesStr:
+                            '3 +export function chargeCustomer(order) {}',
+                    },
+                ],
+                kodyRules: [
+                    needyRule({
+                        detector: { type: 'regex', pattern: 'console\\.log' },
+                    }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        const searched = grep.mock.calls.map(([pattern]) => pattern);
+        expect(searched).toContain('renderInvoice');
+        expect(searched).not.toContain('chargeCustomer');
+        expect(out.warnings).toBeUndefined();
     });
 
     it('emits no warning when every rule was judged', async () => {
@@ -2330,8 +2916,11 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
         expect(thrown.warnings).toHaveLength(1);
         expect(thrown.warnings[0]).toMatchObject({
             kind: 'RULE_CONTEXT_UNAVAILABLE',
-            reason: 'lookup_unavailable',
+            reason: 'sandbox_unavailable',
         });
+        expect(thrown.message).toContain(
+            'no copy of the repository could be prepared',
+        );
         expect(thrown.warnings[0].detail).toContain(
             'endpoints keep their symbol usage consistent',
         );
@@ -2695,5 +3284,146 @@ describe('KodyRulesAgentProvider — a PR whose changed files start with "/" (Az
             .join('\n');
         expect(prompts).toContain('- /src/main.spec.ts: exists');
         expect(prompts).toContain('- /src/util.spec.ts: does not exist');
+    });
+});
+
+describe('KodyRulesAgentProvider — rule activity', () => {
+    const judged = (evaluatedRuleUuids: string[], firedRuleUuids: string[]) =>
+        mockJudge.mockImplementationOnce(async () => ({
+            violations: [],
+            shardsRun: 1,
+            shardsErrored: 0,
+            evaluatedRuleUuids,
+            firedRuleUuids,
+        }));
+
+    const providerWith = (recorder?: { recordRuleActivity: jest.Mock }) =>
+        new KodyRulesAgentProvider(
+            { resolveTaskSlot: jest.fn(async () => makeSlot('openai')) } as any,
+            {} as any,
+            undefined,
+            undefined,
+            undefined,
+            recorder as any,
+        );
+
+    beforeEach(() => {
+        mockRunStructuredReviewCall.mockReset();
+        mockJudge.mockClear();
+    });
+
+    it('records the rules the judge evaluated and the ones that fired', async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        judged([RULE_UUID], [RULE_UUID]);
+
+        await providerWith(recorder).execute(boundaryInput() as any);
+
+        expect(recorder.recordRuleActivity).toHaveBeenCalledWith(
+            'org-xyz',
+            { evaluated: [RULE_UUID], fired: [RULE_UUID] },
+            expect.any(Date),
+        );
+    });
+
+    it('records nothing when no rule reached the model', async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        judged([], []);
+
+        await providerWith(recorder).execute(boundaryInput() as any);
+
+        expect(recorder.recordRuleActivity).not.toHaveBeenCalled();
+    });
+
+    it('finishes the review when recording fails', async () => {
+        const recorder = {
+            recordRuleActivity: jest
+                .fn()
+                .mockRejectedValue(new Error('mongo down')),
+        };
+        judged([RULE_UUID], []);
+
+        await expect(
+            providerWith(recorder).execute(boundaryInput() as any),
+        ).resolves.toEqual(expect.objectContaining({ suggestions: [] }));
+        expect(recorder.recordRuleActivity).toHaveBeenCalledTimes(1);
+        // Let the rejection reach its handler: an unhandled one fails the run.
+        await new Promise((resolve) => setImmediate(resolve));
+    });
+
+    // The model flags the rule once; the evidence check decides whether the
+    // finding is kept. The judge only counts what was kept.
+    const judgedWithOneFinding = () => {
+        mockRunStructuredReviewCall.mockResolvedValueOnce({
+            violations: [
+                {
+                    ruleId: 1,
+                    needsRepositoryEvidence: true,
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 1,
+                    suggestionContent: 'defined nowhere',
+                },
+            ],
+        });
+        mockJudge.mockImplementationOnce(async (args: any) => {
+            const kept = await args.runJudge({
+                system: 'SYS',
+                user: 'USR',
+                filename: 'src/a.ts',
+                ruleUuids: [RULE_UUID],
+                ruleUnits: [{ uuid: RULE_UUID, rule: 'r' }],
+            });
+            return {
+                violations: [],
+                shardsRun: 1,
+                shardsErrored: 0,
+                evaluatedRuleUuids: [RULE_UUID],
+                firedRuleUuids: kept.length ? [RULE_UUID] : [],
+            };
+        });
+    };
+
+    const recordedFired = async () => {
+        const recorder = {
+            recordRuleActivity: jest.fn().mockResolvedValue(undefined),
+        };
+        await providerWith(recorder).execute(boundaryInput() as any);
+        expect(recorder.recordRuleActivity).toHaveBeenCalledTimes(1);
+        return recorder.recordRuleActivity.mock.calls[0][1].fired;
+    };
+
+    it('counts a finding withheld because no sandbox could check it as fired', async () => {
+        judgedWithOneFinding();
+
+        expect(await recordedFired()).toEqual([RULE_UUID]);
+    });
+
+    it('counts a finding withheld because its evidence check failed as fired', async () => {
+        mockEvidenceVerifier.mockImplementationOnce(() => async () => {
+            throw new Error('sandbox lost');
+        });
+        judgedWithOneFinding();
+
+        expect(await recordedFired()).toEqual([RULE_UUID]);
+    });
+
+    it('does not count a finding the evidence refuted', async () => {
+        mockEvidenceVerifier.mockImplementationOnce(
+            () => async () => 'refuted',
+        );
+        judgedWithOneFinding();
+
+        expect(await recordedFired()).toEqual([]);
+    });
+
+    it('runs without a recorder (evals build the provider without one)', async () => {
+        judged([RULE_UUID], []);
+
+        await expect(
+            providerWith(undefined).execute(boundaryInput() as any),
+        ).resolves.toEqual(expect.objectContaining({ suggestions: [] }));
     });
 });

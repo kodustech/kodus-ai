@@ -3,6 +3,7 @@ import {
     CentralizedMutationPullRequestRequest,
 } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
 import { dumpCentralizedYaml } from '@libs/centralized-config/utils/yaml-dump';
+import { withoutRetiredSuggestionControl } from '@libs/common/utils/codeReview/retired-suggestion-control';
 import { KodusConfigFile } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
@@ -45,6 +46,9 @@ interface BuildKodusConfigCentralizedMutationRequestParams {
 export function buildKodusConfigCentralizedMutationRequest(
     params: BuildKodusConfigCentralizedMutationRequestParams,
 ): CentralizedMutationPullRequestRequest {
+    const configFileContent = withoutRetiredSuggestionControl(
+        params.configFileContent,
+    );
     const normalizedDirectoryPath = normalizeDirectoryPath(params.directoryPath);
     const isDirectoryGroup =
         Array.isArray(params.folders) && params.folders.length > 0;
@@ -76,7 +80,7 @@ export function buildKodusConfigCentralizedMutationRequest(
                     oldFolderName,
                     folderRenamed,
                     folderRemoved,
-                    configFileContent: params.configFileContent,
+                    configFileContent,
                     previousRulesFileNames: params.previousRulesFileNames,
                 });
             }
@@ -88,7 +92,7 @@ export function buildKodusConfigCentralizedMutationRequest(
                 ),
             });
 
-            if (!hasConfigContent(params.configFileContent)) {
+            if (!hasConfigContent(configFileContent)) {
                 return [{ path, operation: 'delete' }];
             }
 
@@ -96,7 +100,7 @@ export function buildKodusConfigCentralizedMutationRequest(
                 {
                     path,
                     operation: 'upsert',
-                    content: dumpCentralizedYaml(params.configFileContent),
+                    content: dumpCentralizedYaml(configFileContent),
                 },
             ];
         },

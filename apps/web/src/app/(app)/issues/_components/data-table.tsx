@@ -11,29 +11,24 @@ import {
     TableRow,
 } from "@components/ui/table";
 import type { IssueListItem } from "@services/issues/types";
-import {
-    flexRender,
-    getCoreRowModel,
-    useReactTable,
-    type TableOptions,
-} from "@tanstack/react-table";
+import { flexRender, useTable, type TableOptions } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 
-import { columns } from "../_constants/columns";
+import { columns, issuesTableFeatures } from "../_constants/columns";
 
 export const IssuesDataTable = (
     props: Omit<
-        TableOptions<IssueListItem>,
-        "columns" | "getCoreRowModel" | "getRowId"
+        TableOptions<typeof issuesTableFeatures, IssueListItem>,
+        "columns" | "features" | "getRowId"
     > & {
         peek: string | null;
         loading?: boolean;
     },
 ) => {
-    const table = useReactTable({
+    const table = useTable({
+        features: issuesTableFeatures,
         data: props.data,
         columns: columns,
-        getCoreRowModel: getCoreRowModel(),
         getRowId: (r) => r.uuid,
     });
 

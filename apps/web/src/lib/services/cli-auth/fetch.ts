@@ -12,7 +12,6 @@ export const CLI_AUTH_API = {
 
 export interface CliLoginInfo {
     found: boolean;
-    state?: string;
     mode?: "loopback" | "device";
     status?: string;
     userAgent?: string | null;
@@ -22,5 +21,7 @@ export interface CliLoginInfo {
 export interface CompleteCliLoginResult {
     redirectUri?: string | null;
     state: string;
+    /** One-time code for the loopback redirect (loopback only). */
+    code?: string;
     mode: "loopback" | "device";
 }

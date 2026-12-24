@@ -543,7 +543,7 @@ describe('AgentReviewStage.executeStage — dedup assembly + fail-safe (#1786)',
                 findLatestStageLog: jest.fn(),
                 updateCodeReview: jest.fn(),
             } as any,
-            { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+            { findForConnection: jest.fn().mockResolvedValue(null) } as any,
             reviewOrchestrator as any,
             {
                 runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),
@@ -1081,7 +1081,10 @@ describe('AgentReviewStage — dedup survives a keyword-enforcing provider (#191
                     ],
                     usage: { prompt_tokens: 1, completion_tokens: 1 },
                 }),
-                { status: 200, headers: { 'content-type': 'application/json' } },
+                {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                },
             );
         }) as typeof fetch;
     });

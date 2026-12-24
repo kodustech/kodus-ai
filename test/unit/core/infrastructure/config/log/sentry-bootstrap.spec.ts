@@ -37,6 +37,39 @@ describe('setupSentry', () => {
         );
     });
 
+    it('passes the Sentry 11 options that keep OTel, module hooks and request bodies off', async () => {
+        const { setupSentry, SENTRY_DATA_COLLECTION } =
+            await import('@libs/core/infrastructure/config/log/sentry');
+        const sentry = jest.requireMock('@sentry/nestjs') as {
+            init: jest.Mock;
+        };
+
+        setupSentry('api');
+
+        const options = sentry.init.mock.calls[0][0];
+        expect(options).toEqual(
+            expect.objectContaining({
+                enableOpenTelemetrySetup: false,
+                enableRuntimeChannelInjection: false,
+                dataCollection: SENTRY_DATA_COLLECTION,
+            }),
+        );
+        // The v10 option is gone in v11; passing it would be silently ignored.
+        expect(options).not.toHaveProperty('skipOpenTelemetrySetup');
+        // No tracing: Sentry must not emit spans next to Langfuse's pipeline.
+        expect(options).not.toHaveProperty('tracesSampleRate');
+        expect(options).not.toHaveProperty('tracesSampler');
+        expect(SENTRY_DATA_COLLECTION).toEqual(
+            expect.objectContaining({
+                userInfo: false,
+                cookies: false,
+                httpBodies: [],
+                databaseQueryData: false,
+                queues: false,
+            }),
+        );
+    });
+
     it('does not crash the platform if Sentry init throws', async () => {
         const { setupSentry } =
             await import('@libs/core/infrastructure/config/log/sentry');

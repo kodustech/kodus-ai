@@ -15,10 +15,13 @@ export interface IRepositoryService {
         defaultBranch?: string;
     }): Promise<RepositoryModel>;
 
-    findByExternalId(
-        platform: string,
-        externalId: string,
-    ): Promise<RepositoryModel | null>;
+    /** The record of a repository as one team's connection lists it. */
+    findForConnection(params: {
+        platform: string;
+        externalId: string;
+        teamId: string;
+        integrationId?: string;
+    }): Promise<RepositoryModel | null>;
 
     findById(uuid: string): Promise<RepositoryModel | null>;
 
@@ -30,5 +33,18 @@ export interface IRepositoryService {
             nodeCount?: number;
             edgeCount?: number;
         },
+    ): Promise<void>;
+    /**
+     * Remember a merge that arrived while a full build runs, so the build can
+     * catch up once it publishes. Returns false when no build is running.
+     */
+    deferMergeDuringBuild(
+        uuid: string,
+        mergeSha: string | undefined,
+    ): Promise<boolean>;
+    /** Clear the deferred merge once its catch-up is settled, unless a newer one replaced it. */
+    clearMergeDeferredDuringBuild(
+        uuid: string,
+        mergeSha: string,
     ): Promise<void>;
 }

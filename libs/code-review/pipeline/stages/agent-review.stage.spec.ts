@@ -81,7 +81,7 @@ const makeStage = () => {
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any, // automationExecutionService
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any, // repositoryService
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any, // repositoryService
         reviewOrchestrator as any, // reviewOrchestrator (the boundary under test)
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),
@@ -252,7 +252,9 @@ describe('B. semantic-but-wrong finding values', () => {
     it('B25: out-of-diff line reference — signalled as discarded, not silent', async () => {
         const { stage, reviewOrchestrator } = makeStage();
         reviewOrchestrator.execute.mockResolvedValue(
-            happyEnvelope([sugg({ relevantLinesStart: 500, relevantLinesEnd: 505 })]),
+            happyEnvelope([
+                sugg({ relevantLinesStart: 500, relevantLinesEnd: 505 }),
+            ]),
         );
         // A real patch so extractValidDiffLines yields a range that lines 500-505
         // fall outside of.
@@ -270,9 +272,9 @@ describe('B. semantic-but-wrong finding values', () => {
         expect(result.validSuggestions).toHaveLength(0);
         const discarded = result.discardedSuggestions ?? [];
         expect(discarded.length).toBeGreaterThanOrEqual(1);
-        expect(discarded.some((d: any) => d.relevantFile === 'src/user.ts')).toBe(
-            true,
-        );
+        expect(
+            discarded.some((d: any) => d.relevantFile === 'src/user.ts'),
+        ).toBe(true);
     });
 });
 
@@ -287,7 +289,10 @@ describe('C. transport / fail-safe', () => {
         const { stage, reviewOrchestrator } = makeStage();
         reviewOrchestrator.execute.mockResolvedValue(
             happyEnvelope([
-                { oneSentenceSummary: 'partial finding', suggestionContent: 'x' },
+                {
+                    oneSentenceSummary: 'partial finding',
+                    suggestionContent: 'x',
+                },
             ]),
         );
 

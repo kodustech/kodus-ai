@@ -1,12 +1,14 @@
 "use client";
 
-import { DataTableColumnHeader } from "@components/ui/data-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 import {
     Tooltip,
     TooltipContent,
     TooltipTrigger,
 } from "@components/ui/tooltip";
-import type { ColumnDef } from "@tanstack/react-table";
 import { cn } from "src/core/utils/components";
 
 import type {
@@ -61,7 +63,7 @@ const scopeClass: Record<ReturnType<typeof ruleScope>["kind"], string> = {
     Folder: "bg-warning/15 text-warning",
 };
 
-export const rulesColumns: ColumnDef<KodyRuleHealthRow>[] = [
+export const rulesColumns: DataTableColumnDef<KodyRuleHealthRow>[] = [
     {
         accessorKey: "title",
         header: ({ column }) => (

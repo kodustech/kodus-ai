@@ -64,4 +64,9 @@ describe('well-known brand ids derive the intended label', () => {
             expect(formatModelLabel(id)).toBe(expected);
         },
     );
+
+    it('returns an empty label for an id that is not a string', () => {
+        expect(formatModelLabel({ length: 5 } as unknown as string)).toBe('');
+        expect(formatModelLabel(['gpt-5'] as unknown as string)).toBe('');
+    });
 });

@@ -1,5 +1,4 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { createLogger } from '@libs/core/log/logger';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
@@ -27,8 +26,6 @@ export interface GetCliReviewByIdInput {
 export class GetCliReviewByIdUseCase
     implements IUseCase<GetCliReviewByIdInput, CliReviewDetail>
 {
-    private readonly logger = createLogger(GetCliReviewByIdUseCase.name);
-
     constructor(
         @Inject(AUTOMATION_EXECUTION_SERVICE_TOKEN)
         private readonly automationExecutionService: IAutomationExecutionService,

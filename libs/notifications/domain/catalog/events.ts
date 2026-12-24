@@ -29,6 +29,9 @@ export enum NotificationEvent {
     REVIEW_FAILED = 'review.failed',
     REVIEW_SKIPPED_NO_LICENSE = 'review.skipped_no_license',
 
+    // ── Git integration ────────────────────────────────────────
+    CODE_HOST_CREDENTIAL_REJECTED = 'integration.code_host_credential_rejected',
+
     // ── SSO ────────────────────────────────────────────────────
     SSO_DOMAIN_VERIFICATION = 'sso.domain_verification',
 
@@ -78,7 +81,7 @@ export interface KodyRuleAutoPauseEntry {
     repositoryId?: string | null;
     repositoryName?: string | null;
     directoryId?: string | null;
-    state: 'ignored' | 'noisy';
+    state: 'ignored' | 'noisy' | 'unused';
     triggers: number;
     implemented: number;
     rate: number;
@@ -201,6 +204,26 @@ export interface NotificationPayloadMap {
         repoName: string;
         ownerContact?: string;
         authorUsername?: string;
+    };
+
+    // ── Git integration ────────────────────────────────────────
+
+    /** The git host refused the credential a review read the PR with. */
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+        /** Display name of the host, e.g. "Bitbucket". */
+        platform: string;
+        /** 401: the credential was rejected. 403: it was refused access. */
+        httpStatus: 401 | 403;
+        repoName?: string;
+        prUrl?: string;
+        /** The connection the PR routed to, when the workspace has several. */
+        integrationId?: string;
+        /**
+         * `token`: a credential of the customer's, updated in Settings → Git.
+         * `app`: a GitHub App installation or an OAuth grant, reconnected
+         * instead. Absent when the connection's record could not be read.
+         */
+        credentialKind?: 'token' | 'app';
     };
 
     // ── Billing ────────────────────────────────────────────────

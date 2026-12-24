@@ -43,6 +43,36 @@ import {
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
+const LOGGED_ERROR_TYPES = [
+    'Error',
+    'TypeError',
+    'RangeError',
+    'MongoServerError',
+    'MongoNetworkError',
+    'MongoNetworkTimeoutError',
+    'MongoServerSelectionError',
+    'MongoBulkWriteError',
+    'MongooseError',
+    'ValidationError',
+    'CastError',
+    'VersionError',
+    'DocumentNotFoundError',
+    'HttpException',
+    'BadRequestException',
+    'ForbiddenException',
+    'NotFoundException',
+    'UnauthorizedException',
+] as const;
+
+const LOGGED_SYSTEM_CODES = [
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+] as const;
+
 @Injectable()
 export class CreateOrUpdateKodyRulesUseCase {
     private readonly logger = createLogger(CreateOrUpdateKodyRulesUseCase.name);
@@ -132,7 +162,7 @@ export class CreateOrUpdateKodyRulesUseCase {
                 const centralizedEnabledForScope =
                     await this.isCentralizedEnabledForRuleMutation(
                         organizationAndTeamData,
-                        kodyRule.repositoryId,
+                        kodyRule,
                     );
 
                 if (centralizedEnabledForScope) {
@@ -233,10 +263,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         result.uuid,
                         result,
                     )
-                    .catch(() =>
+                    .catch((error) =>
                         this.logDetectorCompileFailure(
                             organizationId,
                             result.uuid,
+                            error,
                         ),
                     );
             }
@@ -247,7 +278,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                 message: 'Could not create or update Kody rules',
                 context: CreateOrUpdateKodyRulesUseCase.name,
                 serviceName: 'CreateOrUpdateKodyRulesUseCase',
-                metadata: { organizationId, ruleId: kodyRule?.uuid },
+                metadata: {
+                    organizationId,
+                    ruleId: kodyRule?.uuid,
+                    ...this.errorSummary(error),
+                },
             });
             throw error;
         }
@@ -272,19 +307,20 @@ export class CreateOrUpdateKodyRulesUseCase {
                 ruleId,
                 saved,
             );
-        } catch {
-            this.logDetectorCompileFailure(organizationId, ruleId);
+        } catch (error) {
+            this.logDetectorCompileFailure(organizationId, ruleId, error);
         }
     }
 
     private logDetectorCompileFailure(
         organizationId: string,
         ruleId: string,
+        error: unknown,
     ): void {
         this.logger.error({
             message: 'Background detector compile failed',
             context: CreateOrUpdateKodyRulesUseCase.name,
-            metadata: { organizationId, ruleId },
+            metadata: { organizationId, ruleId, ...this.errorSummary(error) },
         });
     }
 
@@ -297,8 +333,8 @@ export class CreateOrUpdateKodyRulesUseCase {
      * toggled child — demanding write access on the parent would mean a
      * repo admin cannot opt their own repo out of an inherited global
      * rule ("Error disabling inheritance" 403). When the ONLY change vs
-     * the stored rule is inheritance.exclude/include, authorize against
-     * the toggled ids instead.
+     * the stored rule is inheritance.exclude/include, and the stored rule
+     * is global, authorize against the toggled ids instead.
      */
     private async resolveAuthorizationRepoIds(
         kodyRule: CreateKodyRuleDto,
@@ -324,8 +360,27 @@ export class CreateOrUpdateKodyRulesUseCase {
             existing,
             kodyRule,
         );
+        if (toggledIds) {
+            // Only a global rule is inherited by repositories. A rule kept
+            // in a repository is inherited by that repository's own
+            // directories, so its toggle is that repository's to make.
+            return this.isGlobalScope(existing.repositoryId)
+                ? toggledIds
+                : [existing.repositoryId];
+        }
 
-        return toggledIds ?? ruleScope;
+        // An update writes over the stored rule, so the caller needs the
+        // scope the rule is in as well as the one the request names.
+        return [
+            ...new Set([
+                existing.repositoryId || 'global',
+                ...(ruleScope ?? []),
+            ]),
+        ];
+    }
+
+    private isGlobalScope(repositoryId?: string): boolean {
+        return !repositoryId || repositoryId === 'global';
     }
 
     /**
@@ -507,6 +562,9 @@ export class CreateOrUpdateKodyRulesUseCase {
                     ruleContent: effectiveRule,
                     ruleType,
                     operation: kodyRule.uuid ? 'update' : 'create',
+                    ruleSource: existingRule
+                        ? (existingRule as Partial<IKodyRule>).centralizedConfig
+                        : undefined,
                 }),
             );
 
@@ -659,19 +717,56 @@ export class CreateOrUpdateKodyRulesUseCase {
         }
     }
 
+    /**
+     * Read from the config the rule's PR would have gone to: the one of its
+     * repository's Git connection, or of the connection whose own config
+     * synced it. Another connection's config does not govern the rule.
+     */
     private async isCentralizedEnabledForRuleMutation(
         organizationAndTeamData: OrganizationAndTeamData,
-        repositoryId?: string,
+        kodyRule: CreateKodyRuleDto,
     ): Promise<boolean> {
         const resolvedOrgAndTeamData = await this.resolveTeamContextIfMissing(
             organizationAndTeamData,
-            repositoryId,
+            kodyRule.repositoryId,
         );
+
+        const ruleSource =
+            kodyRule.centralizedConfig ??
+            (kodyRule.uuid
+                ? (
+                      (await this.kodyRulesService.findById(
+                          kodyRule.uuid,
+                          organizationAndTeamData.organizationId,
+                      )) as Partial<IKodyRule> | null
+                  )?.centralizedConfig
+                : undefined);
+
+        const scopedOrgAndTeamData =
+            await this.centralizedConfigPrService.scopeToRepositoryConnection(
+                resolvedOrgAndTeamData,
+                kodyRule.repositoryId,
+                ruleSource,
+            );
 
         const centralizedRepository =
             await this.centralizedConfigPrService.getCentralizedRepositoryIfEnabled(
-                resolvedOrgAndTeamData,
+                scopedOrgAndTeamData,
             );
+
+        if (centralizedRepository) {
+            this.logger.warn({
+                message:
+                    'Kody rule mutation reached the direct write while its centralized config is enabled',
+                context: CreateOrUpdateKodyRulesUseCase.name,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: scopedOrgAndTeamData.teamId,
+                    integrationId: scopedOrgAndTeamData.integrationId,
+                    repositoryId: kodyRule.repositoryId,
+                },
+            });
+        }
 
         return Boolean(centralizedRepository);
     }
@@ -760,11 +855,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         },
                     ];
 
-                    // native carrier for the reference-detection chain.
+                    // Reference detection is rule upkeep: the ruleGeneration task.
                     const [byokConfig, subscriptionStatus] = await Promise.all([
                         this.permissionValidationService.resolveTaskSlot(
                             detectionOrgData,
-                            LLM_TASK.codeReview,
+                            LLM_TASK.ruleGeneration,
                         ),
                         this.permissionValidationService.getSubscriptionStatus(
                             detectionOrgData,
@@ -822,6 +917,30 @@ export class CreateOrUpdateKodyRulesUseCase {
                 resolve();
             });
         });
+    }
+
+    // Error fields are runtime data that can quote the rule, so only values
+    // from fixed lists reach the log.
+    private errorSummary(error: unknown): {
+        errorType?: string;
+        errorCode?: string | number;
+    } {
+        if (!(error instanceof Error)) return {};
+        const type = LOGGED_ERROR_TYPES.find(
+            (name) => error.constructor?.name === name,
+        );
+        const code = (error as { code?: unknown }).code;
+        // Mongo server codes are protocol numbers, e.g. 11000 duplicate key.
+        const mongoCode =
+            type?.startsWith('Mongo') && Number.isInteger(code)
+                ? (code as number)
+                : undefined;
+        const systemCode = LOGGED_SYSTEM_CODES.find((c) => c === code);
+        const errorCode = mongoCode ?? systemCode;
+        return {
+            ...(type && { errorType: type }),
+            ...(errorCode !== undefined && { errorCode }),
+        };
     }
 
     private normalizeError(error: unknown): Error {

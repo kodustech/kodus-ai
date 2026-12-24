@@ -65,6 +65,9 @@ export const preserveLineBreaks = (md: string) => md.replace(/\n/g, "  \n");
 export const MessagePreview = ({ content }: { content: string }) => (
     <Markdown
         options={{
+            // The message is the organization's own template, and the guide
+            // footer under it is a collapsible block, as on the PR.
+            disableParsingRawHTML: false,
             renderRule: (next, node) => {
                 if (node.type !== RuleType.text) return next();
 

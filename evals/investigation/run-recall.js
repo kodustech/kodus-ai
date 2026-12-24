@@ -28,6 +28,9 @@ const KNOWN_FLAGS = new Set([
     'gate',
     'no-judge',
     'team-config',
+    'call-graph',
+    'call-graph-expectations',
+    'call-graph-capture',
     'targets',
 ]);
 
@@ -49,6 +52,9 @@ function parseArgs(argv) {
         noJudge: process.env.RECALL_NO_JUDGE === '1',
         gate: process.env.RECALL_GATE === '1',
         teamConfig: '',
+        callGraph: process.env.RECALL_CALL_GRAPH || 'captured',
+        callGraphExpectations: process.env.RECALL_CALL_GRAPH_EXPECTATIONS || '',
+        callGraphCapture: process.env.RECALL_CALL_GRAPH_CAPTURE || '',
         targets: '',
     };
 
@@ -105,6 +111,15 @@ function parseArgs(argv) {
             out.gate = true;
         } else if (key === 'team-config') {
             out.teamConfig = value || '';
+            if (consumesNext) i += 1;
+        } else if (key === 'call-graph') {
+            out.callGraph = value || out.callGraph;
+            if (consumesNext) i += 1;
+        } else if (key === 'call-graph-capture') {
+            out.callGraphCapture = value || '';
+            if (consumesNext) i += 1;
+        } else if (key === 'call-graph-expectations') {
+            out.callGraphExpectations = value || '';
             if (consumesNext) i += 1;
         } else if (key === 'targets') {
             out.targets = value || '';
@@ -212,6 +227,9 @@ function runMetaOf(args) {
         executionMode: 'live',
         // RECALL_SANDBOX=none: no sandbox, so no tools (self-contained).
         sandbox: process.env.RECALL_SANDBOX === 'none' ? 'none' : 'alive',
+        callGraphVariant: args.callGraph,
+        callGraphExpectations: Boolean(args.callGraphExpectations),
+        callGraphCapture: Boolean(args.callGraphCapture),
         // heavy = generalist plus the M3 lenses. A regime axis: never compare a
         // heavy entry with a normal one unlabelled.
         heavy: process.env.RECALL_HEAVY === '1',
@@ -275,7 +293,9 @@ async function main() {
         try {
             args.team = readTeamConfig(args.teamConfig);
         } catch (error) {
-            console.error(`finder-recall on ${args.model}: not measured: ${error instanceof Error ? error.message : String(error)}`);
+            console.error(
+                `finder-recall on ${args.model}: not measured: ${error instanceof Error ? error.message : String(error)}`,
+            );
             process.exit(2);
         }
     }
@@ -358,12 +378,80 @@ async function main() {
         tests = await buildTests();
     } catch (error) {
         // An unknown set, or a set naming a case with no dataset: nothing to measure.
-        console.error(`finder-recall on ${args.model}, set ${args.set}: not measured: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(
+            `finder-recall on ${args.model}, set ${args.set}: not measured: ${error instanceof Error ? error.message : String(error)}`,
+        );
         process.exit(2);
     }
     let selectedTests = Number.isFinite(args.limit)
         ? tests.slice(0, args.limit)
         : tests;
+
+    const {
+        applyCallGraphVariant,
+        effectiveCallGraphVariant,
+        mergeCapturedCallGraphs,
+    } = require('./callgraph-context');
+    const { auditCallGraphCases } = require('./callgraph-evidence');
+    if (args.callGraphCapture) {
+        // The private cohort's graphs live in the capture file
+        // (capture-private-callgraphs.js --out), keyed by caseId.
+        try {
+            const capture = JSON.parse(
+                fs.readFileSync(args.callGraphCapture, 'utf8'),
+            );
+            const { tests, merged } = mergeCapturedCallGraphs(
+                selectedTests,
+                capture,
+            );
+            selectedTests = tests;
+            console.log(
+                `call graph capture: ${merged}/${selectedTests.length} cases have a captured graph`,
+            );
+        } catch (error) {
+            console.error(
+                `call graph capture cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            process.exit(2);
+        }
+    }
+    const capturedCallGraphCases = selectedTests.filter(
+        (test) =>
+            typeof test.vars?.callGraph === 'string' &&
+            test.vars.callGraph.includes('<CallGraph>'),
+    ).length;
+    let callGraphEvidence = null;
+    if (args.callGraphExpectations) {
+        try {
+            const manifest = JSON.parse(
+                fs.readFileSync(args.callGraphExpectations, 'utf8'),
+            );
+            // Audit the captured graph before the `off` control removes it.
+            callGraphEvidence = auditCallGraphCases(selectedTests, manifest);
+        } catch (error) {
+            console.error(
+                `call graph expectations cannot be measured: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            process.exit(2);
+        }
+    }
+    try {
+        // Without a sandbox the review reads no graph: the artifact must say
+        // so instead of the variant that was asked for.
+        args.callGraph = effectiveCallGraphVariant(args.callGraph, {
+            sandbox: process.env.RECALL_SANDBOX === 'none' ? 'none' : 'alive',
+            capturedCases: capturedCallGraphCases,
+        });
+        selectedTests = selectedTests.map((test) => ({
+            ...test,
+            vars: applyCallGraphVariant(test.vars || {}, args.callGraph),
+        }));
+    } catch (error) {
+        console.error(
+            `call graph variant ${args.callGraph} cannot be measured: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(2);
+    }
 
     if (!selectedTests.length) {
         console.error('No finder-recall cases selected.');
@@ -389,7 +477,7 @@ async function main() {
     const startedAt = new Date().toISOString();
 
     console.log(
-        `════ finder-recall · model=${args.model} · set=${args.all ? 'all' : args.cases ? 'custom' : args.set} · cases=${selectedTests.length} · threshold=${process.env.RECALL_THRESHOLD || 0} ════`,
+        `════ finder-recall · model=${args.model} · set=${args.all ? 'all' : args.cases ? 'custom' : args.set} · call-graph=${args.callGraph} · cases=${selectedTests.length} · threshold=${process.env.RECALL_THRESHOLD || 0} ════`,
     );
 
     const submissionResults = [];
@@ -604,6 +692,11 @@ async function main() {
         finishedAt: new Date().toISOString(),
         tokens,
         usage: tokensUsed(),
+        callGraph: {
+            variant: args.callGraph,
+            capturedCases: capturedCallGraphCases,
+            evidence: callGraphEvidence,
+        },
         cases: rows.length,
         // The model that scored every case: a number holds only under its judge.
         judge: NO_JUDGE ? null : JUDGE_MODEL,
@@ -662,7 +755,9 @@ async function main() {
     console.log(`cases: ${summary.cases}`);
     console.log(`recall_mean: ${fmtPct(summary.metrics.recall_mean)}`);
     console.log(`precision_mean: ${fmtPct(summary.metrics.precision_mean)}`);
-    console.log(`loop_recall_mean: ${fmtPct(summary.metrics.loop_recall_mean)}`);
+    console.log(
+        `loop_recall_mean: ${fmtPct(summary.metrics.loop_recall_mean)}`,
+    );
     console.log(`artifact: ${path.relative(process.cwd(), outputPath)}`);
     if (NO_JUDGE) {
         // The percentages above are empty by construction, not a result. Say so

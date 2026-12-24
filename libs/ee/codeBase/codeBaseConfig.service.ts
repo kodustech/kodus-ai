@@ -3,7 +3,11 @@ import { forwardRef, Inject, Injectable } from '@nestjs/common';
 
 import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
 
-import { ICodeBaseConfigService } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import {
+    ICodeBaseConfigService,
+    KodusConfigFileReadError,
+} from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import { isTransientProviderError } from '@libs/platform/infrastructure/adapters/services/transient-provider-error';
 import { GlobalParametersKey } from '@libs/core/domain/enums/global-parameters-key.enum';
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
@@ -97,7 +101,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         // Unused since fine-tuning left; kept so the evals that build this
         // service by position keep the same arguments on both sides.
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
-        private readonly organizationParametersService: IOrganizationParametersService,
+        organizationParametersService: IOrganizationParametersService,
         @Inject(PARAMETERS_SERVICE_TOKEN)
         private readonly parametersService: IParametersService,
         @Inject(forwardRef(() => KODY_RULES_SERVICE_TOKEN))
@@ -113,6 +117,27 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
     }
 
     @ValidateCodeManagementIntegration()
+    async getApprovalLabelConfig(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+        files: Pick<FileChange, 'filename'>[],
+    ) {
+        const parameter = await this.parametersService.findOne({
+            configKey: ParametersKey.CODE_REVIEW_CONFIG,
+            team: { uuid: organizationAndTeamData.teamId },
+            active: true,
+        });
+        // Resolve the branch lazily inside getKodusConfigFile only for file-backed settings.
+        return this.getMergedCodeReviewConfigs(
+            organizationAndTeamData,
+            repository,
+            parameter?.configValue,
+            undefined,
+            files,
+        );
+    }
+
+    @ValidateCodeManagementIntegration({ repositoryArgIndex: 1 })
     async getConfig(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: string },
@@ -190,6 +215,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                     repository.id,
                     mergedConfigs.directoryId,
                     limited,
+                    organizationAndTeamData.integrationId,
                 ) || { standardRules: [], memoryRules: [] };
 
             const fullConfig = {
@@ -534,6 +560,8 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                         'approvalPolicies',
                         'approvalLabels',
                         'approvalAuthors',
+                        'humanReviewLabelEnabled',
+                        'humanReviewLabelName',
                         'approvalSensitivePaths',
                     ].some((key) => directory.configs?.[key] !== undefined),
             ),
@@ -822,6 +850,25 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         return defaultBranch;
     }
 
+    /** `strict` keeps Bitbucket and Forgejo from guessing a branch when the lookup fails. */
+    private async getDefaultBranchOrReadError(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+    ): Promise<string> {
+        try {
+            return await this.codeManagementService.getDefaultBranch({
+                organizationAndTeamData,
+                repository,
+                strict: true,
+            });
+        } catch (error) {
+            if (isTransientProviderError(error)) {
+                throw new KodusConfigFileReadError(error);
+            }
+            throw error;
+        }
+    }
+
     async getKodusConfigFile(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string };
@@ -836,6 +883,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         tolerateReviewSettingsErrors?: boolean;
         /** A non-boolean `conversation.implicitReplies` was dropped. */
         onRejectedImplicitReplies?: () => void;
+        throwOnReadError?: boolean;
     }): Promise<KodusConfigFile | undefined> {
         const {
             organizationAndTeamData,
@@ -854,12 +902,21 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         const hasIntegration =
             await this.codeManagementService.getTypeIntegration(
                 organizationAndTeamData,
+                { id: repository.id, name: repository.name },
             );
         if (!hasIntegration) return;
 
         const defaultBranchName =
             defaultBranch ||
-            (await this.getDefaultBranch(organizationAndTeamData, repository));
+            (params.throwOnReadError
+                ? await this.getDefaultBranchOrReadError(
+                      organizationAndTeamData,
+                      repository,
+                  )
+                : await this.getDefaultBranch(
+                      organizationAndTeamData,
+                      repository,
+                  ));
 
         const kodusConfigFileContent = await this.getConfigurationFile(
             organizationAndTeamData,
@@ -867,6 +924,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             defaultBranchName,
             directoryPath,
             directoryId,
+            params.throwOnReadError,
         );
 
         if (!kodusConfigFileContent) {
@@ -987,6 +1045,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         defaultBranchName = 'main',
         directoryPath?: string,
         directoryId?: string,
+        throwOnReadError = false,
     ): Promise<string | null> {
         const configFileName = 'kodus-config.yml';
         let fullPath = configFileName;
@@ -1004,16 +1063,25 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             fullPath = `${normalizedPath}${configFileName}`;
         }
 
-        const response =
-            await this.codeManagementService.getRepositoryContentFile({
-                organizationAndTeamData,
-                repository: { id: repository.id, name: repository.name },
-                file: { filename: fullPath },
-                pullRequest: {
-                    head: { ref: defaultBranchName },
-                    base: { ref: defaultBranchName },
-                },
-            });
+        let response: any;
+        try {
+            response =
+                await this.codeManagementService.getRepositoryContentFile({
+                    organizationAndTeamData,
+                    repository: { id: repository.id, name: repository.name },
+                    file: { filename: fullPath },
+                    pullRequest: {
+                        head: { ref: defaultBranchName },
+                        base: { ref: defaultBranchName },
+                    },
+                    throwOnReadError,
+                });
+        } catch (error) {
+            if (throwOnReadError && isTransientProviderError(error)) {
+                throw new KodusConfigFileReadError(error);
+            }
+            throw error;
+        }
 
         if (!response || !response.data || !response.data.content) {
             return null;

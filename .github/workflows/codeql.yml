@@ -14,8 +14,28 @@ on:
 permissions:
     contents: read
 
+concurrency:
+    # A new push to the PR cancels this workflow's run on the older commit. Runs from
+    # other events (push to main, schedule, dispatch) get a group of their own and are
+    # never cancelled.
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: true
+
 jobs:
+    scope:
+        runs-on: ubuntu-latest
+        outputs:
+            languages: ${{ steps.select.outputs.languages }}
+        steps:
+            - uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+                  persist-credentials: false
+            - id: select
+              run: node scripts/ci/codeql-languages.cjs >> "$GITHUB_OUTPUT"
+
     analyze:
+        needs: scope
         name: Analyze (${{ matrix.language }})
         runs-on: ubuntu-latest
         permissions:
@@ -25,7 +45,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                language: [actions, javascript-typescript, python]
+                language: ${{ fromJSON(needs.scope.outputs.languages) }}
         steps:
             - uses: actions/checkout@v6.0.2
 

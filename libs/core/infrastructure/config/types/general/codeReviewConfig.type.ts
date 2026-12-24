@@ -53,6 +53,9 @@ export type DirectoryFolder = {
 
 export type DirectoryCodeReviewConfig = CodeReviewParameterBaseConfig & {
     folders: DirectoryFolder[];
+    /** Legacy: directories saved before `folders` held their path here. New
+     *  directories carry it only in `folders[].path`. */
+    path?: string;
 };
 
 export enum FormattedConfigLevel {

@@ -68,6 +68,7 @@ function createService(opts: {
         permissionValidationService as any,
         {} as any, // observabilityService
         {} as any, // contextReferenceDetectionService
+        undefined, // codeBaseConfigService: not reached here
     );
 
     jest.spyOn(service as any, 'templateFileToRule').mockResolvedValue({

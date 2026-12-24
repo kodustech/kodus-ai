@@ -7,6 +7,7 @@ jest.mock('@libs/mcp-server/mcp-adapter', () => ({
 }));
 
 import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { McpService } from '../../src/modules/mcp/mcp.service';
 import {
@@ -55,7 +56,7 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
         let ds: DataSource;
 
         beforeAll(async () => {
-            admin = new DataSource({ type: 'postgres', ...PG });
+            admin = new KodusDataSource({ type: 'postgres', ...PG });
             // No silent pass: without a database this suite proves nothing,
             // so it fails unless it was skipped on purpose.
             await admin.initialize().catch((error) => {
@@ -65,7 +66,7 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             });
             await admin.query(`DROP DATABASE IF EXISTS ${SCRATCH_DB}`);
             await admin.query(`CREATE DATABASE ${SCRATCH_DB}`);
-            const bootstrap = new DataSource({
+            const bootstrap = new KodusDataSource({
                 type: 'postgres',
                 ...PG,
                 database: SCRATCH_DB,
@@ -73,7 +74,7 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             await bootstrap.initialize();
             await bootstrap.query('CREATE SCHEMA "mcp-manager"');
             await bootstrap.destroy();
-            ds = new DataSource({
+            ds = new KodusDataSource({
                 type: 'postgres',
                 ...PG,
                 database: SCRATCH_DB,

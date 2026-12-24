@@ -85,6 +85,7 @@ describe('CreateOrUpdatePullRequestMessagesUseCase', () => {
 
         return {
             useCase,
+            authorizationService,
             pullRequestMessagesService,
             contextResolutionService,
             parametersService,
@@ -177,5 +178,94 @@ describe('CreateOrUpdatePullRequestMessagesUseCase', () => {
                 repositoryId: 'global',
             }),
         );
+    });
+    describe('who may write', () => {
+        const refusal = new Error('not allowed for this repository');
+
+        it.each([
+            [
+                'a repository',
+                { configLevel: ConfigLevel.REPOSITORY, repositoryId: 'repo-b' },
+                'repo-b',
+            ],
+            [
+                'the global level, whatever repository the request names',
+                { configLevel: ConfigLevel.GLOBAL, repositoryId: 'repo-a' },
+                'global',
+            ],
+            [
+                'the global level with no repository',
+                { configLevel: ConfigLevel.GLOBAL },
+                'global',
+            ],
+        ])(
+            'asks about %s and writes nothing when refused',
+            async (_name, target, asked) => {
+                const {
+                    useCase,
+                    authorizationService,
+                    pullRequestMessagesService,
+                    centralizedConfigPrService,
+                } = buildUseCase();
+                authorizationService.ensure.mockRejectedValue(refusal);
+
+                await expect(
+                    useCase.execute(
+                        userInfo as any,
+                        {
+                            ...pullRequestMessages,
+                            ...target,
+                        } as any,
+                    ),
+                ).rejects.toBe(refusal);
+
+                expect(authorizationService.ensure).toHaveBeenCalledWith(
+                    expect.objectContaining({ repoIds: [asked] }),
+                );
+                expect(
+                    pullRequestMessagesService.create,
+                ).not.toHaveBeenCalled();
+                expect(
+                    pullRequestMessagesService.update,
+                ).not.toHaveBeenCalled();
+                expect(
+                    pullRequestMessagesService.deleteByFilter,
+                ).not.toHaveBeenCalled();
+                expect(
+                    centralizedConfigPrService.createMutationPullRequestIfEnabled,
+                ).not.toHaveBeenCalled();
+            },
+        );
+
+        it('waits for the answer before reading anything', async () => {
+            const {
+                useCase,
+                authorizationService,
+                pullRequestMessagesService,
+            } = buildUseCase();
+            let answered = false;
+            authorizationService.ensure.mockImplementation(
+                () =>
+                    new Promise<void>((resolve) =>
+                        setImmediate(() => {
+                            answered = true;
+                            resolve();
+                        }),
+                    ),
+            );
+            pullRequestMessagesService.findOne.mockImplementation(async () => {
+                expect(answered).toBe(true);
+                return null;
+            });
+
+            await useCase.execute(
+                userInfo as any,
+                {
+                    ...pullRequestMessages,
+                } as any,
+            );
+
+            expect(pullRequestMessagesService.findOne).toHaveBeenCalled();
+        });
     });
 });

@@ -1,9 +1,8 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
 
-import { createLogger } from '@libs/core/log/logger';
-
 import {
+    ConfigValueMerge,
     IOrganizationParametersRepository,
     ORGANIZATION_PARAMETERS_REPOSITORY_TOKEN,
 } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.repository.contract';
@@ -16,8 +15,6 @@ import { BYOKConfig, isByokConfig } from '@libs/llm/byok-config';
 
 @Injectable()
 export class OrganizationParametersService implements IOrganizationParametersService {
-    private readonly logger = createLogger(OrganizationParametersService.name);
-
     constructor(
         @Inject(ORGANIZATION_PARAMETERS_REPOSITORY_TOKEN)
         private readonly organizationParametersRepository: IOrganizationParametersRepository,
@@ -61,6 +58,44 @@ export class OrganizationParametersService implements IOrganizationParametersSer
 
     delete(uuid: string): Promise<void> {
         return this.organizationParametersRepository.delete(uuid);
+    }
+
+    mergeConfigValue(
+        configKey: OrganizationParametersKey,
+        organizationId: string,
+        patch: Record<string, unknown>,
+        options?: ConfigValueMerge,
+    ): Promise<void> {
+        return this.organizationParametersRepository.mergeConfigValue(
+            configKey,
+            organizationId,
+            patch,
+            options,
+        );
+    }
+
+    removeConfigValueConnection(
+        configKey: OrganizationParametersKey,
+        organizationId: string,
+        connectionId: string,
+    ): Promise<void> {
+        return this.organizationParametersRepository.removeConfigValueConnection(
+            configKey,
+            organizationId,
+            connectionId,
+        );
+    }
+
+    seedBotIds(
+        organizationId: string,
+        botIds: string[],
+        options?: { connectionId?: string },
+    ): Promise<void> {
+        return this.organizationParametersRepository.seedBotIds(
+            organizationId,
+            botIds,
+            options,
+        );
     }
 
     async findByKey(

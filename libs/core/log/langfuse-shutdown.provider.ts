@@ -10,7 +10,7 @@ import { flushLangfuse, shutdownLangfuse } from './langfuse';
  *
  * Crash paths (`uncaughtException`, `unhandledRejection`) bypass Nest's
  * lifecycle entirely — those are handled separately by the
- * `process.on(...)` handlers installed in `createLangfuseSpanProcessor()`.
+ * `process.on(...)` handlers installed by `registerLangfuseStandalone()`.
  */
 @Injectable()
 export class LangfuseShutdownProvider implements OnApplicationShutdown {

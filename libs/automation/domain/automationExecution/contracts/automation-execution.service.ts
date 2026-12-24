@@ -60,6 +60,11 @@ export interface IAutomationExecutionService extends IAutomationExecutionReposit
         message: string,
     ): Promise<number>;
 
+    findSuccessfulStageLogs(
+        executionId: string,
+        stageName: string,
+    ): Promise<CodeReviewExecutionEntity<IAutomationExecution>[]>;
+
     findLatestStageLog(
         executionId: string,
         stageName: string,

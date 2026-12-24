@@ -3,6 +3,7 @@ import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context
 import { CreateFileCommentsStage } from './create-file-comments.stage';
 import { COMMENT_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 import { SUGGESTION_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/SuggestionService.contract';
+import { PULL_REQUEST_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { PULL_REQUESTS_SERVICE_TOKEN } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 
@@ -20,6 +21,7 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
     let mockCommentManagerService: any;
     let mockPullRequestService: any;
     let mockSuggestionService: any;
+    let mockPullRequestManager: any;
 
     // Frozen by DEFAULT: that is the shape production hands every stage after
     // the first produce(). See test/fixtures/frozen-pipeline-context.ts.
@@ -65,9 +67,17 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
             }),
         };
 
+        mockPullRequestManager = {
+            getChangedFilesMetadata: jest.fn().mockResolvedValue([]),
+        };
+
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 CreateFileCommentsStage,
+                {
+                    provide: PULL_REQUEST_MANAGER_SERVICE_TOKEN,
+                    useValue: mockPullRequestManager,
+                },
                 {
                     provide: COMMENT_MANAGER_SERVICE_TOKEN,
                     useValue: mockCommentManagerService,
@@ -84,6 +94,57 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         }).compile();
 
         stage = module.get<CreateFileCommentsStage>(CreateFileCommentsStage);
+    });
+
+    it('stamps each saved suggestion with the execution that produced it (#2412)', async () => {
+        const ctx = baseContext({
+            validSuggestions: [],
+            discardedSuggestions: [{ id: 'd1', relevantFile: 'src/foo.ts' }],
+            pipelineMetadata: { lastExecution: { uuid: 'exec-1' } },
+        } as any);
+        mockSuggestionService.extractRepriorizedSuggestions.mockReturnValue({
+            repriorizedSuggestions: [],
+            filteredDiscardedSuggestions: [
+                { id: 'd1', relevantFile: 'src/foo.ts' },
+            ],
+        });
+
+        await stage.execute(ctx);
+
+        const callArgs =
+            mockPullRequestService.aggregateAndSaveDataStructure.mock.calls[0];
+        expect(callArgs[4]).toEqual([
+            { id: 'd1', relevantFile: 'src/foo.ts', executionId: 'exec-1' },
+        ]);
+    });
+
+    it.each([
+        [null, false],
+        [{ uuid: 'pr-1' }, true],
+    ])(
+        'records whether the save stored the findings (save returned %j)',
+        async (saved, expected) => {
+            mockPullRequestService.aggregateAndSaveDataStructure.mockResolvedValue(
+                saved,
+            );
+            const result = await stage.execute(
+                baseContext({ validSuggestions: [] } as any),
+            );
+            expect(result.fileSuggestionsSaved).toBe(expected);
+        },
+    );
+
+    it('records the findings as not stored when a file write was rejected', async () => {
+        mockPullRequestService.aggregateAndSaveDataStructure.mockImplementation(
+            async (...args: any[]) => {
+                args[9]?.onWriteErrors?.(1);
+                return { uuid: 'pr-1' };
+            },
+        );
+        const result = await stage.execute(
+            baseContext({ validSuggestions: [] } as any),
+        );
+        expect(result.fileSuggestionsSaved).toBe(false);
     });
 
     it('persists changedFiles even when there are no valid AND no discarded suggestions', async () => {
@@ -116,7 +177,9 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         expect(orgAndTeam.organizationId).toBe('org-A');
         // The pull request here is the one the review started with: the save
         // keeps a close or merge stored while it ran.
-        expect(callArgs[9]).toEqual({ keepStoredState: true });
+        expect(callArgs[9]).toEqual(
+            expect.objectContaining({ keepStoredState: true }),
+        );
 
         // An empty (not missing) lineComments is what lets
         // RequestChangesOrApproveStage approve a clean PR.
@@ -197,7 +260,7 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
         );
         const ctx = baseContext({
             errors: [],
-            codeReviewConfig: {},
+            codeReviewConfig: {} as never,
             validSuggestions: [
                 {
                     relevantFile: 'src/foo.ts',
@@ -298,5 +361,173 @@ describe('CreateFileCommentsStage — empty-suggestions persistence', () => {
             'crit',
             'odd',
         ]);
+    });
+
+    describe('GitLab range highlight (#2157)', () => {
+        const patch = [
+            '@@ -4,8 +4,11 @@',
+            ' [*]',
+            ' indent_style = space',
+            ' indent_size = 4',
+            '-end_of_line = lf',
+            ' charset = utf-8',
+            '+max_line_length = 100',
+            '+# added 1',
+            '+# added 2',
+            '+# added 3',
+            ' trim_trailing_whitespace = true',
+        ].join('\n');
+
+        const postedFor = async (
+            platformType: string,
+            lines: { relevantLinesStart: number; relevantLinesEnd: number },
+            fullPrFiles: unknown = [{ filename: '.editorconfig', patch }],
+        ) => {
+            const createLineComments = jest.fn().mockResolvedValue({
+                lastAnalyzedCommit: null,
+                commentResults: [],
+            });
+            mockCommentManagerService.createLineComments = createLineComments;
+
+            await (stage as any).createLineComments(
+                { organizationId: 'org-A', teamId: 'team-1' },
+                { number: 99 },
+                [{ id: 's1', relevantFile: '.editorconfig', ...lines }],
+                { id: 'repo-1', name: 'r' },
+                {},
+                null,
+                true,
+                undefined,
+                [],
+                [{ filename: '.editorconfig', patch }],
+                platformType,
+                undefined,
+                undefined,
+                fullPrFiles,
+            );
+
+            return createLineComments.mock.calls[0][3][0];
+        };
+
+        it('hands GitLab the ends of the range, so the note highlights the defect inside it', async () => {
+            const comment = await postedFor('GITLAB', {
+                relevantLinesStart: 8,
+                relevantLinesEnd: 10,
+            });
+
+            expect(comment.start_line).toBe(8);
+            expect(comment.line).toBe(10);
+            expect(comment.gitlabRange).toEqual({
+                start: { line: 8, oldLine: 9, added: true },
+                end: { line: 10, oldLine: 9, added: true },
+            });
+        });
+
+        it('sends no range for a single line', async () => {
+            const comment = await postedFor('GITLAB', {
+                relevantLinesStart: 9,
+                relevantLinesEnd: 9,
+            });
+
+            expect(comment.gitlabRange).toBeUndefined();
+        });
+
+        it('leaves other providers without it', async () => {
+            const comment = await postedFor('GITHUB', {
+                relevantLinesStart: 8,
+                relevantLinesEnd: 10,
+            });
+
+            expect(comment.gitlabRange).toBeUndefined();
+        });
+
+        it('sends no range on an incremental review without the full diff', async () => {
+            const comment = await postedFor(
+                'GITLAB',
+                { relevantLinesStart: 8, relevantLinesEnd: 10 },
+                null,
+            );
+
+            expect(comment.start_line).toBe(8);
+            expect(comment.line).toBe(10);
+            expect(comment.gitlabRange).toBeUndefined();
+        });
+
+        it("counts old lines on the merge request's diff, not the incremental one", async () => {
+            const fullPatch = patch.replace(
+                '@@ -4,8 +4,11 @@',
+                '@@ -40,8 +4,11 @@',
+            );
+            const comment = await postedFor(
+                'GITLAB',
+                { relevantLinesStart: 8, relevantLinesEnd: 10 },
+                [{ filename: '.editorconfig', patch: fullPatch }],
+            );
+
+            expect(comment.gitlabRange.start.oldLine).toBe(45);
+        });
+
+        describe('full diff on an incremental review', () => {
+            const multi = [{ relevantLinesStart: 8, relevantLinesEnd: 10 }];
+            const single = [{ relevantLinesStart: 9, relevantLinesEnd: 9 }];
+            const ask = (
+                platformType: string,
+                lines: Array<Record<string, number>>,
+                overrides: Record<string, unknown> = {},
+            ) =>
+                (stage as any).fullDiffForGitlabRanges(
+                    {
+                        platformType,
+                        organizationAndTeamData: { organizationId: 'org-A' },
+                        repository: { id: 'repo-1' },
+                        pullRequest: { number: 99 },
+                        ...overrides,
+                    },
+                    lines.map((l) => ({ relevantFile: 'a.ts', ...l })),
+                );
+
+            it('reads the merge request diff once when a GitLab note spans lines', async () => {
+                const full = [{ filename: 'a.ts', patch }];
+                mockPullRequestManager.getChangedFilesMetadata.mockResolvedValue(
+                    full,
+                );
+
+                await expect(ask('GITLAB', multi)).resolves.toBe(full);
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata,
+                ).toHaveBeenCalledTimes(1);
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata.mock
+                        .calls[0],
+                ).toHaveLength(3);
+            });
+
+            it('does not read it when the context already has it', async () => {
+                const have = [{ filename: 'a.ts', patch }];
+                await expect(
+                    ask('GITLAB', multi, { fullPrFiles: have }),
+                ).resolves.toBe(have);
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata,
+                ).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ['single-line notes', 'GITLAB', single],
+                ['other providers', 'GITHUB', multi],
+            ])('does not read it for %s', async (_n, platform, lines) => {
+                await expect(ask(platform, lines)).resolves.toBeUndefined();
+                expect(
+                    mockPullRequestManager.getChangedFilesMetadata,
+                ).not.toHaveBeenCalled();
+            });
+
+            it('keeps the single line when the diff cannot be read', async () => {
+                mockPullRequestManager.getChangedFilesMetadata.mockRejectedValue(
+                    new Error('boom'),
+                );
+                await expect(ask('GITLAB', multi)).resolves.toBeUndefined();
+            });
+        });
     });
 });

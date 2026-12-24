@@ -58,7 +58,11 @@ describe('CliReviewController.getReviewJob (JWT path)', () => {
         {
             validateUser: jest.fn(async ({ email }) =>
                 email === session.email
-                    ? { role: session.role, status: session.status }
+                    ? {
+                          organization: { uuid: session.organizationId },
+                          role: session.role,
+                          status: session.status,
+                      }
                     : null,
             ),
         } as any,

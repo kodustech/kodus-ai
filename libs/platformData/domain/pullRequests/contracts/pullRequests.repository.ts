@@ -1,4 +1,5 @@
 import type {
+    SuggestionWrite,
     UpdateSuggestionOptions,
     KodyChangeRequestFinding,
     KodyChangeRequestRecord,
@@ -27,9 +28,24 @@ import type {
     CustomAgentSuggestionRow,
     UnfollowedCitationRow,
 } from '@libs/platformData/domain/pullRequests/interfaces/custom-agent-findings.interface';
+/** An open PR the state reconciliation asks the provider about. */
+export interface OpenPullRequestToReconcile {
+    number: number;
+    repositoryId: string;
+    /** `updatedAt` when read: the close is stored only if it is unchanged. */
+    observedUpdatedAt?: Date;
+}
+
 export const PULL_REQUESTS_REPOSITORY_TOKEN = Symbol.for(
     'PullRequestsRepository',
 );
+
+/** The fields that say whether a PR is open, merged and since when. */
+export interface StoredPullRequestLifecycle {
+    status?: string;
+    merged?: boolean;
+    closedAt?: string;
+}
 
 export interface IPeriodFilter {
     startDate: Date;
@@ -73,6 +89,16 @@ export interface BulkApplyResult {
 }
 
 export interface IPullRequestsRepository {
+    /**
+     * The review comment id of a suggestion Kody posted, read in one PR of one
+     * repository of one organization; null when it was never posted as a comment.
+     */
+    findSuggestionCommentId(scope: {
+        organizationId: string;
+        repositoryId: string;
+        prNumber: number;
+        suggestionId: string;
+    }): Promise<number | null>;
     /**
      * Each custom agent's stored findings (file and PR level) in one
      * repository, one row per agent, pull request and statuses. Analytics
@@ -326,6 +352,39 @@ export interface IPullRequestsRepository {
         prNumber: number,
         requestedAt: string,
     ): Promise<boolean>;
+    /**
+     * Open PRs of these repositories whose state was not checked against the
+     * provider since `checkedBefore`, never checked first.
+     */
+    findOpenPullRequestsToReconcile(
+        organizationId: string,
+        repositoryIds: string[],
+        checkedBefore: Date,
+        limit: number,
+    ): Promise<OpenPullRequestToReconcile[]>;
+    /**
+     * Stores the close the provider reported for a PR still stored open and
+     * unchanged since it was read (`observedUpdatedAt`): a reopen or any other
+     * write stored after the provider was asked keeps the PR as it is.
+     */
+    closeReconciledPullRequest(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        state: {
+            merged: boolean;
+            closedAt: string;
+            checkedAt: Date;
+            observedUpdatedAt?: Date;
+        },
+    ): Promise<boolean>;
+    /** Records that these PRs were checked, without touching `updatedAt`. */
+    markPullRequestStateChecked(
+        organizationId: string,
+        repositoryId: string,
+        prNumbers: number[],
+        checkedAt: Date,
+    ): Promise<void>;
     /** Whether the PR is open and still carries the request read at `requestedAt`. */
     hasOpenKodyChangeRequest(
         organizationId: string,
@@ -353,6 +412,8 @@ export interface IPullRequestsRepository {
          * their place, one repository at a time.
          */
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        includeAgentComments?: boolean,
+        signal?: AbortSignal,
     ): Promise<IPullRequestWithDeliveredSuggestions[]>;
     findPullRequestsWithoutDeliveredSuggestionsForApproval(
         organizationId: string,
@@ -450,6 +511,19 @@ export interface IPullRequestsRepository {
         pullRequest: PullRequestsEntity,
         updateData: Partial<IPullRequests>,
     ): Promise<PullRequestsEntity | null>;
+    /**
+     * `update`, only while the PR's lifecycle is still `expected`: `null`
+     * when another event changed it since it was read.
+     */
+    updateIfLifecycleUnchanged(
+        pullRequest: PullRequestsEntity,
+        expected: StoredPullRequestLifecycle,
+        updateData: Partial<IPullRequests>,
+    ): Promise<PullRequestsEntity | null>;
+    /** The PR's lifecycle as stored now; `null` when the PR is gone. */
+    findLifecycle(
+        pullRequest: PullRequestsEntity,
+    ): Promise<StoredPullRequestLifecycle | null>;
     appendPrLevelSuggestions(
         pullRequest: PullRequestsEntity,
         suggestions: ISuggestionByPR[],
@@ -464,6 +538,11 @@ export interface IPullRequestsRepository {
         updateData: Partial<ISuggestion>,
         organizationAndTeamData: OrganizationAndTeamData,
         options?: UpdateSuggestionOptions,
+    ): Promise<PullRequestsEntity | null>;
+    updateSuggestionsOfPullRequest(
+        writes: SuggestionWrite[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        options: { pullRequestId?: string; projection?: string[] },
     ): Promise<PullRequestsEntity | null>;
     updateSyncedSuggestionsFlag(
         pullRequestNumbers: number[],

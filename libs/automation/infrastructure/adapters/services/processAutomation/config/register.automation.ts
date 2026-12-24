@@ -8,7 +8,7 @@ export class AutomationRegistry {
 
     constructor(
         @Inject('STRATEGIES_AUTOMATION')
-        private readonly strategiesList: IAutomationFactory[],
+        strategiesList: IAutomationFactory[],
     ) {
         for (const strategy of strategiesList) {
             this.register(strategy);

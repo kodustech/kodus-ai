@@ -1,5 +1,8 @@
 import { createLogger } from '@libs/core/log/logger';
-import { CentralizedPrMetadata } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
+import {
+    CentralizedPrMetadata,
+    isCentralizedPrMetadata,
+} from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { CreateKodyRuleDto } from '@libs/ee/kodyRules/dtos/create-kody-rule.dto';
 import {
@@ -76,17 +79,19 @@ export class ApplyPendingKodyRulesUseCase {
 
             const repoIds = Array.from(
                 new Set([
-                    ...pendingRules
-                        .map((rule) => rule.repositoryId)
-                        .filter((repoId): repoId is string => !!repoId),
+                    // A rule stored without a repository is a workspace
+                    // rule, the pending one and the one it would replace.
+                    ...pendingRules.map(
+                        (rule) => rule.repositoryId || 'global',
+                    ),
                     ...pendingRules
                         .map((rule) =>
                             rule.targetRuleUuid
                                 ? rulesById.get(rule.targetRuleUuid)
-                                      ?.repositoryId
                                 : undefined,
                         )
-                        .filter((repoId): repoId is string => !!repoId),
+                        .filter((target) => !!target)
+                        .map((target) => target.repositoryId || 'global'),
                 ]),
             );
 
@@ -102,8 +107,7 @@ export class ApplyPendingKodyRulesUseCase {
 
             for (const pendingRule of pendingRules) {
                 if (
-                    pendingRule.requestType ===
-                        KodyRuleRequestType.UPDATE &&
+                    pendingRule.requestType === KodyRuleRequestType.UPDATE &&
                     pendingRule.targetRuleUuid
                 ) {
                     const targetRule = rulesById.get(
@@ -152,7 +156,7 @@ export class ApplyPendingKodyRulesUseCase {
                         throw new Error('Failed to apply pending update');
                     }
 
-                    if (this.isCentralizedPrMetadata(updatedTarget)) {
+                    if (isCentralizedPrMetadata(updatedTarget)) {
                         centralizedPrResult = updatedTarget;
                     } else {
                         applied.push(updatedTarget);
@@ -194,7 +198,7 @@ export class ApplyPendingKodyRulesUseCase {
                     throw new Error('Failed to apply pending rule');
                 }
 
-                if (this.isCentralizedPrMetadata(activatedRule)) {
+                if (isCentralizedPrMetadata(activatedRule)) {
                     centralizedPrResult = activatedRule;
                 } else {
                     applied.push(activatedRule);
@@ -217,17 +221,6 @@ export class ApplyPendingKodyRulesUseCase {
             });
             throw error;
         }
-    }
-
-    private isCentralizedPrMetadata(
-        value: Partial<IKodyRule> | IKodyRule | CentralizedPrMetadata,
-    ): value is CentralizedPrMetadata {
-        return (
-            typeof value === 'object' &&
-            value !== null &&
-            'mode' in value &&
-            (value as { mode?: string }).mode === 'centralized-pr'
-        );
     }
 
     private toCreateOrUpdateDto(rule: Partial<IKodyRule>): CreateKodyRuleDto {

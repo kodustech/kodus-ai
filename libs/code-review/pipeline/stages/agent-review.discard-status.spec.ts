@@ -64,7 +64,8 @@ describe('agent-review.stage — discarded suggestions carry a delivery status',
         // 12: label normalization drops a category the team turned off (#1821).
         // 13: the repeat check withheld a possible repost without a verdict.
         // 15: the repeat check discards a reversal of an earlier comment (#2676).
-        expect(discardBlocks()).toHaveLength(15);
+        // 14: the comment stage no longer discards clustered children (#2454).
+        expect(discardBlocks()).toHaveLength(14);
     });
 
     it.each(discardBlocks().map((b, i) => [i, b] as const))(

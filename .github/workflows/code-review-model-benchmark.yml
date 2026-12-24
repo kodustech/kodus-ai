@@ -97,7 +97,7 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v4
               with:
-                  node-version: "22"
+                  node-version-file: .nvmrc
 
             - name: Install e2e deps
               working-directory: tests/e2e
@@ -105,13 +105,15 @@ jobs:
 
             - name: Decide scope (no model pinned = full, else restrict)
               id: scope
+              env:
+                  INPUT_ONLY_MODEL: ${{ inputs.only_model }}
               # `inputs.only_model` is populated for BOTH workflow_call (the
               # deploy passes nothing → full) and workflow_dispatch (a dev may
               # pin one model, e.g. "opus-4-7" to opt into the excluded model).
               # Keying on the input — not the event — keeps both paths correct.
               run: |
                   set -euo pipefail
-                  ONLY_MODEL_INPUT="${{ inputs.only_model }}"
+                  ONLY_MODEL_INPUT="$INPUT_ONLY_MODEL"
 
                   if [ -n "$ONLY_MODEL_INPUT" ]; then
                       echo "only_model=$ONLY_MODEL_INPUT" >> "$GITHUB_OUTPUT"

@@ -154,6 +154,7 @@
                                 "group": "Organization",
                                 "pages": [
                                     "en/how_to_use/workspace_roles",
+                                    "en/how_to_use/organization/git_connections",
                                     "en/how_to_use/auto_license_assignment",
                                     "en/how_to_use/security/sso",
                                     "en/how_to_use/organization/organization_settings",
@@ -209,6 +210,7 @@
                                     "en/how_to_deploy/deploy_kodus/postgres_pooler",
                                     "en/how_to_deploy/deploy_kodus/sandbox",
                                     "en/how_to_deploy/deploy_kodus/analytics_worker",
+                                    "en/how_to_deploy/deploy_kodus/deep_scan",
                                     "en/how_to_deploy/deploy_kodus/reverse_proxy",
                                     "en/how_to_deploy/deploy_kodus/telemetry",
                                     "en/how_to_deploy/deploy_kodus/troubleshooting",

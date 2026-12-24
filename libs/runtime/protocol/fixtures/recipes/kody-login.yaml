@@ -1,0 +1,16 @@
+version: 1
+services:
+  compose:
+    public: app
+login:
+  path: /login
+  email:
+    service: app
+    env: E2E_EMAIL
+  password:
+    service: app
+    env: E2E_PASSWORD
+  email_selector: "input[name=email]"
+  password_selector: "input[type=password]"
+  submit_selector: "button[type=submit]"
+  signed_in_selector: "[data-testid=user-menu]"

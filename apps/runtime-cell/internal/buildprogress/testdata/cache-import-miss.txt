@@ -1,0 +1,36 @@
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile:
+#1 transferring dockerfile: 86B 0.0s done
+#1 DONE 0.1s
+#2 [internal] load .dockerignore
+#2 transferring context:
+#2 transferring context: 2B done
+#2 DONE 0.2s
+#3 importing cache manifest from registry.example:5000/kodus-ci/o-test/e-test/cache:s-smoke
+#3 ERROR: failed to configure registry cache importer: registry.example:5000/kodus-ci/o-test/e-test/cache:s-smoke: not found
+#4 [internal] load build context
+#4 transferring context: 600.20kB 0.0s done
+#4 DONE 0.6s
+#5 [1/2] COPY a.txt /a.txt
+#5 DONE 0.3s
+#6 [2/2] COPY b.txt /b.txt
+#6 DONE 0.9s
+#7 exporting to docker image format
+#7 exporting layers
+#7 exporting layers 0.7s done
+#7 sending tarball 0.0s done
+#7 DONE 1.0s
+#8 exporting cache to registry
+#8 preparing build cache for export
+#8 preparing build cache for export 0.5s done
+#8 sending cache export
+#8 writing layer sha256:41e7a539f3a95bed16ca8b0b5ba91f4214caaa6ac893ebf222543256d22c4011
+#8 sending cache export 0.1s done
+#8 writing layer sha256:41e7a539f3a95bed16ca8b0b5ba91f4214caaa6ac893ebf222543256d22c4011 0.0s done
+#8 writing layer sha256:1a672b239bc62a55bd644fb60a45c9673c006b4e2d6c74adcce13c1a74cfb8ec 0.0s done
+#8 writing config sha256:769c388a7ef479d962381192110ab330e2637f741e00e3dec70e42ed2b0d5eb2 0.0s done
+#8 writing cache image manifest sha256:4600c52afc4570ade80c91019f2792fd98baa87e2b52ed8cc8a12309256a70f7 0.0s done
+#8 DONE 0.6s
+------
+ > importing cache manifest from registry.example:5000/kodus-ci/o-test/e-test/cache:s-smoke:
+------

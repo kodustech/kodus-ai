@@ -29,11 +29,13 @@ export class RepositoryService implements IRepositoryService {
         return this.repositoryRepository.findOrCreate(params);
     }
 
-    findByExternalId(
-        platform: string,
-        externalId: string,
-    ): Promise<RepositoryModel | null> {
-        return this.repositoryRepository.findByExternalId(platform, externalId);
+    findForConnection(params: {
+        platform: string;
+        externalId: string;
+        teamId: string;
+        integrationId?: string;
+    }): Promise<RepositoryModel | null> {
+        return this.repositoryRepository.findForConnection(params);
     }
 
     findById(uuid: string): Promise<RepositoryModel | null> {
@@ -50,5 +52,22 @@ export class RepositoryService implements IRepositoryService {
         },
     ): Promise<void> {
         return this.repositoryRepository.updateGraphStatus(uuid, status, extra);
+    }
+
+    deferMergeDuringBuild(
+        uuid: string,
+        mergeSha: string | undefined,
+    ): Promise<boolean> {
+        return this.repositoryRepository.deferMergeDuringBuild(uuid, mergeSha);
+    }
+
+    clearMergeDeferredDuringBuild(
+        uuid: string,
+        mergeSha: string,
+    ): Promise<void> {
+        return this.repositoryRepository.clearMergeDeferredDuringBuild(
+            uuid,
+            mergeSha,
+        );
     }
 }

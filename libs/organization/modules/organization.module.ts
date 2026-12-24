@@ -9,6 +9,7 @@ import { GetOrganizationNameUseCase } from '../application/use-cases/organizatio
 import { GetOrganizationsByDomainUseCase } from '../application/use-cases/organization/get-organizations-domain.use-case';
 import { GetReleaseTrackUseCase } from '../application/use-cases/organization/get-release-track.use-case';
 import { UpdateInfoOrganizationAndPhoneUseCase } from '../application/use-cases/organization/update-infos.use-case';
+import { UpdateOrganizationNameUseCase } from '../application/use-cases/organization/update-organization-name.use-case';
 import { ORGANIZATION_REPOSITORY_TOKEN } from '../domain/organization/contracts/organization.repository.contract';
 import { ORGANIZATION_SERVICE_TOKEN } from '../domain/organization/contracts/organization.service.contract';
 import { OrganizationDatabaseRepository } from '../infrastructure/adapters/repositories/organization.repository';
@@ -31,6 +32,7 @@ import { TeamModule } from './team.module';
     providers: [
         GetOrganizationNameUseCase,
         UpdateInfoOrganizationAndPhoneUseCase,
+        UpdateOrganizationNameUseCase,
         GetOrganizationsByDomainUseCase,
         GetReleaseTrackUseCase,
         {
@@ -47,6 +49,7 @@ import { TeamModule } from './team.module';
         ORGANIZATION_REPOSITORY_TOKEN,
         GetOrganizationNameUseCase,
         UpdateInfoOrganizationAndPhoneUseCase,
+        UpdateOrganizationNameUseCase,
         GetOrganizationsByDomainUseCase,
         GetReleaseTrackUseCase,
     ],

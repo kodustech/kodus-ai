@@ -63,6 +63,10 @@ concurrency:
     group: selfhosted-release
     cancel-in-progress: false
 
+# Least privilege by default; each job declares what it needs.
+permissions:
+    contents: read
+
 jobs:
     # ----------------------------------------------------------------
     # Cloud gate (scheduled Friday train only): run the FULL cloud matrix
@@ -404,6 +408,7 @@ jobs:
                   output: "trivy-api.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-webhook
@@ -414,6 +419,7 @@ jobs:
                   output: "trivy-webhook.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-worker
@@ -424,6 +430,7 @@ jobs:
                   output: "trivy-worker.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-web
@@ -434,6 +441,7 @@ jobs:
                   output: "trivy-web.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-mcp-manager
@@ -444,6 +452,7 @@ jobs:
                   output: "trivy-mcp-manager.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Upload Trivy SARIF — api

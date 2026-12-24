@@ -1,6 +1,7 @@
 import { createLogger } from '@libs/core/log/logger';
 import { Injectable, Inject } from '@nestjs/common';
 
+import { WebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { IJobProcessorService } from '@libs/core/workflow/domain/contracts/job-processor.service.contract';
@@ -39,15 +40,15 @@ export class WebhookProcessingJobProcessorService implements IJobProcessorServic
         @Inject(WORKFLOW_JOB_REPOSITORY_TOKEN)
         private readonly jobRepository: IWorkflowJobRepository,
         @Inject('GITHUB_WEBHOOK_HANDLER')
-        private readonly githubPullRequestHandler: IWebhookEventHandler,
+        githubPullRequestHandler: IWebhookEventHandler,
         @Inject('GITLAB_WEBHOOK_HANDLER')
-        private readonly gitlabMergeRequestHandler: IWebhookEventHandler,
+        gitlabMergeRequestHandler: IWebhookEventHandler,
         @Inject('BITBUCKET_WEBHOOK_HANDLER')
-        private readonly bitbucketPullRequestHandler: IWebhookEventHandler,
+        bitbucketPullRequestHandler: IWebhookEventHandler,
         @Inject('AZURE_REPOS_WEBHOOK_HANDLER')
-        private readonly azureReposPullRequestHandler: IWebhookEventHandler,
+        azureReposPullRequestHandler: IWebhookEventHandler,
         @Inject('FORGEJO_WEBHOOK_HANDLER')
-        private readonly forgejoPullRequestHandler: IWebhookEventHandler,
+        forgejoPullRequestHandler: IWebhookEventHandler,
         private readonly observability?: ObservabilityService,
     ) {
         // Initialize handlers map
@@ -99,8 +100,7 @@ export class WebhookProcessingJobProcessorService implements IJobProcessorServic
 
             try {
                 const platformType = job.metadata?.platformType as
-                    | PlatformType
-                    | undefined;
+                    PlatformType | undefined;
                 if (!platformType) {
                     throw new Error(
                         `Job ${jobId} missing platformType in metadata`,
@@ -126,6 +126,8 @@ export class WebhookProcessingJobProcessorService implements IJobProcessorServic
                     platformType,
                     event,
                     correlationId: job.correlationId,
+                    signature: (job.metadata?.signature ??
+                        null) as WebhookSignature | null,
                 };
 
                 // Check if handler can handle this event

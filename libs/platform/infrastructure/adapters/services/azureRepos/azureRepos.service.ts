@@ -1,5 +1,13 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
+import {
+    azureOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
+import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import type {
     ApprovalTeamMembership,
     ApprovalTeamMembershipParams,
@@ -8,12 +16,18 @@ import {
     is429Error,
     isTransientFetchError,
 } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, NotFoundException } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import pLimit from 'p-limit';
 import { v4 } from 'uuid';
 
 import {
+    CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     IntegrationCategory,
     IntegrationConfigKey,
@@ -43,6 +57,10 @@ import {
     INTEGRATION_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrations/contracts/integration.service.contracts';
 import { ICodeManagementService } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 
 import {
     CheckEvidence,
@@ -81,6 +99,15 @@ import {
     TranslationsCategory,
 } from '@libs/common/utils/translations/translations';
 import {
+    azureWebhookToken,
+    signsExistingWebhooks,
+    webhookSecretUpgradePolicy,
+} from '@libs/common/utils/webhooks/webhookSignature';
+import {
+    assertAzureOrganizationName,
+    isAzureOrganizationName,
+} from './azure-organization-name';
+import {
     generateWebhookToken,
     validateWebhookToken,
 } from '@libs/common/utils/webhooks/webhookTokenCrypto';
@@ -108,6 +135,7 @@ import {
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import {
     isDeniedStatus,
+    providerErrorStatus,
     RepositoryAccessDiagnosis,
     summarizeProviderError,
     UNKNOWN_REPOSITORY_ACCESS,
@@ -123,7 +151,27 @@ import {
     EMPTY_REPO_SEED_CONTENT,
     EMPTY_REPO_SEED_PATH,
 } from '../code-management-defaults.constants';
-import { AzureReposRequestHelper } from './azure-repos-request-helper';
+import {
+    AZURE_DEVOPS_AUTH_HEADERS,
+    AzureReposRequestHelper,
+} from './azure-repos-request-helper';
+import {
+    azureArchiveUrl,
+    azureBranchRefUrl,
+    azureItemAtCommitUrl,
+    azureRepositoryUrl,
+    azureRuntimeSourceOf,
+    type AzureRuntimeSource,
+} from './azure-repos-runtime-source';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import {
+    COMMIT_SHA_PATTERN,
+    RepositoryDownloadTokenError,
+} from '../github/repository-download-token';
+import { integrationGuardedFetch } from '@libs/llm/gateway-address-guard';
 import {
     AZURE_FILE_DIFF_TIMEOUT_MS,
     createFilePatchYielding,
@@ -150,6 +198,17 @@ let azureWebhookPassSeq = 0;
 // guard in create-repositories.ts uses.
 const azureWebhookPassInFlight = new Set<string>();
 const azureWebhookPassRerunRequested = new Set<string>();
+
+/**
+ * Azure thread states a person uses to close a finding: fixed, closed, won't
+ * fix and by design. Only active and pending threads are still open.
+ */
+const RESOLVED_THREAD_STATUSES = new Set<unknown>([
+    'fixed',
+    'closed',
+    'wontFix',
+    'byDesign',
+]);
 
 @IntegrationServiceDecorator(PlatformType.AZURE_REPOS, 'codeManagement')
 export class AzureReposService implements Omit<
@@ -999,6 +1058,63 @@ export class AzureReposService implements Omit<
         }
     }
 
+    /** Whether a branch policy reset Kody's vote on a push (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.id || !prNumber) return null;
+        try {
+            const { orgName, token } = await this.getAuthDetails(
+                organizationAndTeamData,
+            );
+            const projectId = await this.getProjectIdFromRepository(
+                organizationAndTeamData,
+                repository.id,
+            );
+            const request = {
+                orgName,
+                token,
+                projectId,
+                repositoryId: repository.id,
+                prId: prNumber,
+            };
+            const [kodyId, reviewers, threads] = await Promise.all([
+                this.azureReposRequestHelper.getAuthenticatedUserId({
+                    orgName,
+                    token,
+                }),
+                this.azureReposRequestHelper.getListOfPullRequestReviewers(
+                    request,
+                ),
+                this.azureReposRequestHelper.getPullRequestComments(request),
+            ]);
+            if (!kodyId || !Array.isArray(reviewers) || !Array.isArray(threads))
+                return null;
+            return azureOwnApprovalState({
+                kodyId,
+                currentVote: reviewers.find(
+                    (reviewer) => reviewer.id === kodyId,
+                )?.vote,
+                threads: threads as any[],
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's vote history on PR #${prNumber}`,
+                context: AzureReposService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
+                },
+            });
+            return null;
+        }
+    }
+
     async checkIfPullRequestShouldBeApproved(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         prNumber: number;
@@ -1429,9 +1545,9 @@ export class AzureReposService implements Omit<
                         body: note.content,
                         createdAt: note.publishedDate,
                         originalCommit: commitId,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: note.author?.id,
                             username: note.author?.uniqueName,
@@ -1494,6 +1610,8 @@ export class AzureReposService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
         prNumber: number;
+        /** Throw a failed listing instead of answering null, as the other platforms do. */
+        failOnError?: boolean;
     }): Promise<any[] | null> {
         try {
             const { organizationAndTeamData, repository, prNumber } = params;
@@ -1531,9 +1649,9 @@ export class AzureReposService implements Omit<
                         commentType: note?.commentType,
                         body: note.content,
                         createdAt: note.publishedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         originalCommit: commitId,
                         author: {
                             id: note.author?.id,
@@ -1552,6 +1670,7 @@ export class AzureReposService implements Omit<
                 error,
                 metadata: { params },
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }
@@ -1627,7 +1746,8 @@ export class AzureReposService implements Omit<
             }
 
             // Every push is an iteration that keeps its own source commit and
-            // merge base, so the earlier head is still readable after a rebase.
+            // merge base, so the earlier head is still readable after a rebase,
+            // and neither `baseBranch` nor `baseSha` is needed (#2872).
             const iterations = await this.azureReposRequestHelper.getIterations(
                 {
                     orgName,
@@ -1990,6 +2110,7 @@ export class AzureReposService implements Omit<
         repository: { name: string; id: string; project: { id: string } };
         file: { filename: string };
         pullRequest: { number: number };
+        throwOnReadError?: boolean;
     }): Promise<any | null> {
         try {
             const { organizationAndTeamData, repository, file, pullRequest } =
@@ -2077,7 +2198,13 @@ export class AzureReposService implements Omit<
                                     filePath: file.filename,
                                 },
                             );
-                    } catch {
+                    } catch (branchReadError) {
+                        if (
+                            params.throwOnReadError &&
+                            isTransientProviderError(branchReadError)
+                        ) {
+                            throw branchReadError;
+                        }
                         // Fallback: if branch lookup fails (e.g. deleted or PR merged), try latest PR commit again
                         const prNumberFallback: number | undefined = (
                             pullRequest as any
@@ -2136,6 +2263,9 @@ export class AzureReposService implements Omit<
                 error,
                 metadata: { params },
             });
+            if (params.throwOnReadError && isTransientProviderError(error)) {
+                throw error;
+            }
             return null;
         }
     }
@@ -2284,9 +2414,14 @@ export class AzureReposService implements Omit<
             // commits", NOT "the PR has no commits" — swallowing it as null
             // makes createLineComments anchor nothing and the review ships
             // with zero inline comments while reporting success (same class
-            // observed live on the bitbucket path, 2026-07-29). Re-throw so
-            // callers can tell an empty list apart from a failed fetch.
-            if (is429Error(error) || isTransientFetchError(error)) {
+            // observed live on the bitbucket path, 2026-07-29), and neither
+            // does a refused credential (#2202). Re-throw so callers can tell
+            // an empty list apart from a failed fetch.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
                 throw error;
             }
             return null;
@@ -2298,10 +2433,16 @@ export class AzureReposService implements Omit<
         repository: { name: string; id: string };
         prNumber: number;
         body: string;
+        resolved?: boolean;
     }): Promise<any | null> {
         try {
-            const { organizationAndTeamData, repository, prNumber, body } =
-                params;
+            const {
+                organizationAndTeamData,
+                repository,
+                prNumber,
+                body,
+                resolved,
+            } = params;
 
             const { orgName, token } = await this.getAuthDetails(
                 organizationAndTeamData,
@@ -2320,6 +2461,7 @@ export class AzureReposService implements Omit<
                     repositoryId: repository.id,
                     prId: prNumber,
                     comment: body,
+                    resolved,
                 });
 
             if (!comment?.comments?.[0]?.id) {
@@ -2358,6 +2500,8 @@ export class AzureReposService implements Omit<
         commentId: number;
         body: string;
         threadId?: number;
+        /** Throw the failure (with its HTTP status) instead of answering null. */
+        failOnError?: boolean;
     }): Promise<any | null> {
         try {
             const {
@@ -2396,6 +2540,7 @@ export class AzureReposService implements Omit<
                 error,
                 metadata: { params },
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }
@@ -2468,6 +2613,283 @@ export class AzureReposService implements Omit<
         return defaultBranch;
     }
 
+    // ---- Kody Runtime (code-management.interface.ts): the source archive and the reads its trigger makes ----
+
+    /** The connection the Runtime reads with; throws `unsupported_auth` without a PAT. */
+    private async runtimeSourceOf(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<AzureRuntimeSource> {
+        return azureRuntimeSourceOf(
+            await this.getAuthDetails(organizationAndTeamData),
+            decrypt,
+        );
+    }
+
+    /** A server is dialed through the guard every org-typed Git server goes through. */
+    private runtimeFetch(
+        source: AzureRuntimeSource,
+        url: string,
+        accept: string,
+        signal?: AbortSignal,
+    ): Promise<Response> {
+        const send: typeof fetch = source.server
+            ? integrationGuardedFetch(undefined, 'Git server')
+            : fetch;
+        return send(url, {
+            headers: {
+                Authorization: source.authorization,
+                Accept: accept,
+                ...AZURE_DEVOPS_AUTH_HEADERS,
+            },
+            // A redirect could carry the PAT to another host: none is followed.
+            redirect: 'manual',
+            signal,
+        });
+    }
+
+    /**
+     * The Runtime archive: the Items API zip of the whole tree at one commit
+     * (Azure Repos serves no tarball), downloaded with the stored PAT.
+     */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const { organizationAndTeamData, repository, sha } = params;
+        if (!repository?.id || !COMMIT_SHA_PATTERN.test(sha)) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source archive needs the Azure Repos repository id and a full commit SHA',
+            );
+        }
+        const source = await this.runtimeSourceOf(organizationAndTeamData);
+        const projectId = await this.runtimeProjectIdOf(
+            organizationAndTeamData,
+            repository.id,
+        );
+        // Not in the team's repository listing: the repository is not there for this team.
+        if (!projectId) return { status: 404 };
+        const response = await this.runtimeFetch(
+            source,
+            azureArchiveUrl(source.apiBase, projectId, repository.id, sha),
+            'application/zip',
+            params.signal,
+        );
+        if (response.status !== 200 || !response.body) {
+            await response.body?.cancel().catch(() => undefined);
+            return { status: response.status === 200 ? 502 : response.status };
+        }
+        const length = Number(response.headers.get('content-length'));
+        return {
+            status: 200,
+            body: response.body,
+            ...(Number.isSafeInteger(length) && length > 0
+                ? { contentLength: length }
+                : {}),
+            format: 'zip',
+            apiHost: source.apiHost,
+        };
+    }
+
+    /** dev.azure.com, or the Azure DevOps Server host, from the stored connection only. */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        return (await this.runtimeSourceOf(organizationAndTeamData)).apiHost;
+    }
+
+    /** The repository's default branch and the commit its ref points at (refs API). */
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const { organizationAndTeamData, repository } = params;
+        const source = await this.runtimeSourceOf(organizationAndTeamData);
+        const projectId = await this.runtimeProjectIdOf(
+            organizationAndTeamData,
+            repository.id,
+        );
+        if (!projectId) return null;
+        const repo = await this.runtimeJson<{ defaultBranch?: string }>(
+            source,
+            azureRepositoryUrl(source.apiBase, projectId, repository.id),
+        );
+        // An empty repository has no defaultBranch.
+        const ref = repo?.defaultBranch;
+        if (!ref?.startsWith('refs/heads/')) return null;
+        const branch = ref.slice('refs/heads/'.length);
+        const refs = await this.runtimeJson<{
+            value?: Array<{ name?: string; objectId?: string }>;
+        }>(
+            source,
+            azureBranchRefUrl(source.apiBase, projectId, repository.id, branch),
+        );
+        const sha = refs?.value
+            ?.find((r) => r?.name === ref)
+            ?.objectId?.toLowerCase();
+        return sha && COMMIT_SHA_PATTERN.test(sha) ? { branch, sha } : null;
+    }
+
+    /** One file's text at an exact commit; null when not there, an error past maxBytes. */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const { organizationAndTeamData, repository, path, ref, maxBytes } =
+            params;
+        // Commit only: a branch name would move under the caller.
+        if (!COMMIT_SHA_PATTERN.test(ref)) {
+            throw new Error('getFileContentAtRef needs a full commit SHA');
+        }
+        const source = await this.runtimeSourceOf(organizationAndTeamData);
+        const projectId = await this.runtimeProjectIdOf(
+            organizationAndTeamData,
+            repository.id,
+        );
+        if (!projectId) return null;
+        const item = await this.runtimeJson<{
+            isFolder?: boolean;
+            gitObjectType?: string;
+            content?: string;
+        }>(
+            source,
+            azureItemAtCommitUrl(
+                source.apiBase,
+                projectId,
+                repository.id,
+                path,
+                ref,
+            ),
+        );
+        if (
+            !item ||
+            item.isFolder ||
+            (item.gitObjectType && item.gitObjectType !== 'blob')
+        ) {
+            return null;
+        }
+        const content = typeof item.content === 'string' ? item.content : '';
+        if (Buffer.byteLength(content, 'utf8') > maxBytes) {
+            throw new Error(`File ${path} is larger than ${maxBytes} bytes`);
+        }
+        return content;
+    }
+
+    /**
+     * A pull request comment as Azure Repos stores it. A comment id is unique
+     * only within its thread, so the thread is required: given apart, or in
+     * the Kody Runtime's id, the thread id followed by the comment id padded
+     * to 6 digits (azure-runtime-events.ts azureRuntimeCommentId).
+     */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const named = Number(params.commentId);
+        const inRuntimeId =
+            params.threadId === undefined && named > 999_999;
+        const commentId = inRuntimeId ? named % 1_000_000 : named;
+        const threadId = inRuntimeId
+            ? Math.floor(named / 1_000_000)
+            : Number(params.threadId);
+        const pullRequestId = Number(params.pullRequestNumber);
+        if (
+            !Number.isSafeInteger(named) ||
+            !Number.isSafeInteger(commentId) ||
+            !Number.isSafeInteger(threadId) ||
+            !Number.isSafeInteger(pullRequestId) ||
+            !params.repository.id
+        ) {
+            return undefined;
+        }
+        try {
+            const { orgName, token } = await this.getAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const projectId = await this.getProjectIdFromRepository(
+                params.organizationAndTeamData,
+                params.repository.id,
+            );
+            if (!orgName || !token || !projectId) {
+                return undefined;
+            }
+            const threads =
+                await this.azureReposRequestHelper.getPullRequestComments({
+                    orgName,
+                    token,
+                    projectId,
+                    repositoryId: params.repository.id,
+                    prId: pullRequestId,
+                });
+            const comment = threads
+                ?.find((thread) => Number(thread.id) === threadId)
+                ?.comments?.find((c) => Number(c.id) === commentId);
+            if (!comment || (comment as { isDeleted?: boolean }).isDeleted) {
+                return null;
+            }
+            return {
+                login: comment.author?.uniqueName ?? '',
+                authorId: comment.author?.id || undefined,
+                body: comment.content ?? '',
+                pullRequestNumber: pullRequestId,
+            };
+        } catch (error) {
+            if (providerErrorStatus(error) === 404) {
+                return null;
+            }
+            this.logger.warn({
+                message: 'Could not read a pull request comment',
+                context: AzureReposService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    teamId: params.organizationAndTeamData.teamId,
+                    repositoryId: params.repository.id,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
+        }
+    }
+
+    /**
+     * Not answered (undefined): Azure DevOps evaluates a repository's
+     * Contribute permission only for the caller's own identity (Security >
+     * Permissions), and the PAT is not the commenter's, so no reliable
+     * per-user answer exists. The Runtime trigger then fails closed.
+     */
+    async userCanWrite(_params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name?: string; owner?: string };
+        userId?: string | number;
+        login?: string;
+    }): Promise<boolean | undefined> {
+        return undefined;
+    }
+
+    /** A JSON read: 404 is null, any other non-200 throws (status only, never the credential). */
+    private async runtimeJson<T>(
+        source: AzureRuntimeSource,
+        url: string,
+    ): Promise<T | null> {
+        const response = await this.runtimeFetch(
+            source,
+            url,
+            'application/json',
+        );
+        if (response.status === 404) {
+            await response.body?.cancel().catch(() => undefined);
+            return null;
+        }
+        if (response.status !== 200) {
+            await response.body?.cancel().catch(() => undefined);
+            throw new Error(`Azure Repos answered ${response.status}`);
+        }
+        return (await response.json()) as T;
+    }
+
     async getPullRequestReviewComments(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
@@ -2502,9 +2924,9 @@ export class AzureReposService implements Omit<
                         body: comment.content ?? '',
                         createdAt: comment.publishedDate,
                         updatedAt: comment.lastUpdatedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: comment.author?.id,
                             username: comment.author?.displayName,
@@ -2708,12 +3130,14 @@ export class AzureReposService implements Omit<
             }
 
             const { orgName, token } = authDetails;
+            assertAzureOrganizationName(orgName);
 
             const instance = axios.create({
                 baseURL: `https://vssps.dev.azure.com/${orgName}`,
                 headers: {
                     'Authorization': `Basic ${Buffer.from(`:${decrypt(token)}`).toString('base64')}`,
                     'Content-Type': 'application/json',
+                    ...AZURE_DEVOPS_AUTH_HEADERS,
                 },
             });
 
@@ -2923,7 +3347,10 @@ export class AzureReposService implements Omit<
                         passId,
                         subscriptionIndex,
                         organizationAndTeamData?.teamId,
-                        { rethrow: true },
+                        {
+                            rethrow: true,
+                            signExisting: signsExistingWebhooks(azureAuthDetail),
+                        },
                     );
                 },
                 labels,
@@ -3094,15 +3521,31 @@ export class AzureReposService implements Omit<
             // had expired got deleted by the create side and again by the
             // prune, while its freshly created replacement turned into a new
             // duplicate.
-            const { removed: pruned, surviving } =
-                await this.pruneSubscriptionsOutsideSelection({
-                    passId,
-                    orgName: azureAuthDetail.orgName,
-                    token: azureAuthDetail.token,
-                    selection,
-                    existingSubscriptions,
-                    teamId: organizationAndTeamData?.teamId,
+            //
+            // Subscriptions carry the team, not the connection, so the prune
+            // keeps whatever any Azure connection of the team selects: one
+            // connection's pass must not unsubscribe another's repositories.
+            // Unreadable selections prune nothing.
+            const teamSelection = await this.teamAzureSelection(
+                organizationAndTeamData,
+            );
+            if (!teamSelection) {
+                this.logger.warn({
+                    message: `[AZURE-HOOKS] pass ${passId} | the team's Azure selections could not be read; nothing pruned`,
+                    context: this.createWebhook.name,
+                    metadata: { passId, organizationAndTeamData },
                 });
+            }
+            const { removed: pruned, surviving } = teamSelection
+                ? await this.pruneSubscriptionsOutsideSelection({
+                      passId,
+                      orgName: azureAuthDetail.orgName,
+                      token: azureAuthDetail.token,
+                      selection: [...selection, ...teamSelection],
+                      existingSubscriptions,
+                      teamId: organizationAndTeamData?.teamId,
+                  })
+                : { removed: 0, surviving: existingSubscriptions };
 
             // One index for the whole pass. The create side used to rescan the
             // organization-wide snapshot once per repository per event type,
@@ -3127,7 +3570,10 @@ export class AzureReposService implements Omit<
                 ]);
             }
 
+            let failures = 0;
+            let sharedTokenKept = false;
             for (const repo of selection) {
+                // Each failure is logged where it happens; the pass goes on.
                 await this.createNotificationChannel(
                     repo?.project?.id,
                     azureAuthDetail.token,
@@ -3136,7 +3582,37 @@ export class AzureReposService implements Omit<
                     passId,
                     subscriptionIndex,
                     organizationAndTeamData?.teamId,
-                );
+                    {
+                        rethrow: true,
+                        signExisting: signsExistingWebhooks(azureAuthDetail),
+                        onSharedTokenKept: () => {
+                            sharedTokenKept = true;
+                        },
+                    },
+                ).catch(() => {
+                    failures += 1;
+                });
+            }
+
+            // Every selected repository's subscriptions now carry its own
+            // token, so the token used before can be refused for this
+            // connection.
+            if (selection.length && failures === 0 && !sharedTokenKept) {
+                const integrationId = (
+                    await this.integrationService.findOne({
+                        organization: {
+                            uuid: organizationAndTeamData.organizationId,
+                        },
+                        team: { uuid: organizationAndTeamData.teamId },
+                        ...connectionScope(organizationAndTeamData),
+                        platform: PlatformType.AZURE_REPOS,
+                    })
+                )?.uuid;
+                if (integrationId) {
+                    await this.authIntegrationService.markWebhooksSigned(
+                        integrationId,
+                    );
+                }
             }
 
             this.logger.log({
@@ -3161,11 +3637,47 @@ export class AzureReposService implements Omit<
         }
     }
 
+    /**
+     * Every repository the team's active Azure connections select, or null
+     * when a selection cannot be read.
+     */
+    private async teamAzureSelection(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<Repositories[] | null> {
+        try {
+            const configs =
+                (await this.integrationConfigService.findAllOfTeamByConfigKey(
+                    IntegrationConfigKey.REPOSITORIES,
+                    organizationAndTeamData,
+                )) ?? [];
+            return configs
+                .filter(
+                    (config) =>
+                        config?.integration?.platform ===
+                        PlatformType.AZURE_REPOS,
+                )
+                .flatMap((config) =>
+                    Array.isArray(config.configValue)
+                        ? (config.configValue as Repositories[])
+                        : [],
+                );
+        } catch (error) {
+            this.logger.error({
+                message: "Could not read the team's Azure selections",
+                context: AzureReposService.name,
+                error,
+                metadata: { organizationAndTeamData },
+            });
+            return null;
+        }
+    }
+
     async createAuthIntegration(params: any): Promise<any> {
         try {
-            const res: {
+            let res: {
                 success: boolean;
                 status?: CreateAuthIntegrationStatus;
+                integrationId?: string;
             } = { success: true, status: CreateAuthIntegrationStatus.SUCCESS };
             if (params && params?.authMode === AuthMode.OAUTH) {
                 throw new BadRequestException(
@@ -3176,15 +3688,18 @@ export class AzureReposService implements Omit<
                 params?.authMode === AuthMode.TOKEN &&
                 params.token
             ) {
-                const res = await this.authenticateWithToken({
+                res = await this.authenticateWithToken({
                     organizationAndTeamData: params.organizationAndTeamData,
                     token: params.token,
                     orgUrl: params.orgUrl,
                     orgName: params.orgName,
+                    newConnection: params.newConnection,
                 });
 
                 if (!res.success) {
-                    throw new BadRequestException(res.status);
+                    throw new BadRequestException(
+                        'Azure DevOps shows no repositories this token can read in the organization. Check the organization name and that the token has the Code (Read) scope.',
+                    );
                 }
             }
 
@@ -3205,9 +3720,16 @@ export class AzureReposService implements Omit<
         orgUrl: string;
         token: string;
         orgName: string;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             const { organizationAndTeamData, token, orgUrl, orgName } = params;
+
+            if (!isAzureOrganizationName(orgName)) {
+                throw new BadRequestException(
+                    'The organization name is not valid. Use the name as it appears in the Azure DevOps address, without slashes.',
+                );
+            }
 
             const authDetails: AzureReposAuthDetail = {
                 orgUrl: orgUrl,
@@ -3226,15 +3748,14 @@ export class AzureReposService implements Omit<
                 return checkRepos;
             }
 
-            const integration = await this.integrationService.findOne({
-                organization: {
-                    uuid: organizationAndTeamData.organizationId,
-                },
-                team: { uuid: organizationAndTeamData.teamId },
-                platform: PlatformType.AZURE_REPOS,
-            });
+            const integration =
+                await this.integrationService.connectionToUpdate(
+                    organizationAndTeamData,
+                    PlatformType.AZURE_REPOS,
+                    params?.newConnection,
+                );
 
-            await this.handleIntegration(
+            const integrationId = await this.handleIntegration(
                 integration,
                 authDetails,
                 organizationAndTeamData,
@@ -3243,6 +3764,7 @@ export class AzureReposService implements Omit<
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
+                integrationId,
             };
         } catch (err) {
             const linkError = toIntegrationLinkError(err, 'Azure Repos');
@@ -3296,71 +3818,61 @@ export class AzureReposService implements Omit<
         return user ?? null;
     }
 
+    /**
+     * Whether the token reads a repository in the organization. A host error
+     * is thrown, not read as "no repositories": the link words what Azure
+     * DevOps said (a refused token, an unknown organization).
+     */
     private async checkRepositoryPermissions(params: {
         token: string;
         orgUrl: string;
         orgName: string;
     }) {
-        try {
-            const projects = await this.azureReposRequestHelper.getProjects({
-                orgName: params.orgName,
-                token: params.token,
-            });
+        const projects = await this.azureReposRequestHelper.getProjects({
+            orgName: params.orgName,
+            token: params.token,
+        });
 
-            const repositories = [];
-
-            for (const project of projects) {
-                const prjectRepositories =
-                    await this.azureReposRequestHelper.getRepositories({
-                        orgName: params.orgName,
-                        token: params.token,
-                        projectId: project.id,
-                    });
-
-                repositories.push(...prjectRepositories);
-            }
-
-            if (repositories.length === 0) {
+        for (const project of projects) {
+            const projectRepositories =
+                await this.azureReposRequestHelper.getRepositories({
+                    orgName: params.orgName,
+                    token: params.token,
+                    projectId: project.id,
+                });
+            if (projectRepositories?.length) {
                 return {
-                    success: false,
-                    status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+                    success: true,
+                    status: CreateAuthIntegrationStatus.SUCCESS,
                 };
             }
-
-            return {
-                success: true,
-                status: CreateAuthIntegrationStatus.SUCCESS,
-            };
-        } catch (error) {
-            this.logger.error({
-                message:
-                    'Failed to list repositories when creating integration',
-                context: this.checkRepositoryPermissions.name,
-                error: error,
-                metadata: { params },
-            });
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
         }
+
+        return {
+            success: false,
+            status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+        };
     }
 
     async handleIntegration(
         integration: IntegrationEntity | null,
         authDetails: AzureReposAuthDetail,
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         if (!integration) {
-            await this.addAccessToken(organizationAndTeamData, authDetails);
-        } else {
-            await this.updateAuthIntegration({
+            const created = await this.addAccessToken(
                 organizationAndTeamData,
-                authIntegrationId: integration?.authIntegration?.uuid,
-                integrationId: integration?.uuid,
                 authDetails,
-            });
+            );
+            return created?.uuid;
         }
+        await this.updateAuthIntegration({
+            organizationAndTeamData,
+            authIntegrationId: integration?.authIntegration?.uuid,
+            integrationId: integration?.uuid,
+            authDetails,
+        });
+        return integration?.uuid;
     }
 
     async addAccessToken(
@@ -3409,6 +3921,7 @@ export class AzureReposService implements Omit<
                 team: {
                     uuid: params.organizationAndTeamData.teamId,
                 },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.AZURE_REPOS,
             });
 
@@ -3426,19 +3939,34 @@ export class AzureReposService implements Omit<
                 },
             });
 
+            // The given credential replaces the stored one; a field it
+            // leaves out or leaves blank keeps its stored value.
+            const isGiven = (value: unknown): boolean =>
+                value !== undefined &&
+                value !== null &&
+                !(typeof value === 'string' && !value.trim());
+            const given = Object.fromEntries(
+                Object.entries(params.authDetails ?? {}).filter(([, value]) =>
+                    isGiven(value),
+                ),
+            );
+            const storedOrganization =
+                authIntegration?.authDetails?.organization;
+            const givenOrganization = params.authDetails?.organization;
+
             await this.authIntegrationService.update(
                 { uuid: authIntegration?.uuid },
                 {
                     authDetails: {
                         ...authIntegration?.authDetails,
+                        ...given,
                         organization: {
-                            id:
-                                params.authDetails.organization?.id ??
-                                authIntegration?.authDetails?.organization?.id,
-                            name:
-                                params.authDetails.organization?.name ??
-                                authIntegration?.authDetails?.organization
-                                    ?.name,
+                            id: isGiven(givenOrganization?.id)
+                                ? givenOrganization.id
+                                : storedOrganization?.id,
+                            name: isGiven(givenOrganization?.name)
+                                ? givenOrganization.name
+                                : storedOrganization?.name,
                         },
                     },
                 },
@@ -3469,9 +3997,15 @@ export class AzureReposService implements Omit<
                 team: {
                     uuid: params.organizationAndTeamData.teamId,
                 },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.AZURE_REPOS,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -3482,6 +4016,9 @@ export class AzureReposService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Deliberately not awaited (webhook creation must not block the
@@ -3503,6 +4040,7 @@ export class AzureReposService implements Omit<
                 );
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             this.logger.error({
                 message: 'Error to create or update integration config',
                 context: this.createOrUpdateIntegrationConfig.name,
@@ -3518,6 +4056,7 @@ export class AzureReposService implements Omit<
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
         filters?: {
             startDate: string;
@@ -3541,10 +4080,28 @@ export class AzureReposService implements Omit<
                 }created_on <= "${filters.endDate}"`;
             }
 
-            const projectId = await this.getProjectIdFromRepository(
-                organizationAndTeamData,
-                repository.id,
-            );
+            // The repository may come from the host listing rather than the
+            // saved selection (the past-reviewers list reads every repository),
+            // so the project it was listed under is used before the config read.
+            const projectId =
+                repository.project?.id ??
+                (await this.getProjectIdFromRepository(
+                    organizationAndTeamData,
+                    repository.id,
+                ));
+
+            if (!projectId) {
+                this.logger.error({
+                    message: 'No project to read pull requests from',
+                    context: this.getPullRequestsByRepository.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        repositoryId: repository?.id,
+                        reason: 'missing_project',
+                    },
+                });
+                return null;
+            }
 
             const pullRequests =
                 await this.azureReposRequestHelper.getPullRequestsByRepo({
@@ -3899,11 +4456,13 @@ export class AzureReposService implements Omit<
     }
 
     async countReactions(params: {
+        summaryIds?: (number | string)[];
         comments: any[];
         pr: any;
     }): Promise<any[] | null> {
         try {
             const { comments, pr } = params;
+            const summaryIds = new Set(params.summaryIds);
 
             const thumbsUpText = '👍';
             const thumbsDownText = '👎';
@@ -3911,7 +4470,9 @@ export class AzureReposService implements Omit<
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        comment.replies && comment.replies.length > 0,
+                        Array.isArray(comment.replies) &&
+                        (comment.replies.length > 0 ||
+                            summaryIds.has(comment.threadId)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -3966,7 +4527,11 @@ export class AzureReposService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter((comment) => comment.totalReactions > 0)
+                    .filter(
+                        (comment) =>
+                            comment.totalReactions > 0 ||
+                            summaryIds.has(comment.threadId),
+                    )
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,
@@ -4034,6 +4599,7 @@ export class AzureReposService implements Omit<
                 team: {
                     uuid: organizationAndTeamData.teamId,
                 },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.AZURE_REPOS,
             });
 
@@ -4711,6 +5277,27 @@ export class AzureReposService implements Omit<
         }
     }
 
+    /**
+     * The repository's project for a Kody Runtime call: null when the team's
+     * repository listing does not hold it; a failed lookup is thrown, never
+     * read as "not there".
+     */
+    private async runtimeProjectIdOf(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repositoryId: string,
+    ): Promise<string | null> {
+        const repositories =
+            await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                organizationAndTeamData,
+                IntegrationConfigKey.REPOSITORIES,
+            );
+        if (!Array.isArray(repositories)) return null;
+        const repo = (repositories as Repositories[]).find(
+            (r) => r?.id === repositoryId,
+        );
+        return repo?.project?.id || null;
+    }
+
     private async getProjectIdFromRepository(
         organizationAndTeamData: OrganizationAndTeamData,
         repositoryId: string,
@@ -4728,7 +5315,7 @@ export class AzureReposService implements Omit<
 
         const repo = repositories.find((repo) => repo.id === repositoryId);
 
-        return repo.project.id || null;
+        return repo?.project?.id || null;
     }
 
     private async getRepoById(
@@ -4747,30 +5334,6 @@ export class AzureReposService implements Omit<
         }
 
         return repositories.find((repo) => repo.id === repositoryId);
-    }
-
-    private extractDiffStatsFromPatch(patch: string): {
-        additions: number;
-        deletions: number;
-        patch: string;
-    } {
-        const lines = patch.split('\n');
-        let additions = 0;
-        let deletions = 0;
-
-        for (const line of lines) {
-            if (line.startsWith('+') && !line.startsWith('+++')) {
-                additions++;
-            } else if (line.startsWith('-') && !line.startsWith('---')) {
-                deletions++;
-            }
-        }
-
-        return {
-            additions,
-            deletions,
-            patch,
-        };
     }
 
     async verifyConnection(
@@ -4798,6 +5361,7 @@ export class AzureReposService implements Omit<
                     team: {
                         uuid: params.organizationAndTeamData.teamId,
                     },
+                    ...connectionScope(params.organizationAndTeamData),
                     platform: PlatformType.AZURE_REPOS,
                     status: true,
                 }),
@@ -4837,6 +5401,8 @@ export class AzureReposService implements Omit<
         try {
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
+                team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.AZURE_REPOS,
             });
 
@@ -4872,6 +5438,7 @@ export class AzureReposService implements Omit<
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.AZURE_REPOS,
             });
 
@@ -5055,11 +5622,18 @@ export class AzureReposService implements Omit<
                 // accept. Looking at the token alone can keep a subscription
                 // Azure has disabled and delete the enabled one beside it,
                 // which reads as "converged" while no event arrives.
+                // The shared token is still accepted by the receiver, so a
+                // healthy copy with it is usable too.
                 const isUsable = (subscription: AzureRepoSubscription) =>
                     AzureReposService.subscriptionIsHealthy(subscription) &&
-                    this.hasUsableWebhookToken(
+                    (this.carriesRepositoryToken(
                         subscription.consumerInputs?.url,
-                    );
+                        orgName,
+                        subscription.publisherInputs?.repository,
+                    ) ||
+                        this.hasUsableWebhookToken(
+                            subscription.consumerInputs?.url,
+                        ));
 
                 // Prefer a copy that is ours, delivering, and carries a token
                 // we accept. Ours matters: keeping an unmarked copy over a
@@ -5157,11 +5731,26 @@ export class AzureReposService implements Omit<
         passId?: string,
         subscriptionIndex: Map<string, AzureRepoSubscription[]> = new Map(),
         teamId?: string,
-        options: { rethrow?: boolean } = {},
+        options: {
+            rethrow?: boolean;
+            signExisting?: boolean;
+            onSharedTokenKept?: () => void;
+        } = {},
     ): Promise<void> {
         const webhookUrl =
             process.env.GLOBAL_AZURE_REPOS_CODE_MANAGEMENT_WEBHOOK!;
-        const encryptedToken = generateWebhookToken();
+        // The repository's own token is only issued by the secret upgrade, or
+        // for an integration already signed (which refuses the shared one): a
+        // receiver from before it would refuse that token, so until then a
+        // new subscription gets the shared token, as before.
+        const ownToken =
+            options.signExisting ?? webhookSecretUpgradePolicy.enabled;
+        const encryptedToken = ownToken
+            ? azureWebhookToken({
+                  organizationName,
+                  repositoryId: repoId,
+              })
+            : generateWebhookToken();
 
         this.logger.log({
             message: `[AZURE-HOOKS] pass ${passId} repo ${repoId} | fan-out ${AzureReposService.WEBHOOK_EVENTS.length} event types (parallel)`,
@@ -5191,6 +5780,8 @@ export class AzureReposService implements Omit<
                     subscriptionIndex,
                     teamId,
                     rethrow: options.rethrow,
+                    sharedToken: !ownToken,
+                    onSharedTokenKept: options.onSharedTokenKept,
                 }).catch((error) => {
                     this.logger.error({
                         message: `Erro no hook ${type}: ${error.message ?? error}`,
@@ -5343,6 +5934,30 @@ export class AzureReposService implements Omit<
         }
     }
 
+    /**
+     * Whether a subscription carries the repository's own token. One that
+     * carries the legacy shared token used before is
+     * replaced, so every repository moves to its own as the team syncs.
+     */
+    private carriesRepositoryToken(
+        subscriptionUrl: string | undefined,
+        organizationName: string,
+        repositoryId: string | undefined,
+    ): boolean {
+        if (!subscriptionUrl || !repositoryId) {
+            return false;
+        }
+
+        try {
+            return (
+                new URL(subscriptionUrl).searchParams.get('token') ===
+                azureWebhookToken({ organizationName, repositoryId })
+            );
+        } catch {
+            return false;
+        }
+    }
+
     private async createOrReplaceHook(opts: {
         orgName: string;
         token: string;
@@ -5356,6 +5971,13 @@ export class AzureReposService implements Omit<
         subscriptionIndex: Map<string, AzureRepoSubscription[]>;
         teamId?: string;
         rethrow?: boolean;
+        /** Whether `encryptedToken` is the shared token, not the repository's. */
+        sharedToken?: boolean;
+        /**
+         * Called when a subscription with the shared token is kept as it is,
+         * or created with it.
+         */
+        onSharedTokenKept?: () => void;
     }): Promise<void> {
         const {
             orgName,
@@ -5424,10 +6046,26 @@ export class AzureReposService implements Omit<
                 ),
             );
 
+            const carriesOwnToken =
+                !!owned &&
+                this.carriesRepositoryToken(
+                    owned.consumerInputs?.url,
+                    orgName,
+                    repoId,
+                );
+            // A subscription with the shared token keeps working, so it is
+            // only replaced once subscriptions get their own token (the
+            // upgrade, or an integration already signed): until then a deploy
+            // rewrites no subscription.
+            const keepsSharedToken =
+                !!owned &&
+                !carriesOwnToken &&
+                !!opts.sharedToken &&
+                this.hasUsableWebhookToken(owned.consumerInputs?.url);
             const usable =
                 !!owned &&
                 AzureReposService.subscriptionIsHealthy(owned) &&
-                this.hasUsableWebhookToken(owned.consumerInputs?.url);
+                (carriesOwnToken || keepsSharedToken);
 
             // Only a subscription this pass may remove can be replaced: one of
             // ours, or an unmarked entry that predates the marker. Another
@@ -5457,6 +6095,9 @@ export class AzureReposService implements Omit<
             });
 
             if (usable) {
+                if (keepsSharedToken) {
+                    opts.onSharedTokenKept?.();
+                }
                 // Already subscribed to this event for this repository, with a
                 // token this instance can still validate. Deleting and
                 // recreating it would leave Azure in exactly the state it is
@@ -5464,6 +6105,10 @@ export class AzureReposService implements Omit<
                 // repository on every save -- the churn measured in #1956.
                 // This matches what the Bitbucket adapter already does.
                 return;
+            }
+
+            if (opts.sharedToken) {
+                opts.onSharedTokenKept?.();
             }
 
             if (existing) {
@@ -5505,10 +6150,6 @@ export class AzureReposService implements Omit<
                 throw error;
             }
         }
-    }
-
-    private formatCodeBlock(language: string, code: string) {
-        return `\`\`\`${language}\n${code}\n\`\`\``;
     }
 
     private dedentCode(code: string): string {
@@ -5759,10 +6400,16 @@ export class AzureReposService implements Omit<
                     // webhook token changed gets every delivery a 403.
                     result.hook = !ours.length
                         ? 'missing'
-                        : ours.some((subscription) =>
-                                this.hasUsableWebhookToken(
-                                    subscription.consumerInputs?.url,
-                                ),
+                        : ours.some(
+                                (subscription) =>
+                                    this.carriesRepositoryToken(
+                                        subscription.consumerInputs?.url,
+                                        authDetails.orgName,
+                                        params.repository.id,
+                                    ) ||
+                                    this.hasUsableWebhookToken(
+                                        subscription.consumerInputs?.url,
+                                    ),
                             )
                           ? 'present'
                           : 'stale';
@@ -6019,6 +6666,9 @@ export class AzureReposService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
+        includeLabels?: boolean;
+        // Azure agent routing only. Approval snapshots must stay label-independent.
+        includeAgentLabels?: boolean;
     }): Promise<PullRequest | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
 
@@ -6043,6 +6693,9 @@ export class AzureReposService implements Omit<
                     token: authDetails.token,
                     projectId,
                     repositoryId: repository.id,
+                    ...(params.includeAgentLabels && {
+                        includeAgentLabels: true,
+                    }),
                     prId: prNumber,
                 });
 
@@ -6064,8 +6717,10 @@ export class AzureReposService implements Omit<
                 organizationAndTeamData,
             );
 
+            if (params.includeAgentLabels) pr.labels = pullRequest.agentLabels;
             return pr;
         } catch (error) {
+            if (error instanceof AzureLabelReadError) throw error;
             this.logger.error({
                 message: `Error getting pull request details for #${prNumber} in repository ${repository.name}`,
                 context: this.getPullRequest.name,
@@ -6675,7 +7330,16 @@ export class AzureReposService implements Omit<
                 ref: pr?.sourceRefName?.replace('refs/heads/', ''),
                 sha: pr?.lastMergeSourceCommit?.commitId ?? '',
                 repo: {
-                    id: pr?.repository?.id ?? '',
+                    // A PR from a fork names its source repository in forkSource: the
+                    // head repo is then not the target's (the Runtime's fork policy reads it).
+                    id:
+                        (
+                            pr as {
+                                forkSource?: { repository?: { id?: string } };
+                            }
+                        )?.forkSource?.repository?.id ??
+                        pr?.repository?.id ??
+                        '',
                     name: pr?.repository?.name ?? '',
                     defaultBranch: pr?.repository?.defaultBranch ?? '',
                     fullName: `${pr?.repository?.name ?? ''}/${pr?.sourceRefName?.replace('refs/heads/', '')}`,

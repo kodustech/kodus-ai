@@ -10,7 +10,7 @@ locks de coordinación de Kodus y el puente de eventos entre api y worker a
 través de PgBouncer 1.26 en modo transaction.
 
 <Warning>
-Requiere una release self-hosted de Kodus posterior a 2.2.12. La 2.2.12 y las
+Requiere Kodus self-hosted 2.2.13 o superior. La 2.2.12 y las
 anteriores ignoran la conexión directa, así que las migraciones, LISTEN y los
 locks de coordinación pasan por el pooler y fallan en modo transaction.
 Revisa `IMAGE_TAG` (Docker Compose) o `imageTag` (Helm) antes de activar el

@@ -15,7 +15,7 @@ import { CliAuthSessionModel } from './schemas/cli-auth-session.model';
  * Explicit projection for every read of `cli_auth_sessions` — keeps the
  * SQL focused on what `toInterface` actually needs and, for the joined
  * `user` relation, brings only `uuid` instead of the entire row. Without
- * this, `findOne({ relations: ['user'] })` issues a `SELECT *` join that
+ * this, `findOne({ relations: { user: true } })` issues a `SELECT *` join that
  * pulls password hashes and other heavy user columns we never read here.
  */
 const SESSION_SELECT: FindOptionsSelect<CliAuthSessionModel> = {
@@ -24,6 +24,8 @@ const SESSION_SELECT: FindOptionsSelect<CliAuthSessionModel> = {
     deviceCode: true,
     userCode: true,
     redirectUri: true,
+    codeChallenge: true,
+    authCodeHash: true,
     mode: true,
     status: true,
     accessToken: true,
@@ -52,6 +54,8 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
             deviceCode: model.deviceCode ?? null,
             userCode: model.userCode ?? null,
             redirectUri: model.redirectUri ?? null,
+            codeChallenge: model.codeChallenge ?? null,
+            authCodeHash: model.authCodeHash ?? null,
             mode: model.mode,
             status: model.status,
             accessToken: model.accessToken ?? null,
@@ -76,6 +80,7 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
             deviceCode: input.deviceCode ?? null,
             userCode: input.userCode ?? null,
             userAgent: input.userAgent ?? null,
+            codeChallenge: input.codeChallenge ?? null,
             status: 'pending',
         });
         const saved = await this.repo.save(model);
@@ -85,7 +90,9 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
     async findByState(state: string): Promise<ICliAuthSession | null> {
         const model = await this.repo.findOne({
             where: { state },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return model ? this.toInterface(model) : null;
@@ -96,7 +103,9 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
     ): Promise<ICliAuthSession | null> {
         const model = await this.repo.findOne({
             where: { deviceCode },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return model ? this.toInterface(model) : null;
@@ -105,7 +114,9 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
     async findByUserCode(userCode: string): Promise<ICliAuthSession | null> {
         const model = await this.repo.findOne({
             where: { userCode, status: 'pending' },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return model ? this.toInterface(model) : null;
@@ -121,6 +132,7 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
                 accessToken: data.accessToken ?? null,
                 refreshToken: data.refreshToken ?? null,
                 userEmail: data.userEmail ?? null,
+                authCodeHash: data.authCodeHash ?? null,
                 user: data.userId ? ({ uuid: data.userId } as any) : null,
                 status: 'completed',
                 completedAt: new Date(),
@@ -129,17 +141,31 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
 
         const updated = await this.repo.findOne({
             where: { uuid },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return updated ? this.toInterface(updated) : null;
     }
 
-    async markConsumed(uuid: string): Promise<void> {
-        await this.repo.update(
-            { uuid },
-            { status: 'consumed', consumedAt: new Date() },
+    /**
+     * Flips a completed session to consumed and wipes its tokens in one
+     * conditional write. Only the caller whose update matched gets `true`,
+     * so two concurrent polls can never both release the same tokens.
+     */
+    async markConsumed(uuid: string): Promise<boolean> {
+        const result = await this.repo.update(
+            { uuid, status: 'completed' },
+            {
+                status: 'consumed',
+                consumedAt: new Date(),
+                accessToken: null,
+                refreshToken: null,
+                authCodeHash: null,
+            },
         );
+        return (result.affected ?? 0) === 1;
     }
 
     async markDenied(uuid: string): Promise<void> {

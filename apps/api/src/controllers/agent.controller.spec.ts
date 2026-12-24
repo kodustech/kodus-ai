@@ -12,7 +12,9 @@ import { AgentController } from './agent.controller';
  */
 describe('AgentController.conversation — teamId is optional', () => {
     const makeController = () => {
-        const conversationAgentUseCase = { execute: jest.fn().mockResolvedValue('ok') };
+        const conversationAgentUseCase = {
+            execute: jest.fn().mockResolvedValue('ok'),
+        };
         const controller = new AgentController(
             conversationAgentUseCase as any,
             {
@@ -45,8 +47,10 @@ describe('AgentController.conversation — teamId is optional', () => {
     });
 
     it('produces a different thread id with vs. without teamId (still affects granularity)', async () => {
-        const { controller: withoutTeam, conversationAgentUseCase: execWithout } =
-            makeController();
+        const {
+            controller: withoutTeam,
+            conversationAgentUseCase: execWithout,
+        } = makeController();
         const { controller: withTeam, conversationAgentUseCase: execWith } =
             makeController();
 
@@ -59,5 +63,44 @@ describe('AgentController.conversation — teamId is optional', () => {
         const threadWithout = execWithout.execute.mock.calls[0][0].thread;
         const threadWith = execWith.execute.mock.calls[0][0].thread;
         expect(threadWith.id).not.toBe(threadWithout.id);
+    });
+});
+
+describe('AgentController.conversation — what travels on to the agent', () => {
+    it('sends the prompt, the session organization and the team, and nothing else of the request', async () => {
+        const execute = jest.fn().mockResolvedValue('ok');
+        const controller = new AgentController(
+            { execute } as any,
+            {
+                user: { organization: { uuid: 'org-1' }, uuid: 'user-1' },
+            } as any,
+        );
+
+        await controller.conversation({
+            prompt: 'hi',
+            organizationAndTeamData: {
+                organizationId: 'another-org',
+                teamId: 'team-1',
+            },
+            prepareContext: {
+                repository: { id: 'r', name: 'r' },
+                gitUser: { username: 'someone-else' },
+            },
+            openSandbox: 'x',
+        } as any);
+
+        const sent = execute.mock.calls[0][0];
+        expect(Object.keys(sent).sort()).toEqual([
+            'organizationAccess',
+            'organizationAndTeamData',
+            'prompt',
+            'thread',
+        ]);
+        expect(sent.prompt).toBe('hi');
+        expect(sent.organizationAndTeamData).toEqual({
+            organizationId: 'org-1',
+            teamId: 'team-1',
+        });
+        expect(sent.organizationAccess).toEqual({});
     });
 });

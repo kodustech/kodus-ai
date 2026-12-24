@@ -607,23 +607,6 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
         }, {});
     }
 
-    private logDiscard(
-        id: string | undefined,
-        reason: string,
-        meta: object,
-        context: CodeReviewPipelineContext,
-    ) {
-        this.logger.log({
-            message: `Discarding suggestion: ${reason}`,
-            context: this.stageName,
-            metadata: {
-                suggestionId: id,
-                pr: context.pullRequest.number,
-                ...meta,
-            },
-        });
-    }
-
     private logGeneral(message: string, metadata: object) {
         this.logger.log({ message, context: this.stageName, metadata });
     }

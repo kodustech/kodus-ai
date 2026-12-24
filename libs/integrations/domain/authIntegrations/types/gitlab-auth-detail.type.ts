@@ -13,4 +13,8 @@ export type GitlabAuthDetail = {
      * in addition to the default `@kody` prefix.
      */
     botUsername?: string;
+    /** Filled in when read through `getPlatformAuthDetails`. */
+    integrationId?: string;
+    /** 2 once every webhook of the integration carries its secret. */
+    webhookVersion?: number;
 };

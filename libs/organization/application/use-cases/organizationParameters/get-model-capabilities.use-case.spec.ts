@@ -35,16 +35,64 @@ describe('GetModelCapabilitiesUseCase — provider-owned UI capability hints', (
     });
 
     describe('Anthropic (temperature policy owned by the module, not capabilities)', () => {
-        // #2036: MiniMax M3.1 always reasons and refuses a disable, while no
-        // level can be sent on this endpoint. The form said "doesn't support
-        // reasoning — it always runs without a thinking budget", which is false.
-        it('says a model that always reasons, with no level to send, reasons (#2036)', () => {
-            const c = useCase.execute(
-                'anthropic_compatible',
+        // #2036: MiniMax M3.1 always reasons and refuses a disable. Its QA
+        // found no level could be picked; MiniMax documents adaptive thinking
+        // with `output_config.effort` (low..max), so the levels are offered
+        // and Off is not.
+        it('offers the levels of a model that always reasons and takes adaptive effort (#2036)', () => {
+            for (const model of [
                 'MiniMax-M3.1-Flash-Preview',
+                'MiniMax-M3.1-Flash',
+            ]) {
+                const c = useCase.execute('anthropic_compatible', model);
+                expect(c.supportsReasoning).toBe(true);
+                expect(c.reasoningAlwaysOn).toBe(true);
+                expect(c.reasoningOptions).toEqual(['low', 'medium', 'high']);
+            }
+        });
+
+        it('still offers no level for M3.1 on the OpenAI wire, where none is sent', () => {
+            const c = useCase.execute(
+                'openai_compatible',
+                'MiniMax-M3.1-Flash',
             );
             expect(c.supportsReasoning).toBe(false);
             expect(c.reasoningAlwaysOn).toBe(true);
+            expect(c.reasoningOptions).toEqual([]);
+        });
+
+        // #2795 review: MiniMax documents temperature as having no effect on
+        // M3 and M3.1-Flash ("always use 1"), and the form showed a value the
+        // model never read.
+        it('says temperature cannot be set on MiniMax M3 and M3.1, on either wire', () => {
+            for (const [provider, model] of [
+                ['anthropic_compatible', 'MiniMax-M3.1-Flash'],
+                ['anthropic_compatible', 'MiniMax-M3'],
+                ['openai_compatible', 'MiniMax-M3.1-Flash'],
+            ] as const) {
+                expect(useCase.execute(provider, model).temperature).toEqual({
+                    kind: 'unsupported',
+                });
+            }
+        });
+
+        // #2795 review: the Custom example was `thinking: enabled` with a
+        // budget, a shape MiniMax does not document for M3.1 (only adaptive).
+        it('shows the adaptive example for M3.1 on the Anthropic wire', () => {
+            const example = useCase.execute(
+                'anthropic_compatible',
+                'MiniMax-M3.1-Flash',
+            ).reasoningOverrideExample;
+            expect(JSON.parse(example!)).toEqual({
+                thinking: { type: 'adaptive' },
+                effort: 'high',
+            });
+            expect(
+                JSON.parse(
+                    useCase.execute('anthropic_compatible', 'kimi-k2.7-code')
+                        .reasoningOverrideExample!,
+                ).thinking.type,
+            ).toBe('enabled');
         });
 
         // #2036's measurements (api.minimax.io/anthropic): plain MiniMax-M3

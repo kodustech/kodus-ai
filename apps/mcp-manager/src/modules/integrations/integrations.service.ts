@@ -9,6 +9,7 @@ import {
     MCPIntegrationAuthType,
     MCPIntegrationOAuthStatus,
 } from './enums/integration.enum';
+import { keepStoredHeaderValues } from './header-values';
 import { IntegrationOAuthService } from './integration-oauth.service';
 import {
     MCPIntegrationInterface,
@@ -307,7 +308,19 @@ export class IntegrationsService {
                 authType,
                 createIntegrationDto,
             );
-            const encryptedHeaders = this.encryptRecordDto(headers);
+            const encryptedHeaders = this.encryptRecordDto(
+                keepStoredHeaderValues(
+                    headers,
+                    this.decryptAndParse<Record<string, string>>(
+                        existingIntegration.headers,
+                        {},
+                    ),
+                    {
+                        storedBaseUrl: existingIntegration.baseUrl,
+                        sentBaseUrl: baseUrl,
+                    },
+                ),
+            );
 
             await this.integrationRepository.update(
                 { id, organizationId },

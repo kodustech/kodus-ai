@@ -13,6 +13,7 @@ import {
     describeUnreachedKeys,
 } from '@libs/llm/override-reachability';
 import { LLM_ERROR_TAG, LLM_SUCCESS_TAG } from '@libs/llm/log-tags';
+import { classifyLLMError, LlmErrorCategory } from '@libs/llm/error-classifier';
 import {
     addressRefusal,
     ALLOWED_PRIVATE_HOSTS_ENV,
@@ -264,6 +265,78 @@ type TestByokInput = {
 
 const TEST_TIMEOUT_MS = 15_000;
 
+/** A response body as text, for the classifier; undefined when it has none
+ *  or can't be written (a cycle). */
+function bodyText(body: unknown): string | undefined {
+    if (body === undefined || body === null) return undefined;
+    if (typeof body === 'string') return body;
+    try {
+        return JSON.stringify(body);
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Where a Test pointed the probe, for the log line: the host only. The path
+ * and query can carry a key (`?api-key=`), and `URL.host` leaves out any
+ * `user:pass@`. Undefined when the request named no baseURL (the provider's
+ * own endpoint was used).
+ */
+export function probeTargetForLog(baseURL?: string): string | undefined {
+    const raw = baseURL?.trim();
+    if (!raw) return undefined;
+    try {
+        return new URL(raw).host || '(no host)';
+    } catch {
+        return '(invalid URL)';
+    }
+}
+
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', ')', ']']);
+
+/**
+ * A message for the log line, with every URL in it cut to its host. The
+ * messages shown in the form quote the URL the user typed (a suggested `/v1`,
+ * a protocol hint), and that path can carry a key.
+ */
+export function hostsOnlyForLog(text?: string): string {
+    if (!text) return '';
+    return text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+        // Punctuation that ends the sentence, not the URL.
+        let end = match.length;
+        while (end > 0 && TRAILING_PUNCTUATION.has(match[end - 1])) {
+            end -= 1;
+        }
+        const host = probeTargetForLog(match.slice(0, end));
+        return `${host === '(invalid URL)' ? '(url)' : `(host ${host})`}${match.slice(end)}`;
+    });
+}
+
+/** The three fields a probe log line may read; nothing else leaves the input. */
+function probeFields(
+    input?: TestByokInput,
+): Pick<TestByokInput, 'provider' | 'model' | 'baseURL'> {
+    return {
+        provider: input?.provider,
+        model: input?.model,
+        baseURL: input?.baseURL,
+    };
+}
+
+/**
+ * provider, model and, when the request named one, the host probed. Takes
+ * only those three fields, so the API key and the pasted provider options
+ * never reach the log line.
+ */
+export function describeProbe(
+    input?: Pick<TestByokInput, 'provider' | 'model' | 'baseURL'>,
+): string {
+    const { provider, model, baseURL } = input ?? {};
+    const host = probeTargetForLog(baseURL);
+    return `provider=${provider} model=${model ?? '(none)'}${host ? ` host=${host}` : ''}`;
+}
+
 @Injectable()
 export class TestByokConnectionUseCase {
     private readonly logger = createLogger(TestByokConnectionUseCase.name);
@@ -304,7 +377,7 @@ export class TestByokConnectionUseCase {
                 );
             }
             const result = await this.runTest(input);
-            this.logTestOutcome(input, result);
+            this.logTestOutcome(input, result, organizationId);
             // Everything this use case does is a REAL call to the provider, so
             // a pass here is the strong claim. Stamping it once at the boundary
             // rather than on each of the six success returns keeps the next one
@@ -315,16 +388,21 @@ export class TestByokConnectionUseCase {
                 : result;
         } catch (err) {
             this.logger.warn({
-                message: `${LLM_ERROR_TAG} BYOK connection test rejected: provider=${input?.provider} model=${input?.model ?? '(none)'} — ${(err as Error)?.message ?? 'invalid request'}`,
+                message: `${LLM_ERROR_TAG} BYOK connection test rejected: ${describeProbe(probeFields(input))} — ${hostsOnlyForLog((err as Error)?.message) || 'invalid request'}`,
                 context: TestByokConnectionUseCase.name,
+                metadata: { organizationId },
             });
             throw err;
         }
     }
 
     /** Emit the tagged success/failure line for a completed (non-thrown) test. */
-    private logTestOutcome(input: TestByokInput, result: TestByokResult): void {
-        const where = `provider=${input?.provider} model=${input?.model ?? '(none)'}`;
+    private logTestOutcome(
+        input: TestByokInput,
+        result: TestByokResult,
+        organizationId?: string,
+    ): void {
+        const where = describeProbe(probeFields(input));
         if (result.ok) {
             // A degraded success — connected, but an override the user pasted
             // reached no parameter — carries a `warning` the UI shows. Fold it
@@ -332,14 +410,16 @@ export class TestByokConnectionUseCase {
             // drop is greppable in the logs, not just visible in the form:
             // `[LLM-SUCCESS].*warning=` sweeps exactly these.
             this.logger.log({
-                message: `${LLM_SUCCESS_TAG} BYOK connection test ok: ${where} latency=${result.latencyMs}ms${result.warning ? ` warning=${JSON.stringify(result.warning)}` : ''}`,
+                message: `${LLM_SUCCESS_TAG} BYOK connection test ok: ${where} latency=${result.latencyMs}ms${result.warning ? ` warning=${JSON.stringify(hostsOnlyForLog(result.warning))}` : ''}`,
                 context: TestByokConnectionUseCase.name,
+                metadata: { organizationId },
             });
             return;
         }
         this.logger.warn({
-            message: `${LLM_ERROR_TAG} BYOK connection test failed: ${where} code=${result.code}${result.httpStatus ? ` status=${result.httpStatus}` : ''}${result.providerMessage ? ` providerMsg=${JSON.stringify(result.providerMessage)}` : ''} — ${result.message ?? ''}`,
+            message: `${LLM_ERROR_TAG} BYOK connection test failed: ${where} code=${result.code}${result.httpStatus ? ` status=${result.httpStatus}` : ''}${result.providerMessage ? ` providerMsg=${JSON.stringify(hostsOnlyForLog(result.providerMessage))}` : ''} — ${hostsOnlyForLog(result.message)}`,
             context: TestByokConnectionUseCase.name,
+            metadata: { organizationId },
         });
     }
 
@@ -1009,7 +1089,12 @@ export class TestByokConnectionUseCase {
         if (sdk) {
             const providerMessage =
                 this.extractProviderMessage(sdk.body) ?? sdk.message;
-            return this.fromHttpStatus(sdk.status, providerMessage, latencyMs);
+            return this.fromHttpStatus(
+                sdk.status,
+                providerMessage,
+                latencyMs,
+                sdk.body,
+            );
         }
 
         if (axios.isAxiosError(err)) {
@@ -1019,7 +1104,12 @@ export class TestByokConnectionUseCase {
             );
 
             if (typeof status === 'number') {
-                return this.fromHttpStatus(status, providerMessage, latencyMs);
+                return this.fromHttpStatus(
+                    status,
+                    providerMessage,
+                    latencyMs,
+                    err.response?.data,
+                );
             }
 
             if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
@@ -1044,7 +1134,12 @@ export class TestByokConnectionUseCase {
                 };
             }
 
-            return this.fromHttpStatus(status, providerMessage, latencyMs);
+            return this.fromHttpStatus(
+                status,
+                providerMessage,
+                latencyMs,
+                err.response?.data,
+            );
         }
 
         // An aborted probe is our own timeout, not a provider fault — say so
@@ -1083,10 +1178,44 @@ export class TestByokConnectionUseCase {
         status: number | undefined,
         providerMessage: string | undefined,
         latencyMs: number,
+        /** The provider's response body, which may name what the message
+         *  does not (Google's per-minute quotaId, RetryInfo). */
+        responseBody?: unknown,
     ): TestByokResult {
         const base = { latencyMs, httpStatus: status, providerMessage };
 
-        if (status === 401 || status === 403) {
+        // A spent key comes back as 429, 400 (Anthropic's credit balance and
+        // spend cap) or 403 (OpenRouter's key limit), and Google refuses a
+        // wrong key with a 400 ("API key not valid"). The classifier the
+        // review uses tells them apart from a rate limit or a bad request, so
+        // the Test and the review comment never disagree about one key (QA of
+        // #2700, #2792 review, #2130 QA of #2792).
+        const category =
+            status === 400 || status === 403 || status === 429
+                ? classifyLLMError({
+                      statusCode: status,
+                      message: providerMessage ?? '',
+                      // The body as the review's error carries it: Google
+                      // names a per-minute window there, not always in the
+                      // message.
+                      responseBody: bodyText(responseBody),
+                  }).category
+                : undefined;
+        if (category === LlmErrorCategory.QUOTA_EXCEEDED) {
+            return {
+                ok: false,
+                code: 'payment',
+                ...base,
+                message:
+                    'The provider says this key is out of credits or over its billing limit. Top up the account or adjust the plan, then save again.',
+            };
+        }
+
+        if (
+            status === 401 ||
+            status === 403 ||
+            (status === 400 && category === LlmErrorCategory.AUTH_INVALID)
+        ) {
             return {
                 ok: false,
                 code: 'auth',
