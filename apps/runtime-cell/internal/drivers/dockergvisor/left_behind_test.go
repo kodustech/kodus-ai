@@ -287,6 +287,33 @@ func TestANameWhoseOwnerIsUnknownIsLeftAndSaid(t *testing.T) {
 	}
 }
 
+// The claim's release failed with its machine still on the network: the driver
+// forgot the network and holds the machine. The claim sent again takes neither.
+func TestAHeldMachineKeepsTheNetworkItsFailedReleaseForgot(t *testing.T) {
+	d, docker := killedRig(t)
+	takeClaim(t, d)
+	n := driver.ClaimNetwork{WorkloadGroupID: networkName("claim-1"), ObserverGroupID: networkName("claim-1")}
+	name := machineName(drivertest.BaseSpec("cell-1", "claim-1", n))
+	first := docker.started(name, time.Now())
+	if err := d.ReleaseClaim(context.Background(), n); err == nil {
+		t.Fatal("released a network with a machine on it")
+	}
+	if _, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"}); !dockercli.NameTaken(err) {
+		t.Fatalf("prepared over a held machine: %v", err)
+	}
+	if got := docker.id(name); got != first {
+		t.Fatalf("the held machine was %q, is %q", first, got)
+	}
+	if _, ok := docker.networks[n.WorkloadGroupID]; !ok {
+		t.Fatal("the held machine lost its network")
+	}
+	// Once it is destroyed, the claim can come back.
+	if err := d.Destroy(context.Background(), driver.MachineRef{MachineID: name}); err != nil {
+		t.Fatal(err)
+	}
+	takeClaim(t, d)
+}
+
 // Two creates of one machine: the second waits for the first, whose container
 // is in Docker before the driver knows it, and then leaves it alone.
 func TestACreateNeverTakesAnothersContainerForALeftover(t *testing.T) {

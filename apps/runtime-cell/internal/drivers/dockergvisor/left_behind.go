@@ -64,8 +64,34 @@ func (d *Driver) leftNetwork(ctx context.Context, claimID, network string) (bool
 		return false, fmt.Errorf("dockergvisor: whether network %s is a leftover: %w", network, err)
 	}
 	for _, n := range nets {
-		if n.Name == network {
-			return n.Created.After(d.born), nil
+		if n.Name != network {
+			continue
+		}
+		if !n.Created.After(d.born) {
+			return false, nil
+		}
+		held, err := d.holdsMachineOn(ctx, network)
+		return err == nil && !held, err
+	}
+	return false, nil
+}
+
+// holdsMachineOn: a machine this driver holds is on network. A release that
+// failed forgot the network, not the machines Docker still has on it.
+func (d *Driver) holdsMachineOn(ctx context.Context, network string) (bool, error) {
+	ids, err := d.d.IDs(ctx, dockercli.Filters{"network": {network}})
+	if err != nil || len(ids) == 0 {
+		return false, err
+	}
+	cs, err := d.d.Inspect(ctx, ids...)
+	if err != nil {
+		return false, fmt.Errorf("dockergvisor: who is on network %s: %w", network, err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := range cs {
+		if _, held := d.machines[cs[i].Labels[labelMachine]]; held {
+			return true, nil
 		}
 	}
 	return false, nil
