@@ -215,6 +215,8 @@ export interface RuntimeRunProjection {
     workloadStates?: Array<{ side: 'base' | 'pr'; signature: string; message: string }>;
     /** A side whose builds ran with no cache: the cell had evicted the environment's build state (when). The comment and the page say so. */
     coldBuild?: { side: 'base' | 'pr'; cause: 'build_state_evicted'; evictedAt: string };
+    /** The environment's test accounts (names, never a value) this Run's machines could not receive: withheld on both sides. Shown only. */
+    undeliveredAccounts?: string[];
     /** An errored Run stopped because an LLM budget was spent: which one. Shown as a specific line, never as the generic error. */
     budgetCause?: BudgetCause;
     /** An errored Run: why, as a closed cause chosen by the worker from code (ERROR_CAUSES). Absent on Runs written before it. */

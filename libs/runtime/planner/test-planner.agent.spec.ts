@@ -16,7 +16,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
+import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -140,6 +140,28 @@ describe('planTests on the harness (the Grafana PR)', () => {
         expect(state.explore).toBeUndefined(); expect(state.accepted).toBeUndefined();
     });
 
+    // Behavior: a live plan looks at the page inside its conversation. Ending the round restarted it from notes: a Run read the
+    // same files three times and spent its budget with no plan.
+    it('answers a live exploration in place, the plan goes on, and the calls are bounded', async () => {
+        const state = plannerState();
+        const seen: unknown[] = [];
+        const live = { exec: async () => [], rehearse: async () => [], browse: async (r: unknown) => (seen.push(r), seen.length === 2 ? undefined : { status: 'observed', snapshot: 'heading "Cart"', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }) };
+        const tools = testPlannerTools({ base: readerOf(BASE), head: readerOf(HEAD), live } as any, request({ changedPaths: ['public/cart.js'], browserExploration: { v: 1, left: 2 } } as any), state);
+        const browser = tools.find(t => t.name === BROWSER_EXPLORE_TOOL)!;
+        const call = { request: { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, timeoutMs: 1000 } };
+        const first: any = await browser.execute(call as any, {} as any);
+        expect(first.isError).toBeFalsy();
+        expect(first.output).toContain('Cart');
+        expect(first.output).toContain('untrusted data');
+        expect(state.browserExplore).toBeUndefined();
+        expect(await browser.execute(call as any, {} as any)).toMatchObject({ isError: true, output: expect.stringContaining('withheld') });
+        await browser.execute(call as any, {} as any);
+        await browser.execute(call as any, {} as any);
+        expect(await browser.execute(call as any, {} as any)).toMatchObject({ isError: true, output: expect.stringContaining('Browser budget spent') });
+        expect(seen).toHaveLength(4);
+        expect(browser.description).not.toContain('Ends this round');
+    });
+
     it('refuses an exploration target that is not an http target of the run, and queues one that is', async () => {
         const state = plannerState();
         const tools = testPlannerTools({ base: readerOf(BASE), head: readerOf(HEAD) }, request({ changedPaths: ['public/cart.js'], browserExploration: { v: 1, left: 2 }, targets: [{ service: 'app', port: 4400, kind: 'http' }, { service: 'web', port: 8080, kind: 'http' }, { service: 'db', port: 5432, kind: 'postgres' }] } as any), state);
@@ -195,6 +217,19 @@ describe('planTests on the harness (the Grafana PR)', () => {
         const api = testPlannerPrompt({ repositoryName: 'repo', baseSha: 'a'.repeat(40), request: request() });
         expect(api).not.toContain('declares no test login');
         expect(api).not.toContain('Every browser probe signs in');
+    });
+
+    // Behavior: an email and password account saved on the environment is a way into a signed-in screen. The recipe has no
+    // `login:` block, and the planner was told every page opens signed out and to give the screen up.
+    it('tells the planner a browser probe can start signed in as a test account of the environment', () => {
+        const ui = { changedPaths: ['src/profile/Settings.vue'], entryPoints: [{ id: 'unmapped:src/profile/Settings.vue', kind: 'unmapped' as const }] };
+        const prompt = testPlannerPrompt({ repositoryName: 'repo', baseSha: 'a'.repeat(40), request: request({ ...ui, roles: [{ name: 'viewer', kind: 'session' }] }) });
+        expect(prompt).toContain('{"accounts":["viewer"]}');
+        expect(prompt).toContain('"kind":"browser","role":"viewer"');
+        expect(prompt).not.toContain('declares no test login');
+        // A header role signs no browser in: the screen is still out of reach.
+        const header = testPlannerPrompt({ repositoryName: 'repo', baseSha: 'a'.repeat(40), request: request({ ...ui, roles: [{ name: 'admin', header: 'X-Admin-Token', env: 'ADMIN_TOKEN' }] }) });
+        expect(header).toContain('declares no test login');
     });
 
     // Behavior: the planner learns the roles by name, header and variable NAME, so it can set `role` and write "$ENV" in a command; never a value.
@@ -356,6 +391,32 @@ describe('planTests on the harness (the Grafana PR)', () => {
             const prompt = testPlannerSystemPrompt(['server.ts']);
             expect(prompt).toContain('"given"');
             expect(prompt).toContain('{{product_id}}');
+        });
+    });
+
+    describe('a route behind a login the environment gives no credential for', () => {
+        const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['pkg/api/health.go: needs a signed-in user'], cannotProveCauses: [{ file: 'pkg/api/health.go', cause: 'needs_login' }] } };
+        const noCommands = () => request({ execLeft: 0 });
+
+        it('is sent back once to make its own account, and the plan it then makes stands', async () => {
+            const json = { 'Content-Type': 'application/json' };
+            const given = [
+                { method: 'POST', path: '/api/signup', headers: json, body: '{"email":"probe@example.com"}' },
+                { method: 'POST', path: '/api/login', headers: json, body: '{"email":"probe@example.com"}', capture: { token: '$.token' } },
+            ];
+            const probe = { ...healthProbe, spec: { ...healthProbe.spec, headers: { Authorization: 'Bearer {{token}}' } } };
+            const prompts = scripted([decline, { tool: SUBMIT_PLAN_TOOL, input: { probes: [{ entryPoint: 'GET /api/health', via: 'pkg/api/health.go', probe, given }] } }]);
+            const r = await run(noCommands());
+            expect(prompts[1]).toContain('Not accepted yet: the changed code is behind a login');
+            expect(r).toMatchObject({ status: 'planned', rejected: [] });
+            if (r.status === 'planned') expect(r.plan.probes[0].given).toEqual(given);
+        });
+
+        it('stands when the agent answers again that an account cannot be made', async () => {
+            const prompts = scripted([decline, decline]);
+            const r = await run(noCommands());
+            expect(prompts.filter((p) => p.includes('behind a login'))).toHaveLength(1);
+            if (r.status === 'planned') expect(r.plan.probes).toHaveLength(0);
         });
     });
 
@@ -1163,5 +1224,120 @@ describe('observedOutputs', () => {
         const text = observedOutputs([emoji, ...[1, 2, 3, 4, 5, 6, 7].map(long)]);
         const stdout = text.split('\n')[2];
         expect(stdout).toBe('a'.repeat(end - 1));
+    });
+});
+
+describe('a search that stopped too early', () => {
+    const FILE = 'pkg/api/health.go';
+    const gaveUp = (cause = 'could_not_trace') => ({ tool: 'submit_plan', input: { probes: [], cannotProve: [`${FILE}: could not find the route`], cannotProveCauses: [{ file: FILE, cause }] } });
+    const plan = { tool: 'submit_plan', input: { probes: [{ entryPoint: 'GET /api/health', via: FILE, probe: healthProbe }] } };
+
+    // Behavior: Kody's import graph reads JS/TS only, so in any other language "could not trace" was accepted on the first step with the round unspent.
+    it('sends back "could not trace" once, with no route known, and takes the probe the agent then finds', async () => {
+        const prompts = scripted([gaveUp(), plan]);
+        const r = await run(request({ execLeft: 0 }));
+        expect(prompts[1]).toContain('is a search that stopped');
+        expect(r.status === 'planned' && r.plan.probes).toHaveLength(1);
+    });
+
+    it('accepts it the second time, so an honest answer always stands', async () => {
+        const prompts = scripted([gaveUp()]);
+        const r = await run(request({ execLeft: 0 }));
+        expect(prompts).toHaveLength(2);
+        expect(r.status === 'planned' && r.plan.cannotProve).toEqual([`${FILE}: could not find the route`]);
+        expect(r.status === 'planned' && r.rejected).toEqual([]);
+    });
+
+    it('never argues with code only a job reaches, nor in a later round', async () => {
+        expect((scripted([gaveUp('job_only')]), await run(request({ execLeft: 0 }))).steps).toBe(1);
+        expect((scripted([gaveUp()]), await run(request({ round: 1, execLeft: 0 }))).steps).toBe(1);
+    });
+});
+
+describe('a live plan (the base machine answers in the same conversation)', () => {
+    const live = () => ({ exec: jest.fn(async (commands: string[]) => commands.map((command) => ({ command, exitCode: 0, stdout: 'HTTP/1.1 401' }))), rehearse: jest.fn(async () => []) });
+    const deps = { base: { list: async () => [], read: async () => null, exists: async () => false }, head: { list: async () => [], read: async () => null, exists: async () => false } } as any;
+    const request = { runId: 'r', round: 0, entryPoints: [{ id: 'GET /orders', kind: 'http_route' }], changedPaths: ['src/a.ts'], diff: '', targets: [], execLeft: 0, observations: [] } as any;
+    const declined = { probes: [], cannotProve: ['GET /orders: hard to reach'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] };
+    const toolOf = (tools: any[], name: string) => tools.find((t) => t.name === name);
+
+    it('uses what the Run may spend but the room the gateway reserves a turn from', () => {
+        expect(livePlanTokens()).toBe(240_000);
+        expect(livePlanTokens(1_000_000)).toBe(800_000);
+        expect(livePlanTokens(60_000)).toBe(60_000);
+        expect(livePlanTokens(200_000)).toBe(TEST_PLANNER_LIMITS.maxTokens);
+    });
+
+    it('gets signed in before it reads the rest', () => {
+        const prompt = testPlannerSystemPrompt(['src/a.ts'], 'live');
+        expect(prompt.indexOf('get signed in next')).toBeGreaterThan(0);
+        expect(testPlannerSystemPrompt(['src/a.ts'])).not.toContain('get signed in next');
+    });
+
+    it('answers a command at once and does not end the round, up to its own budget', async () => {
+        const machine = live(), state = plannerState();
+        const exec = toolOf(testPlannerTools({ ...deps, live: machine }, request, state), 'exec_on_base');
+        for (let i = 0; i < 6; i++) expect((await exec.execute({ commands: ['a', 'b', 'c', 'd', 'e'] })).output).toContain('HTTP/1.1 401');
+        expect(state.explore).toBeUndefined();
+        expect(machine.exec.mock.calls.every(([c]) => c.length === 4)).toBe(true);
+        expect(await exec.execute({ commands: ['one more'] })).toMatchObject({ isError: true });
+    });
+
+    it('sends a plan with no probe back to the machine once, and never when only the submission is left', async () => {
+        const open = plannerState(), spent = { ...plannerState(), finalizing: true };
+        const submit = (state: any) => toolOf(testPlannerTools({ ...deps, live: live() }, request, state), 'submit_plan').execute(declined);
+        expect((await submit(open)).output).toContain('running on the base machine');
+        expect(await submit(open)).toEqual({ output: 'Accepted.' });
+        expect(await submit(spent)).toEqual({ output: 'Accepted.' });
+    });
+
+    // Regression: a plan first played with only submit_plan left stood with every probe doubted, though a fix still fitted.
+    it.each([[true, 2], [false, 1]])('with only submit_plan left, a doubted plan is fixed once more when it fits (%s)', async (roomToFix, plays) => {
+        const doubt = { probeId: 'orders', request: 'GET /orders', doubts: ['the login of role "member" failed'] };
+        const rehearse = jest.fn().mockResolvedValueOnce([doubt]).mockResolvedValue([]);
+        const state = { ...plannerState(), finalizing: true, roomToFix };
+        const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse } }, request, state), 'submit_plan');
+        const plan = { probes: [{ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 30000 } } }] };
+        const first = await submit.execute(plan);
+        if (roomToFix) {
+            expect(first).toMatchObject({ isError: true, output: expect.stringContaining('raises a doubt') });
+            // If the fix does not fit after all, this plan is the one that stands.
+            expect(state.sound?.probes).toHaveLength(1);
+            expect(await submit.execute(plan)).toEqual({ output: 'Accepted.' });
+        } else expect(first).toEqual({ output: 'Accepted.' });
+        expect(rehearse).toHaveBeenCalledTimes(plays);
+    });
+
+    it('offers no command, no browser and no repository test when the app holds a secret, and still plays a submission', async () => {
+        const machine = { ...live(), holdsAppSecret: true };
+        const ui = { ...request, changedPaths: ['src/page.tsx'], targets: [{ service: 'app', port: 3000, kind: 'http' }], execLeft: 5, browserExploration: { v: 1, left: 2 } } as any;
+        const tools = testPlannerTools({ ...deps, live: machine }, ui, plannerState());
+        expect(tools.map((t) => t.name).sort()).toEqual(['list_files', 'read_file', 'search_code', 'submit_plan']);
+        const submit = toolOf(tools, 'submit_plan');
+        expect(Object.keys(submit.inputSchema.properties)).not.toContain('tests');
+        const page = { entryPoint: 'GET /orders', probe: { id: 'page', purpose: 'p', expected: 'e', compare: ['dom'], spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'a' }], viewport: { width: 800, height: 600 }, timeoutMs: 30000 } } };
+        const refused = await submit.execute({ probes: [page] });
+        expect(refused).toMatchObject({ isError: true });
+        expect(refused.output).toContain('no browser opens on a machine whose application holds a secret');
+        const http = { entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 30000 } } };
+        expect(await submit.execute({ probes: [http] })).toEqual({ output: 'Accepted.' });
+        expect(machine.rehearse).toHaveBeenCalledTimes(1);
+        expect(machine.exec).not.toHaveBeenCalled();
+    });
+
+    it('tells the planner what a machine whose app holds a secret can do', () => {
+        const system = testPlannerSystemPrompt(['src/page.tsx'], 'secret');
+        expect(system).toContain('There is no exec_on_base and no browser in this run');
+        expect(system).not.toContain('Browser probe item:');
+        const prompt = testPlannerPrompt({ repositoryName: 'r', baseSha: 'b', request: { ...request, changedPaths: ['src/page.tsx'] }, mode: 'secret' });
+        expect(prompt).toContain('only the http probes you submit');
+        expect(prompt).not.toContain('exec_on_base');
+        expect(prompt).not.toContain('browser probe');
+    });
+
+    it('tells the planner to work on the machine only when there is one', () => {
+        expect(testPlannerSystemPrompt([], 'live')).toContain('answer at once');
+        expect(testPlannerSystemPrompt([], 'live')).not.toContain('Calling it ends your round');
+        expect(testPlannerSystemPrompt([])).toContain('Calling it ends your round');
     });
 });

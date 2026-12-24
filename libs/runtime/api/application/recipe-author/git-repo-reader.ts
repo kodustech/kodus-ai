@@ -1,5 +1,5 @@
 import type { OrgTeam, RuntimeGitPort } from '../../domain/ports';
-import { READ_MANY_MAX, type RepoReader, RepoPathError, repoPath } from './repo-reader';
+import { type FileCommit, READ_MANY_MAX, type RepoReader, RepoPathError, repoPath } from './repo-reader';
 
 type Target = OrgTeam & { repositoryId: string; repositoryName: string; sha: string };
 
@@ -57,7 +57,7 @@ export class GitRepoReader implements RepoReader {
     private readonly single = { count: 0 };
 
     constructor(
-        private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'> & Partial<Pick<RuntimeGitPort, 'readFilesAtCommit'>>,
+        private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'> & Partial<Pick<RuntimeGitPort, 'readFilesAtCommit' | 'listFileCommits'>>,
         private readonly target: Target,
     ) {}
 
@@ -164,6 +164,14 @@ export class GitRepoReader implements RepoReader {
         };
         await Promise.all(Array.from({ length: Math.min(GIT_READ_MANY_PARALLEL, paths.length) }, worker));
         return out;
+    }
+
+    async history(path: string, limit: number): Promise<FileCommit[] | null> {
+        const p = repoPath(path);
+        if (!p || !this.git.listFileCommits) return null;
+        const commits = await this.git.listFileCommits({ ...this.target, path: p, limit });
+        if (!commits || commits === 'unsupported_platform') return null;
+        return commits.slice(0, limit).map((c) => ({ sha: c.sha, ...(c.date ? { date: c.date } : {}), subject: c.message.split('\n', 1)[0].slice(0, 300) }));
     }
 
     singleReads(): number {

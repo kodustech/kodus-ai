@@ -222,6 +222,20 @@ describe('probe roles in a plan (docs/runtime/probe-roles.md)', () => {
         expect(plan({ probe: withRole('admin') }).rejected).toEqual([{ reason: expect.stringContaining('(it declares none)') }]);
     });
 
+    it('keeps a browser probe that names a test account, and refuses one that names a header role or an unknown account', () => {
+        const browser = (role: string) => ({ probes: [{ entryPoint: 'POST /orders', probe: { ...declared, compare: ['pixels'], spec: { kind: 'browser', role, steps: [{ goto: '/settings' }, { expectText: ['h1', 'Settings'] }], viewport: { width: 1280, height: 720 }, timeoutMs: 60_000 } } }] });
+        const accounts = { ...scope, roles: ['admin', 'viewer'], sessionRoles: ['viewer'] };
+        const kept = checkPlanSubmission(browser('viewer'), accounts);
+        expect(kept.rejected).toEqual([]);
+        expect((kept.probes[0].probe.spec as { role?: string }).role).toBe('viewer');
+        for (const role of ['admin', 'root']) {
+            const out = checkPlanSubmission(browser(role), accounts);
+            expect(out.probes).toEqual([]);
+            expect(out.rejected).toEqual([{ reason: expect.stringContaining(`role "${role}" is not a test account a browser can sign in as (accounts: viewer)`) }]);
+        }
+        expect(checkPlanSubmission(browser('viewer'), scope).rejected).toEqual([{ reason: expect.stringContaining('(the environment has none)') }]);
+    });
+
     it('refuses a given request whose role is not declared', () => {
         const given = [{ method: 'POST', path: '/admin/seed', role: 'root' }];
         const out = plan({ probe: declared, given }, ['admin']);
@@ -417,5 +431,64 @@ describe('commands on the base machine a plan may run', () => {
         expect(RunPlanRequestSchema.safeParse(body(9)).success).toBe(false);
         expect(RunPlanResponseSchema.safeParse(explore(8)).success).toBe(true);
         expect(RunPlanResponseSchema.safeParse(explore(9)).success).toBe(false);
+    });
+});
+
+describe('a path the running app can serve', () => {
+    const at = (path: string, given?: unknown) => checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', probe: { ...declared, spec: { ...declared.spec, path } }, ...(given ? { given } : {}) }] }, scope);
+
+    // Behavior: a route's declaration copied as the request answers 404 on both sides and reads as "no difference", in any framework's notation.
+    it.each(['/api/0/organizations/{organization_id_or_slug}/', '/t/:topic_id/invite-group', '/users/<int:user_id>/', '/users/<id>'])('refuses %s, whose parameter was never given a value', (path) => {
+        const plan = at(path);
+        expect(plan.probes).toEqual([]);
+        expect(plan.rejected).toEqual([{ reason: expect.stringContaining('put a real value') }]);
+    });
+
+    it('refuses a given request with the same mistake', () => {
+        const plan = at('/orders', [{ method: 'POST', path: '/realms/{realm}/items' }]);
+        expect(plan.probes).toEqual([]);
+        expect(plan.rejected[0].reason).toContain('given[0]');
+    });
+
+    it.each(['/orders/1', '/v1/documents:batchGet', '/orders?filter={"a":1}', '/time/10:30'])('keeps %s', (path) => {
+        expect(at(path).rejected).toEqual([]);
+    });
+
+    it('keeps a value a given request captured', () => {
+        expect(at('/orders/{{id}}', [{ method: 'POST', path: '/orders', capture: { id: '$.id' } }]).rejected).toEqual([]);
+    });
+});
+
+describe('captured names written as code writes them', () => {
+    const json = { 'Content-Type': 'application/json' };
+    const signedIn = (names: { token: string; team: string; org?: string }) => ({
+        probes: [
+            {
+                entryPoint: 'POST /orders',
+                given: [
+                    { method: 'POST', path: '/login', headers: json, body: '{"email":"a@example.com"}', capture: { [names.token]: '$.data.accessToken' } },
+                    { method: 'GET', path: '/team', headers: { Authorization: `Bearer {{${names.token}}}` }, capture: { [names.team]: '$.data[0].teamId', ...(names.org ? { [names.org]: '$.data[0].org' } : {}) } },
+                ],
+                probe: { ...declared, spec: { ...declared.spec, path: `/orders/{{${names.team}}}`, headers: { ...json, Authorization: `Bearer {{${names.token}}}` }, body: `{"teamId":"{{${names.team}}}"}` } },
+            },
+        ],
+    });
+
+    // Behavior: a plan right in everything else lost every probe, and its Run, to a name spelled teamId.
+    it('are taken as the protocol spells them, in every use, with fields and JSON paths untouched', () => {
+        const plan = checkPlanSubmission(signedIn({ token: 'accessToken', team: 'teamID' }), scope);
+        expect(plan.rejected).toEqual([]);
+        expect(plan.probes[0].given).toEqual([
+            expect.objectContaining({ capture: { access_token: '$.data.accessToken' } }),
+            expect.objectContaining({ headers: { Authorization: 'Bearer {{access_token}}' }, capture: { team_id: '$.data[0].teamId' } }),
+        ]);
+        expect(plan.probes[0].probe.spec).toMatchObject({ path: '/orders/{{team_id}}', headers: { Authorization: 'Bearer {{access_token}}' }, body: '{"teamId":"{{team_id}}"}' });
+        expect(checkPlanSubmission({ probes: plan.probes }, scope).probes).toEqual(plan.probes);
+    });
+
+    it('are refused when two of them would become one', () => {
+        const plan = checkPlanSubmission(signedIn({ token: 'token', team: 'teamId', org: 'team_id' }), scope);
+        expect(plan.probes).toEqual([]);
+        expect(plan.rejected[0].reason).toContain('capture');
     });
 });

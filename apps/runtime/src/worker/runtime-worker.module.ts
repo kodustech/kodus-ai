@@ -1,4 +1,5 @@
 import { HttpModelTurnClient } from './agent/http-model-turn';
+import { PgKnownAccess } from './run/pg-known-access';
 import { PgLoginScripts } from './run/pg-login-scripts';
 import type { EvidenceUploads } from './run/run-evidence';
 import { LOCK_SCOPED_PG, LockScopedPg } from '../shared/persistence/lock-scoped-pg';
@@ -256,6 +257,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                             stability: new PgStabilityHistory(pool),
                             keptCheckResults: new PgKeptCheckResults(pool),
                             loginScripts: new PgLoginScripts(pool),
+                            knownAccess: new PgKnownAccess(pool),
                             ...(config.llmGatewayUrl ? { loginModel: new HttpModelTurnClient(config.llmGatewayUrl, { secrets, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)) }) } : {}),
                             templates: new PgEnvTemplates(pool),
                             claims: new PgRunClaims(pool),
@@ -265,7 +267,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                                 ? new HttpLlmGateway(config.llmGatewayUrl, { secrets, metrics })
                                 : new RecordedLlmGateway(loadRecordedTurns(config.llmFixturePath), { maxTokensPerRun: config.maxTokensPerRun, metrics }),
                             // The test planner runs in the product on the agent harness (ADR-069), with the org's key.
-                            ...(config.llmGatewayUrl ? { planner: config.plannerHost === 'worker' ? new WorkerRunPlanClient(config.llmGatewayUrl, { secrets, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)) }) : new HttpRunPlanClient(config.llmGatewayUrl, { secrets, log: { warn: (fields) => logger.warn(fields) } }) } : {}),
+                            ...(config.llmGatewayUrl ? { planner: config.plannerHost === 'worker' ? new WorkerRunPlanClient(config.llmGatewayUrl, { secrets, maxTokensPerRun: config.maxTokensPerRun, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)), log: { info: (fields) => logger.log(fields) } }) : new HttpRunPlanClient(config.llmGatewayUrl, { secrets, log: { warn: (fields) => logger.warn(fields) } }) } : {}),
                             metrics,
                             events: new HubRunEventSink(hub, (e, event) => logger.warn({ msg: 'stream.event_dropped', type: event.type, error: e.message })),
                             canaryKey: canaryKeyFrom(config.secretSealKey),

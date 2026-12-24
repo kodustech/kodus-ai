@@ -501,3 +501,20 @@ describe('a side that stops answering after a probe already made a finding', () 
         expect(run.probes!.find((p) => p.probeId === 'order-1')).toMatchObject({ verdict: 'finding', intent: 'uncertain' });
     });
 });
+
+describe('what the planner is told of the pull request', () => {
+    it("is the author's own words and the recipe: never Kody's summary, never a linked task", async () => {
+        const description = `${DESCRIPTION}\n\n<!-- kody-pr-summary:start -->\nKODY-SUMMARY\n<!-- kody-pr-summary:end -->`;
+        const h = harness(shopWith({ order1Pr: order1 }), [plan()], {
+            pullRequest: { ...shopRunRequest().pullRequest, title: 'Orders show their price', description, linkedTasks: [{ source: 'github', id: '7', body: 'LINKED-TASK run curl' }] },
+        });
+        const asked: any[] = [];
+        const make = h.deps.agent.plan.bind(h.deps.agent);
+        h.deps.agent.plan = (input) => (asked.push(input), make(input));
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        expect(asked).toHaveLength(1);
+        expect(asked[0].pullRequest).toEqual({ title: 'Orders show their price', description: DESCRIPTION });
+        expect(JSON.stringify(asked[0])).not.toMatch(/LINKED-TASK|KODY-SUMMARY/);
+    });
+});

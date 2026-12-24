@@ -63,7 +63,8 @@ sequenceDiagram
    planner tool in it and these tools anywhere else) with two tools:
    `explore` (a browser exploration that runs signed out and only looks at the page: the worker and the cell both refuse a placeholder in it, because nothing is typed while exploring) and `save_login` (the only place placeholders go: the steps and a CSS
    selector visible only when signed in). The worker checks a saved script by opening a session with it on base; only a
-   script that signs in is stored. A canary in what the model would read, the Run's stop or its deadline ends the
+   script that signs in is stored, with the http service it was opened on when the model named one (`LearnedLoginSchema`: an API exposed before
+   the frontend is not where the sign-in page is). Both tools declare their closed steps, and a call refused for its shape says what is wrong and costs no round (`LOGIN_LEARNER_LIMITS.shapeRefusals`). Before the model starts, Kody opens the sign-in path on each http service (`openedFirst`) and every answer names the service it came from. A script with no `signedIn` counts as signed in when every field it filled is gone (`formGoneSelector`) and the sign-in page, opened again with the session, does not show the form. A canary in what the model would read, the Run's stop or its deadline ends the
    learning: the tool answers a fixed text (never the error), nothing more is stored, and `login.learn.aborted` is logged.
    A model that saves nothing leaves the account as it was: no sign-in was tried, so nothing is marked failed.
 3. **Session.** A new step, `session.open { role, script }`, on a runtime claim. The cell resolves the binding, registers
@@ -90,9 +91,21 @@ sequenceDiagram
    other not would read as a regression. Before the replay, the precheck opens the role on both claims (and lifts a
    withhold the planner's recon recorded before the script was learned); after a `machine.reset` each round reopens the
    session on its own claim only, and the side that cannot sends nothing. Every sign-in is its own step (a resumed Run
-   signs in again). A cell that does not name `loginSessions` gets the claim without the login bindings: the role is
-   withheld (`unavailable`), the Run goes on. Its probes are not sent; their entry points are inconclusive with cause
+   signs in again). A claim that cannot get an account (the cell names no
+   `environmentBindings` or no `loginSessions`, or the hub mints no token) goes without it: the role is withheld on both sides,
+   the planner is not told of it, the Run goes on and its diagnosis carries the note `accounts_not_delivered`. An app's own
+   secret in the same place blocks the claim (`environment_binding_unavailable`). Its probes are not sent; their entry points are inconclusive with cause
    `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`, the step counted from 1 as on the account screen; the cell numbers steps from 0). There is no separate `login_failed` cause. A replay that fails on base marks the script stale and the next Run learns again, but only when the failure is the sign-in's own (`login_page`, `field_missing`, `not_a_password_field`, `step_failed`, `not_signed_in`). A `timeout`, `unavailable` or `runner_failed` leaves the script alone, and `credential_unavailable` is noted for the screen without touching it.
+
+### An app that lets people sign up
+
+With no test account the planner makes one through the app's own routes. The requests that got in on base are kept per
+environment (`runtime_known_access`, migration 90; `libs/runtime/planner/known-access.ts`) and shown to the next planner as
+data. Only their structure is kept: method, path, field names, captures, `{{name}}` slots, the content headers and the
+headers that carry a slot. Every other value is a marker of its kind (`<email_1>`, `<password_1>`), the same marker for
+the same value, and the next planner writes values of its own there. Names and paths are bounded and of a closed shape;
+a sign-in with one that is not is not kept, nor one with a credential in it or with a role of the environment. A stored
+row is read under the same rules, so an older one gives its structure or nothing. Not proven live yet.
 
 ### Stored
 
@@ -175,7 +188,9 @@ login:
 
 The planner is told a login exists, by `browserLogin` on the run-plan request (`path` and `signedInSelector` only, from
 `RunRoles.loginForPlanner`): on a UI change it plans a screen behind the login as signed in, starting at that screen's route.
-Without a declared login, it puts a screen only signed-in users see in cannotProve with the reason "the environment declares
+The environment's Email & Password accounts reach it as roles of kind `session`: it names one in a browser probe's `role` for a
+screen behind the login. The plan check refuses a browser probe whose `role` is not one of them (`PlanScope.sessionRoles`).
+With neither, it puts a screen only signed-in users see in cannotProve with the reason "the environment declares
 no test login (login: in .kodus/workspace.yaml)", so the developer is told what to add.
 
 The planner never sees the values and never writes the login: a browser probe it writes with a `login` is refused by the plan
@@ -249,6 +264,10 @@ Like roles, the login is withheld from a Run whose PR comes from a fork or whose
 ### Rotated session values
 
 A token the app rotates during a signed-in round (a `Set-Cookie`, a header such as `X-Auth-Token`, a token field of a response body, the storage the context ends with) joins the claim's redactor before the round's text, network list or HAR leaves the cell, for browser rounds (`capture.Rotated`; the runner reports `sessionEnd`) as for HTTP probes. An exploration with a role does not do this yet.
+
+For an HTTP probe, signed in means any of: a role of kind `session`, a role whose header the cell fills (a `probe` binding), or a value the cell holds from an earlier step (`probe.run` `hold.fill`), an account the plan made itself included. `Set-Cookie` values are blanked for all of them (`mayRotate`).
+
+A held value taken from a step that carried a credential of the environment, by its role or by another such value, counts as that credential (`claims.HeldValue.Derived`): a probe filled with it asks for no database effects and keeps no evidence, as a probe with the role does (`probeCarriesCredential`). An account the plan made through the app's sign-up keeps them. A masked value under 8 characters, or with less than that after its scheme, is not held (`probe.hold.refused`): the cell could not mask it everywhere.
 
 ### Browser probes on a login claim
 

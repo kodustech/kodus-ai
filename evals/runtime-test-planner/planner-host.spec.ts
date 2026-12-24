@@ -188,6 +188,20 @@ async function fixture() {
             warnings: [],
         };
     };
+    const noGap = () => ({
+        content: [{ type: 'text' as const, text: '{"gaps":[]}' }],
+        finishReason: { unified: 'stop' as const, raw: 'stop' },
+        usage: {
+            inputTokens: {
+                total: 100,
+                noCache: 100,
+                cacheRead: 0,
+                cacheWrite: 0,
+            },
+            outputTokens: { total: 10, text: 10, reasoning: 0 },
+        },
+        warnings: [],
+    });
     const receipts = new MemoryReceipts();
     const provider = {
         complete: jest.fn(
@@ -199,7 +213,11 @@ async function fixture() {
                     prompt: budgetPrompt(input.request.call.prompt),
                     maxOutputTokens: input.maxOutputTokens,
                 });
-                const response = generation();
+                // The second reader of a live plan (plan-challenger.ts) has no
+                // tool: it is a turn of its own, and finds no gap here.
+                const response = input.request.call.tools?.length
+                    ? generation()
+                    : noGap();
                 await lease.finish({
                     outcome: 'completed',
                     usage: response.usage,
@@ -380,7 +398,9 @@ describe('planner eval host adapter (scripted contract, not model quality)', () 
             kind: 'http',
             path: '/orders',
         });
-        expect(actual.usage).toEqual({ inputTokens: 300, outputTokens: 30 });
+        // Three turns of the planner and the second reader's one, all paid by the Run.
+        expect(h.provider.complete).toHaveBeenCalledTimes(4);
+        expect(actual.usage).toEqual({ inputTokens: 400, outputTokens: 40 });
         expect(actual.recon).toEqual({ probes: 1, doubts: 0, revised: false });
         expect(probe.mock.calls.map((c) => c[0])).toEqual(
             Array(probe.mock.calls.length).fill('eval-base-claim'),

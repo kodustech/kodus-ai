@@ -76,6 +76,55 @@ const args = (loop: ReturnType<typeof loopOf>, st: LoginScripts, guard: (t: stri
     log: { info: (o: Record<string, unknown>) => void logs.push(o) },
 });
 
+describe('the calls the model is taught to make', () => {
+    // Live: the tools took any object, the prompt named a "read" step that does not exist, and a refusal said nothing. The
+    // model tried five shapes, none reached the machine, and the account was given up as unavailable.
+    it('declares the closed steps of both tools, with no role to choose', async () => {
+        const { client, requests } = gateway([{ text: 'done' }]);
+        await loopOf(client)('p', async () => 'x');
+        const [exploreTool, save] = ['explore', 'save_login'].map((n) => requests[0].call.tools.find((t: any) => t.name === n) as any);
+        const steps = JSON.stringify(exploreTool.inputSchema.properties.steps);
+        for (const step of ['goto', 'waitFor', 'click']) expect(steps).toContain(`"${step}"`);
+        expect(exploreTool.inputSchema.required).toEqual(['steps']);
+        expect(exploreTool.inputSchema.properties).not.toHaveProperty('role');
+        expect(save.inputSchema.required).toEqual(['steps']);
+        expect(JSON.stringify(save.inputSchema)).toContain('"fill"');
+    });
+
+    it('says what is wrong with a call, spends no round on it, and still learns', async () => {
+        const wrong = [{ steps: ['goto /login'] }, { steps: [{ goto: '/login' }, { read: 'page' }] }, { steps: [{ goto: '/login' }, { read: true }] }];
+        const { client, requests } = gateway([...wrong.map((input) => ({ tool: 'explore' as const, input })), { tool: 'explore', input: { steps: [{ goto: '/login' }] } }, { tool: 'save_login', input: script }]);
+        const st = store();
+        const r = await learnLogin(args(loopOf(client), st.s, (t) => t, []));
+        expect(r).toEqual({ status: 'learned' });
+        expect(st.saved).toHaveLength(1);
+        expect(JSON.stringify(requests[2].call.prompt)).toContain('steps.1: not one of the allowed steps');
+    });
+
+    it('learns a sign-in page another service serves, and keeps the service with the script', async () => {
+        const target = { service: 'web', port: 3000 };
+        const { client, requests } = gateway([{ tool: 'explore', input: { target, steps: [{ goto: '/login' }] } }, { tool: 'save_login', input: { target, ...script } }]);
+        const st = store();
+        const opened: any[] = [];
+        const a = args(loopOf(client), st.s, (t) => t, []);
+        const r = await learnLogin({ ...a, targets: [{ service: 'api', port: 3001 }, target], env: { ...(a.env as any), openSession: async (_c: string, q: unknown) => (opened.push(q), { status: 'open', carries: ['cookies'], durationMs: 1 }) } as never });
+        expect(r).toEqual({ status: 'learned' });
+        expect(JSON.stringify(requests[0].call.prompt)).toContain('look at the next service');
+        // The cell takes the target beside the script: its own check refuses an unknown key inside it.
+        expect(opened[0]).toMatchObject({ target, script });
+        expect(opened[0].script).not.toHaveProperty('target');
+        expect(st.saved).toEqual([{ target, ...script }]);
+    });
+
+    it('stops answering a model that never gets the shape right', async () => {
+        const { client, requests } = gateway(Array.from({ length: 30 }, () => ({ tool: 'explore' as const, input: { steps: ['x'] } })));
+        const st = store();
+        expect(await learnLogin(args(loopOf(client), st.s, (t) => t, []))).toEqual({ status: 'skipped', reason: 'no_script' });
+        expect(requests.length).toBeLessThanOrEqual(12);
+        expect(st.failed).toEqual([]);
+    });
+});
+
 describe('worker login loop through the model-turn frames', () => {
     it('sends its turns as the login toolset and runs explore then save_login', async () => {
         const g = gateway([{ tool: 'explore', input: explore }, { tool: 'save_login', input: script }]);

@@ -31,6 +31,7 @@ import { SealedSecretOpener } from '../secrets/sealed-tokens';
 import { WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
+import { CanaryGuardedRunPlanClient } from './http-run-plan';
 import { RuntimeAgent } from './runtime-agent';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 
@@ -58,15 +59,24 @@ const plan = {
     claims: [],
     cannotProve: [],
 };
-function script() {
-    const turns = [
+function script(
+    turns: Array<{ tool: string; input: unknown }> = [
         { tool: 'list_files', input: { path: '' } },
         { tool: 'read_file', input: { path: 'src/routes.ts' } },
         { tool: 'submit_plan', input: plan },
-    ];
+    ],
+) {
     const calls: any[] = [];
     const model = new MockLanguageModelV3({
         doGenerate: async (options) => {
+            // The second reader of a live plan (plan-challenger.ts) has no tool: it goes through the same gateway and finds no gap here.
+            if (!options.tools?.length)
+                return {
+                    content: [{ type: 'text', text: '{"gaps":[]}' }],
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } },
+                    warnings: [],
+                };
             calls.push(options);
             const t = turns[calls.length - 1];
             if (!t) throw new Error('unexpected extra model call');
@@ -394,6 +404,22 @@ describe('worker-hosted planner through production gateway', () => {
             ).rejects.toBe(fatal);
         },
     );
+    // Behavior: the checks refused part of a plan, the budget ended before the correction, and the Run threw the good probes away.
+    it.each([
+        ['keeps the valid probes of the refused submission', [plan.probes[0], { ...plan.probes[0], probe: { ...plan.probes[0].probe, purpose: undefined } }], 1],
+        ['ends on the budget when that submission holds no valid probe', [{ ...plan.probes[0], probe: { ...plan.probes[0].probe, purpose: undefined } }], 0],
+    ])('a budget spent on the correction of a plan %s', async (_label, probes, kept) => {
+        const h = await fixture();
+        script([{ tool: 'submit_plan', input: { ...plan, probes } }]);
+        let turns = 0;
+        const spent = { code: 'llm_budget_exceeded', message: 'The LLM budget is spent', details: { scope: 'run', spent: 9, limit: 10 } };
+        const fetch = async (url: string, init: RequestInit) =>
+            url.endsWith('/model-turn') && ++turns > 1 ? new Response(JSON.stringify(spent), { status: 429, headers: { 'content-type': 'application/json' } }) : h.fetch(url, init);
+        const planned = new WorkerRunPlanClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch: fetch as typeof h.fetch }).plan(h.call);
+        if (kept) await expect(planned).resolves.toMatchObject({ status: 'planned', plan: { probes: [{ probe: { id: 'orders' } }] } });
+        else await expect(planned).rejects.toBeInstanceOf(LlmBudgetExceededError);
+        expect(turns).toBe(2);
+    });
     it('forwards caller cancellation to an active model turn and preserves the cancellation reason', async () => {
         const h = await fixture(),
             controller = new AbortController();
@@ -864,4 +890,267 @@ it('accounts hidden SDK tool repair through the actual product provider and retu
         h.usage.rows.filter((row) => !row.pending).map((row) => row.model),
     ).toEqual(['repair-model', 'repair-model', 'repair-model']);
     expect(await h.usage.totalForRun(h.r.runId)).toBe(330);
+});
+
+/**
+ * The planner beside the machine, through the real agent, client, model gateway, receipts, budget and redaction. The app
+ * behind it asks for an account: only the model and the machine are scripted.
+ */
+describe('a planner that works on the running base machine', () => {
+    const JWT = `${'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'}.${'eyJzdWIiOiI1ZjA5ZTYyIiwiZW1haWwiOiJhIn0'}.${'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c'}`;
+    const accounts = new Set<string>();
+    const execs: Array<{ stepId: string; command: string }> = [];
+    const sent: string[] = [];
+    const answerOf = (spec: any): { status: number; body: unknown } => {
+        const body = spec.body ? JSON.parse(spec.body) : {};
+        if (spec.path === '/signup') {
+            if (accounts.has(body.email)) return { status: 409, body: { message: 'taken' } };
+            accounts.add(body.email);
+            return { status: 201, body: { ok: true } };
+        }
+        if (spec.path === '/login') return accounts.has(body.email) ? { status: 200, body: { data: { accessToken: JWT } } } : { status: 401, body: {} };
+        return spec.headers?.Authorization === `Bearer ${JWT}` ? { status: 200, body: { orders: [{ id: 1 }] } } : { status: 401, body: { message: 'unauthorized' } };
+    };
+    const machine = (stdout: string) =>
+        ({
+            exec: async (_claim: string, req: { stepId: string; command: string }) => {
+                execs.push(req);
+                return { stepId: req.stepId, exitCode: 0, stdout, stderr: '', durationMs: 1, transport: 'ok' };
+            },
+            probe: async (_claim: string, p: any, stepId: string) => {
+                const a = answerOf(p.spec);
+                sent.push(`${p.spec.method} ${p.spec.path} ${a.status}`);
+                return { stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', http: { status: a.status, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a.body) }, stdout: '', stderr: '', exitCode: 0, durationMs: 1 };
+            },
+        }) as any;
+    const signedIn = (email: string) => {
+        const json = { 'Content-Type': 'application/json' };
+        const body = JSON.stringify({ email, password: 'Proof-pass-2026!' });
+        const item = plan.probes[0];
+        return {
+            ...plan,
+            probes: [
+                {
+                    ...item,
+                    given: [
+                        { method: 'POST', path: '/signup', headers: json, body },
+                        { method: 'POST', path: '/login', headers: json, body, capture: { token: '$.data.accessToken' } },
+                    ],
+                    probe: { ...item.probe, spec: { ...item.probe.spec, headers: { Authorization: 'Bearer {{token}}' } } },
+                },
+            ],
+        };
+    };
+    const agentInput = (h: Awaited<ReturnType<typeof fixture>>) => ({
+        runId: h.r.runId,
+        attempt: 1,
+        organizationId: h.r.organizationId,
+        runToken: h.runToken,
+        entryPoints: [{ id: 'GET /orders', kind: 'http_route' as const }] as any,
+        diffSummary: h.body.diff,
+        files: [{ path: 'src/routes.ts', content: 'app.get("/orders", changed)' }],
+        baseClaimId: 'base',
+        targets: h.body.targets,
+        canaries: h.vault.forRun(h.call),
+    });
+    const agentOf = (h: Awaited<ReturnType<typeof fixture>>, env: unknown, log?: { info: (f: Record<string, unknown>) => void }) =>
+        new RuntimeAgent({ complete: async () => Promise.reject(new Error('no 2-turn loop')) } as any, env as any, new CanaryGuardedRunPlanClient(new WorkerRunPlanClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch: h.fetch, ...(log ? { log } : {}) }), h.vault));
+    beforeEach(() => {
+        accounts.clear();
+        execs.length = 0;
+        sent.length = 0;
+    });
+
+    it('calls the app, is told of the 401, makes its own account and submits a probe that ran on base', async () => {
+        const h = await fixture();
+        const calls = script([
+            { tool: 'exec_on_base', input: { commands: ['curl -s localhost:3000/login'] } },
+            // A token written out in a command would make the gateway refuse every later turn.
+            { tool: 'exec_on_base', input: { commands: [`curl -H "Authorization: Bearer ${JWT}" localhost:3000/orders`] } },
+            { tool: 'submit_plan', input: plan },
+            { tool: 'exec_on_base', input: { commands: ['curl -s localhost:3000/signup'] } },
+            { tool: 'submit_plan', input: signedIn('proof-1@example.com') },
+        ]);
+        const logged: Record<string, unknown>[] = [];
+        const out = await agentOf(h, machine(`{"accessToken":"${JWT}"}`), { info: (f) => logged.push(f) }).plan(agentInput(h));
+
+        expect(calls).toHaveLength(5);
+        expect(out.rounds).toBe(1);
+        expect(out.explored).toBe(3);
+        expect(out.probes).toHaveLength(1);
+        expect(out.probes[0].given).toHaveLength(2);
+        expect(out.recon).toEqual({ probes: 1, doubts: 0, revised: true });
+        expect(sent).toEqual(expect.arrayContaining(['GET /orders 401', 'POST /signup 201', 'POST /login 200', 'GET /orders 200']));
+        // The doubt came back in the same conversation, with the commands still there to use.
+        const afterDoubt = JSON.stringify(calls[3].prompt);
+        expect(afterDoubt).toContain('base answered 401');
+        expect(calls[3].tools.map((t: any) => t.name)).toContain('exec_on_base');
+        expect(JSON.stringify(calls.map((c) => c.prompt))).not.toContain(JWT);
+        expect(new Set(execs.map((e) => e.stepId)).size).toBe(3);
+        expect(logged.filter((l) => l.msg === 'run.plan.step').map((l) => l.tool)).toEqual(['exec_on_base', 'exec_on_base', 'submit_plan', 'exec_on_base', 'challenge_plan', 'submit_plan']);
+        expect(JSON.stringify(logged)).not.toContain('curl');
+    });
+
+    it('plans again after a resume without the gateway or the machine answering from the first planning', async () => {
+        const h = await fixture();
+        const turns = [{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-2@example.com') }];
+        script(turns);
+        await agentOf(h, machine('one')).plan(agentInput(h));
+        accounts.clear();
+        script(turns);
+        const again = await agentOf(h, machine('two')).plan(agentInput(h));
+        expect(again.probes).toHaveLength(1);
+        expect(new Set(execs.map((e) => e.stepId)).size).toBe(2);
+    });
+
+    it('reads the repository in few calls and waits out the request limit in front of the API', async () => {
+        const h = await fixture();
+        const tree = Array.from({ length: 300 }, (_, i) => `src/m${i}.ts`).concat('src/routes.ts');
+        (h.git as any).listFilesAtCommit = async () => tree;
+        script([{ tool: 'search_code', input: { pattern: 'nothing-like-this' } }, { tool: 'submit_plan', input: signedIn('proof-3@example.com') }]);
+        const refused = new Map<string, number>();
+        const real = h.fetch;
+        h.fetch = async (url: string, init: RequestInit) => {
+            const kind = url.slice(url.lastIndexOf('/'));
+            const n = refused.get(kind) ?? 0;
+            refused.set(kind, n + 1);
+            if (n === 1 || (kind === '/model-turn' && n === 0)) return new Response('Too many requests, please try again later.', { status: 429, headers: { 'content-type': 'text/html' } });
+            const r = await real(url, init);
+            return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json' } });
+        };
+        const client = new WorkerRunPlanClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch: h.fetch, rateLimitWaitsMs: [1, 1, 1] });
+        const out = await new RuntimeAgent({ complete: async () => Promise.reject(new Error('no 2-turn loop')) } as any, machine('ok'), new CanaryGuardedRunPlanClient(client, h.vault)).plan(agentInput(h));
+        expect(out.probes).toHaveLength(1);
+        expect(h.fetchCalls.filter((c) => c.url.endsWith('/planner-source')).length).toBeLessThan(40);
+    });
+
+    it('asks again when the model does not answer for a moment, and gives up when it never does', async () => {
+        const h = await fixture();
+        script([{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-4@example.com') }]);
+        const real = h.fetch;
+        let down = 2;
+        h.fetch = async (url: string, init: RequestInit) =>
+            url.endsWith('/model-turn') && down-- > 0
+                ? new Response(JSON.stringify({ code: 'llm_unavailable' }), { status: 502, headers: { 'content-type': 'application/json' } })
+                : real(url, init);
+        const logged: Record<string, unknown>[] = [];
+        const client = () => new WorkerRunPlanClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch: h.fetch, modelRetryWaitsMs: [1, 1], log: { info: (f) => logged.push(f) } });
+        const agent = () => new RuntimeAgent({ complete: async () => Promise.reject(new Error('no 2-turn loop')) } as any, machine('ok'), new CanaryGuardedRunPlanClient(client(), h.vault));
+        expect((await agent().plan(agentInput(h))).probes).toHaveLength(1);
+        expect(logged.filter((l) => l.msg === 'run.plan.model_retry')).toHaveLength(2);
+        down = Infinity;
+        await expect(agent().plan(agentInput(h))).rejects.toBeInstanceOf(LlmUnavailableError);
+    });
+
+    it('offers the browser for a change of a screen, in a turn the gateway accepts', async () => {
+        const h = await fixture();
+        const calls = script([{ tool: 'submit_plan', input: plan }]);
+        (h.git as any).getPullRequestDiff = async () => ({ files: ['src/routes.ts', 'src/page.tsx'].map((path) => ({ path, patch: '+changed' })), truncated: false });
+        const client = new WorkerRunPlanClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch: h.fetch });
+        const body = { ...h.body, changedPaths: ['src/routes.ts', 'src/page.tsx'], browserExploration: { v: 1 as const, left: 2 } };
+        expect(await client.plan({ ...h.call, body } as any)).toMatchObject({ status: 'planned' });
+        expect(calls[0].tools.map((t: any) => t.name)).toContain('browser_explore');
+    });
+
+    describe('how an earlier run signed in', () => {
+        const plan = async (answers: 'ok', access: any, over: any = {}) => {
+            const h = await fixture();
+            const calls = script([{ tool: 'submit_plan', input: signedIn('proof-1@example.com') }]);
+            const r = await agentOf(h, machine(answers)).plan({ ...agentInput(h), access, ...over } as any);
+            return { calls, r };
+        };
+
+        it('keeps the requests that got in on base, with the name of the token and never its value', async () => {
+            const proved = jest.fn(async () => undefined);
+            await plan('ok', { known: async () => undefined, proved });
+            expect(proved).toHaveBeenCalledTimes(1);
+            const [[access]] = proved.mock.calls as any;
+            expect(access.given.length).toBeGreaterThan(0);
+            expect(Object.values(access.headers).join()).toContain('{{');
+        });
+
+        it('shows the planner the one already kept', async () => {
+            const known = { given: [{ method: 'POST', path: '/kept-way-in', capture: { token: '$.t' } }], headers: { Authorization: 'Bearer {{token}}' } };
+            const { calls } = await plan('ok', { known: async () => known, proved: async () => undefined });
+            expect(JSON.stringify(calls[0])).toContain('/kept-way-in');
+        });
+
+        it("neither reads nor keeps one for an outsider's pull request", async () => {
+            const known = jest.fn(async () => undefined);
+            const proved = jest.fn(async () => undefined);
+            await plan('ok', { known, proved }, { unreviewed: true }).catch(() => undefined);
+            expect(known).not.toHaveBeenCalled();
+            expect(proved).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('a screen looked at while planning', () => {
+        const look = { tool: 'browser_explore', input: { request: { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, timeoutMs: 1000 } } };
+        const page = (snapshot: string) => ({ status: 'observed', snapshot, candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false });
+        const planWith = async (answer: (h: any) => unknown) => {
+            const h = await fixture();
+            (h.git as any).getPullRequestDiff = async () => ({ files: ['src/routes.ts', 'src/page.tsx'].map((path) => ({ path, patch: '+changed' })), truncated: false });
+            const calls = script([look, { tool: 'submit_plan', input: signedIn('proof-1@example.com') }]);
+            const env = Object.assign(machine('ok'), { exploreBrowser: jest.fn(async () => answer(h)) });
+            const run = agentOf(h, env).plan({ ...agentInput(h), files: ['src/routes.ts', 'src/page.tsx'].map((path) => ({ path, content: 'changed' })), baseCapabilities: { browserExplore: 'v1' } } as any);
+            return { calls, env, run };
+        };
+
+        it('answers in the same conversation, redacted, and the plan is made in one round', async () => {
+            const { calls, env, run } = await planWith(() => page('heading "Orders" ghp_abcdefghijklmnopqrstuvwxyz0123456789'));
+            const r = await run;
+            expect(env.exploreBrowser).toHaveBeenCalledTimes(1);
+            expect(r.probes).toHaveLength(1);
+            expect(r.browserExploration).toHaveLength(1);
+            // One conversation: the turn after the look still carries the look itself, not a new round's notes.
+            expect(calls).toHaveLength(2);
+            expect(JSON.stringify(calls[0].tools)).toContain('Answers now.');
+            const second = JSON.stringify(calls[1]);
+            expect(second).toContain('Orders');
+            expect(second).not.toContain('ghp_');
+        });
+
+        it('stops the Run on a planted secret in the page, and the model never reads it', async () => {
+            const { calls, run } = await planWith((h) => { const [c] = h.vault.forRun(h.call) as any[]; return page(`x ${c.value ?? c}`); });
+            await expect(run).rejects.toBeInstanceOf(CanaryLeakError);
+            expect(calls).toHaveLength(1);
+        });
+
+        it('stops the Run when the machine reports a security violation', async () => {
+            const { calls, run } = await planWith(() => ({ code: 'security_violation', signature: 'sig', stepId: 's' }));
+            expect(await run).toMatchObject({ probes: [], securityViolation: { side: 'base', signature: 'sig' } });
+            expect(calls).toHaveLength(1);
+        });
+    });
+
+    it('logs why the model loop failed, without the secret its message holds', async () => {
+        const h = await fixture();
+        script([]);
+        const logged: Record<string, unknown>[] = [];
+        const client = new WorkerRunPlanClient('https://product.test', {
+            secrets: h.secrets, canaries: h.vault, fetch: h.fetch,
+            model: { complete: async () => Promise.reject(new LlmUnavailableError(`turn refused (invalid_frame) ${JWT}`)) },
+            log: { info: (f) => logged.push(f) },
+        });
+        await expect(client.plan(h.call as any)).rejects.toBeInstanceOf(LlmUnavailableError);
+        const line = logged.find((l) => l.msg === 'run.plan.finished');
+        expect(line?.failedWith).toContain('turn refused (invalid_frame)');
+        expect(JSON.stringify(line)).not.toContain(JWT);
+    });
+
+    it('stops the Run when a command answers with a planted secret, and the model never reads it', async () => {
+        const h = await fixture();
+        const [canary] = h.vault.forRun(h.call) as any[];
+        const calls = script([{ tool: 'exec_on_base', input: { commands: ['env'] } }, { tool: 'submit_plan', input: plan }]);
+        await expect(agentOf(h, machine(`X=${canary.value ?? canary}`)).plan(agentInput(h))).rejects.toBeInstanceOf(CanaryLeakError);
+        expect(calls).toHaveLength(1);
+    });
+
+    it('gives the machine to no planner of a pull request nobody in the org wrote or reviewed', async () => {
+        const h = await fixture();
+        const calls = script([{ tool: 'submit_plan', input: { probes: [], cannotProve: ['GET /orders: not tried'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] } }]);
+        await agentOf(h, machine('secret')).plan({ ...agentInput(h), unreviewed: true });
+        expect(calls[0].tools.map((t: any) => t.name)).not.toContain('exec_on_base');
+        expect(execs).toEqual([]);
+    });
 });

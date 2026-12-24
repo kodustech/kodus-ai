@@ -38,8 +38,8 @@ describe('given requests (probe-given.ts)', () => {
         expect(givenProblem(createProduct, browser)).toContain('http probe only');
     });
 
-    it('hold at most three requests', () => {
-        expect(GivenSchema.safeParse([...createProduct, ...createProduct, ...createProduct, ...createProduct]).success).toBe(false);
+    it('hold at most five requests', () => {
+        expect(GivenSchema.safeParse(Array.from({ length: 6 }, () => createProduct[0])).success).toBe(false);
     });
 
     it('send each given request on the probe\'s own target and timeout, with an id of its own', () => {
@@ -53,6 +53,27 @@ describe('given requests (probe-given.ts)', () => {
         expect(captureFrom(createProduct[0], '<html>')).toEqual({ missing: 'product_id' });
         expect(captureFrom(createProduct[0], '{"data":{"id":"p_1"}}')).toEqual({ missing: 'product_id' });
         expect(captureFrom(createProduct[0], '{"id":{"nested":true}}')).toEqual({ missing: 'product_id' });
+    });
+
+    // Behavior: a probe behind a login makes its own account, and the session token (a signed one is longer than an id) reaches its header.
+    it('sign up, sign in and carry the session token in the header of the probe', () => {
+        const json = { 'Content-Type': 'application/json' };
+        const auth = { Authorization: 'Bearer {{token}}' };
+        const account = '{"email":"probe@example.com","password":"Example-Passw0rd"}';
+        const given: Given = [
+            { method: 'POST', path: '/auth/sign-up', headers: json, body: account },
+            { method: 'POST', path: '/auth/login', headers: json, body: account, capture: { token: '$.data.accessToken' } },
+            { method: 'POST', path: '/teams', headers: { ...json, ...auth }, body: '{"name":"A"}', capture: { team_id: '$.id' } },
+            { method: 'POST', path: '/teams/{{team_id}}/keys', headers: { ...json, ...auth }, body: '{}' },
+        ];
+        expect(GivenSchema.safeParse(given).success).toBe(true);
+        const signedIn: Probe = { ...probe(), spec: { kind: 'http', target: { service: 'api', port: 3000 }, method: 'GET', path: '/settings', headers: auth, timeoutMs: 10_000 } };
+        expect(givenProblem(given, signedIn)).toBeUndefined();
+        const token = `h.${'c'.repeat(900)}.s`;
+        const captured = captureFrom(given[1], JSON.stringify({ data: { accessToken: token } }));
+        expect(captured).toEqual({ vars: { token } });
+        expect(probeWithGiven(signedIn, { token })?.spec).toMatchObject({ headers: { Authorization: `Bearer ${token}` } });
+        expect(captureFrom(given[1], JSON.stringify({ data: { accessToken: 'x'.repeat(5_000) } }))).toEqual({ missing: 'token' });
     });
 
     it('write the captured value URL-encoded in a path and as it is in a body', () => {

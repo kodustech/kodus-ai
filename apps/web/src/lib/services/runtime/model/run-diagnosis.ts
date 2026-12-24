@@ -35,6 +35,7 @@ export const runDiagnosisOf = (
         bootTiming: run.bootTiming,
         buildCache: run.buildCache,
         coldBuild: run.coldBuild,
+        undeliveredAccounts: run.undeliveredAccounts,
         uncovered: run.uncovered,
         bootFailure: failure
             ? {

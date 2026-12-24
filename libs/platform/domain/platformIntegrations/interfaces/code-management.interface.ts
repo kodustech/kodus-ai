@@ -533,6 +533,18 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     }): Promise<{ mergeBase: string; behindBy: number } | null>;
 
     /**
+     * The last commits that changed `path`, newest first, up to the commit `ref`. Empty when there are none there, null when they cannot be read.
+     * Optional: a provider without it leaves the Runtime's planner without the file's history.
+     */
+    listFileCommits?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        limit: number;
+    }): Promise<Array<{ sha: string; date?: string; message: string }> | null>;
+
+    /**
      * The commit a submodule's gitlink pins at `path` in an exact commit, or
      * null when that path is not a submodule there.
      */

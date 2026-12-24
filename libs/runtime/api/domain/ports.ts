@@ -382,6 +382,10 @@ export interface RuntimeGitPort {
     compareWithMain?(
         input: OrgTeam & { repositoryId: string; repositoryName: string; main: string; head: string },
     ): Promise<{ mergeBase: string; behindBy: number } | null | 'unsupported_platform'>;
+    /** The last commits that changed `path`, newest first, up to `sha`. `unsupported_platform` when this platform cannot say. Throws on a Git API failure. */
+    listFileCommits?(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; limit: number },
+    ): Promise<Array<{ sha: string; date?: string; message: string }> | null | 'unsupported_platform'>;
     /**
      * An "eyes" reaction on the PR comment that asked for a Run, so the asker sees it was heard. A platform without comment
      * reactions (Bitbucket, Azure Repos) does nothing. May throw; the caller treats it as best effort.

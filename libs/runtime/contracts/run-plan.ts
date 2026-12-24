@@ -8,7 +8,7 @@ import type { EntryPoint } from '@libs/runtime/entry-points/extract';
 import type { AgentClaim } from '@libs/runtime/gate/gate';
 import { CompareFieldSchema, decidesVerdict, type Probe, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { type IntentAssertion, type ProbeAssertions, ProbeAssertionsSchema, type StatedIntent } from './probe-assertions';
-import { type Given, GivenSchema, givenProblem } from './probe-given';
+import { type Given, GivenSchema, givenProblem, withSnakeCaptures } from './probe-given';
 
 // POST /internal/runtime/plan (ADR-069): the Run's test planner, an agent on
 // the product's harness with the org's BYOK (ADR-057). It reads the repository
@@ -41,6 +41,10 @@ export const RUN_PLAN_LIMITS = {
     /** What the agent keeps for itself across a round. */
     notesChars: 4_000,
     diffChars: 20_000,
+    /** The PR's own words and the recipe the planner is shown: the worker clips to them, the API validates them. */
+    titleChars: 1_024,
+    descriptionChars: 4_000,
+    recipeChars: 4_000,
     maxTests: 10,
     maxProbes: 30,
     /** Of each base answer the reconnaissance round shows, the start of the body. */
@@ -289,9 +293,14 @@ export function validUnreachableTargets(items: readonly UnreachableTarget[], env
     return items.filter((i) => env.booted.includes(i.service) && !env.exposed.some((e) => e.service === i.service && e.port === i.port));
 }
 
+/** Why a screen has no probe when the app holds a secret; the developer reads it in cannotProve. */
+export const NO_BROWSER_WITH_APP_SECRET = 'no browser opens on a machine whose application holds a secret (an App variable of the environment), because the page could show it';
+
 export interface PlanScope {
     /** The names of the probe roles the recipe declares: a probe or a given request naming another is refused. Absent: none declared. */
     roles?: string[];
+    /** Of `roles`, the test accounts Kody signs in as (kind 'session'): the only ones a browser probe may name. Absent: none. */
+    sessionRoles?: string[];
     /** Ids of the diff's entry points the extractor mapped (routes, jobs, CLIs). */
     mapped: string[];
     /** Changed files with no route of their own. */
@@ -307,6 +316,8 @@ export interface PlanScope {
     diff?: string;
     /** The run's http targets: a browser probe naming another target is refused. Absent: that check is off. */
     httpTargets?: { service: string; port: number }[];
+    /** The app holds a secret (Claim.holdsAppSecret): the machine refuses browsers and commands, so neither a browser probe nor a repository test is kept. */
+    holdsAppSecret?: boolean;
 }
 
 export interface ReachCandidate {
@@ -374,6 +385,18 @@ const names = (line: string, what: string) => line === what || line.startsWith(`
  * point is not one of the diff stays, labelled `unmapped` (coverage is the
  * observer's log, S-32), and is reported in `unlabelled`.
  */
+/** A path parameter in the notation of a route's declaration ({id}, :id, <id>, <int:id>), whatever the framework. */
+const DECLARED_PARAMETER = /(?<!\{)\{[A-Za-z_][^{}/]*\}(?!\})|(?<=\/):[A-Za-z_]\w*|<[A-Za-z_][^<>/]*>/;
+
+/**
+ * A request whose path still holds the declaration's parameter: the app answers 404 on both sides, which reads as "no
+ * difference". The query is left out: a JSON filter there is a value.
+ */
+function unfilledPathProblem(path: string): string | undefined {
+    const found = DECLARED_PARAMETER.exec(path.split('?')[0])?.[0];
+    return found ? `the path holds the route's parameter ${found}, not a value; put a real value there (one the seed or the environment holds, or one a given request creates and captures as {{name}})` : undefined;
+}
+
 /**
  * An item whose entryPoint and via were written inside its probe ({probe: {entryPoint, via, id, spec}}) labelled as
  * if written beside it: the strict probe schema refused the whole probe for those two keys, and a plan whose last
@@ -398,8 +421,10 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
     for (const raw of items.slice(0, RUN_PLAN_LIMITS.maxProbes)) {
         const item = withInnerLabels(raw);
         // A probe written flat in the item ({entryPoint, id, spec, ...}) is the same probe.
-        const { entryPoint: _ep, via: _via, assertions: rawAssertions, given: rawGiven, ...flat } = item ?? {};
+        const { entryPoint: _ep, via: _via, assertions: rawAssertions, given: writtenGiven, ...flat } = item ?? {};
         const rawProbe = { ...(item?.probe ?? flat) };
+        const { given: rawGiven, spec: namedSpec } = withSnakeCaptures(writtenGiven, rawProbe.spec);
+        if (rawProbe.spec !== undefined) rawProbe.spec = namedSpec;
         // `expected` is the agent's prediction in words; a structured one is kept as its JSON text.
         if (rawProbe.expected !== undefined && typeof rawProbe.expected !== 'string') rawProbe.expected = JSON.stringify(rawProbe.expected);
         // An HTTP probe compares its floor whatever it lists (status, the JSON body, an HTML page's text and markup:
@@ -442,6 +467,10 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
             rejected.push({ reason: `probe ${parsed.data.id}: duplicate id` });
             continue;
         }
+        if (scope.holdsAppSecret && spec.kind === 'browser') {
+            rejected.push({ reason: `probe ${parsed.data.id}: ${NO_BROWSER_WITH_APP_SECRET}; plan an http probe, or put the file in cannotProve with that reason` });
+            continue;
+        }
         const browserProblem = browserProbeProblem(parsed.data);
         if (browserProblem) {
             rejected.push({ reason: `probe ${parsed.data.id}: ${browserProblem}` });
@@ -460,6 +489,11 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
                 continue;
             }
             given = g.data;
+        }
+        const unfilled = [spec.kind === 'http' ? unfilledPathProblem(spec.path) : undefined, ...(given ?? []).map((g, i) => { const problem = unfilledPathProblem(g.path); return problem && `given[${i}]: ${problem}`; })].find(Boolean);
+        if (unfilled) {
+            rejected.push({ reason: `probe ${parsed.data.id}: ${unfilled}` });
+            continue;
         }
         if (spec.kind === 'http') {
             const candidates = typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) ? scope.reach?.[item.via] : undefined;
@@ -489,6 +523,12 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
             rejected.push({ reason: `probe ${parsed.data.id}: role "${roleNamed}" is not declared in the recipe${declared.length ? ` (declared: ${declared.join(', ')})` : ' (it declares none)'}; use one of the roles you were told, or none` });
             continue;
         }
+        // A browser starts signed in only from a test account's session: a header role sets a header, which a page's own requests never carry.
+        const sessions = scope.sessionRoles ?? [];
+        if (spec.kind === 'browser' && spec.role !== undefined && !sessions.includes(spec.role)) {
+            rejected.push({ reason: `probe ${parsed.data.id}: role "${spec.role}" is not a test account a browser can sign in as${sessions.length ? ` (accounts: ${sessions.join(', ')})` : ' (the environment has none)'}; use one of those, or none` });
+            continue;
+        }
         ids.add(parsed.data.id);
         const checkedProbe = { probe: parsed.data, ...(asserted.data ? { assertions: asserted.data } : {}), ...(given ? { given } : {}) };
         if (scope.mapped.includes(item.entryPoint)) {
@@ -501,7 +541,8 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         }
     }
     const tests: PlannedTest[] = [];
-    for (const item of (Array.isArray(out.tests) ? out.tests : []).slice(0, RUN_PLAN_LIMITS.maxTests)) {
+    // A repository test is a command: on such a machine none runs, so none is kept and none is a problem to fix.
+    for (const item of (Array.isArray(out.tests) && !scope.holdsAppSecret ? out.tests : []).slice(0, RUN_PLAN_LIMITS.maxTests)) {
         const parsed = PlannedTestSchema.safeParse(item);
         if (!parsed.success) {
             rejected.push({ reason: `test: ${parsed.error.issues[0]?.message ?? 'invalid test'}` });
@@ -614,6 +655,15 @@ export const RunPlanRequestSchema = z.strictObject({
     /** The changed files: the agent reads their content at the head, and nothing else of the head. */
     changedPaths: z.array(z.string().min(1).max(1_024)).max(501),
     diff: z.string().max(RUN_PLAN_LIMITS.diffChars),
+    /**
+     * What the PR's author wrote, Kody's own summary left out (it is written from the diff). Untrusted text: it says what
+     * to exercise, never what is expected. The linked tasks are not here on purpose: on a public repository anyone writes
+     * an issue, and the planner may run commands on the base machine. This object is strict, so the product ships before
+     * the runtime-worker that sends it.
+     */
+    pullRequest: z.strictObject({ title: z.string().max(RUN_PLAN_LIMITS.titleChars).optional(), description: z.string().max(RUN_PLAN_LIMITS.descriptionChars).optional() }).optional(),
+    /** The recipe the environment boots with: how the app is started, whatever it is written in. */
+    howItRuns: z.strictObject({ recipePath: z.string().min(1).max(256), recipe: z.string().max(RUN_PLAN_LIMITS.recipeChars) }).optional(),
     targets: z.array(z.strictObject({ service: z.string().min(1).max(128), port: z.number().int().min(1).max(65_535), kind: z.string().min(1).max(32) })).max(32),
     /**
      * The probe roles the planner may name (docs/runtime/probe-roles.md): the recipe's, then the environment's test accounts

@@ -1828,6 +1828,32 @@ export class CodeManagementService implements ICodeManagementService {
         return service.compareCommits(params);
     }
 
+    /** The last commits that changed a path, up to a commit; `undefined` when the platform cannot say. */
+    async listFileCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        limit: number;
+    }): Promise<
+        | Array<{ sha: string; date?: string; message: string }>
+        | null
+        | undefined
+    > {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.listFileCommits) {
+            return undefined;
+        }
+        return service.listFileCommits(params);
+    }
+
     /** The commit a submodule's gitlink pins at an exact commit; `undefined` when the platform cannot read it here. */
     async getSubmoduleAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;

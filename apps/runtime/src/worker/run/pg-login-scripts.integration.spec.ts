@@ -75,6 +75,14 @@ const scriptFor = (role: string, path = '/login') => ({
         expect(mine).toHaveLength(1);
         expect(mine[0]).toMatchObject({ recipe_digest: 'd2', state: 'learned', script: scriptFor('admin', '/signin') });
     });
+    it('keeps the service that serves the sign-in page, and still reads a script stored without one', async () => {
+        const learned = { ...scriptFor('admin'), target: { service: 'web', port: 3000 } };
+        await store.saveLearned(scope, 'd1', learned as never);
+        expect(await store.get(scope, 'd1')).toEqual(learned);
+        // A row an older worker wrote: the script alone.
+        await pool.query('UPDATE runtime.runtime_login_scripts SET script = $1::jsonb', [JSON.stringify(scriptFor('admin'))]);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+    });
     it('answers only for the recipe digest it was learned under', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         expect(await store.get(scope, 'd2')).toBeUndefined();

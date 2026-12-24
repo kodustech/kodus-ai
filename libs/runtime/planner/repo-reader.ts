@@ -25,8 +25,20 @@ export interface RepoReader {
      * most READ_MANY_MAX paths at once.
      */
     readMany?(paths: string[], maxBytes: number): Promise<Map<string, string | null>>;
+    /**
+     * The last commits that changed the path, newest first, up to the reader's commit; empty when it has none (a new file),
+     * null when the platform cannot say. Optional: a reader without it leaves the history unknown.
+     */
+    history?(path: string, limit: number): Promise<FileCommit[] | null>;
     /** How many files readMany read one platform call each (no batch read for them): a caller keeps its reads lower then. */
     singleReads?(): number;
+}
+
+/** One commit of a file's history: its subject is the first line of the message, written by whoever pushed it. */
+export interface FileCommit {
+    sha: string;
+    date?: string;
+    subject: string;
 }
 
 /** The most paths one readMany call asks for. */

@@ -43,7 +43,7 @@ export const DIAGNOSIS_CAUSES = [
 ] as const;
 export type DiagnosisCause = (typeof DIAGNOSIS_CAUSES)[number];
 
-export const DIAGNOSIS_NOTE_CODES = ['cache_import_error', 'cache_export_failed', 'cold_build_evicted', 'slow_build'] as const;
+export const DIAGNOSIS_NOTE_CODES = ['cache_import_error', 'cache_export_failed', 'cold_build_evicted', 'slow_build', 'accounts_not_delivered'] as const;
 export type DiagnosisNoteCode = (typeof DIAGNOSIS_NOTE_CODES)[number];
 
 export interface RunDiagnosisPhases {
@@ -80,6 +80,8 @@ export interface RunDiagnosisInput {
     bootTiming?: Partial<Record<'base' | 'pr', { buildMs?: number }>>;
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
+    /** The environment's test accounts the Run's machines could not receive (their names, never a value). */
+    undeliveredAccounts?: string[];
     uncovered?: Array<{ reason: string; noProbeCause?: string; declinedCause?: string; notBootedService?: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string; refusedRole?: string }>;
     /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
     bootFailure?: { side?: 'base' | 'pr'; signature: string; title: string; errorLine?: string; logTail?: string[] };
@@ -145,6 +147,12 @@ const notesOf = (i: RunDiagnosisInput): RunDiagnosis['notes'] => {
     if (i.buildCache?.some((c) => c.exported === 'failed')) notes.push({ code: 'cache_export_failed', cause: 'a build could not export its cache, so the next build starts cold', fix: "Nothing to change on your side: the cache is Kodus's, and the next setup of the default branch saves it again." });
     if (i.coldBuild) notes.push({ code: 'cold_build_evicted', cause: "the cell had evicted the environment's build state to free disk, so a build ran with no cache", fix: "Run the environment's setup again to restore its build state." });
     if (!importErr && slowest.ms >= 300_000) notes.push({ code: 'slow_build', cause: `the ${sideName(slowest.s)} image build took ${minutes(slowest.ms)}`, fix: "Open the Run's build steps to see the slowest step; a cached or smaller layer is the usual fix." });
+    if (i.undeliveredAccounts?.length)
+        notes.push({
+            code: 'accounts_not_delivered',
+            cause: `the test ${i.undeliveredAccounts.length === 1 ? 'account' : 'accounts'} ${i.undeliveredAccounts.slice(0, 8).map((a) => `"${a}"`).join(', ')} could not reach the test machines, so nothing was tested signed in as ${i.undeliveredAccounts.length === 1 ? 'it' : 'them'}`,
+            fix: 'Nothing to change in the pull request: this installation does not deliver secrets to its test machines yet (docs/runtime/sandbox.md, "Secrets: OpenBao").',
+        });
     return notes;
 };
 

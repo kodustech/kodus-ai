@@ -1,4 +1,4 @@
-import { loginPlaceholder, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
+import { formGoneSelector, loginPlaceholder, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 
 import type { LoginScripts } from '../run/pg-login-scripts';
 import { explorePlaceholderProblem, learnLogin, loginPrompt, LOGIN_LEARNER_LIMITS, type LoginModelLoop } from './login-learner';
@@ -188,5 +188,88 @@ describe('login learner', () => {
         expect(seen.saved).toBe(dbNow);
         await learnLogin(args(false) as never);
         expect(seen.failedAt).toBe(dbNow);
+    });
+});
+
+describe('the sign-in page of an app with several services', () => {
+    // Behavior: an API exposed before the frontend answered 404, the model took it for the frontend, spent its rounds on the
+    // other services and never opened the sign-in page where it is. Kody opens it on each service and says which one answered.
+    const targets = [{ service: 'api', port: 3001 }, { service: 'web', port: 3000 }];
+    const learn = (over: { explore?: (req: any) => any; signal?: AbortSignal; guard?: (t: string) => string } = {}) => {
+        const asked: any[] = [];
+        const prompts: string[] = [];
+        const saved: unknown[] = [];
+        const answers: string[] = [];
+        const env = {
+            exploreBrowser: async (_c: string, req: any) => (asked.push(req), over.explore ? over.explore(req) : { status: 'observed', snapshot: req.target?.service === 'web' ? 'textbox Email' : 'Cannot GET /login', candidates: [] }),
+            openSession: async () => ({ status: 'open', durationMs: 1 }),
+        };
+        const store = { get: async () => undefined, saveLearned: async (_s: any, _d: any, x: any) => void saved.push(x), markFailed: async () => undefined, markUnavailable: async () => undefined };
+        const loop: LoginModelLoop = async (prompt, handle) => {
+            prompts.push(prompt);
+            for (let i = 0; i < LOGIN_LEARNER_LIMITS.exploreRounds; i++) answers.push(await handle('explore', { steps: [{ goto: '/' }] }));
+            await handle('save_login', { target: targets[1], ...script });
+        };
+        const run = learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', targets, guard: over.guard ?? ((t) => t), ...(over.signal ? { signal: over.signal } : {}) } as never);
+        return { run, asked, prompts, saved, answers };
+    };
+
+    it('opens the path on each service first, names the one that answered, and leaves the model all its rounds', async () => {
+        const h = learn();
+        expect(await h.run).toEqual({ status: 'learned' });
+        expect(h.asked.slice(0, 2)).toMatchObject(targets.map((target) => ({ target, steps: [{ goto: '/login' }] })));
+        expect(h.prompts[0]).toMatch(/Service api:3001\. .*Cannot GET[\s\S]*Service web:3000\. .*textbox Email/);
+        expect(h.asked).toHaveLength(2 + LOGIN_LEARNER_LIMITS.exploreRounds);
+        // A call with no target opens the first service: the answer says so.
+        expect(h.answers[0]).toContain('Service api:3001.');
+        expect(h.saved).toMatchObject([{ target: targets[1] }]);
+    });
+
+    it('says what a blocked page most often means', async () => {
+        const h = learn({ explore: () => ({ status: 'blocked', snapshot: '', candidates: [] }) });
+        await h.run;
+        expect(h.answers[0]).toContain('a redirect');
+    });
+
+    it('asks the model nothing when a page Kody opened shows a canary, or the Run stopped', async () => {
+        const leaked = learn({ guard: () => { throw new Error('canary'); } });
+        expect(await leaked.run).toMatchObject({ status: 'failed' });
+        expect(leaked.prompts).toEqual([]);
+        const stopped = learn({ signal: AbortSignal.abort() });
+        expect(await stopped.run).toMatchObject({ status: 'failed' });
+        expect(stopped.asked).toEqual([]);
+        expect(stopped.prompts).toEqual([]);
+    });
+});
+
+describe('a sign-in whose signed-in page nobody saw', () => {
+    // Behavior: the model never sees the page behind the sign-in, guessed "nav" and lost a sign-in whose every step had played.
+    const learn = async (check: unknown) => {
+        const opened: any[] = [];
+        const checked: any[] = [];
+        const saved: any[] = [];
+        const failed: any[] = [];
+        const said: string[] = [];
+        const env = { exploreBrowser: async (_c: string, r: any) => (checked.push(r), check), openSession: async (_c: string, r: any) => (opened.push(r), { status: 'open', durationMs: 1 }) };
+        const store = { get: async () => undefined, saveLearned: async (_s: any, _d: any, x: any) => void saved.push(x), markFailed: async (_s: any, _d: any, f: any) => void failed.push(f), markUnavailable: async () => undefined };
+        const target = { service: 'web', port: 3000 };
+        const r = await learnLogin({ env, loop: async (_p: string, handle: any) => { said.push(await handle('save_login', { target, steps })); }, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard: (t: string) => t } as never);
+        return { r, opened, checked, saved, failed, said };
+    };
+    const page = (status: string, actionsCompleted: number) => ({ status, snapshot: 'PRIVATE', candidates: [], actionsCompleted, durationMs: 1, cliCalls: 1, truncated: false });
+
+    it.each([['sent elsewhere', page('blocked', 0)], ['shown another page', page('timeout', 1)]])('is saved when the form is gone and the session is %s', async (_how, check) => {
+        const h = await learn(check);
+        expect(h.r).toEqual({ status: 'learned' });
+        expect(h.opened[0].script.signedIn).toBe('body:not(:has(input[type="password"])):not(:has(#email)):not(:has(#password))');
+        expect(h.saved).toMatchObject([{ target: { service: 'web' }, signedIn: formGoneSelector(steps as never) }]);
+        expect(h.checked[0]).toMatchObject({ role: 'admin', target: { service: 'web' }, steps: [{ goto: '/login' }, { waitFor: '#email' }] });
+    });
+
+    it.each([['the form shows again', page('observed', 2)], ['nothing answered', { code: 'cell_lost', stepId: 's' }], ['the browser did not run', page('unavailable', 0)]])('is not saved when %s, and the model reads nothing of the page', async (_why, check) => {
+        const h = await learn(check);
+        expect(h.r).toMatchObject({ status: 'failed', code: 'not_signed_in' });
+        expect(h.saved).toEqual([]);
+        expect(h.said.join()).not.toContain('PRIVATE');
     });
 });

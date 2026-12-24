@@ -282,3 +282,18 @@ describe('GithubService.getFilesContentAtRef', () => {
         expect(out.size).toBe(0);
     });
 });
+
+describe('GithubService.listFileCommits', () => {
+    const ask = { organizationAndTeamData, repository, path: 'src/a.rb', ref: SHA, limit: 5 };
+
+    it('asks for the commits of one path up to the commit', async () => {
+        const listCommits = jest.fn().mockResolvedValue({ data: [{ sha: SHA, commit: { message: 'fix: a', committer: { date: '2026-01-02T00:00:00Z' } } }] });
+        expect(await build({ listCommits }).listFileCommits(ask)).toEqual([{ sha: SHA, date: '2026-01-02T00:00:00Z', message: 'fix: a' }]);
+        expect(listCommits).toHaveBeenCalledWith({ owner: 'acme', repo: 'api', sha: SHA, path: 'src/a.rb', per_page: 5 });
+    });
+
+    it('answers null, never an empty history, for a commit it cannot see, and throws any other failure', async () => {
+        expect(await build({ listCommits: notFound() }).listFileCommits(ask)).toBeNull();
+        await expect(build({ listCommits: jest.fn().mockRejectedValue(Object.assign(new Error('boom'), { status: 500 })) }).listFileCommits(ask)).rejects.toThrow('boom');
+    });
+});

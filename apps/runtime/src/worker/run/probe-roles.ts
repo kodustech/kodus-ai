@@ -1,6 +1,6 @@
 import { nulJoinedDigest, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import type { ConfiguredLogins, ConfiguredRoles } from '@libs/runtime/contracts/environment-bindings';
-import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
+import { type Claim, type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import { parseRecipe, type RecipeLogin, type RecipeRole } from '@libs/runtime/protocol/recipe';
 
@@ -56,6 +56,8 @@ export class RunRoles {
 
     private readonly cellRoles: Set<string>;
     readonly roles: Record<string, RecipeRole>;
+    /** Accounts of the environment that cannot reach this Run's machines (withholdUndelivered). */
+    private readonly undelivered = new Set<string>();
     private readonly login: RecipeLogin | undefined;
     /** Learned-login roles (kind 'session'): the cell holds the session, the worker holds no value and no header. */
     private readonly sessionRoles: Set<string>;
@@ -79,6 +81,26 @@ export class RunRoles {
         for (const [name, { service, header, scheme }] of Object.entries(configured).filter(([n]) => !this.sessionRoles.has(n))) {
             this.roles[name] = { service, header, ...(scheme ? { scheme } : {}), env: 'CELL_MANAGED' };
         }
+    }
+
+    /**
+     * Withholds the environment's accounts a claim's machine cannot receive (Claim.capabilities), on both sides: the planner is
+     * not told of them, so it signs up or signs in another way, and a probe that names one anyway is not sent. Returns every
+     * account withheld so far, sorted.
+     */
+    withholdUndelivered(claim: Pick<Claim, 'capabilities'>): string[] {
+        if (claim.capabilities?.environmentBindings !== 'v1')
+            for (const name of [...this.cellRoles]) {
+                this.cellRoles.delete(name);
+                delete this.roles[name];
+                this.undelivered.add(name);
+            }
+        if (claim.capabilities?.loginSessions !== 'v1')
+            for (const name of [...this.sessionRoles]) {
+                this.sessionRoles.delete(name);
+                this.undelivered.add(name);
+            }
+        return [...this.undelivered].sort();
     }
 
     /** The roles the planner may name that the cell signs in (no header, no env). */
@@ -116,6 +138,17 @@ export class RunRoles {
     /** The role signed in on both claims (the precheck, after learning): a withhold recorded before its script existed no longer holds. */
     liftSession(role: string): void {
         this.sessionFailures.delete(role);
+    }
+
+    private readonly triedLogins = new Set<string>();
+
+    /** The planner's rehearsal tried this account's login in this Run, whatever came of it. */
+    noteLoginTried(role: string): void {
+        this.triedLogins.add(role);
+    }
+
+    loginTried(role: string): boolean {
+        return this.triedLogins.has(role);
     }
 
     sessionFailureOf(role: string): { code: string; step?: number } | undefined {
@@ -275,6 +308,8 @@ export class RunRoles {
      */
     async prepare(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }): Promise<RolePrepared> {
         const spec = args.probe.spec;
+        if ((spec.kind === 'http' || spec.kind === 'browser') && spec.role !== undefined && this.undelivered.has(spec.role))
+            return { failure: `the test account "${spec.role}" could not reach the test machines: its probes were not sent on either side`, withheld: true };
         // A browser probe of a login role starts from that role's session in the cell, like an HTTP probe.
         if (spec.kind === 'browser' && spec.role !== undefined && this.sessionRoles.has(spec.role)) return this.prepareSessionRole(args, spec.role);
         if (spec.kind === 'browser') return this.prepareBrowser(args);

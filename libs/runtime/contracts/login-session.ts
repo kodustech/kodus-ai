@@ -134,3 +134,24 @@ export const SessionOpenResultSchema = z
             ctx.addIssue({ code: 'custom', message: 'a failed sign-in names its code and carries nothing', path: ['code'] });
     });
 export type SessionOpenResult = z.infer<typeof SessionOpenResultSchema>;
+
+/**
+ * A sign-in as it is learned and stored: the script, and the http service that serves its page when that is not the first one
+ * the recipe exposes (an API declared before the frontend). The cell takes the target beside the script, never inside it.
+ */
+export const LearnedLoginSchema = LoginScriptSchema.extend({ target: ProbeTargetSchema.optional() });
+export type LearnedLogin = z.infer<typeof LearnedLoginSchema>;
+
+/** What the learner sends: signedIn may be left out, for the page after the sign-in is one it never sees (formGoneSelector). */
+export const LearnedLoginDraftSchema = LearnedLoginSchema.partial({ signedIn: true });
+
+/** The selectors a sign-in fills. */
+export const filledSelectors = (steps: readonly LoginStep[]): string[] => [...new Set(steps.flatMap((s) => ('fill' in s ? [s.fill[0]] : [])))];
+
+/** Shows once no field of the sign-in is on the page: what "signed in" looks like when nobody can name an element behind it. */
+export const formGoneSelector = (steps: readonly LoginStep[]): string => `body${['input[type="password"]', ...filledSelectors(steps)].map((s) => `:not(:has(${s}))`).join('')}`;
+
+/** The session.open request that signs `role` in with a learned login, checked. */
+export function sessionRequestOf(role: string, { target, ...script }: LearnedLogin) {
+    return SessionOpenRequestSchema.safeParse({ role, script, ...(target ? { target } : {}), viewport: { width: 1280, height: 800 }, timeoutMs: LOGIN_SESSION_LIMITS.timeoutMs });
+}

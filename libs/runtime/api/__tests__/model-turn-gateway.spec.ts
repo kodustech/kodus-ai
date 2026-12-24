@@ -339,6 +339,24 @@ describe('fixed Runtime model-turn gateway', () => {
             expect.objectContaining({ pending: true }),
         ]);
     });
+    it.each([
+        ['every attempt was refused (503)', [503, 503], false],
+        ['one attempt failed some other way', [503, 500], true],
+        ['an attempt left no status', [503, undefined], true],
+    ])('a turn that failed keeps its attempts counted unless the provider refused them all: %s', async (_name, statuses, counted) => {
+        const h = await setup();
+        h.provider.complete.mockImplementationOnce(async (input: any) => {
+            const errors: unknown[] = [];
+            for (const statusCode of statuses) {
+                const lease = await input.modelCallBudget.before({ prompt: input.request.prompt, maxOutputTokens: 10 });
+                await lease.finish({ outcome: 'failed' });
+                errors.push(Object.assign(new Error('call failed'), statusCode ? { statusCode } : {}));
+            }
+            throw Object.assign(new Error('Failed after 2 attempts'), { errors });
+        });
+        await expect(h.uc.execute(h.input)).rejects.toMatchObject({ response: expect.objectContaining({ code: 'llm_unavailable' }) });
+        expect((await h.usage.totalForRun(h.r.runId)) > 0).toBe(counted);
+    });
     it('a provider that refuses before any model attempt (no slot, a refused plan) leaves nothing counted', async () => {
         const h = await setup();
         h.provider.complete.mockRejectedValueOnce(
