@@ -145,6 +145,7 @@
             "apps/runtime/src/shared/request-listener.spec.ts",
             "apps/runtime/src/shared/testing-boundary.spec.ts",
             "apps/runtime/src/worker/agent/http-llm-gateway.spec.ts",
+            "apps/runtime/src/worker/agent/http-model-turn-limit.spec.ts",
             "apps/runtime/src/worker/agent/http-model-turn-transport.spec.ts",
             "apps/runtime/src/worker/agent/http-recipe-author.spec.ts",
             "apps/runtime/src/worker/agent/http-run-plan.spec.ts",
