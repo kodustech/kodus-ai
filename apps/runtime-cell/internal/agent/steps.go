@@ -219,10 +219,12 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 		c.Log.Error("observer.violation", "step", b.StepID, "answered", res.StepID)
 	}
 	res.StepID, res.Executor = b.StepID, protocol.ExecutorObserver
-	if carriesSession(c, b) {
+	if mayRotate(c, b) {
 		a.rememberRotated(c, res)
 		blankSetCookie(res)
 	}
+	// Before anything of the answer is read for the evidence or sent: what is kept is masked from here on.
+	a.holdCaptured(c, b, res)
 	res.ImageID = m.Workload.ImageID
 	if res.Probe != nil {
 		res.Probe.ImageID = m.Workload.ImageID
@@ -249,6 +251,10 @@ func (a *Agent) observe(ctx context.Context, frameID string, c *claims.Claim, b 
 	// uploads nothing), and nothing at all for a hub that does not take the
 	// effects back.
 	fwd := *b
+	if err := fillHeld(c, &fwd); err != nil {
+		return nil, err
+	}
+	fwd.Hold = nil // the observer neither captures nor fills
 	if err := a.bindProbe(ctx, c, &fwd); err != nil {
 		return nil, err
 	}

@@ -101,6 +101,16 @@ export const CLAIM_TOKEN_SWEEP_DEFAULT_SECONDS = 5 * 60;
 /** 0.25 + 0.5 + 1 + 2 + 4 + 8 s: about 16 s, past the Postgres HA lock's 15 s TTL; then the mint fails `unreachable`. */
 export const CLAIM_TOKEN_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000];
 
+/**
+ * The hub's claim tokens: on whenever its OpenBao is configured. An environment's own secrets and test accounts need them
+ * with or without the organization secrets (RUNTIME_PRODUCT_SECRETS_READ_URL); a hub with those and no OpenBao says so.
+ */
+export function hubClaimTokensConfig(orgSecrets: boolean, warn: (message: string) => void, env: NodeJS.ProcessEnv = process.env): OpenBaoClaimTokensConfig | undefined {
+    const openBao = loadOpenBaoClaimTokensConfig(env);
+    if (!openBao && orgSecrets) warn('RUNTIME_OPENBAO_ADDR is not set: a cell that holds no OpenBao identity gets claims without the secrets token, and its injector refuses their secrets.');
+    return openBao;
+}
+
 /** RUNTIME_OPENBAO_* of the hub; undefined when the address is not set (claims then carry no secret token). */
 export function loadOpenBaoClaimTokensConfig(env: NodeJS.ProcessEnv = process.env): OpenBaoClaimTokensConfig | undefined {
     const address = env.RUNTIME_OPENBAO_ADDR?.trim();

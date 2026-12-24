@@ -1,3 +1,4 @@
+import probeOkFixture from '@libs/runtime/protocol/fixtures/step-result-probe-ok.json';
 import { decideProbe } from '@libs/runtime/gate/gate';
 import { toGateStep } from '../worker/run/probe-fields';
 import type { Probe, ProbeResult } from '@libs/runtime/probe';
@@ -73,7 +74,7 @@ const probe = {
     spec: { kind: 'http' as const, target: { service: 'web', port: 3000 }, method: 'POST' as const, path: '/orders', timeoutMs: 1_000 },
 };
 
-function setup(extra: { allowInsecureCells?: boolean; readyTimeoutMs?: number; now?: () => Date; cellSilenceMs?: number } = {}) {
+function setup(extra: { secretTokens?: never; allowInsecureCells?: boolean; readyTimeoutMs?: number; now?: () => Date; cellSilenceMs?: number } = {}) {
     const store = new InMemoryHubStore();
     const streams = new InMemoryRunStreamStore();
     const metrics = new RuntimeMetrics();
@@ -2085,9 +2086,15 @@ describe('CellHub', () => {
 
 describe('the login sessions a claim\'s cell can hold', () => {
     it('tells the worker on the claim, so a Run on a cell without them learns no sign-in', async () => {
-        const t = setup();
-        const withIt = await t.acquireOn(await t.connect('cell-a', 'kodus', { features: ['browserExplore', 'loginSessions'] }), 'cell-a');
-        expect(withIt).toMatchObject({ capabilities: { browserExplore: 'v1', loginSessions: 'v1' } });
+        const features = ['browserExplore', 'environmentBindings', 'loginSessions'];
+        const t = setup({ secretTokens: { mint: async () => 'unused', revoke: async () => undefined } as never });
+        const withIt = await t.acquireOn(await t.connect('cell-a', 'kodus', { features }), 'cell-a');
+        expect(withIt).toMatchObject({ capabilities: { browserExplore: 'v1', environmentBindings: 'v1', loginSessions: 'v1' } });
+        // Named, but this hub mints no token to read the password with: no sign-in is possible on the claim.
+        const t3 = setup();
+        const unminted = await t3.acquireOn(await t3.connect('cell-a', 'kodus', { features }), 'cell-a');
+        if ('status' in unminted) throw new Error('blocked');
+        expect(unminted.capabilities).toEqual({ browserExplore: 'v1' });
         const t2 = setup();
         const without = await t2.acquireOn(await t2.connect('cell-a', 'kodus', { features: ['browserExplore'] }), 'cell-a');
         if ('status' in without) throw new Error('blocked');
@@ -2294,5 +2301,40 @@ describe('login session transport', () => {
         if ('status' in claim) throw new Error('blocked');
         expect(await t.hub.openSession(ref(claim.claimId), sessionRequest as never, randomUUID())).toMatchObject({ status: 'failed', code: 'unavailable' });
         expect(c.sock.sent.some(m => m.type === 'session.open')).toBe(false);
+    });
+});
+
+describe('held values transport (probe.run hold)', () => {
+    const from = randomUUID();
+    const probe = { id: 'p', spec: { kind: 'http', target: { service: 'api', port: 80 }, method: 'GET', path: '/me', headers: { Authorization: 'Bearer {{token}}' }, timeoutMs: 1_000 }, origin: 'agent', purpose: 'p', expected: '200', compare: ['status'] };
+    const capture = [{ name: 'token', path: [{ key: 'accessToken' }] }];
+    const answer = (id: string, extra: object) => {
+        const { body } = (probeOkFixture as any).message;
+        return { ...body, stepId: id, probe: { ...body.probe, stepId: id }, ...extra };
+    };
+
+    it('goes to a cell that names it and brings back only the names', async () => {
+        const t = setup(); const c = await t.connect('cell-a', 'kodus', { features: ['heldValues'] });
+        expect(c.sock.last('ack').body.accepts).toContain('heldValues');
+        const claim = await t.acquireOn(c, 'cell-a');
+        if ('status' in claim) throw new Error('blocked');
+        const id = randomUUID(); const out = t.hub.probe(ref(claim.claimId), probe as never, id, undefined, { capture });
+        await tick(); await tick(); await tick();
+        expect(c.sock.last('probe.run').body.hold).toEqual({ capture });
+        await c.onMessage(frame('cell-a', 'step.result', answer(id, { held: ['token'] }), { claimId: claim.claimId }));
+        expect(await out).toMatchObject({ held: ['token'] });
+    });
+
+    it('an older cell is asked for no capture, and a probe that needs a held value is not sent to it', async () => {
+        const t = setup(); const c = await t.connect('cell-a', 'kodus', { features: ['browserExplore'] });
+        const claim = await t.acquireOn(c, 'cell-a');
+        if ('status' in claim) throw new Error('blocked');
+        expect(await t.hub.probe(ref(claim.claimId), probe as never, randomUUID(), undefined, { fill: [{ name: 'token', from }] })).toMatchObject({ code: 'transport_lost' });
+        expect(c.sock.sent.some((m) => m.type === 'probe.run')).toBe(false);
+        const id = randomUUID(); const out = t.hub.probe(ref(claim.claimId), probe as never, id, undefined, { capture });
+        await tick(); await tick(); await tick();
+        expect(c.sock.last('probe.run').body.hold).toBeUndefined();
+        await c.onMessage(frame('cell-a', 'step.result', answer(id, {}), { claimId: claim.claimId }));
+        expect(await out).not.toHaveProperty('held');
     });
 });

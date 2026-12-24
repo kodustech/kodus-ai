@@ -28,7 +28,7 @@ import { FleetTokenLedger } from '@libs/runtime/contracts/fleet-token';
 import { PublicCellController } from './http/public-cell.controller';
 import { TraceContextInterceptor } from './http/trace-context.interceptor';
 import { PgMachineMinuteStore } from './claims/pg-machine-minutes.store';
-import { loadOpenBaoClaimTokensConfig, OpenBaoClaimSecretTokens, startClaimSecretTokens } from './claims/claim-secret-tokens';
+import { hubClaimTokensConfig, OpenBaoClaimSecretTokens, startClaimSecretTokens } from './claims/claim-secret-tokens';
 import { PgClaimTokenAccessors } from './claims/pg-claim-token-accessors';
 import { PgOrgSecretRefs } from './claims/org-secret-refs';
 import { imageStoreProviders } from './claims/image-store-providers';
@@ -77,8 +77,7 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
             provide: CLAIM_SECRET_TOKENS,
             inject: [RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL],
             useFactory: async (pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null): Promise<ClaimSecretTokensAtStart> => {
-                const openBao = secretsPool ? loadOpenBaoClaimTokensConfig() : undefined;
-                if (secretsPool && !openBao) logger.write('warn', 'RUNTIME_OPENBAO_ADDR is not set: a cell that holds no OpenBao identity gets claims without the secrets token, and its injector refuses their secrets.');
+                const openBao = hubClaimTokensConfig(!!secretsPool, (message) => logger.write('warn', message));
                 if (!openBao) return null;
                 const tokens = new OpenBaoClaimSecretTokens(openBao, Date.now, undefined, new PgClaimTokenAccessors(pool));
                 const started = await startClaimSecretTokens(tokens, { log: (level, msg, fields) => logger.write(level, msg, fields), sweepEveryMs: openBao.sweepEveryMs });

@@ -217,17 +217,28 @@ func (w *lineWriter) flush() { w.emit() }
 type tail struct {
 	buf []byte
 	max int
+	cut bool
 }
 
 func (t *tail) Write(p []byte) (int, error) {
 	t.buf = append(t.buf, p...)
 	if len(t.buf) > t.max {
 		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
+		t.cut = true
 	}
 	return len(p), nil
 }
 
-func (t *tail) String() string { return string(t.buf) }
+// String is what was kept, without the line the cut went through: a redaction reads whole values only. One line longer
+// than the bound is kept from the cut on.
+func (t *tail) String() string {
+	if t.cut {
+		if _, rest, found := bytes.Cut(t.buf, []byte("\n")); found && len(bytes.TrimSpace(rest)) > 0 {
+			return string(rest)
+		}
+	}
+	return string(t.buf)
+}
 
 // CLI talks to the host's Docker through the docker binary.
 type CLI struct {

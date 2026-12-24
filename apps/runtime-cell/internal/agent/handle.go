@@ -76,7 +76,14 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
 			return err
 		}
+		if err := heldAllowed(b); err != nil {
+			return err
+		}
 		canon, _ := json.Marshal(b.Probe)
+		if b.Hold != nil { // names and step ids only, never a value
+			hold, _ := json.Marshal(b.Hold)
+			canon = append(append(canon, 0), hold...)
+		}
 		return a.admitStep(stepAdmission{trace: tctx, kind: m.Envelope.Type, claimID: claimID, stepID: b.StepID, canon: append([]byte("probe.run\x00"), canon...)},
 			func(ctx context.Context, c *claims.Claim) { a.runProbe(ctx, m.Envelope.ID, c, b) })
 	case *protocol.ExecBody:

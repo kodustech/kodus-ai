@@ -6,7 +6,7 @@ import { SpanStatusCode } from '@opentelemetry/api';
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
 import type { EnvError, ExecRequest, ProbeOutcome, SnapshotRefusal, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
-import { type Envelope, type EvidenceRequest, evidenceRequestFor, type MessageBody, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ExercisedRequest, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol';
+import { type Envelope, type EvidenceRequest, evidenceRequestFor, type MessageBody, type ProbeHold, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ExercisedRequest, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 import type { RunStreamEvent } from '@libs/runtime/run';
 import type { RuntimeMetrics } from '@libs/runtime/telemetry';
@@ -37,7 +37,8 @@ type StepKind = 'probe.run' | 'exec' | 'machine.reset' | 'browser.explore' | 'se
 const STEP_REFUSALS = new Set([
     'unknown_claim', 'claim_compromised', 'diagnostic_hold', 'not_accepting',
     'step_conflict', 'step_capacity', 'browser_explore_unavailable', 'invalid_body',
-    'exploration_scope', 'invalid_envelope', 'not_implemented', 'unexpected_type', 'not_supported',
+    // credential_scope: the cell keeps commands and browsers away from an app that holds a secret (handle.go).
+    'credential_scope', 'exploration_scope', 'invalid_envelope', 'not_implemented', 'unexpected_type', 'not_supported',
     // claim.snapshot (snapshots.go claimSnapshot; snapshot_refused: a claim with environment credentials): answered snapshot_unavailable, the worker reads "no round snapshot".
     'snapshot_unsupported', 'not_template_source', 'snapshot_refused',
 ]);
@@ -59,7 +60,7 @@ export class StepDispatcher {
     ) {}
 
     /** The cell's session; a read that fails is logged and answers as no session, so each caller refuses the feature or sends no evidence. */
-    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'login_session' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
+    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'login_session' | 'held_values' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
         if (!this.sessionOf) return null;
         try {
             return await this.sessionOf(cellId);
@@ -243,18 +244,22 @@ export class StepDispatcher {
         pending.resolve(msg as Envelope<'step.result'>);
     }
 
-    async probe(ref: ClaimRef, probe: Probe, stepId: string = randomUUID(), evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError> {
+    async probe(ref: ClaimRef, probe: Probe, stepId: string = randomUUID(), evidence?: EvidenceRequest, asked?: ProbeHold): Promise<ProbeOutcome | EnvError> {
+        const holds = asked ? await this.namesHeldValues(ref) : false;
+        // A value to write in that this cell cannot hold: the request would go out with a literal {{name}}.
+        if (asked?.fill?.length && !holds) return { code: 'transport_lost', stepId };
+        const hold = holds ? asked : undefined;
         // The grants are not part of what the step runs: a retried step with fresh grants is the same step (S-30).
         const ev = await this.evidenceFor(ref, evidence);
         // A browser round also starts a container and uploads its artifacts (ADR-071).
         const grace = probe.spec.kind === 'browser' && ev?.capture.includes('browser') ? BROWSER_ROUND_GRACE_MS : 0;
-        const r = await this.sendStep(ref, 'probe.run', { stepId, probe, ...(ev ? { evidence: ev } : {}) }, JSON.stringify(probe), probe.spec.timeoutMs + 10_000 + grace);
+        const r = await this.sendStep(ref, 'probe.run', { stepId, probe, ...(ev ? { evidence: ev } : {}), ...(hold ? { hold } : {}) }, JSON.stringify(hold ? { probe, hold } : probe), probe.spec.timeoutMs + 10_000 + grace);
         if ('code' in r) return r;
         // OOM or a crash on the machine reaches the gate as vmHealth, not as a lost transport.
         const vmHealth = r.body.vmHealth;
         const services = r.body.services;
         if (!r.body.probe) return vmHealth === 'ok' ? { code: 'transport_lost', stepId, ...(services ? { services } : {}), ...(r.body.browserRefusal ? { browserRefusal: r.body.browserRefusal } : {}) } : { code: 'vm_unhealthy', stepId, vmHealth, ...(services ? { services } : {}) };
-        return { ...r.body.probe, vmHealth, ...(services ? { services } : {}) };
+        return { ...r.body.probe, vmHealth, ...(services ? { services } : {}), ...(hold?.capture && r.body.held?.length ? { held: r.body.held } : {}) };
     }
 
     /** Exploration is base-only, separately negotiated, and never a replay probe. */
@@ -296,6 +301,14 @@ export class StepDispatcher {
         if (result.body.executor !== 'observer' || result.body.exec || result.body.probe) return unavailable();
         const body = SessionOpenResultSchema.safeParse(result.body.session);
         return body.success ? body.data : unavailable();
+    }
+
+    /** Whether the cell of the claim names heldValues (probe.run hold). */
+    private async namesHeldValues(ref: ClaimRef): Promise<boolean> {
+        const claim = await this.claims.findActiveClaim(ref, { allowHeld: true });
+        if (!claim || !this.sessionOf) return false;
+        const session = await this.sessionFor(claim.cellId, 'held_values');
+        return !!session?.features?.includes('heldValues');
     }
 
     /** Whether the cell of the claim names workspace (exec.repository). */

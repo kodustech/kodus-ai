@@ -65,7 +65,10 @@ them to OpenBao; a value never returns to a screen or a log.
   (injector `-openbao-via-hub`, agent `RUNTIME_OPENBAO_VIA_HUB`) opens one WebSocket per TCP connection and runs its own
   TLS to OpenBao inside, client certificate included, so the hub handles ciphertext only. Per stream: 1 MiB both ways,
   60 s, 64 KiB frames; logs `vault.relay.refused` / `vault.relay.closed` with the cell, bytes, duration and reason, never
-  a payload. Hello feature `vaultRelay`. OpenBao is never given a public address.
+  a payload. Hello feature `vaultRelay`. A fleet host is told of it at enrollment: with the relay on, `runtime-fleet`
+  (`RUNTIME_OPENBAO_RELAY`, `RUNTIME_OPENBAO_ADDR`, `RUNTIME_OPENBAO_CA_FILE`) adds the address and the CA, both public, to
+  the bootstrap, and the agent reads through the hub it registered with (`apps/runtime-cell/cmd/cell/vault_file.go`); a cell
+  base from before it refuses that bootstrap, so the base goes first. OpenBao is never given a public address.
 - Bootstrap: [self-initialization](https://openbao.org/docs/configuration/self-init/) on the first start
   (`docker/openbao/config/initialize.hcl`): KV v2 at `runtime-kv`, the API's and the hub's policies and AppRoles, the
   two claim policies, the token role `runtime-claim`, and the break-glass `ops-admin` AppRole. No root token survives

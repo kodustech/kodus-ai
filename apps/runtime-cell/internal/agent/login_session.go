@@ -28,11 +28,20 @@ func loginBindingOf(c *claims.Claim, role string) (protocol.ClaimAcquireBodyEnvi
 	return protocol.ClaimAcquireBodyEnvironmentBindingsItem{}, false
 }
 
-// probeCarriesCredential: the probe is an HTTP probe whose role resolves to a probe or a login binding. Only these
-// skip the DB-effects evidence (the effects would show the credential's own rows); other probes of a claim with
-// bindings keep it.
+// probeCarriesCredential: the request goes with a credential of the environment, by its role (a probe or a login binding)
+// or by a held value that came from one (claims.HeldValue Derived). Only these skip the DB-effects evidence (the effects
+// would show the credential's own rows); every other probe keeps it, one signed in as an account the plan made included.
+// A value no longer held counts as one: a reset beside the step must not change the answer half way through it.
 func probeCarriesCredential(c *claims.Claim, b *protocol.ProbeRunBody) bool {
-	if b.Probe.Spec.HTTP == nil || b.Probe.Spec.HTTP.Role == nil {
+	if b.Probe.Spec.HTTP == nil {
+		return false
+	}
+	for _, f := range heldFills(b) {
+		if h, ok := c.HeldOf(f.From, f.Name); !ok || h.Derived {
+			return true
+		}
+	}
+	if b.Probe.Spec.HTTP.Role == nil {
 		return false
 	}
 	role := *b.Probe.Spec.HTTP.Role
@@ -44,13 +53,10 @@ func probeCarriesCredential(c *claims.Claim, b *protocol.ProbeRunBody) bool {
 	return false
 }
 
-// carriesSession: the probe's role resolves to a login binding.
-func carriesSession(c *claims.Claim, b *protocol.ProbeRunBody) bool {
-	if b.Probe.Spec.HTTP == nil || b.Probe.Spec.HTTP.Role == nil {
-		return false
-	}
-	_, ok := loginBindingOf(c, *b.Probe.Spec.HTTP.Role)
-	return ok
+// mayRotate: the request goes signed in, as an account of the environment or with a held value, so its answer may carry
+// the next value of that session.
+func mayRotate(c *claims.Claim, b *protocol.ProbeRunBody) bool {
+	return len(heldFills(b)) > 0 || probeCarriesCredential(c, b)
 }
 
 // blankSetCookie: a rotated session cookie is a value the redactor never saw, so no Set-Cookie value leaves.
@@ -300,9 +306,9 @@ func rememberSessionValue(c *claims.Claim, value string) {
 	}
 }
 
-// rememberRotated registers what an HTTP probe of a signed-in role may have rotated, before the step result leaves
+// rememberRotated registers what a signed-in HTTP probe (mayRotate) may have rotated, before the step result leaves
 // the cell: the value of every Set-Cookie, every token-carrying response header (X-Auth-Token ...) and every
-// token-looking field of the response body (the probe went to the session's own service only). The redactor is
+// token-looking field of the response body (the probe went to the credential's own service only). The redactor is
 // rebuilt here, so the frame's redaction sees them.
 func (a *Agent) rememberRotated(c *claims.Claim, res *protocol.StepResultBody) {
 	if res == nil || res.Probe == nil || res.Probe.HTTP == nil {

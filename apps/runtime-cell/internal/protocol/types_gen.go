@@ -960,10 +960,31 @@ type EvidenceRequest struct {
 	Baseline []BaselineScreenshot `json:"baseline,omitempty"`
 }
 
+type ProbeRunBodyHoldCaptureItemPathItem struct {
+	Key   *string `json:"key,omitempty"`
+	Index *int64  `json:"index,omitempty"`
+}
+
+type ProbeRunBodyHoldCaptureItem struct {
+	Name string                                `json:"name"`
+	Path []ProbeRunBodyHoldCaptureItemPathItem `json:"path"`
+}
+
+type ProbeRunBodyHoldFillItem struct {
+	Name string `json:"name"`
+	From string `json:"from"`
+}
+
+type ProbeRunBodyHold struct {
+	Capture []ProbeRunBodyHoldCaptureItem `json:"capture,omitempty"`
+	Fill    []ProbeRunBodyHoldFillItem    `json:"fill,omitempty"`
+}
+
 type ProbeRunBody struct {
-	StepID   string           `json:"stepId"`
-	Probe    Probe            `json:"probe"`
-	Evidence *EvidenceRequest `json:"evidence,omitempty"`
+	StepID   string            `json:"stepId"`
+	Probe    Probe             `json:"probe"`
+	Evidence *EvidenceRequest  `json:"evidence,omitempty"`
+	Hold     *ProbeRunBodyHold `json:"hold,omitempty"`
 }
 
 type ExecBody struct {
@@ -1495,6 +1516,7 @@ type StepResultBody struct {
 	Services           []StepResultBodyServicesItem  `json:"services,omitempty"`
 	BrowserExploration *BrowserExploreResult         `json:"browserExploration,omitempty"`
 	Session            *SessionOpenResult            `json:"session,omitempty"`
+	Held               []string                      `json:"held,omitempty"`
 	BrowserRefusal     *StepResultBodyBrowserRefusal `json:"browserRefusal,omitempty"`
 	Sandbox            *SandboxResult                `json:"sandbox,omitempty"`
 	Snapshot           *StepResultBodySnapshot       `json:"snapshot,omitempty"`

@@ -2,6 +2,7 @@ package redact
 
 import (
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
@@ -200,6 +201,28 @@ func ClipMiddle(s string, limit int) (string, bool) {
 		start++
 	}
 	return head + sep + s[start:], true
+}
+
+// Tail is the end of s within limit bytes, from the start of a word: the part of a value a cut leaves matches no
+// redaction that runs after it. A single word longer than the limit is kept from the cut on.
+func Tail(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	start := len(s) - limit
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	kept := s[start:]
+	if strings.ContainsAny(s[start-1:start], " \t\r\n") {
+		return kept
+	}
+	if at := strings.IndexAny(kept, " \t\r\n"); at >= 0 {
+		if rest := strings.TrimLeft(kept[at:], " \t\r\n"); rest != "" {
+			return rest
+		}
+	}
+	return kept
 }
 
 // Clip cuts s to at most limit bytes on a rune boundary.

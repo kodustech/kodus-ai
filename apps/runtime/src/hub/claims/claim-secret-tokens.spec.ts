@@ -7,7 +7,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type { TLSSocket } from 'tls';
 
-import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, ClaimSecretTokenNotReachedError, claimTokenTtlSeconds, loadOpenBaoClaimTokensConfig, OpenBaoClaimModelOutdatedError, OpenBaoClaimSecretTokens, processAccessorStore, startClaimSecretTokens, type ClaimTokenAccessorStore } from './claim-secret-tokens';
+import { CLAIM_ENVIRONMENT_POLICY, CLAIM_ORG_POLICY, CLAIM_TOKEN_MAX_REFS, CLAIM_TOKEN_MAX_SECONDS, CLAIM_TOKEN_SLACK_SECONDS, ClaimSecretTokenError, ClaimSecretTokenNotReachedError, claimTokenTtlSeconds, hubClaimTokensConfig, loadOpenBaoClaimTokensConfig, OpenBaoClaimModelOutdatedError, OpenBaoClaimSecretTokens, processAccessorStore, startClaimSecretTokens, type ClaimTokenAccessorStore } from './claim-secret-tokens';
 
 const dir = mkdtempSync(join(tmpdir(), 'claim-tokens-'));
 const file = (name: string, value: string, mode = 0o600) => {
@@ -630,5 +630,25 @@ async function mtlsServer(client: string, handler: (req: IncomingMessage, res: S
         expect(loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: cert, RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toMatchObject({ clientCertFile: cert, clientKeyFile: key });
         expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toThrow(/go together/);
         expect(() => loadOpenBaoClaimTokensConfig({ ...base, RUNTIME_OPENBAO_CLIENT_CERT_FILE: join(bao.dir, 'missing.pem'), RUNTIME_OPENBAO_CLIENT_KEY_FILE: key })).toThrow(/client_certificate_refused/);
+    });
+});
+
+// Dev, 2026-12-23: a hub with OpenBao and no organization secrets started with no claim tokens and no word of it, so every
+// Run of an environment with a secret for the app was blocked.
+describe('hubClaimTokensConfig', () => {
+    const vault = { RUNTIME_OPENBAO_ADDR: 'https://runtime-openbao:8200', RUNTIME_OPENBAO_ROLE_ID_FILE: roleIdFile, RUNTIME_OPENBAO_SECRET_ID_FILE: secretIdFile };
+
+    it.each([true, false])('is on with OpenBao configured (organization secrets: %s)', (orgSecrets) => {
+        const warn = jest.fn();
+        expect(hubClaimTokensConfig(orgSecrets, warn, vault)).toMatchObject({ address: 'https://runtime-openbao:8200' });
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('is off without OpenBao, and warns only a hub that holds organization secrets', () => {
+        const warn = jest.fn();
+        expect(hubClaimTokensConfig(false, warn, {})).toBeUndefined();
+        expect(warn).not.toHaveBeenCalled();
+        expect(hubClaimTokensConfig(true, warn, {})).toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('RUNTIME_OPENBAO_ADDR is not set'));
     });
 });

@@ -16,6 +16,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/kodyexec"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // The recipe's boot steps (setup, data.migrate, data.seed) run in
@@ -196,7 +197,7 @@ func lastLines(stderr, stdout string) string {
 		out = strings.TrimSpace(stdout)
 	}
 	if len(out) > 1000 {
-		out = "..." + out[len(out)-1000:]
+		out = "..." + redact.Tail(out, 1000)
 	}
 	if out == "" {
 		return "no output"

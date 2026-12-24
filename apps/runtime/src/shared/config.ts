@@ -768,6 +768,8 @@ export interface FleetConfig extends RuntimeConfig {
     /** What a new host enrolls with: the hub's public URL (RUNTIME_FLEET_HUB_PUBLIC_URL) and its CA (RUNTIME_TLS_CA). */
     hubPublicUrl: string;
     hubCa: string;
+    /** What a new host reads environment credentials from, through the hub (RUNTIME_OPENBAO_RELAY=on, as on the hub); absent: hosts receive no secret. */
+    hostVault?: { address: string; ca: string };
     reconcileIntervalMs: number;
     /** RUNTIME_FLEET_ORG_MIN_HOSTS (1..1000, default 1): the hosts an org may always hold of a pool before its fair share holds it back while other orgs wait. */
     orgMinHosts: number;
@@ -832,6 +834,7 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
         installation,
         hubPublicUrl,
         hubCa: base.tls?.ca ?? '',
+        ...fleetHostVault(env),
         reconcileIntervalMs: boundedInt(env, 'RUNTIME_FLEET_RECONCILE_MS', 15_000, 1_000, 300_000),
         orgMinHosts: boundedInt(env, 'RUNTIME_FLEET_ORG_MIN_HOSTS', 1, 1, 1_000),
         templateFreshness: {
@@ -1005,6 +1008,15 @@ function onOff(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean
     if (flag === 'on') return true;
     if (flag === 'off') return false;
     throw new Error(`${name} must be on or off`);
+}
+
+/** The vault the fleet's new hosts are told of: only with the hub's relay on, since no host may dial OpenBao itself. The CA is the file's text. */
+export function fleetHostVault(env: NodeJS.ProcessEnv): { hostVault?: { address: string; ca: string } } {
+    if (!openBaoRelay(env).openBaoRelay) return {};
+    const file = env.RUNTIME_OPENBAO_CA_FILE?.trim();
+    const ca = file ? readFileSync(file, 'utf8') : '';
+    if (!ca.includes('BEGIN CERTIFICATE') || ca.includes('PRIVATE KEY')) throw new Error('RUNTIME_OPENBAO_RELAY=on on the fleet needs RUNTIME_OPENBAO_CA_FILE: the CA of the OpenBao certificate, and no key in it');
+    return { hostVault: { address: new URL(env.RUNTIME_OPENBAO_ADDR!.trim()).origin, ca } };
 }
 
 /** RUNTIME_OPENBAO_RELAY (on/off, default off) with the host and port of RUNTIME_OPENBAO_ADDR. */

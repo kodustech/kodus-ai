@@ -85,7 +85,7 @@ describe('step dispatch diagnostics', () => {
         expect(span.attributes).toMatchObject({ 'runtime.step.outcome': reason, 'runtime.step.reason': reason, 'runtime.org.id': 'org-fixture', 'runtime.run.id': 'run-fixture' });
     });
 
-    it.each(['step_capacity', 'step_conflict', 'not_accepting', 'snapshot_unsupported', 'not_template_source', 'PRIVATE arbitrary nack code'])('retains only a known refusal code or unknown in span, log and stream: %s', async refused => {
+    it.each(['credential_scope', 'step_capacity', 'step_conflict', 'not_accepting', 'snapshot_unsupported', 'not_template_source', 'PRIVATE arbitrary nack code'])('retains only a known refusal code or unknown in span, log and stream: %s', async refused => {
         const f = fixture({ refused }); const out = await f.exec();
         const code = refused.startsWith('PRIVATE') ? 'unknown' : refused;
         expect(out).toMatchObject({ code: refused === 'not_accepting' ? 'cell_unavailable' : 'transport_lost' });

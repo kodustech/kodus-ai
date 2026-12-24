@@ -6,7 +6,7 @@ import { Body, Controller, Get, HttpCode, HttpException, Inject, NotFoundExcepti
 import { z } from 'zod';
 
 import { ProbeSchema } from '@libs/runtime/probe';
-import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
+import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, ProbeHoldSchema, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
 import { CLAIM_CONSUMERS } from '@libs/runtime/contracts/enums';
 import { IsolationMinimumSchema } from '@libs/runtime/contracts/isolation';
 import { ClaimSubmoduleSchema, EXEC_SERVICE_PATTERN, MAX_CLAIM_SUBMODULES } from '@libs/runtime/protocol/messages';
@@ -283,8 +283,8 @@ export class InternalController {
     @Post('claims/:claimId/probe')
     @HttpCode(200)
     async probe(@Param('claimId') claimId: string, @Body() body: unknown) {
-        const b = parseBody(z.strictObject({ ...Tenant, probe: ProbeSchema, stepId: z.uuid(), evidence: EvidenceRequestSchema.optional() }), body);
-        return this.hub.probe(ref(claimId, b), b.probe, b.stepId, b.evidence).catch(mapped);
+        const b = parseBody(z.strictObject({ ...Tenant, probe: ProbeSchema, stepId: z.uuid(), evidence: EvidenceRequestSchema.optional(), hold: ProbeHoldSchema.optional() }), body);
+        return this.hub.probe(ref(claimId, b), b.probe, b.stepId, b.evidence, b.hold).catch(mapped);
     }
 
     @Post('claims/:claimId/browser-explore')

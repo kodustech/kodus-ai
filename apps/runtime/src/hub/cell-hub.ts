@@ -2,7 +2,7 @@ import type { SessionOpenRequest, SessionOpenResult } from '@libs/runtime/contra
 import type { BrowserExploreRequest, BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import type { BakeOutcome, BakeRequest, Blocked, Claim, Consumer, EnvError, ExecRequest, LeaseRenewal, ProbeOutcome, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
-import { cellProtocolOf, decodeFrame, Envelope, MAX_BAKE_FAILURE_DETAIL, type EvidenceRequest, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { cellProtocolOf, decodeFrame, Envelope, MAX_BAKE_FAILURE_DETAIL, type EvidenceRequest, type ProbeHold, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactedOneLine } from '@libs/runtime/redaction';
 import type { RunStreamEvent, RunStreamFiles, RunStreamStore } from '@libs/runtime/run';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
@@ -698,8 +698,8 @@ export class CellHub {
     forgetSharedImages(organizationId: string, environmentId: string): Promise<number> {
         return this.images.forgetSharedImages(organizationId, environmentId);
     }
-    probe(ref: ClaimRef, probe: Probe, stepId?: string, evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError> {
-        return this.steps.probe(ref, probe, stepId, evidence);
+    probe(ref: ClaimRef, probe: Probe, stepId?: string, evidence?: EvidenceRequest, hold?: ProbeHold): Promise<ProbeOutcome | EnvError> {
+        return this.steps.probe(ref, probe, stepId, evidence, hold);
     }
     exploreBrowser(ref: ClaimRef, request: BrowserExploreRequest, stepId: string): Promise<BrowserExploreResult | EnvError> {
         return this.steps.exploreBrowser(ref, request, stepId);
