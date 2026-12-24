@@ -427,8 +427,9 @@ describe('startStallWatchdog (real worker thread)', () => {
         );
         await settle(200);
 
-        // Ends while the profile is running, before the stack is read.
-        await arm();
+        // A startup stall can occupy the profiler for its full 5s window.
+        // Wait out that capture before provoking the stall under test.
+        await arm({ quietMs: 6_000, maxWaitMs: 20_000 });
         burnCpuInATightLoopForTest(5_000);
 
         const stall = await waitFor(() =>
@@ -448,7 +449,7 @@ describe('startStallWatchdog (real worker thread)', () => {
         // The scenario fixes the reason: the main thread ran again before
         // the read. (The late-pause branch has its own test below.)
         expect(stall.stackUnavailable).toBe('ended-before-read');
-    });
+    }, 60_000);
 
     it('reports and alerts a stall that starts and ends while an earlier capture is still running', async () => {
         const reports: StallReport[] = [];

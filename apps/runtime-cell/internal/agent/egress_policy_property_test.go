@@ -44,7 +44,7 @@ func TestClaimPolicyNeverAllowsADeniedHostAndAccountsForEveryHostAsked(t *testin
 	built, sealed, errs, withRefused := 0, 0, 0, 0
 	defer func() { t.Logf("built %d sealed %d errors %d with refused hosts %d", built, sealed, errs, withRefused) }()
 	for seed := int64(0); seed < 4000; seed++ {
-		r := rand.New(rand.NewSource(seed))
+		r := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: fixed seed for reproducible property tests
 		rules := EgressRules{Base: pick(r, 3), Build: pick(r, 2), Deny: deny}
 		for _, h := range pick(r, 4) {
 			rules.Inspect = append(rules.Inspect, policy.InspectRule{Host: norm(h), Paths: []string{"/"}, RefuseUntrusted: r.Intn(2) == 0})
@@ -167,7 +167,7 @@ func TestClaimPolicyNeverAllowsADeniedHostAndAccountsForEveryHostAsked(t *testin
 // list names it, and a base host with no inspect rule is dropped.
 func TestASandboxKeepsABaseHostOnlyWhereAnInspectRuleCoversIt(t *testing.T) {
 	for seed := int64(0); seed < 2000; seed++ {
-		r := rand.New(rand.NewSource(seed))
+		r := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: fixed seed for reproducible property tests
 		pool := []string{"proxy.golang.org", "sum.golang.org", "registry.npmjs.org", "pypi.org", "ghcr.io"}
 		var base, asked []string
 		var inspect []policy.InspectRule

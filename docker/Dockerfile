@@ -19,12 +19,11 @@ FROM ${NODE_IMAGE} AS base
 WORKDIR /usr/src/app
 
 ARG API_CLOUD_MODE=false
-ARG RELEASE_VERSION=local
 
 ENV API_CLOUD_MODE=${API_CLOUD_MODE}
 ENV API_DEVELOPMENT_MODE=false
-ENV RELEASE_VERSION=${RELEASE_VERSION}
-ENV SENTRY_RELEASE=${RELEASE_VERSION}
+# Keep per-release values in build and runtime-common so both dependency
+# stages survive a tag change.
 
 # pnpm's default fetch timeout (60s) can be tight for slow paths to
 # registry.npmjs.org from the GitHub Actions runners; raise it globally.

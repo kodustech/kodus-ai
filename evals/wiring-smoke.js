@@ -21,7 +21,7 @@
 // loaded (<dir>/<step>.txt, for evals/nightly-evals.js): the nightly measures
 // each one only when one of its files changed.
 //
-//   node evals/wiring-smoke.js [--only=<step>] [--engine-files=<file>] [--kody-rules-files=<file>] [--eval-files-dir=<dir>] [--results=<file>]
+//   node evals/wiring-smoke.js [--jobs=1|2] [--only=<step>] [--engine-files=<file>] [--kody-rules-files=<file>] [--eval-files-dir=<dir>] [--results=<file>]
 //
 // --results writes one entry per step ({ step, ok, problem, ms, calls }), which
 // evals/stage-signals.js turns into one quality signal per review stage.
@@ -123,7 +123,11 @@ async function main() {
     const resultsOut = (
         process.argv.find((a) => a.startsWith('--results=')) || ''
     ).split('=')[1];
-    const server = await startFakeLlmServer();
+    const jobs = Number(
+        process.argv.find((a) => a.startsWith('--jobs='))?.slice(7) ?? 1,
+    );
+    if (![1, 2].includes(jobs))
+        throw new Error('Expected --jobs=1 or --jobs=2');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-wiring-'));
     const finderOut = path.join(scratch, 'finder-recall-eval-fake.json');
     const heavyOut = path.join(scratch, 'heavy-recall-eval-fake.json');
@@ -136,7 +140,7 @@ async function main() {
         JSON.stringify({ cases: require('./review-rounds/cases').cases }),
     );
 
-    const env = {
+    const envFor = (server) => ({
         ...process.env,
         EVAL_FAKE_LLM_URL: server.url,
         EVAL_FAKE_LLM_KEY: 'fake',
@@ -153,7 +157,7 @@ async function main() {
         TRACE_LOADED_DIR: traceDir,
         NODE_OPTIONS:
             `${process.env.NODE_OPTIONS || ''} --require ${path.join(__dirname, 'shared', 'trace-loaded.js')}`.trim(),
-    };
+    });
 
     // `model: true` steps must reach the scripted model at least once — a step
     // that exits 0 without calling it proves nothing about the engine path.
@@ -240,7 +244,13 @@ async function main() {
             name: 'approval-risk-shared',
             result: 'shared',
             model: true,
-            args: ['evals/approval-risk/run.js', '--model=eval-fake', '--set=full-balanced', '--compare-shared', '--ids=pylint-dev/pylint#7537'],
+            args: [
+                'evals/approval-risk/run.js',
+                '--model=eval-fake',
+                '--set=full-balanced',
+                '--compare-shared',
+                '--ids=pylint-dev/pylint#7537',
+            ],
         },
         // The cases bring their repository: the scripted model reads it through the local sandbox.
         {
@@ -258,13 +268,24 @@ async function main() {
             // Exercise CI's key-free startup even on a configured dev machine.
             env: {
                 API_CRYPTO_KEY: '',
-                DOTENV_CONFIG_PATH: process.platform === 'win32' ? 'NUL' : '/dev/null',
+                DOTENV_CONFIG_PATH:
+                    process.platform === 'win32' ? 'NUL' : '/dev/null',
             },
             check: ({ result, verdictPrompts }) => {
-                const droveLenses = result?.cases?.length && result.cases.every(c =>
-                    c.coverage?.done > 0 && Object.entries(c.coverage.modelCalls ?? {}).some(([name, count]) =>
-                        /^security-scan-(authz|injection|ssrf|data_exposure|secret_identity|misconfiguration|resource_exhaustion|llm)$/.test(name) && count > 0));
-                if (!droveLenses) return `scan reached no completed lens unit: ${JSON.stringify(result?.cases?.map(c => c.coverage))}`;
+                const droveLenses =
+                    result?.cases?.length &&
+                    result.cases.every(
+                        (c) =>
+                            c.coverage?.done > 0 &&
+                            Object.entries(c.coverage.modelCalls ?? {}).some(
+                                ([name, count]) =>
+                                    /^security-scan-(authz|injection|ssrf|data_exposure|secret_identity|misconfiguration|resource_exhaustion|llm)$/.test(
+                                        name,
+                                    ) && count > 0,
+                            ),
+                    );
+                if (!droveLenses)
+                    return `scan reached no completed lens unit: ${JSON.stringify(result?.cases?.map((c) => c.coverage))}`;
                 if (!verdictPrompts.length) return 'scan reached no verifier';
                 return null;
             },
@@ -412,10 +433,10 @@ async function main() {
             model: true,
             result: 'finder',
             // Production's own variables for the managed default: Kodus's key and Fireworks's endpoint.
-            env: {
+            envForServer: (server) => ({
                 API_FIREWORKS_API_KEY: 'fake',
                 API_FIREWORKS_BASE_URL: server.url,
-            },
+            }),
             args: [
                 'evals/investigation/run-recall.js',
                 '--model=kodus-managed',
@@ -506,7 +527,11 @@ async function main() {
             name: 'implementation-check',
             result: 'shared',
             model: true,
-            args: ['evals/implementation-check/run.js', '--model=eval-fake', '--limit=3'],
+            args: [
+                'evals/implementation-check/run.js',
+                '--model=eval-fake',
+                '--limit=3',
+            ],
         },
         {
             name: 'reference-detection',
@@ -602,12 +627,27 @@ async function main() {
             ],
         },
     ].filter((step) => !onlyStep || step.name === onlyStep);
+    // Each worker owns its fake endpoint, so another step cannot satisfy
+    // the model-call assertions or contaminate verdicts and tool results.
     if (!steps.length) {
         throw new Error(`Unknown wiring step: ${onlyStep}`);
     }
 
     const results = [];
-    for (const step of steps) {
+    let next = 0;
+    async function worker() {
+        const server = await startFakeLlmServer();
+        try {
+            const env = envFor(server);
+            while (next < steps.length) {
+                const index = next++;
+                await runStep(steps[index], index, server, env);
+            }
+        } finally {
+            await server.close();
+        }
+    }
+    async function runStep(step, index, server, env) {
         const given = step.args.find((a) => a.startsWith('--output='));
         const resultFile = given
             ? given.slice('--output='.length)
@@ -620,11 +660,15 @@ async function main() {
         const modelsBefore = { ...server.stats.byModel };
         const verdictsBefore = server.stats.verdictPrompts.length;
         const toolResultsBefore = server.stats.finderToolResults.length;
-        // eslint-disable-next-line no-await-in-loop
         const { code, timedOut, output, ms } = await run(
             process.execPath,
             args,
-            { ...env, ...(step.env || {}), TRACE_LOADED_LABEL: step.name },
+            {
+                ...env,
+                ...step.env,
+                ...step.envForServer?.(server),
+                TRACE_LOADED_LABEL: step.name,
+            },
         );
         const calls = server.stats.requests - before;
         const models = Object.fromEntries(
@@ -648,13 +692,15 @@ async function main() {
             });
         }
         if (!problem && step.result) problem = resultProblem(step, resultFile);
-        results.push({ step, problem, calls, ms, output });
+        results[index] = { step, problem, calls, ms, output };
         console.log(
             `${problem ? '❌' : '✅'} ${step.name.padEnd(17)} ${String(Math.round(ms / 1000)).padStart(3)}s${step.model ? `  model calls=${calls}` : ''}${problem ? `  — ${problem}` : ''}`,
         );
     }
 
-    await server.close();
+    await Promise.all(
+        Array.from({ length: Math.min(jobs, steps.length) }, worker),
+    );
 
     // The PR check must fire on every file an eval loads. A step whose trace
     // lacks its own runner was not recorded properly; trusting it would narrow

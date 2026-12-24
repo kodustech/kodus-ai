@@ -128,7 +128,7 @@ jobs:
                   export const environment = devEnvironment;
                   EOF
             - name: Run wiring smoke
-              run: node evals/wiring-smoke.js --eval-files-dir=eval-files
+              run: node evals/wiring-smoke.js --jobs=2 --eval-files-dir=eval-files
 
             - name: Check security scan scoring and judgment isolation
               run: node --test evals/security-scan/scoring.test.js evals/security-scan/decoys.test.js
