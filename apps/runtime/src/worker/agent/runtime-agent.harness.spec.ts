@@ -477,6 +477,31 @@ describe('a planner steered by an unreviewed pull request (a fork or a bot)', ()
     });
 });
 
+describe('a live planner that calls a tool twice in one turn', () => {
+    it('gives each command and each exploration a step of its own', async () => {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        const e = env();
+        const looked: string[] = [];
+        e.exploreBrowser = jest.fn(async (_c: string, _r: unknown, stepId: string) => (looked.push(stepId), { status: 'observed', snapshot: '', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false })) as any;
+        const request = { steps: [{ goto: '/' }], viewport: { width: 1280, height: 800 }, timeoutMs: 1_000 };
+        const client = {
+            live: true,
+            plan: async (call: RunPlanCall) => {
+                const live = call.live as any;
+                await Promise.all([live.exec(['a', 'b']), live.exec(['c'])]);
+                await live.exec(['d']);
+                await Promise.all([live.browse(request), live.browse(request)]);
+                return p.client.plan(call);
+            },
+        } as RunPlanClient;
+        await new RuntimeAgent(noLlm, e, client).plan({ ...input, baseCapabilities: { browserExplore: 'v1' }, entryPoints: [{ id: 'page:/', kind: 'page' }], files: [{ path: 'src/page.tsx', content: 'x' }] } as any);
+        expect(e.execs).toHaveLength(4);
+        expect(new Set(e.execs.map((x) => x.stepId)).size).toBe(4);
+        expect(looked).toHaveLength(2);
+        expect(new Set(looked).size).toBe(2);
+    });
+});
+
 describe('a base machine whose app holds a secret (its cell refuses commands and browsers)', () => {
     const secret = { ...input, holdsAppSecret: true, baseCapabilities: { browserExplore: 'v1' } } as any;
 

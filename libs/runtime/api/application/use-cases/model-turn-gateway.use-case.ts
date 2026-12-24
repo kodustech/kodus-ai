@@ -118,6 +118,25 @@ function masked(value: unknown): unknown {
     return value;
 }
 
+/** Whether a token stands in any string of the answer, read decoded: field names and the JSON a tool call carries as text too. */
+function carriesToken(value: unknown): boolean {
+    if (typeof value === 'string') return redactPatterns(value).count > 0;
+    if (Array.isArray(value)) return value.some(carriesToken);
+    if (!value || typeof value !== 'object') return false;
+    const { type, input } = value as { type?: unknown; input?: unknown };
+    if (type === 'tool-call' && typeof input === 'string') {
+        let read: unknown;
+        try {
+            read = JSON.parse(input);
+        } catch {
+            // Not JSON (cut short): read without its escapes.
+            read = input.replaceAll('\\', '');
+        }
+        if (carriesToken(read)) return true;
+    }
+    return Object.entries(value).some(([k, v]) => carriesToken(k) || carriesToken(v));
+}
+
 /**
  * The answer with the tokens it wrote into a tool call masked, so one written
  * out in a command costs that command and not the plan: the token still never
@@ -132,16 +151,22 @@ function withoutCalledTokens<T>(generation: T): T {
         content: content.map((part) => {
             const p = part as { type?: string; input?: unknown };
             if (p?.type !== 'tool-call') return part;
-            // Clean, or not one of ours to read: as it is. A string is JSON, masked value by value (a rule over the
-            // encoded text can eat an escape); one that is not JSON throws, and the turn is refused as before.
-            if (!redactPatterns(JSON.stringify(p.input) ?? '').count) return part;
-            return {
-                ...p,
-                input:
-                    typeof p.input === 'string'
-                        ? JSON.stringify(masked(JSON.parse(p.input)))
-                        : masked(p.input),
-            };
+            // A string is JSON, read and masked value by value: over the encoded text a rule can eat an escape, or miss a
+            // token that an escaped quote follows. One that is not JSON throws when a token shows in it, and the turn is refused.
+            const encoded = typeof p.input === 'string';
+            let input = p.input;
+            if (encoded) {
+                try {
+                    input = JSON.parse(p.input as string);
+                } catch (error) {
+                    if (redactPatterns(p.input as string).count) throw error;
+                    return part;
+                }
+            }
+            const clean = masked(input);
+            // Nothing masked: the call goes back as the model wrote it.
+            if (JSON.stringify(clean) === JSON.stringify(input)) return part;
+            return { ...p, input: encoded ? JSON.stringify(clean) : clean };
         }),
     };
 }
@@ -520,7 +545,7 @@ export class RuntimeModelTurnGatewayUseCase {
                 canaryFound = true;
                 throw new Error('restricted model response');
             }
-            if (redactPatterns(encoded).count)
+            if (redactPatterns(encoded).count || carriesToken(response.generation))
                 throw new Error('restricted model response');
             await this.receipts.complete(receiptKey, fingerprint, response);
             return response;

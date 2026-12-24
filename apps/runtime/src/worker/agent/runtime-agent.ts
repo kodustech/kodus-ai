@@ -440,11 +440,16 @@ export class RuntimeAgent {
         const canaries = input.canaries ?? input.evidence?.canaries ?? [];
         const planning = randomUUID();
         const seen: { rehearsals: number; first: PlannedProbe[]; answers: ReconAnswer[]; violation?: string; failed?: unknown } = { rehearsals: 0, first: [], answers: [] };
+        // Taken before the machine answers: the model may call a tool twice in one turn, and both run at once.
+        let nextExec = observations.length;
+        let nextBrowse = browsed?.length ?? 0;
         const planner: LivePlanner = {
             ...(input.holdsAppSecret ? { holdsAppSecret: true } : {}),
             ...(knownAccess ? { knownAccess } : {}),
             exec: async (commands) => {
-                const ran = await this.explore(input, commands, observations.length, `live:${planning}`);
+                const from = nextExec;
+                nextExec += commands.length;
+                const ran = await this.explore(input, commands, from, `live:${planning}`);
                 observations.push(...ran.observations);
                 exploration.push(...ran.exploration);
                 if (containsCanary(JSON.stringify(ran.observations), canaries)) throw new CanaryLeakError('probe_output');
@@ -453,7 +458,7 @@ export class RuntimeAgent {
             ...(browsed
                 ? {
                       browse: async (request: BrowserExploreRequest) => {
-                          const saw = await this.browseBase(input, request, stableStepId(input.runId, input.attempt, `agent:plan:browser-explore:${planning}:${browsed.length}`), browsed);
+                          const saw = await this.browseBase(input, request, stableStepId(input.runId, input.attempt, `agent:plan:browser-explore:${planning}:${nextBrowse++}`), browsed);
                           if ('violation' in saw) {
                               seen.violation = saw.violation;
                               throw new Error('browser exploration stopped for security');

@@ -269,3 +269,22 @@ describe('product-scoped planner source', () => {
         );
     });
 });
+
+describe('a batch of base files', () => {
+    const files = ['a.ts', 'gen/big.ts', 'b.ts'];
+    it.each([(p: string) => `${p} is 2000000 bytes, more than 1048576`, (p: string) => `${p} is larger than 1048576 bytes`, (p: string) => `File ${p} is larger than 1048576 bytes`])('keeps the readable ones when one is too large, and says how many calls it took', async (words) => {
+        const h = await setup();
+        h.git.readFileAtCommit.mockImplementation(async (i: any) => {
+            if (i.path === 'gen/big.ts') throw new Error(words(i.path));
+            return 'text';
+        });
+        const out = (await h.call({ op: 'files', paths: files, maxBytes: 1000 })) as any;
+        expect(Object.fromEntries(out.files.map((f: any) => [f.path, f.text]))).toEqual({ 'a.ts': 'text', 'gen/big.ts': null, 'b.ts': 'text' });
+        expect(out.singleReads).toBe(3);
+    });
+    it('still fails when the platform does', async () => {
+        const h = await setup();
+        h.git.readFileAtCommit.mockRejectedValue(new Error('502 from the platform'));
+        await expect(h.call({ op: 'files', paths: files, maxBytes: 1000 })).rejects.toThrow('Repository source unavailable');
+    });
+});

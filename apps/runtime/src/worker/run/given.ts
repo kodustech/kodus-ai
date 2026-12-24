@@ -26,7 +26,7 @@ export type GivenPlayed =
     /** Every given request answered 2xx: the probe to send, with the captured values written in. `hold`: the ones the cell keeps and writes itself, to send with every send of this probe. */
     | { probe: Probe; hold?: ProbeHold }
     /** One did not, or a value it should have answered is missing: the probe is not sent. `failure` says which and how. */
-    | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true }
+    | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true; /** The machine did not keep a masked value: other values in the request change nothing. */ notKept?: true }
     /** The link or the machine failed: the round ends as that error, as a failed reset does. */
     | { error: EnvError };
 
@@ -78,7 +78,7 @@ export async function playGiven(args: {
         }
         if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId };
         const captured = captureFrom(r, body, kept);
-        if ('masked' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} with ${captured.masked} masked, and this machine cannot keep it for the next request (it keeps none under 8 characters)`, imageId };
+        if ('masked' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} with ${captured.masked} masked, and the machine did not keep it for the next request`, imageId, notKept: true };
         if ('missing' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} without a value for ${captured.missing} at ${r.capture?.[captured.missing]}`, imageId };
         Object.assign(vars, captured.vars);
         // A name captured twice is its last value, wherever that one is.

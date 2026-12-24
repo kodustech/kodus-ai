@@ -258,6 +258,7 @@ export class RuntimePlannerSourceUseCase {
     /** Several base files, each seen as a single read shows it (secrets hidden), up to what one answer carries. */
     private async files(base: RepoReader, paths: string[], maxBytes: number) {
         let texts: Map<string, string | null>;
+        const before = base.singleReads?.() ?? 0;
         try {
             texts = await base.readMany!([...new Set(paths)], maxBytes);
         } catch {
@@ -286,6 +287,8 @@ export class RuntimePlannerSourceUseCase {
             bytes += size();
             files.push(file);
         }
-        return parsePlannerSourceResponse({ files });
+        // Requests of one Run may overlap and count each other's: never more than this one asked for.
+        const singleReads = Math.min(paths.length, (base.singleReads?.() ?? 0) - before);
+        return parsePlannerSourceResponse({ files, ...(singleReads > 0 ? { singleReads } : {}) });
     }
 }

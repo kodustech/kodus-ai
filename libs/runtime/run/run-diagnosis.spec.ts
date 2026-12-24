@@ -223,3 +223,24 @@ describe('diagnoseRun', () => {
         expect(ReportDiagnosisSchema.safeParse(diagnoseRun(input)).success).toBe(true);
     });
 });
+
+describe('an account the machines could not receive', () => {
+    const partly = (over: any) => diagnoseRun(base({ state: 'partly_tested', testedEntryPoints: 0, undeliveredAccounts: ['admin'], ...over }));
+    it.each([
+        ['declined for a login', { reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'needs_login' }],
+        ['a login wall', { inconclusiveCause: 'not_authenticated' }],
+        ['a probe that names it', { inconclusiveCause: 'probe_not_sent', probeNotSent: 'the role "admin" is withheld' }],
+    ])('is the cause, never an account to create (%s)', (_how, uncovered) => {
+        const d = partly({ uncovered: [uncovered] });
+        expect(d.causeText).toContain('could not reach the test machines');
+        expect(d.fix).toContain('Nothing to change in the pull request');
+        // Said once: the note repeats a cause only when another one leads.
+        expect(d.notes.filter((n) => n.code === 'accounts_not_delivered')).toEqual([]);
+        const without = partly({ uncovered: [uncovered], undeliveredAccounts: undefined });
+        expect(without.causeText).not.toContain('could not reach the test machines');
+    });
+    it('is not the cause of a check another role stopped, nor of an account that was sent and refused', () => {
+        expect(partly({ uncovered: [{ inconclusiveCause: 'probe_not_sent', probeNotSent: 'the role "viewer" has no value' }] }).causeText).toContain('viewer');
+        expect(partly({ uncovered: [{ inconclusiveCause: 'not_authenticated', refusedRole: 'viewer' }] }).causeText).toContain('was sent and refused');
+    });
+});

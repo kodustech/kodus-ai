@@ -131,30 +131,37 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         const why = r.status === 'blocked' ? 'The browser refused what the page did, most often a redirect: goto the final path itself. ' : '';
         return `${where}${why}${cutText(a.guard(JSON.stringify(r)), 12_000)}`;
     };
-    /**
-     * Whether the sign-in page still shows its form to the session just opened. "The form is gone" also holds for a page that is
-     * only loading, or for an error, so a script that names no signed-in element is stored only once this says no. The page is
-     * never shown to the model. An app that sends a signed-in user elsewhere answers blocked (the redirect): no form.
-     */
-    const formShows = async ({ steps, target }: LearnedLogin): Promise<boolean> => {
-        const [first] = steps;
+    /** What the sign-in page showed: the element waited for, the page without it, no page, or a look the machine did not run (the hub does not say why). */
+    type Seen = 'shown' | 'absent' | 'unknown' | 'not_run';
+    const seenOn = async ({ steps, target }: LearnedLogin, selector: string, as: { role?: string }, step: string): Promise<Seen> => {
         const request = BrowserExploreRequestSchema.parse({
-            role: scope.role,
+            ...as,
             ...(target ? { target } : {}),
-            steps: [first, { waitFor: filledSelectors(steps)[0] }],
+            steps: [steps[0], { waitFor: selector }],
             viewport: { width: 1280, height: 800 },
             timeoutMs: 15_000,
         });
-        const r = await env.exploreBrowser!(a.baseClaimId, request, stableStepId(a.runId, a.attempt, `login:${scope.role}:${learning}:check:${saves}`));
+        const r = await env.exploreBrowser!(a.baseClaimId, request, stableStepId(a.runId, a.attempt, `login:${scope.role}:${learning}:${step}:${saves}`));
         a.signal?.throwIfAborted();
-        const shows = 'status' in r && r.status === 'observed' && r.actionsCompleted === 2;
-        // The page never opened and nothing sent the session elsewhere: the check saw no page, which is not "no form".
-        const unseen = 'status' in r && r.status !== 'blocked' && r.actionsCompleted === 0;
-        a.log?.info({ msg: 'login.learn.checked', runId: a.runId, role: scope.role, status: 'status' in r ? r.status : (r as EnvError).code, shows, ...(unseen ? { unseen } : {}) });
-        // A session the cell refuses to use, or a machine that did not answer, confirms nothing.
-        if (!('status' in r) || r.status === 'unavailable' || unseen) return true;
-        return shows;
+        const status = 'status' in r ? r.status : (r as EnvError).code;
+        let seen: Seen = 'absent';
+        if (!('status' in r)) seen = 'not_run';
+        else if (r.status === 'observed' && r.actionsCompleted === 2) seen = 'shown';
+        // The page never opened and nothing sent the session elsewhere: no page was seen, which is not "not there".
+        else if (r.status === 'unavailable' || (r.status !== 'blocked' && r.actionsCompleted === 0)) seen = 'unknown';
+        a.log?.info({ msg: 'login.learn.checked', runId: a.runId, role: scope.role, check: step, status, seen });
+        return seen;
     };
+    /**
+     * Whether the sign-in page still shows its form to the session just opened. "The form is gone" also holds for a page that is
+     * only loading, or for an error, so a script that names no signed-in element is stored only once the form is seen to be gone.
+     * The page is never shown to the model. An app that sends a signed-in user elsewhere answers blocked (the redirect): no
+     * form. A form that shows proves nothing either way: many apps draw it for a signed-in user too.
+     */
+    const formGone = async (login: LearnedLogin): Promise<boolean> => (await seenOn(login, filledSelectors(login.steps)[0], { role: scope.role }, 'check')) === 'absent';
+    /** Whether an element named after an unsettled check tells a session from none: a signed-out sign-in page must not show it. Where the machine runs no look (an app that holds a secret), the sign-in's own wait for the element decides, as for one named at first. */
+    const tellsSession = async (login: LearnedLogin, signedIn: string): Promise<boolean> => ['absent', 'not_run'].includes(await seenOn(login, signedIn, {}, 'signed-out'));
+    let unsettled = false;
     // Why the loop was stopped from inside a tool: a canary, the Run's stop or any error. The model loop (AI SDK) turns a throw
     // in a tool into a tool result the model reads, so a tool never throws: it records the cause, settles the login and
     // answers a fixed text (never the error's), and the learner reads the cause once the loop returns.
@@ -189,9 +196,13 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         if ('status' in opened && opened.status === 'open') {
             // The Run may have stopped while the session opened: nothing it learned after that is saved.
             a.signal?.throwIfAborted();
-            if (signedIn === undefined && (await formShows(script))) {
-                last = { status: 'failed', code: 'not_signed_in' };
-                return `The form went away, but the sign-in page still shows it to the session: not signed in. ${saves < LOGIN_LEARNER_LIMITS.saveAttempts ? 'Fix it and save again.' : 'No attempts left.'}`;
+            const proved = signedIn === undefined ? await formGone(script) : !unsettled || (await tellsSession(script, signedIn));
+            if (!proved) {
+                // Not a failure of the account: nothing is stored and nothing is marked.
+                unsettled = true;
+                last = { status: 'failed', code: 'unavailable' };
+                const next = saves < LOGIN_LEARNER_LIMITS.saveAttempts ? 'Save again with signedIn: a stable selector of an element only a signed-in user sees, never one of the sign-in page.' : 'No attempts left.';
+                return `The form went away, but Kody could not tell whether the session is signed in. ${next}`;
             }
             await a.store.saveLearned(scope, a.recipeDigest, script, startedAt);
             last = { status: 'learned' };

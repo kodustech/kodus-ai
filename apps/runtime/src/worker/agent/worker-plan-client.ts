@@ -50,6 +50,7 @@ const ROUND_TIMEOUT_MS = 4 * 60_000;
 const LIVE_TIMEOUT_MS = 10 * 60_000;
 /** Before a live planning's timeout, only the submission is left, so what it found stands. */
 const LIVE_SUBMIT_RESERVE_MS = 2 * 60_000;
+const TIMED_OUT = 'the planning ran out of time';
 /** Waits before asking a turn again when the model did not answer: a provider's short outage must not cost a Run that booted. */
 const MODEL_RETRY_WAITS_MS = [10_000, 30_000, 60_000];
 
@@ -327,7 +328,9 @@ export class WorkerRunPlanClient implements RunPlanClient {
         // A tree that cannot be listed leaves the common words: what it would have confirmed is not kept.
         const routeWords = async () => routeWordsOf((await settled(baseTree(), 'planner_route_words', { runId: call.runId })) ?? []);
         let baseFiles: Promise<Set<string> | null> | undefined;
-        const batched: Pick<RepoReader, 'paths' | 'readMany'> = {
+        let singleReads = 0;
+        const batched: Pick<RepoReader, 'paths' | 'readMany' | 'singleReads'> = {
+            singleReads: () => singleReads,
             paths: async () => {
                 const all = await baseTree();
                 if (!all) throw new RepoPathError('this Git platform cannot list the repository; read files by their path');
@@ -339,6 +342,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
                 for (let left = [...new Set(paths)]; left.length; ) {
                     const out = await source({ op: 'files', paths: left, maxBytes: Math.min(maxBytes, PLANNER_SOURCE_LIMITS.readBytes) });
                     if (!('files' in out) || !out.files.some((f) => left.includes(f.path))) throw new LlmUnavailableError('Planner read invalid');
+                    singleReads += out.singleReads ?? 0;
                     for (const f of out.files) got.set(f.path, f.text);
                     left = left.filter((p) => !got.has(p));
                 }
@@ -402,13 +406,12 @@ export class WorkerRunPlanClient implements RunPlanClient {
                         incompleteUsage = true;
                     return reply;
                 } catch (error) {
-                    if (
-                        error instanceof CanaryLeakError ||
-                        error instanceof LlmBudgetExceededError ||
-                        error instanceof LlmProviderQuotaError ||
-                        signal.aborted
-                    )
-                        fatal = signal.aborted ? signal.reason : error;
+                    // A leak is never read as something else that happened at the same time.
+                    if (fatal instanceof CanaryLeakError) throw error;
+                    if (error instanceof CanaryLeakError) fatal = error;
+                    else if (call.signal?.aborted || stopped) fatal = signal.reason;
+                    // The planning's own time is read once it ends: what it submitted may still stand.
+                    else if (!timeout.aborted && (error instanceof LlmBudgetExceededError || error instanceof LlmProviderQuotaError)) fatal = error;
                     throw error;
                 }
             },
@@ -439,19 +442,24 @@ export class WorkerRunPlanClient implements RunPlanClient {
                 onTool: (e) => this.opts.log?.info({ msg: 'run.plan.step', runId: call.runId, round: call.body.round, ...e }),
             },
         ).catch((e: unknown) => {
-            throw stopped ? stopped.error : e;
+            if (stopped) throw stopped.error;
+            if (call.signal?.aborted) throw call.signal.reason;
+            throw timeout.aborted && !(e instanceof CanaryLeakError) ? new LlmUnavailableError(TIMED_OUT) : e;
         });
         const { runStatus, finder, providerFailure, ...answer } = planned;
         // Why the model loop ended, for the log only: a turn refused before it leaves the worker is seen nowhere else.
         const failedWith = runStatus === 'error' ? redactPatterns(providerFailure?.message ?? 'unknown').text.slice(0, 300) : undefined;
         this.opts.log?.info({ msg: 'run.plan.finished', runId: call.runId, round: call.body.round, status: answer.status, steps: answer.steps, live: !!live, ms: Date.now() - startedAt, finderMs: finder.ms, finderReads: finder.graph?.reads ?? 0, finderStopped: finder.graph?.stopped ?? null, ...(failedWith ? { failedWith } : {}), ...answer.usage });
         if (stopped) throw stopped.error;
-        if (signal.aborted) throw signal.reason;
+        if (call.signal?.aborted) throw call.signal.reason;
         // A budget that ends while the agent corrects a submission leaves that submission standing, as a refused last one
         // does: its valid probes are still worth playing. With none, the budget is what ended the Run.
-        const planStands = fatal instanceof LlmBudgetExceededError && answer.status === 'planned' && answer.plan.probes.length > 0;
+        // The same for the planning's own time.
+        const outOfTime = !fatal && timeout.aborted;
+        const planStands = (outOfTime || fatal instanceof LlmBudgetExceededError) && answer.status === 'planned' && answer.plan.probes.length > 0;
         if (fatal && !planStands) throw fatal;
-        if (planStands) this.opts.log?.info({ msg: 'run.plan.kept_past_budget', runId: call.runId, round: call.body.round, probes: answer.status === 'planned' ? answer.plan.probes.length : 0 });
+        if (outOfTime && !planStands) throw new LlmUnavailableError(TIMED_OUT);
+        if (planStands) this.opts.log?.info({ msg: outOfTime ? 'run.plan.kept_past_time' : 'run.plan.kept_past_budget', runId: call.runId, round: call.body.round, probes: answer.status === 'planned' ? answer.plan.probes.length : 0 });
         if (incompleteUsage)
             answer.usage = {
                 ...answer.usage,

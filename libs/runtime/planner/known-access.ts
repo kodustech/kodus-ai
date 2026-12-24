@@ -236,8 +236,21 @@ function structureOf(access: KnownAccess, words?: ReadonlySet<string>): KnownAcc
     return { given, headers };
 }
 
-/** Base ran the probe's route with the session: any answer but a refusal at the door, a missing route or an error of the app. */
-const letIn = (a: ReconAnswer): boolean => !a.error && a.status !== undefined && a.status < 500 && ![401, 403, 404, 405].includes(a.status);
+/**
+ * Base ran the probe's route with the session: any answer but a refusal at the door, a missing route or an error of the app.
+ * A redirect proves nothing: most frameworks refuse a signed-out request with one to the login page.
+ */
+const letIn = (a: ReconAnswer): boolean => !a.error && a.status !== undefined && a.status < 500 && !(a.status >= 300 && a.status < 400) && ![401, 403, 404, 405].includes(a.status);
+
+const ANTI_FORGERY = /csrf|xsrf|forgery|authenticity|verification-?token/i;
+const SESSION_HEADER = /auth|token|session|jwt|api-?key|bearer|sid$/i;
+/** Whether a captured value stands where a session goes. A form's anti-forgery token is sent signed out too, so it is none. */
+const carriesSession = (headers: Record<string, string>): boolean =>
+    Object.entries(headers).some(([key, value]) => {
+        if (ANTI_FORGERY.test(key)) return false;
+        if (key.toLowerCase() === 'cookie') return value.split(';').some((pair) => USES_CAPTURED.test(pair) && !ANTI_FORGERY.test(pair));
+        return USES_CAPTURED.test(value) && SESSION_HEADER.test(key);
+    });
 
 /**
  * The access a rehearsal on base proved, from the shortest such probe; undefined when none did. One that names a role is the
@@ -251,6 +264,7 @@ export function accessProvedBy(probes: readonly PlannedProbe[], answers: readonl
         const answer = answers.find((a) => a.probeId === p.probe.id);
         if (spec.kind !== 'http' || spec.role || !p.given?.length || !answer || !letIn(answer)) continue;
         const headers = Object.fromEntries(Object.entries(spec.headers ?? {}).filter(([, v]) => USES_CAPTURED.test(v)));
+        if (!carriesSession(headers)) continue;
         const access = accessStructure({ given: p.given, headers }, words);
         if (access && (!best || access.given.length < best.given.length)) best = access;
     }

@@ -1053,6 +1053,62 @@ describe('a planner that works on the running base machine', () => {
         expect(calls[0].tools.map((t: any) => t.name)).toContain('browser_explore');
     });
 
+    it('stops a search early on a platform that takes one call for each file, as the product tells it', async () => {
+        const h = await fixture();
+        (h.git as any).listFilesAtCommit = async () => ['src/routes.ts', ...Array.from({ length: 600 }, (_, i) => `src/m${i}.ts`)];
+        const read = jest.fn(async () => 'export const x = 1;');
+        (h.git as any).readFileAtCommit = read;
+        script([{ tool: 'search_code', input: { text: 'nothing-like-this' } }, { tool: 'submit_plan', input: signedIn('proof-8@example.com') }]);
+        await agentOf(h, machine('ok')).plan(agentInput(h) as any);
+        expect(read.mock.calls.length).toBeGreaterThan(50);
+        expect(read.mock.calls.length).toBeLessThan(120);
+    });
+
+    describe('a planning that runs out of its own time', () => {
+        const late = async (turns: any[], over: { caller?: boolean; violation?: boolean } = {}) => {
+            const h = await fixture();
+            script(turns);
+            const own = new AbortController();
+            const caller = new AbortController();
+            const spy = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(own.signal);
+            const base = machine('ok') as any;
+            const probe = base.probe.bind(base);
+            base.probe = async (...a: any[]) => {
+                const r = await probe(...a);
+                if (a[1].spec.path === '/orders') {
+                    if (over.caller) caller.abort(new Error('cancelled by the caller'));
+                    own.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+                    if (over.violation) return { code: 'security_violation', signature: 'escape' };
+                }
+                return r;
+            };
+            const real = h.fetch;
+            if (turns.length < 2 && turns[0]?.tool !== 'submit_plan') h.fetch = async (url: string, init: RequestInit) => (url.endsWith('/model-turn') && own.abort(new DOMException('late', 'TimeoutError')), real(url, init));
+            try {
+                return await agentOf(h, base).plan({ ...agentInput(h), signal: caller.signal } as any).then((plan) => ({ plan }), (error) => ({ error }));
+            } finally {
+                spy.mockRestore();
+            }
+        };
+        const submission = { tool: 'submit_plan', input: signedIn('proof-9@example.com') };
+
+        it('keeps the plan base already played', async () => {
+            expect(((await late([submission])) as any).plan?.probes).toHaveLength(1);
+        });
+
+        it('says so, as a planner failure, when there is none', async () => {
+            expect(((await late([{ tool: 'list_files', input: { path: '' } }])) as any).error).toBeInstanceOf(LlmUnavailableError);
+        });
+
+        it('still ends with the reason of the caller when the Run is cancelled', async () => {
+            expect(((await late([submission], { caller: true })) as any).error?.message).toBe('cancelled by the caller');
+        });
+
+        it('still ends for a security stop', async () => {
+            expect(((await late([submission], { violation: true })) as any).plan).toMatchObject({ probes: [], securityViolation: { side: 'base', signature: 'escape' } });
+        });
+    });
+
     describe('how an earlier run signed in', () => {
         const plan = async (answers: 'ok', access: any, over: any = {}) => {
             const h = await fixture();

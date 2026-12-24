@@ -1,3 +1,4 @@
+import { isFileTooLarge } from '../../domain/file-too-large';
 import type { OrgTeam, RuntimeGitPort } from '../../domain/ports';
 import { type FileCommit, READ_MANY_MAX, type RepoReader, RepoPathError, repoPath } from './repo-reader';
 
@@ -119,7 +120,8 @@ export class GitRepoReader implements RepoReader {
      * has readFilesAtCommit the whole batch is one batched Git API read (GitHub:
      * one GraphQL query per 50 files, and a per-commit cache of what was read);
      * else each file goes through readFileAtCommit, GIT_READ_MANY_PARALLEL at a
-     * time. A path the reader refuses is none; any other failure throws.
+     * time. A path the reader refuses is none, and so is a file too large to
+     * read: one generated file must not lose the batch. Any other failure throws.
      */
     async readMany(paths: string[], maxBytes: number): Promise<Map<string, string | null>> {
         if (paths.length > READ_MANY_MAX) throw new RangeError(`readMany takes at most ${READ_MANY_MAX} paths`);
@@ -157,7 +159,7 @@ export class GitRepoReader implements RepoReader {
                 try {
                     out.set(path, await this.read(path, maxBytes));
                 } catch (e) {
-                    if (!(e instanceof RepoPathError) || /cannot read a file at a commit/.test(e.message)) throw e;
+                    if (!isFileTooLarge(e) && (!(e instanceof RepoPathError) || /cannot read a file at a commit/.test(e.message))) throw e;
                     out.set(path, null);
                 }
             }
