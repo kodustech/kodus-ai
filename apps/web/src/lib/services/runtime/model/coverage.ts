@@ -291,6 +291,7 @@ export const coverageRows = (
         RuntimeRun,
         | "environmentId"
         | "uncovered"
+        | "undeliveredAccounts"
         | "probes"
         | "findings"
         | "baseBranch"
