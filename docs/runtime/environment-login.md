@@ -57,7 +57,8 @@ sequenceDiagram
    (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`), and the cell accepts them on a runtime claim of the base or PR side only, never on a suite, preview or setup claim (`agent/acquire.go`). The hub has no bot flag on a claim (`forkPullRequest` is set on the PR side for a fork or a bot); a bot's base claim gets no binding because the product pins logins for a trusted Run only.
 2. **Learning.** When the plan's probes or given requests use an Email & Password account's role and no script is stored
    for the current recipe digest, the worker runs the login learner on the base claim after planning and before the
-   replay, with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
+   replay (a live planner's rehearsal does it earlier, when a submission first uses the account: from then on the planner has no
+   command and no browser on base, and one under way ends first), with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
    not learned, and a fork's or a bot's Run learns nothing (`learnUsedLogins` in `run-orchestrator.ts`). The learner is
    a model loop through the product's model-turn gateway (its own toolset, `runtime-login-v1`: the gateway refuses a
    planner tool in it and these tools anywhere else) with two tools:

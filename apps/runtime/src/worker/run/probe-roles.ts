@@ -108,6 +108,11 @@ export class RunRoles {
         return [...this.sessionRoles];
     }
 
+    /** Whether the cell holds this account's credential and gives it to the app: a sign-in, or a header set on the request. */
+    heldByCell(role: string): boolean {
+        return this.sessionRoles.has(role) || this.cellRoles.has(role);
+    }
+
     private sessionOpener?: (env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string) => Promise<{ ok: true } | { ok: false; code: string; step?: number }>;
     private readonly openedSessions = new Set<string>();
 

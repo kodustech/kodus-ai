@@ -27,6 +27,23 @@ export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts;
     });
 }
 
+/** Notes a sign-in that failed on base: the sign-in's own failures send the next Run back to learning; an unreadable credential is for the screen (the account must be saved again). */
+async function noteFailure(scripts: LoginScripts, scope: LoginScope, recipeDigest: string, failure: { code: string; step?: number }, since: Date): Promise<void> {
+    if (failure.code === 'credential_unavailable') await scripts.markUnavailable(scope, recipeDigest);
+    else if (isLoginPathFailure(failure.code)) await scripts.markFailed(scope, recipeDigest, { code: failure.code as never, ...(failure.step !== undefined ? { step: failure.step } : {}) }, since);
+}
+
+/**
+ * The accounts whose sign-in failed on base while the Run was planned and that the plan then dropped: no precheck reads them, so
+ * without this a script the app outgrew would stay the learned one. `since`: the database's time before the planning.
+ */
+export async function noteDroppedLogins(a: { roles: RunRoles; used: readonly string[]; scripts: LoginScripts; scope: Omit<LoginScope, 'role'>; recipeDigest: string; since: Date }): Promise<void> {
+    for (const role of a.roles.sessionRoleNames()) {
+        const failure = a.used.includes(role) ? undefined : a.roles.sessionFailureOf(role);
+        if (failure) await noteFailure(a.scripts, { ...a.scope, role }, a.recipeDigest, failure, a.since);
+    }
+}
+
 export async function precheckLogins(a: {
     env: Pick<EnvironmentRuntime, 'openSession'>;
     roles: RunRoles;
@@ -64,9 +81,7 @@ export async function precheckLogins(a: {
         a.roles.withholdSession(role, bad);
         failures.push({ role, code: bad.code, ...(bad.step !== undefined ? { step: bad.step } : {}) });
         // A failure on the base side: the saved script no longer signs in; the next Run learns again.
-        // Only the sign-in's own failures send the next Run back to learning; an unreadable credential is noted for the screen (the account must be saved again).
-        if (bad.code === 'credential_unavailable') await a.scripts.markUnavailable({ ...a.scope, role }, a.recipeDigest);
-        else if (!base.ok && isLoginPathFailure(bad.code)) await a.scripts.markFailed({ ...a.scope, role }, a.recipeDigest, { code: bad.code as never, ...(bad.step !== undefined ? { step: bad.step } : {}) }, attemptStarted);
+        if (!base.ok || bad.code === 'credential_unavailable') await noteFailure(a.scripts, { ...a.scope, role }, a.recipeDigest, bad, attemptStarted);
         a.log?.info({ msg: 'login.session.withheld', runId: a.runId, role, code: bad.code });
     }
     return failures;

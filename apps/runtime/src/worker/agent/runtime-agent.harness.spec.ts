@@ -592,3 +592,62 @@ describe('test accounts in a live rehearsal', () => {
         expect(r.thrown()).toBeInstanceOf(Error);
     });
 });
+
+describe('what a live planner may run once an account of the environment is in use on base', () => {
+    const http = (over: any = {}) => ({ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 1000, ...over.spec } }, ...(over.given ? { given: over.given } : {}) }) as any;
+    const accounts = () => runRolesOf(undefined, { admin: { service: 'app', header: 'X-Admin' } } as any, undefined, { member: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } } as any)!;
+    const request = { steps: [{ goto: '/' }], viewport: { width: 1280, height: 800 }, timeoutMs: 1_000 };
+    async function live(act: (live: any, e: any, order: string[]) => Promise<void>, roles: any = accounts()) {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        const e = env();
+        const order: string[] = [];
+        e.exploreBrowser = jest.fn(async () => ({ status: 'observed', snapshot: '', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false })) as any;
+        const signIn = async (names: string[]) => names.forEach((n) => (order.push('sign-in'), roles.withholdSession(n, { code: 'timeout' })));
+        const client = { live: true, plan: async (call: RunPlanCall) => (await act(call.live, e, order), p.client.plan(call)) } as RunPlanClient;
+        await new RuntimeAgent(noLlm, e, client).plan({ ...input, roles, signIn, baseCapabilities: { browserExplore: 'v1' }, entryPoints: [{ id: 'page:/', kind: 'page' }], files: [{ path: 'src/page.tsx', content: 'x' }] } as any);
+        return { e, order };
+    }
+
+    it.each([['a login account', http({ spec: { role: 'member' } })], ['a header account', http({ spec: { role: 'admin' } })], ['an account of a given request', http({ given: [{ method: 'GET', path: '/team', role: 'member' }] })]])('no command and no browser after %s', async (_what, probe) => {
+        const { e } = await live(async (l) => {
+            await l.exec(['before']);
+            await l.rehearse([probe]);
+            expect(l.closed()).toBe(true);
+            expect(await l.exec(['after'])).toEqual([]);
+            expect(await l.browse(request)).toBeUndefined();
+        });
+        expect(e.execs.map((x: any) => x.command)).toEqual(['before']);
+        expect(e.exploreBrowser).not.toHaveBeenCalled();
+    });
+
+    it('a command under way ends before the account is used, and the ones after it in the same call do not run', async () => {
+        let end = () => undefined as void;
+        const { e, order } = await live(async (l, machine, seen) => {
+            const run = machine.exec.bind(machine);
+            machine.exec = async (...a: any[]) => {
+                const r = await run(...a);
+                await new Promise<void>((done) => (end = () => (seen.push('command ended'), done())));
+                return r;
+            };
+            const commands = l.exec(['slow', 'next']);
+            await new Promise((r) => setTimeout(r, 5));
+            const played = l.rehearse([http({ spec: { role: 'member' } })]);
+            await new Promise((r) => setTimeout(r, 5));
+            end();
+            await Promise.all([commands, played]);
+        });
+        expect(order).toEqual(['command ended', 'sign-in']);
+        expect(e.execs.map((x: any) => x.command)).toEqual(['slow']);
+    });
+
+    it('a plan that uses no account keeps its commands and its browser', async () => {
+        const { e } = await live(async (l) => {
+            await l.rehearse([http()]);
+            expect(l.closed()).toBe(false);
+            await l.exec(['after']);
+            await l.browse(request);
+        });
+        expect(e.execs.map((x: any) => x.command)).toEqual(['after']);
+        expect(e.exploreBrowser).toHaveBeenCalledTimes(1);
+    });
+});

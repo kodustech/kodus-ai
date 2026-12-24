@@ -101,6 +101,28 @@ describe('learned login in a Run', () => {
             expect(await planning(pr, {})).toBe('no roles');
         });
     });
+    describe('a stored script that failed while the Run was planned', () => {
+        const dropped = async (failure: { code: string; step?: number }) => {
+            const unreadable: string[] = [];
+            const out = await run(async () => undefined, [], undefined, {}, true, 'probe', (h) => {
+                h.deps.pastPlans = undefined;
+                h.deps.loginScripts!.markUnavailable = async (s) => void unreadable.push(s.role);
+                const plan = h.deps.agent.plan.bind(h.deps.agent);
+                // The plan was told not to name the account again, and names it nowhere.
+                h.deps.agent.plan = async (input: any) => (input.roles.withholdSession('admin', failure), plan(input));
+            });
+            return { marked: out.marked, unreadable };
+        };
+        it('is learned again by the next Run, though the plan dropped the account', async () => {
+            expect(await dropped({ code: 'not_signed_in', step: 2 })).toEqual({ marked: [{ code: 'not_signed_in', step: 2 }], unreadable: [] });
+        });
+        it('notes a credential that could not be read', async () => {
+            expect(await dropped({ code: 'credential_unavailable' })).toEqual({ marked: [], unreadable: ['admin'] });
+        });
+        it.each(['timeout', 'runner_failed', 'unavailable'])('marks nothing for what says nothing about the account (%s)', async (code) => {
+            expect(await dropped({ code })).toEqual({ marked: [], unreadable: [] });
+        });
+    });
     it('a role only a given request names is learned and opened on both sides too', async () => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, {}, false, 'given');
         expect(out.store.get('admin')).toEqual(script);
