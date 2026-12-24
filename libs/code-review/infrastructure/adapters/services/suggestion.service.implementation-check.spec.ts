@@ -1498,15 +1498,19 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             );
 
             expect(batchCalls()).toHaveLength(1);
-            expect(batchCalls()[0][0]).toEqual([
-                {
-                    id: 's-1',
-                    set: {
-                        implementationCheck: decidedRecord(
-                            ImplementationStatus.NOT_IMPLEMENTED,
-                        ),
+            expect(batchCalls()[0]).toEqual([
+                [
+                    {
+                        id: 's-1',
+                        set: {
+                            implementationCheck: decidedRecord(
+                                ImplementationStatus.NOT_IMPLEMENTED,
+                            ),
+                        },
                     },
-                },
+                ],
+                org,
+                { pullRequestId: undefined, projection: [] },
             ]);
             expect(result.persisted).toEqual([]);
         });
