@@ -58,6 +58,7 @@ import { RuntimeA2AController } from './controllers/runtime/runtime-a2a.controll
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { AgentController } from './controllers/agent.controller';
 import { AuthController } from './controllers/auth.controller';
+import { AuthRateLimitModule } from './rate-limit/auth-rate-limit.module';
 import { CliConfigController } from './controllers/cli/cli-config.controller';
 import { CliCentralizedConfigController } from './controllers/cli/cli-centralized-config.controller';
 import { CliKodyRulesController } from './controllers/cli/cli-kody-rules.controller';
@@ -134,6 +135,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
 @Module({
     imports: [
         SandboxCapacityModule,
+        AuthRateLimitModule,
         // EventEmitterModule.forRoot() registers a @Global()
         // EventEmitterCoreModule, so exactly one call per process graph is
         // both necessary and sufficient. It used to reach the API only as a

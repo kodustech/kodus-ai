@@ -40,6 +40,8 @@ import {
 } from '@nestjs/swagger';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
+import { AuthRateLimit } from '../rate-limit/auth-rate-limit.decorator';
+import { AUTH_RATE_LIMITS } from '../rate-limit/auth-rate-limits';
 import {
     ConfirmEmailRequestDto,
     ForgotPasswordRequestDto,
@@ -80,6 +82,7 @@ export class AuthController {
 
     @Post('login')
     @Public()
+    @AuthRateLimit(AUTH_RATE_LIMITS.login)
     @ApiOperation({
         summary: 'Login',
         description: 'Authenticate a user and return access/refresh tokens.',
@@ -104,6 +107,7 @@ export class AuthController {
 
     @Post('refresh')
     @Public()
+    @AuthRateLimit(AUTH_RATE_LIMITS.refresh)
     @ApiOperation({
         summary: 'Refresh token',
         description: 'Exchange a refresh token for a new access token.',
@@ -116,6 +120,7 @@ export class AuthController {
 
     @Post('signUp')
     @Public()
+    @AuthRateLimit(AUTH_RATE_LIMITS.signUp)
     @ApiOperation({
         summary: 'Sign up',
         description: 'Create a user (and organization when applicable).',
@@ -126,6 +131,7 @@ export class AuthController {
 
     @Post('forgot-password')
     @Public()
+    @AuthRateLimit(AUTH_RATE_LIMITS.forgotPassword)
     @ApiOperation({
         summary: 'Request password reset',
         description: 'Send password reset instructions to the user email.',
@@ -137,6 +143,7 @@ export class AuthController {
     }
     @Post('reset-password')
     @Public()
+    @AuthRateLimit(AUTH_RATE_LIMITS.resetPassword)
     @ApiOperation({
         summary: 'Reset password',
         description: 'Reset a user password using a valid reset token.',
@@ -168,6 +175,7 @@ export class AuthController {
 
     @Post('resend-email')
     @Public()
+    @AuthRateLimit(AUTH_RATE_LIMITS.resendEmail)
     @ApiOperation({
         summary: 'Resend email confirmation',
         description: 'Resend the email confirmation link.',
