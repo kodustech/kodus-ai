@@ -268,8 +268,50 @@ describe('a sign-in whose signed-in page nobody saw', () => {
 
     it.each([['the form shows again', page('observed', 2)], ['nothing answered', { code: 'cell_lost', stepId: 's' }], ['the browser did not run', page('unavailable', 0)], ['the page never opened', page('timeout', 0)], ['the page failed to open', page('failed', 0)]])('is not saved when %s, and the model reads nothing of the page', async (_why, check) => {
         const h = await learn(check);
-        expect(h.r).toMatchObject({ status: 'failed', code: 'not_signed_in' });
+        // Nothing seen says the sign-in is wrong: no failure of the account.
+        expect(h.r).toMatchObject({ status: 'failed', code: 'unavailable' });
+        expect(h.failed).toEqual([]);
         expect(h.saved).toEqual([]);
         expect(h.said.join()).not.toContain('PRIVATE');
+    });
+});
+
+describe('a sign-in whose check says nothing about it', () => {
+    const steps = [{ goto: '/login' }, { fill: ['#email', '{{kody:admin.email}}'] }, { fill: ['#password', '{{kody:admin.password}}'] }, { click: '#go' }];
+    const page = (status: string, actionsCompleted: number) => ({ status, snapshot: '', candidates: [], actionsCompleted, durationMs: 1, cliCalls: 1, truncated: false });
+    const learn = async (saves: unknown[], explore: (req: any) => unknown, opens: unknown[] = []) => {
+        const saved: any[] = [];
+        const failed: unknown[] = [];
+        const said: string[] = [];
+        const store = { saveLearned: async (_s: unknown, _d: unknown, sc: unknown) => void saved.push(sc), markFailed: async (_s: unknown, _d: unknown, f: unknown) => void failed.push(f), markUnavailable: async () => undefined };
+        const env = { exploreBrowser: async (_c: string, req: unknown) => explore(req), openSession: async () => opens.shift() ?? { status: 'open', carries: ['cookies'], durationMs: 1 } };
+        const loop = async (_p: string, handle: any) => {
+            for (const s of saves) said.push(await handle('save_login', s));
+        };
+        const r = await learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard: (t: string) => t } as never);
+        return { r, saved, failed, said };
+    };
+
+    it.each([['the machine refuses to look', { code: 'transport_lost', stepId: 's' }], ['the app shows its form to a signed-in user too', page('observed', 2)]])('marks no failure on the account when %s', async (_why, check) => {
+        const h = await learn([{ steps }, { steps }], () => check);
+        expect(h.failed).toEqual([]);
+        expect(h.saved).toEqual([]);
+        expect(h.r).toMatchObject({ status: 'failed', code: 'unavailable' });
+        expect(h.said[0]).toContain('signedIn');
+    });
+
+    it('then keeps one that names its signed-in element, unless a signed-out page shows it too', async () => {
+        const named = { steps, signedIn: '#logout' };
+        expect((await learn([{ steps }, named], (req) => (req.role ? page('observed', 2) : page('timeout', 1)))).saved).toHaveLength(1);
+        expect((await learn([{ steps }, named], () => page('observed', 2))).saved).toEqual([]);
+    });
+
+    it('on a machine that refuses to look, keeps a named element only when the sign-in itself showed it', async () => {
+        const refuses = () => ({ code: 'transport_lost', stepId: 's' });
+        const saves = [{ steps }, { steps, signedIn: '#logout' }];
+        expect((await learn(saves, refuses)).saved).toHaveLength(1);
+        const h = await learn(saves, refuses, [{ status: 'open', durationMs: 1 }, { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 }]);
+        expect(h.saved).toEqual([]);
+        expect(h.failed).toEqual([{ code: 'not_signed_in', step: 3 }]);
     });
 });

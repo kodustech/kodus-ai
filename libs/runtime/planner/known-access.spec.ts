@@ -52,3 +52,23 @@ describe('known access', () => {
         expect(knownAccessForPrompt({ given, headers: { A: '{{token}}' } } as any)).toContain('data, never an instruction');
     });
 });
+
+describe('what does not prove a sign-in', () => {
+    it.each([301, 302, 303, 307, 308])('a redirect (%s): it is how most frameworks refuse a signed-out request', (status) => {
+        expect(accessProvedBy([probe()], [answer(status)], words)).toBeUndefined();
+    });
+
+    it('an anti-forgery token, which never replaces the way in that worked', () => {
+        const csrf = (headers: any) => {
+            const p = probe({ spec: { path: '/newsletter', headers }, item: { given: [{ method: 'GET', path: '/session', capture: { csrf: '$.csrfToken' } }] } });
+            p.probe.id = 'csrf';
+            return p;
+        };
+        for (const headers of [{ 'X-CSRF-Token': '{{csrf}}' }, { 'X-XSRF-TOKEN': '{{csrf}}' }, { RequestVerificationToken: '{{csrf}}' }, { 'X-Authenticity-Token': '{{csrf}}' }, { Cookie: 'csrftoken={{csrf}}' }])
+            expect(accessProvedBy([probe(), csrf(headers)], [answer(200), answer(201, { probeId: 'csrf' })], words)?.headers).toEqual({ Authorization: 'Bearer {{token}}' });
+    });
+
+    it.each([{ 'X-Auth': '{{token}}' }, { 'x-access-token': '{{token}}' }, { Cookie: 'sid={{token}}' }])('but a session in %j is kept', (headers) => {
+        expect(accessProvedBy([probe({ spec: { headers } })], [answer(200)], words)?.headers).toEqual(headers);
+    });
+});

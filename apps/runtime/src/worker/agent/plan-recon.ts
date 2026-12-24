@@ -155,6 +155,10 @@ export async function reconOnBase(args: {
                     answers.push({ ...answer, doubts: [doubtOf(clean(`${g.failure}. ${ACCOUNT_UNUSABLE}`))] });
                     continue;
                 }
+                if (g.notKept) {
+                    answers.push({ ...answer, doubts: [doubtOf(clean(`${g.failure}: a limit of the machine, not of the values sent, so other values change nothing`))] });
+                    continue;
+                }
                 // This machine is not reset between recon requests: a sign-up with an address another probe or a command already used is refused here only.
                 const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}; base is not reset before this check, so a record an earlier probe or command made is still there: give each probe values of its own`))];
                 answers.push({ ...answer, doubts });

@@ -1308,6 +1308,15 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         expect(rehearse).toHaveBeenCalledTimes(plays);
     });
 
+    it('keeps a doubted plan the checks passed, whatever the next try is', async () => {
+        const doubt = { probeId: 'orders', request: 'GET /orders', doubts: ['base answered 401'] };
+        const state = plannerState();
+        const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse: jest.fn(async () => [doubt]) } }, request, state), 'submit_plan');
+        await submit.execute({ probes: [{ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 30000 } } }] });
+        await submit.execute({ probes: [{ entryPoint: 'GET /orders', probe: { id: 'broken' } }] });
+        expect(state.sound?.probes).toHaveLength(1);
+    });
+
     it('offers no command, no browser and no repository test when the app holds a secret, and still plays a submission', async () => {
         const machine = { ...live(), holdsAppSecret: true };
         const ui = { ...request, changedPaths: ['src/page.tsx'], targets: [{ service: 'app', port: 3000, kind: 'http' }], execLeft: 5, browserExploration: { v: 1, left: 2 } } as any;

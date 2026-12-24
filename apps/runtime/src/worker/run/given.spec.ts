@@ -82,7 +82,10 @@ describe('playGiven: a token the machine masks and keeps (probe.run hold)', () =
 
     it('never sends the marker as a token when the machine cannot keep it', async () => {
         const { sent, played } = play(false);
-        expect(await played).toMatchObject({ failure: expect.stringContaining('answered 200 with token masked') });
+        const out = (await played) as { failure: string };
+        expect(out).toMatchObject({ failure: expect.stringContaining('answered 200 with token masked'), notKept: true });
+        // Why it was not kept is not known here.
+        expect(out.failure).not.toContain('8 characters');
         expect(sent).toHaveLength(2);
     });
 });

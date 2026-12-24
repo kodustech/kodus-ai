@@ -127,6 +127,17 @@ const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
     return out;
 };
 
+/** The accounts the environment has and this installation could not give its test machines. Asking for an account, or for its value, would be wrong: they exist. */
+const undeliveredOf = (i: { undeliveredAccounts?: string[] }): { causeText: string; fix: string } | undefined => {
+    const names = i.undeliveredAccounts ?? [];
+    if (!names.length) return undefined;
+    const one = names.length === 1;
+    return {
+        causeText: `the test ${one ? 'account' : 'accounts'} ${names.slice(0, 8).map((a) => `"${a}"`).join(', ')} could not reach the test machines, so nothing was tested signed in as ${one ? 'it' : 'them'}`,
+        fix: 'Nothing to change in the pull request: this installation does not deliver secrets to its test machines yet (docs/runtime/sandbox.md, "Secrets: OpenBao").',
+    };
+};
+
 /** Every entry point the planner declined carries the closed cause needs_login (a mix has more than one fix, so it keeps the generic one). */
 export const allNeedLogin = (declined: ReadonlyArray<{ declinedCause?: string }>): boolean => declined.length > 0 && declined.every((u) => u.declinedCause === 'needs_login');
 
@@ -147,12 +158,8 @@ const notesOf = (i: RunDiagnosisInput): RunDiagnosis['notes'] => {
     if (i.buildCache?.some((c) => c.exported === 'failed')) notes.push({ code: 'cache_export_failed', cause: 'a build could not export its cache, so the next build starts cold', fix: "Nothing to change on your side: the cache is Kodus's, and the next setup of the default branch saves it again." });
     if (i.coldBuild) notes.push({ code: 'cold_build_evicted', cause: "the cell had evicted the environment's build state to free disk, so a build ran with no cache", fix: "Run the environment's setup again to restore its build state." });
     if (!importErr && slowest.ms >= 300_000) notes.push({ code: 'slow_build', cause: `the ${sideName(slowest.s)} image build took ${minutes(slowest.ms)}`, fix: "Open the Run's build steps to see the slowest step; a cached or smaller layer is the usual fix." });
-    if (i.undeliveredAccounts?.length)
-        notes.push({
-            code: 'accounts_not_delivered',
-            cause: `the test ${i.undeliveredAccounts.length === 1 ? 'account' : 'accounts'} ${i.undeliveredAccounts.slice(0, 8).map((a) => `"${a}"`).join(', ')} could not reach the test machines, so nothing was tested signed in as ${i.undeliveredAccounts.length === 1 ? 'it' : 'them'}`,
-            fix: 'Nothing to change in the pull request: this installation does not deliver secrets to its test machines yet (docs/runtime/sandbox.md, "Secrets: OpenBao").',
-        });
+    const undelivered = undeliveredOf(i);
+    if (undelivered) notes.push({ code: 'accounts_not_delivered', cause: undelivered.causeText, fix: undelivered.fix });
     return notes;
 };
 
@@ -190,6 +197,8 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             const walled = i.uncovered?.find((u) => u.inconclusiveCause === 'not_authenticated');
             if (walled?.refusedRole)
                 return { verdict: partly, cause: 'not_authenticated', causeText: `the \`${walled.refusedRole}\` test account was sent and refused, so the changed code never ran`, fix: `Check the \`${walled.refusedRole}\` account under Test Accounts & Auth on the environment page: its token may have expired or not reach this route. Then run again.` };
+            const undelivered = undeliveredOf(i);
+            if (walled && undelivered) return { verdict: partly, cause: 'not_authenticated', ...undelivered };
             if (walled)
                 return { verdict: partly, cause: 'not_authenticated', causeText: 'checks reached a login wall, so the changed code never ran and they proved nothing', fix: 'Add a Header / Token test account under Test Accounts & Auth on the environment page (an email and password account signs in Flows, not probes), or a `roles:` block in the setup file (docs/runtime/probe-roles.md), then run again.' };
             const notPlayed = i.uncovered?.find((u) => u.inconclusiveCause === 'browser_not_played' && u.browserRefusal);
@@ -199,6 +208,9 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             }
             // The worker's own words (a role, the recipe's login or a given request it could not prepare): a field and a variable, never a value.
             const notSent = i.uncovered?.find((u) => u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent);
+            // The account it names is one the machines never got: the check is not the recipe's to fix.
+            if (notSent?.probeNotSent && undelivered && i.undeliveredAccounts?.some((a) => notSent.probeNotSent?.includes(`"${a}"`)))
+                return { verdict: partly, cause: 'not_authenticated', ...undelivered };
             if (notSent?.probeNotSent)
                 return { verdict: partly, cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
             if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
@@ -209,8 +221,10 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             if (i.prEgressDenied) return { verdict: partly, cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
             // Nothing compared and every untested entry point is one the planner declined for a login: the fix is a test account, not a rerun.
             const declined = (i.uncovered ?? []).filter((u) => u.reason === 'no_probe' && u.noProbeCause === 'planner_declined');
-            if (nothing && declined.length === (i.uncovered ?? []).length && allNeedLogin(declined))
+            if (nothing && declined.length === (i.uncovered ?? []).length && allNeedLogin(declined)) {
+                if (undelivered) return { verdict: partly, cause: 'not_authenticated', ...undelivered };
                 return { verdict: partly, cause: 'not_authenticated', causeText: 'the requests that reach the changed code need a login and Kody had no test account it could use for them, so nothing could be tested', fix: 'Add or check a Header / Token test account under Test Accounts & Auth on the environment page (an email and password account signs in Flows, not probes), or a `roles:` block in the setup file (docs/runtime/probe-roles.md), then run again.' };
+            }
             // A service name the report's schema checked: changed files of a compose service the environment does not boot.
             const notBooted = i.uncovered?.find((u) => u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService);
             if (notBooted?.notBootedService)
@@ -286,6 +300,6 @@ export function diagnoseRun(input: RunDiagnosisInput): RunDiagnosis {
         causeText: cut(core.causeText, TEXT_MAX),
         fix: cut(core.fix, TEXT_MAX),
         phases,
-        notes: notesOf(input).map((n) => ({ code: n.code, cause: cut(n.cause, TEXT_MAX), fix: cut(n.fix, TEXT_MAX) })),
+        notes: notesOf(input).filter((n) => n.cause !== core.causeText).map((n) => ({ code: n.code, cause: cut(n.cause, TEXT_MAX), fix: cut(n.fix, TEXT_MAX) })),
     };
 }

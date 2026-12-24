@@ -219,3 +219,14 @@ describe('withoutHtmlAnsweredApiProbes', () => {
         expect(withoutHtmlAnsweredApiProbes([http('POST', '/v1/order', { body: '{}' })], [{ ...html('POST /v1/order'), contentType: 'application/json' }]).probes).toHaveLength(1);
     });
 });
+
+describe('a masked value the machine did not keep', () => {
+    it('is told as it is: other values in the requests would change nothing', async () => {
+        const probe = planned('/orders');
+        const item = { ...probe, given: [{ method: 'POST', path: '/login', capture: { token: '$.token' } }], probe: { ...probe.probe, spec: { ...probe.probe.spec, headers: { Authorization: 'Bearer {{token}}' } } } };
+        const env = { probe: async (_c: string, _p: unknown, stepId: string) => ({ stepId, executor: 'observer' as const, imageId: 'img', transport: 'ok' as const, http: { status: 200, body: JSON.stringify({ token: '[redacted:jwt]' }) } }) };
+        const { answers } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [item as never], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [] });
+        expect(answers[0].doubts[0]).toContain('a limit of the machine');
+        expect(answers[0].doubts[0]).not.toContain('base is not reset');
+    });
+});

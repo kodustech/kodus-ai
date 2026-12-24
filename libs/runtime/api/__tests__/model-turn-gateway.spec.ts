@@ -534,3 +534,45 @@ it('returns current scoped budget after parallel raw repair leases settle in eit
         outputTokens: { total: 10 },
     });
 });
+
+describe('a key the model writes at the end of a value of a tool call', () => {
+    const key = ['sk', 'live', 'a1B2c3D4e5F6g7H8i9J0k1L2'].join('_');
+    const answered = async (input: unknown) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input }] } } as any;
+        });
+        return h.uc.execute(h.input);
+    };
+
+    it('leaves the product masked, alone, at the end or in the middle', async () => {
+        for (const command of [`export K=${key}`, key, `K=${key} run`]) {
+            const out = JSON.stringify(await answered(JSON.stringify({ commands: [command] })));
+            expect(out).not.toContain(key);
+            expect(out).toContain('[redacted:');
+        }
+    });
+
+    it.each([
+        ['a text', { type: 'text', text: `use "${key}" here` }],
+        ['a reasoning', { type: 'reasoning', text: `use "${key}" here` }],
+        ['a field name', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: JSON.stringify({ [key]: 1 }) }],
+        ['a call cut short', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: `{"commands":["K=\\"${key}\\"` }],
+    ])('refuses the turn when it stands in %s', async (_where, part) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [part] } } as any;
+        });
+        await expect(h.uc.execute(h.input)).rejects.toBeInstanceOf(HttpException);
+    });
+
+    it('leaves a clean call exactly as the model wrote it, and refuses a key in one that is not JSON', async () => {
+        const clean = '{ "commands": ["ls"] }';
+        expect((await answered(clean)).generation.content[0].input).toBe(clean);
+        await expect(answered(`run ${key} now`)).rejects.toBeInstanceOf(HttpException);
+    });
+});

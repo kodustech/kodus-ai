@@ -87,6 +87,8 @@ export const PlannerSourceResponseSchema = z.union([
             )
             .min(1)
             .max(PLANNER_SOURCE_LIMITS.files),
+        /** Files of this request the platform read one call each (RepoReader.singleReads): the caller reads fewer then. */
+        singleReads: z.number().int().min(0).optional(),
     }),
     // One page of the tree; `next` is where the following one starts. Null: this platform lists no tree.
     z.strictObject({
