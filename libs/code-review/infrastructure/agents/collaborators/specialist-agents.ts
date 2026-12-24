@@ -45,6 +45,21 @@ export function finishedSpecialists(
     }));
 }
 
+/** Lenses whose call failed against those that ran. A `no-result` lens ran:
+ *  it answered, it just never submitted. */
+export function heavyLensesOf(
+    outcomes: HeavyLensOutcome[],
+    modelName: string,
+): { modelName: string; failed: string[]; ran: string[] } {
+    return {
+        modelName,
+        failed: outcomes
+            .filter((o) => o.status === 'failed')
+            .map((o) => o.label),
+        ran: outcomes.filter((o) => o.status !== 'failed').map((o) => o.label),
+    };
+}
+
 function lensErrorText(o: HeavyLensOutcome, provider?: string): string {
     const error = providerErrorFromResult({
         finishReason: 'error',

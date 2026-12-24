@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
 import { CliReviewPipelineContext } from '../context/cli-review-pipeline.context';
 import { CliInputConverter } from '@libs/cli-review/infrastructure/converters/cli-input.converter';
+import { formatHeavyLensesNotices } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import { createLogger } from '@libs/core/log/logger';
 
 /**
@@ -53,6 +54,14 @@ export class FormatCliOutputStage extends BasePipelineStage<CliReviewPipelineCon
             context.changedFiles.length,
             context.startTime,
         );
+
+        const lensNotices = formatHeavyLensesNotices(context.reviewWarnings);
+        if (lensNotices.length) {
+            cliResponse.notices = [
+                ...(cliResponse.notices ?? []),
+                ...lensNotices,
+            ];
+        }
 
         this.logger.log({
             message: 'CLI response formatted successfully',

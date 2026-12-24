@@ -12,6 +12,8 @@ import {
     buildPathMismatchWarning,
     buildSandboxUnavailableWarning,
     withFallbackWarnings,
+    buildHeavyLensesFailedWarning,
+    formatHeavyLensesNotices,
     type ReviewWarning,
 } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 
@@ -514,5 +516,117 @@ describe('kodus-config.yml keys set in the app', () => {
             formatConfigFileNotice([w('PROMPT_COMPACTED', { detail: 'x' })]),
         ).toBe('');
         expect(formatConfigFileNotice(undefined)).toBe('');
+    });
+});
+
+describe('heavy lenses failed (#2364)', () => {
+    const lenses = (ids: string[]) => ids.map((id) => `lens-${id}`);
+    const NINE = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
+    const warn = (failed: string[], ran: string[], modelName = 'gpt-x') =>
+        buildHeavyLensesFailedWarning({
+            failed: lenses(failed),
+            ran: lenses(ran),
+            modelName,
+        });
+
+    it('counts the failed lenses of those that ran', () => {
+        const [line] = formatHeavyLensesNotices([
+            warn(['a', 'b', 'c'], NINE.slice(3)),
+        ]);
+        expect(line).toBe(
+            'Heavy review: 3 of 9 specialist lenses failed, so their findings are missing.',
+        );
+    });
+
+    it('says the generalist is alone only when no lens ran in any batch', () => {
+        const [line] = formatHeavyLensesNotices([warn(NINE, [])]);
+        expect(line).toBe(
+            'Heavy review: all 9 specialist lenses failed; the findings come from the generalist alone.',
+        );
+    });
+
+    it('9 lenses failing in one batch and running in another is "on part of the PR"', () => {
+        const [line] = formatHeavyLensesNotices([warn(NINE, NINE)]);
+        expect(line).toBe(
+            'Heavy review: 9 of 9 specialist lenses failed on part of the PR, so their findings there are missing.',
+        );
+    });
+
+    it('splits the mixed case', () => {
+        const [line] = formatHeavyLensesNotices([
+            warn(['a', 'b'], ['a', ...NINE.slice(2)]),
+        ]);
+        expect(line).toBe(
+            'Heavy review: 2 of 9 specialist lenses failed, 1 of them on part of the PR, so their findings are missing.',
+        );
+    });
+
+    it('names the model and the failed lenses in detail, never an error text', () => {
+        const warning = warn(['a', 'b', 'c'], NINE.slice(3));
+        expect(warning.detail).toBe(
+            'gpt-x: 3 of 9 specialist lenses failed, so their findings are missing. Failed: a, b, c.',
+        );
+        expect(warning).toEqual({
+            kind: 'HEAVY_LENSES_FAILED',
+            reason: 'lens_failed',
+            contextWindowTokens: 0,
+            modelName: 'gpt-x',
+            detail: warning.detail,
+            lensesFailed: ['a', 'b', 'c'],
+            lensesRan: ['d', 'e', 'f', 'g', 'h', 'i'],
+            agentName: undefined,
+        });
+    });
+
+    it('dedup unions the labels per model and rebuilds detail', () => {
+        const out = dedupReviewWarnings([
+            warn(['a'], NINE.slice(1)),
+            warn(['b'], ['a', ...NINE.slice(2)]),
+            warn(['z'], NINE, 'other-model'),
+        ]);
+        expect(out).toHaveLength(2);
+        expect(out[0]).toMatchObject({
+            modelName: 'gpt-x',
+            lensesFailed: ['a', 'b'],
+        });
+        expect(out[0].detail).toBe(
+            'gpt-x: 2 of 9 specialist lenses failed on part of the PR, so their findings there are missing. Failed: a, b.',
+        );
+    });
+
+    it('Ultra gets one line per model', () => {
+        const lines = formatHeavyLensesNotices(
+            [warn(NINE, [], 'model-a'), warn(['a'], NINE.slice(1), 'model-b')],
+            { ultra: true },
+        );
+        expect(lines).toEqual([
+            "Ultra review: on model-a, all 9 specialist lenses failed; that model's findings come from its generalist alone.",
+            'Ultra review: on model-b, 1 of 9 specialist lenses failed, so their findings are missing.',
+        ]);
+    });
+
+    it('keeps Markdown, mentions and line breaks of a model name out of the Ultra line', () => {
+        const [line] = formatHeavyLensesNotices(
+            [warn(['a'], NINE.slice(1), 'evil`@team [x](http://e)\n**y**')],
+            { ultra: true },
+        );
+        expect(line).toBe(
+            'Ultra review: on evilteam xhttp://ey, 1 of 9 specialist lenses failed, so their findings are missing.',
+        );
+    });
+
+    it('keeps underscores out and the distinguishing tail of a long model name', () => {
+        const long = `provider_${'x'.repeat(100)}-v1`;
+        const [line] = formatHeavyLensesNotices([warn(['a'], NINE.slice(1), long)], {
+            ultra: true,
+        });
+        expect(line).toBe(
+            `Ultra review: on provider-${'x'.repeat(31)}...${'x'.repeat(34)}-v1, 1 of 9 specialist lenses failed, so their findings are missing.`,
+        );
+    });
+
+    it('says nothing without a failed lens', () => {
+        expect(formatHeavyLensesNotices([w('PROMPT_COMPACTED')])).toEqual([]);
+        expect(formatHeavyLensesNotices(undefined)).toEqual([]);
     });
 });

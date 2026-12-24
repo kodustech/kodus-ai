@@ -173,6 +173,13 @@ const LOSSES: Record<string, Loss> = {
         impact: 'Those agents reviewed without the guidance you linked.',
         fix: "Check that each linked skill and doc exists on the pull request's target branch (Settings > Custom agents); the review timeline names the missing ones.",
     },
+    'reviews.heavy_lenses': {
+        matches: kind('HEAVY_LENSES_FAILED'),
+        title: (n, t) =>
+            `${n} of ${t} reviews ran Heavy mode with some specialist lenses failing.`,
+        impact: 'The findings of the failed lenses are missing from those reviews.',
+        fix: "Check the BYOK provider's rate limit and concurrency (user menu > BYOK); the review timeline names the failed lenses.",
+    },
     'reviews.agent_tools': {
         matches: anyKind(AGENT_TOOL_KINDS),
         title: (n, t) =>
@@ -220,6 +227,7 @@ const MAPPED_KINDS = new Set([
     ...KNOWLEDGE_KINDS,
     ...AGENT_TOOL_KINDS,
     'CROSS_REPO_UNAVAILABLE',
+    'HEAVY_LENSES_FAILED',
     'CONFIG_FILE_KEY_IGNORED',
     'BAD_FIX_DOWNGRADED',
     ...BENIGN_KINDS,

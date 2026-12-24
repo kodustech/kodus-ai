@@ -152,7 +152,8 @@ export type ReviewWarningKind =
     | "CLI_INSTALL_FAILED"
     | "CROSS_REPO_UNAVAILABLE"
     | "AST_GREP_UNAVAILABLE"
-    | "CONFIG_FILE_KEY_IGNORED";
+    | "CONFIG_FILE_KEY_IGNORED"
+    | "HEAVY_LENSES_FAILED";
 
 export interface ReviewWarning {
     kind: ReviewWarningKind;
@@ -175,7 +176,8 @@ export interface ReviewWarning {
         | "tool_unavailable"
         | "config_file"
         | "patch_line_limit"
-        | "no_symbol_to_search";
+        | "no_symbol_to_search"
+        | "lens_failed";
     contextWindowTokens: number;
     modelName: string;
     detail?: string;
