@@ -304,15 +304,17 @@ const gate = resolveMongoTestGate('kodus_test', false);
             await deliver('merged');
             expect(
                 await issues.countDocuments({ status: IssueStatus.RESOLVED }),
-            ).toBe(5);
+            ).toBe(3);
             expect(git.getFileContentAtRef).toHaveBeenCalledTimes(2);
             expect(access.scope).toHaveBeenCalledTimes(1);
             expect(resolveScanModel).toHaveBeenCalledTimes(1);
-            await jobs.updateMany(
-                { due: { $exists: true } },
-                { $set: { due: new Date(0) } },
-            );
-            await service.runDue();
+            for (let batch = 0; batch < 2; batch++) {
+                await jobs.updateMany(
+                    { due: { $exists: true } },
+                    { $set: { due: new Date(0) } },
+                );
+                await service.runDue();
+            }
             expect(
                 await issues.countDocuments({ status: IssueStatus.RESOLVED }),
             ).toBe(7);

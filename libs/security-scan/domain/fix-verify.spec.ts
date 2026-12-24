@@ -3,7 +3,7 @@ import {
     fixPlaces,
     mapOldToNew,
     parseHunks,
-    quoteIsInChange,
+    quotedRow,
     readersNote,
     readForFix,
     touchingHunks,
@@ -63,17 +63,41 @@ describe('places and hunks', () => {
     it('accepts only an added row of the place hunk, absent before, present after, not a comment', () => {
         const h = parseHunks(patch);
         const after = 'ctx\ngood();\nmore();';
-        expect(quoteIsInChange('good();', h, 'ctx\nbad();', after)).toBe(true);
-        expect(quoteIsInChange('ctx', h, 'x', after)).toBe(false);
-        expect(quoteIsInChange('bad();', h, 'bad();', 'bad();')).toBe(false);
+        expect(quotedRow('good();', h, 'ctx\nbad();', after)).toBe('good();');
+        expect(quotedRow('ctx', h, 'x', after)).toBeUndefined();
+        expect(quotedRow('bad();', h, 'bad();', 'bad();')).toBeUndefined();
         expect(
-            quoteIsInChange(
+            quotedRow(
                 '// good();',
                 parseHunks('@@ -1,1 +1,1 @@\n-a\n+// good();'),
                 'a',
                 '// good();',
             ),
-        ).toBe(false);
+        ).toBeUndefined();
+    });
+
+    it('finds the exact added row inside a sentence, and never one the PR did not add', () => {
+        const row = 'params: { ...filters, client_id: clientId },';
+        const h = parseHunks(
+            `@@ -1,1 +1,2 @@\n-params: { client_id: clientId, ...filters },\n+${row}\n+ok();`,
+        );
+        const before = 'params: { client_id: clientId, ...filters },';
+        const after = `${row}\nok();`;
+        expect(
+            quotedRow(`Line 1 now reads \`${row}\` so`, h, before, after),
+        ).toBe(row);
+        // A few characters inside a sentence prove nothing.
+        expect(
+            quotedRow('it calls ok(); at the end', h, before, after),
+        ).toBeUndefined();
+        expect(
+            quotedRow(
+                'now `params: { client_id: session.clientId }` is sent',
+                h,
+                before,
+                after,
+            ),
+        ).toBeUndefined();
     });
 });
 
@@ -203,8 +227,8 @@ describe('checkFixPlaces', () => {
         it.each([
             { result: 'unchanged' as const, evidence: 'good();' },
             { result: 'uncertain' as const, evidence: '' },
-            // A line nobody confirmed proves nothing.
-            { result: 'fixed' as const, evidence: 'more();' },
+            // A line the PR did not add proves nothing.
+            { result: 'fixed' as const, evidence: 'invented();' },
         ])('stays open on $result, $evidence', async (answer) => {
             expect(
                 await checkFixPlaces(

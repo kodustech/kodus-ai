@@ -29,6 +29,7 @@ export type FixCheckCode =
     | 'sink-untouched'
     | 'too-large'
     | 'quote-not-in-change'
+    | 'not-corrected'
     | 'read-failed'
     | 'credential-file'
     | 'no-line'
@@ -235,31 +236,37 @@ export interface PathWindows {
     change: string[];
 }
 
+/** A row this short can sit inside a sentence by chance. */
+const MIN_ROW_IN_TEXT = 16;
+
 /**
- * The model's quote is accepted only as a added row of this place's own hunk,
- * absent from the scanned file, present in the merged file, and no comment.
+ * The added row of this place's own hunk that the answer quotes: absent from
+ * the scanned file, present in the merged file, and no comment. A model often
+ * puts words around the line, so a long enough row counts inside a sentence
+ * too; what is kept is always the row of the change, never the answer's text.
  */
-export function quoteIsInChange(
-    quote: string,
+export function quotedRow(
+    answer: string,
     touching: Hunk[],
     before: string,
     after: string,
-): boolean {
-    const line = quote.trim();
-    return (
-        line.length >= 6 &&
-        !before.includes(line) &&
-        touching.some((h) =>
-            h.text
-                .split('\n')
-                .some(
-                    (row) =>
-                        row.startsWith('+') && row.slice(1).trim() === line,
-                ),
-        ) &&
-        after.split('\n').some((s) => s.trim() === line) &&
-        !/^(\/\/|#|\*|\/\*)/.test(line)
-    );
+): string | undefined {
+    const text = answer.trim();
+    const merged = new Set(after.split('\n').map((s) => s.trim()));
+    return touching
+        .flatMap((h) => h.text.split('\n'))
+        .filter((row) => row.startsWith('+'))
+        .map((row) => row.slice(1).trim())
+        .filter(
+            (row) =>
+                row.length >= 6 &&
+                (row === text ||
+                    (row.length >= MIN_ROW_IN_TEXT && text.includes(row))) &&
+                !before.includes(row) &&
+                merged.has(row) &&
+                !/^(\/\/|#|\*|\/\*)/.test(row),
+        )
+        .sort((a, b) => b.length - a.length)[0];
 }
 
 export type FixRead =
@@ -313,9 +320,8 @@ export interface CheckFixDeps {
     noteRefused?: (path: string) => Promise<void> | void;
 }
 
+const NOT_CORRECTED = 'the change may not correct the problem';
 const short = (ref: string) => ref.slice(0, 7);
-const quoted = (line: string) =>
-    maskCredentials(line.trim()).slice(0, MAX_QUOTE);
 
 /**
  * Every located step as the merge left it. Undefined when one cannot be
@@ -333,7 +339,9 @@ async function pathWindows(
         const { verdict, code } = outcomes.get(keyOf(place))!;
         if (
             isDeepScanDeniedPath(place.file) ||
-            (verdict === 'not_confirmed' && code !== 'quote-not-in-change')
+            (verdict === 'not_confirmed' &&
+                code !== 'quote-not-in-change' &&
+                code !== 'not-corrected')
         )
             return undefined;
         const after = await deps.read(deps.afterRef, place.file);
@@ -412,6 +420,8 @@ export async function checkFixPlaces(
 
     const outcomes = new Map<string, PlaceOutcome>();
     const keyOf = (p: FixPlace) => `${p.file}:${p.line}`;
+    /** The changes confirmed so far, with the file on both sides. */
+    const corrected: { touching: Hunk[]; before: string; after: string }[] = [];
     let asked = 0;
     for (const place of places) {
         const out: PlaceOutcome = {
@@ -484,12 +494,23 @@ export async function checkFixPlaces(
             ),
         );
         const answer = await deps.ask(windows, place);
-        if (
-            answer.result === 'fixed' &&
-            quoteIsInChange(answer.evidence, touching, before.text, after.text)
-        ) {
+        const quote = quotedRow(
+            answer.evidence,
+            touching,
+            before.text,
+            after.text,
+        );
+        if (answer.result !== 'fixed') {
+            out.code = 'not-corrected';
+            out.reason = NOT_CORRECTED;
+        } else if (quote) {
             out.verdict = 'confirmed';
-            out.quote = quoted(answer.evidence);
+            out.quote = maskCredentials(quote).slice(0, MAX_QUOTE);
+            corrected.push({
+                touching,
+                before: before.text,
+                after: after.text,
+            });
         } else {
             out.code = 'quote-not-in-change';
             out.reason = 'quote is not in the change';
@@ -528,9 +549,12 @@ export async function checkFixPlaces(
         // were: read together, they say whether the attack still gets through.
         const path = await pathWindows(deps, places, outcomes, keyOf);
         const answer = path && (await deps.askPath(path));
+        // Proven, as each place is, by a line the PR added.
         if (
             answer?.result === 'fixed' &&
-            evidence.some(({ quote }) => quote === quoted(answer.evidence))
+            corrected.some((c) =>
+                quotedRow(answer.evidence, c.touching, c.before, c.after),
+            )
         )
             return { verdict: 'confirmed', places: list, evidence };
         return {
@@ -566,7 +590,8 @@ export async function checkFixPlaces(
             first.code === 'too-large' ||
             first.code === 'read-failed' ||
             first.code === 'file-unchanged' ||
-            first.code === 'changed-after-merge'
+            first.code === 'changed-after-merge' ||
+            first.code === 'not-corrected'
         )
             return { code: first.code, reason: first.reason! };
         return {
