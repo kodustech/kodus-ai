@@ -459,8 +459,10 @@ export interface EnvironmentRuntime {
     /** Learned login: sign the claim in as a role with a script; the session stays in the cell (environment-login.md). */
     openSession?(claimId: string, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError>;
     acquire(req: AcquireRequest, opts?: AcquireOptions): Promise<Claim | Blocked>;
-    /** Runs on the claim's observer, outside the VM (ADR-053). */
-    /** `hold`: values the cell keeps of the answer or writes into the request (contracts/probe-given.ts); a cell that cannot keeps none. */
+    /**
+     * Runs on the claim's observer, outside the VM (ADR-053).
+     * `hold`: values the cell keeps of the answer or writes into the request (contracts/probe-given.ts); a cell that cannot keeps none.
+     */
     probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest, hold?: ProbeHold): Promise<ProbeOutcome | EnvError>;
     /** Runs inside the VM: setup and internal evidence only. */
     exec(claimId: string, req: ExecRequest): Promise<StepResult | EnvError>;

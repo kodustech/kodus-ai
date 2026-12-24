@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -360,7 +361,7 @@ func TestABuilderLostWhileWritingTheCacheRunsAgainWithoutTheExport(t *testing.T)
 		n++
 		docker.buildErr = nil
 		if n == 1 {
-			docker.buildErr = lostBuilder()
+			docker.buildErr = fmt.Errorf("synthetic-canary: %w", lostBuilder())
 		}
 	}
 	logs, err := buildRefWithLogs(t, d, ref)
@@ -375,6 +376,9 @@ func TestABuilderLostWhileWritingTheCacheRunsAgainWithoutTheExport(t *testing.T)
 	}
 	if !strings.Contains(logs, `"reason":"cache_export"`) {
 		t.Fatalf("no build.retry reason=cache_export in the log: %s", logs)
+	}
+	if strings.Contains(logs, "synthetic-canary") {
+		t.Fatal("the builder's own text reached the log")
 	}
 }
 

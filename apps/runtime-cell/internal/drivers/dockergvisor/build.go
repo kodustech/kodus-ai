@@ -955,7 +955,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 	// on the state it left, without that export.
 	if a.err != nil && !a.overDisk && !a.stalled && ctx.Err() == nil {
 		if why, again := d.cacheExportRetry(ctx, a); again {
-			d.log().Warn("build.retry", "machine", ref.MachineID, "service", b.Service, "reason", why, "oom", a.oom, "err", firstLine(a.err))
+			d.log().Warn("build.retry", "machine", ref.MachineID, "service", b.Service, "reason", why, "oom", a.oom)
 			release()
 			release = func() {}
 			first := a

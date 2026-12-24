@@ -86,6 +86,7 @@ type Claim struct {
 	loginIdentities map[string]bool
 	sessions        map[string]*Session
 	held            map[heldKey]HeldValue
+	heldEpoch       int // counts DropSessions: an answer of the state before it is not kept
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan
@@ -807,6 +808,7 @@ func (c *Claim) DropSessions() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sessions = nil
+	c.heldEpoch++
 	c.held = nil // their masks stay (knownValues): a log may still print them
 }
 
@@ -821,17 +823,26 @@ type HeldValue struct {
 // heldKey: two probes of a claim may use the same name, so a value is kept by the step that captured it.
 type heldKey struct{ step, name string }
 
-// Hold keeps a value until the machine is reset or the claim ends.
-func (c *Claim) Hold(step, name string, h HeldValue) {
+// HeldEpoch is the machine state a probe starts on, for Hold.
+func (c *Claim) HeldEpoch() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.state == Released {
-		return
+	return c.heldEpoch
+}
+
+// Hold keeps a value until the machine is reset or the claim ends. False: not kept, the claim ended or the machine was
+// reset since epoch, so the value is the old state's.
+func (c *Claim) Hold(epoch int, step, name string, h HeldValue) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Released || epoch != c.heldEpoch {
+		return false
 	}
 	if c.held == nil {
 		c.held = map[heldKey]HeldValue{}
 	}
 	c.held[heldKey{step, name}] = h
+	return true
 }
 
 // HeldOf is the value step captured under name, if it is still kept.

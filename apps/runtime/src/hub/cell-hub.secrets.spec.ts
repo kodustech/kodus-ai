@@ -322,8 +322,15 @@ describe("the token a claim's secrets are read with", () => {
     it("an app's secret the cell cannot receive blocks the claim and says why: the app is never started without it", async () => {
         const ctx = setup(refs([]), ['loginSessions'], tokens());
         const out = await ctx.runWithBinding({ consumer: 'app', name: 'PAYMENT_KEY', ref: randomUUID(), version: 1 });
-        expect(out).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable', message: expect.stringContaining('secret for the app') }] });
+        expect(out).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable', message: 'This environment has a secret for the app (Variables & Secrets), and the test machine cannot receive secrets, so the app was not started.' }] });
         expect(JSON.stringify(out)).not.toContain('PAYMENT_KEY');
+        expect(ctx.dispatched('claim.acquire')).toBeUndefined();
+    });
+
+    it('a binding this kind of run may not receive is refused for that reason, not for the machine', async () => {
+        const ctx = setup(refs([]), ['environmentBindings', 'loginSessions'], tokens());
+        const out = await ctx.runWithBinding({ consumer: 'suite', name: 'SUITE_KEY', ref: randomUUID(), version: 1 });
+        expect(out).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable', message: 'This environment has secrets or test accounts (Variables & Secrets) that this kind of run may not receive, so the app was not started.' }] });
         expect(ctx.dispatched('claim.acquire')).toBeUndefined();
     });
 

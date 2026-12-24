@@ -202,7 +202,7 @@ func (d *Driver) serviceFailures(ctx context.Context, project string, mask lineM
 		if s.RestartCount > 0 && !c.StartedAt.IsZero() {
 			before, err := d.d.ComposeLogsWindow(ctx, project, name, c.StartedAt.Add(-upFailureRestartWindow), c.StartedAt, upFailureBeforeRestart)
 			if err != nil {
-				before = []byte("unavailable: " + err.Error())
+				before = []byte("unavailable")
 			}
 			// At most half the budget: the log after the restart keeps the rest.
 			said := slices.DeleteFunc(strings.Split(string(before), "\n"), func(l string) bool { return l == "" })

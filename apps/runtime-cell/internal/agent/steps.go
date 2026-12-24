@@ -192,6 +192,7 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 	targets := observerTargets(c)
 	before, known := a.machineHealth(ctx, m.Workload)
 	evidenceDeadline := a.evidenceDeadline(b)
+	epoch := c.HeldEpoch()
 	t0 := a.clock.Now()
 	res, err := a.observe(ctx, frameID, c, b, targets)
 	t1 := a.clock.Now()
@@ -224,7 +225,7 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 		blankSetCookie(res)
 	}
 	// Before anything of the answer is read for the evidence or sent: what is kept is masked from here on.
-	a.holdCaptured(c, b, res)
+	a.holdCaptured(c, epoch, b, res)
 	res.ImageID = m.Workload.ImageID
 	if res.Probe != nil {
 		res.Probe.ImageID = m.Workload.ImageID
