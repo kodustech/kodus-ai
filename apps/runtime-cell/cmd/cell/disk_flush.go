@@ -42,7 +42,7 @@ func skipDiskFlushes(sys, path string, deviceOf func(string) (string, error)) ([
 			return changed, err
 		}
 		changed = append(changed, filepath.Base(dir))
-		backing, err := os.ReadFile(filepath.Join(dir, "loop", "backing_file")) //nolint:gosec // G304: sysfs
+		backing, err := os.ReadFile(filepath.Join(dir, "loop", "backing_file"))
 		if errors.Is(err, os.ErrNotExist) {
 			return changed, nil
 		}

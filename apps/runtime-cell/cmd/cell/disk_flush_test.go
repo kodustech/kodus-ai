@@ -33,7 +33,7 @@ func fakeDisk(t *testing.T, sys, dev, dir string, files map[string]string) strin
 
 func cacheOf(t *testing.T, disk string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(disk, "queue", "write_cache")) //nolint:gosec // G304: the test's directory
+	b, err := os.ReadFile(filepath.Join(disk, "queue", "write_cache"))
 	if err != nil {
 		t.Fatal(err)
 	}
