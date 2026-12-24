@@ -232,7 +232,10 @@ describe('sorted (kr-shop #25: "cheapest first")', () => {
     });
 
     it('reads ISO dates as times', () => {
-        expect(evaluateIntentAssertion(by('desc'), prices('2026-12-02T10:00:00Z', '2026-12-02T10:00:00+02:00')).held).toBe(true);
+        // 09:00Z is after 10:00+02:00 (08:00Z), though it sorts before it as text.
+        const dates = prices('2026-12-02T09:00:00Z', '2026-12-02T10:00:00+02:00');
+        expect(evaluateIntentAssertion(by('desc'), dates).held).toBe(true);
+        expect(evaluateIntentAssertion(by('asc'), dates).held).toBe(false);
     });
 
     // Behavior: what cannot show an order is never a failure.

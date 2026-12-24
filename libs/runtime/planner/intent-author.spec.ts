@@ -669,6 +669,27 @@ describe('a request that sends a placeholder of the text', () => {
             checkIntentProbes(answer([{ quote: description, source: 'description', request: { method: 'GET', path }, assertions: [{ kind: 'status', status: 200 }] }]), input({ description, entryPoints: [{ id: 'GET /orders' }] }));
         expect(ask('/orders?min_quantity=N').probes).toEqual([]);
     });
+
+    it('a single letter the body sends as the value itself is played', () => {
+        const description = '`POST /orders` with `{"code":"X"}` orders the product X.';
+        const out = checkIntentProbes(
+            answer([{ quote: description, source: 'description', request: { method: 'POST', path: '/orders', body: { code: 'X' } }, assertions: [{ kind: 'status', status: 201 }] }]),
+            input({ description, entryPoints: [{ id: 'POST /orders' }] }),
+        );
+        expect(out.probes.map((p) => p.probe.spec)).toMatchObject([{ path: '/orders', body: '{"code":"X"}' }]);
+    });
+
+    it('a path with a malformed encoding is checked, not thrown on', () => {
+        const out = checkIntentProbes(get('/orders/%', [rule]), total());
+        expect(out.probes.map((p) => (p.probe.spec as { path: string }).path)).toEqual(['/orders/%']);
+    });
+
+    it('the reason names a long placeholder without cutting a character in half', () => {
+        const placeholder = `{{${'a'.repeat(57)}\u{1F600}}}`;
+        const out = checkIntentProbes(get(`/orders/${placeholder}`, [{ kind: 'status', status: 200 }]), total());
+        expect(out.dropped[0].reason).toBe(`probe 1: its request sends ${Array.from(placeholder).slice(0, 60).join('')}, a placeholder and not a value`);
+        expect(out.dropped[0].reason).toContain('\u{1F600}');
+    });
 });
 
 describe('an includes that names a field', () => {
@@ -711,6 +732,14 @@ describe('a sentence about which elements come back, checked by their number alo
         const first = answer([probe([length])]);
         const merged = withRepairedProbes(first, checkIntentProbes(first, sorted), answer([null]));
         expect(checkIntentProbes(merged.text, sorted).probes[0].intentAssertions).toEqual([length]);
+    });
+
+    it('a stronger check that fails the checks keeps the first one playing', () => {
+        const first = answer([probe([length])]);
+        const unplayable = { ...probe([length, ...positions]), request: { method: 'GET', path: '/orders?sort={{direction}}' } };
+        const merged = withRepairedProbes(first, checkIntentProbes(first, sorted), answer([unplayable]), sorted);
+        expect(merged.refused).toEqual([{ reason: 'probe 1: the stronger check failed the checks; the first one plays' }]);
+        expect(checkIntentProbes(merged.text, sorted).probes.map((p) => p.intentAssertions)).toEqual([[length]]);
     });
 
     it('a sentence that gives only the count is not asked again', () => {

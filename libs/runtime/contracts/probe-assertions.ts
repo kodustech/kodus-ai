@@ -336,7 +336,7 @@ const objectKeys = (v: unknown): string[] =>
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 /** Values an order can be read over: all numbers, or all ISO dates (as time). Undefined for anything else: another string's order depends on a collation. */
-function orderable(values: readonly unknown[]): number[] | undefined {
+export function orderable(values: readonly unknown[]): number[] | undefined {
     if (values.every((v) => typeof v === 'number' && Number.isFinite(v))) return values as number[];
     if (!values.every((v) => typeof v === 'string' && ISO_DATE.test(v))) return undefined;
     const times = values.map((v) => Date.parse(v as string));
