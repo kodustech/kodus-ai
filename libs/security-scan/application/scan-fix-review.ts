@@ -248,7 +248,13 @@ export class ScanFixReview {
             .findOne({
                 ...scope,
                 teamId,
-                'status': SecurityScanStatus.COMPLETED,
+                // One stopped at its limit found real issues too.
+                'status': {
+                    $in: [
+                        SecurityScanStatus.COMPLETED,
+                        SecurityScanStatus.STOPPED_BY_BUDGET,
+                    ],
+                },
                 'repository.defaultBranch': {
                     $in: [branch, 'refs/heads/' + branch],
                 },
@@ -365,7 +371,8 @@ export class ScanFixReview {
             .find({
                 ...scope,
                 teamId,
-                status: SecurityScanStatus.COMPLETED,
+                // Whatever its end: it stored the issue, and only who ran it
+                // and on which model matters here.
                 _id: {
                     $in: [
                         ...new Set(

@@ -230,6 +230,14 @@ const gate = resolveMongoTestGate('kodus_test', false);
             });
             expect(LLM.run).toHaveBeenCalledTimes(1);
         });
+        it('checks an issue whose last scan stopped at its spending limit', async () => {
+            await scans.updateMany(
+                {},
+                { $set: { status: 'stopped_by_budget' } },
+            );
+            await deliver('merged');
+            expect((await issue())?.status).toBe('resolved');
+        });
         it('reopens an exact revert without another AI request', async () => {
             await deliver('merged');
             const revert = 'c'.repeat(40);
