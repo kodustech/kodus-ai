@@ -15,6 +15,36 @@ import (
 // removing it and trying once more is enough. Nothing is kept about it here, and
 // a claim that never comes back leaves it to the sweep.
 
+// makeAlone waits until no other call makes name, and holds it until made: a
+// name Docker has is then a claim's this driver holds or a leftover, never one
+// another call is still making.
+func (d *Driver) makeAlone(ctx context.Context, name string) (made func(), err error) {
+	mine := make(chan struct{})
+	for {
+		d.mu.Lock()
+		other, busy := d.making[name]
+		if !busy {
+			if d.making == nil {
+				d.making = map[string]chan struct{}{}
+			}
+			d.making[name] = mine
+			d.mu.Unlock()
+			return func() {
+				d.mu.Lock()
+				delete(d.making, name)
+				d.mu.Unlock()
+				close(mine)
+			}, nil
+		}
+		d.mu.Unlock()
+		select {
+		case <-other:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // leftNetwork: this driver holds no claim on network, so one Docker has is what
 // a cancelled try left.
 func (d *Driver) leftNetwork(network string) bool {

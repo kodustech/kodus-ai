@@ -86,6 +86,11 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 	}
 	tags := spec.AllTags()
 	name := machineName(spec)
+	made, err := d.makeAlone(ctx, name)
+	if err != nil {
+		return driver.MachineRef{}, err
+	}
+	defer made()
 	// Until the machine exists, a failure gives the generation back.
 	dropGeneration, err := d.retainGeneration(ctx, spec, name, tags)
 	if err != nil {

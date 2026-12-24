@@ -351,6 +351,8 @@ type Driver struct {
 	// observerSQL never participates in a machine snapshot or persisted state.
 	observerSQL map[string]*observerSQLAccount
 	limitGroups map[string]limitGroup
+	// making is, by name, the network or machine a call makes now (left_behind.go).
+	making map[string]chan struct{}
 	// subnets is each claim network's subnet, from PrepareClaim (or the
 	// first Up that read it) to ReleaseClaim: a network's subnet never
 	// changes while it exists, so each Up does not ask Docker again (G4).

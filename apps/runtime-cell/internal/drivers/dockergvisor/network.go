@@ -33,6 +33,11 @@ func (d *Driver) PrepareClaim(ctx context.Context, spec driver.ClaimNetworkSpec)
 		return driver.ClaimNetwork{}, ErrWrongOrgHost
 	}
 	name := networkName(spec.ClaimID)
+	made, err := d.makeAlone(ctx, name)
+	if err != nil {
+		return driver.ClaimNetwork{}, err
+	}
+	defer made()
 	labels := toLabels(map[string]string{driver.TagCell: d.cfg.CellID, driver.TagOrg: spec.OrgID, driver.TagClaim: spec.ClaimID})
 	// internal: no route out except through the cell's proxy and resolver,
 	// which join it here.

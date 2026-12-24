@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -15,14 +16,20 @@ import (
 type killedDocker struct {
 	*memDocker
 	onRun, onConnect func()
-	late             []func()
+	// answers holds a create's answer back once the container is there.
+	answers chan struct{}
+	late    []func()
 }
 
 var errKilled = errors.New("signal: killed")
 
 func (k *killedDocker) RunHolder(ctx context.Context, h dockercli.HolderSpec) (dockercli.Container, error) {
 	if k.onRun == nil {
-		return k.memDocker.RunHolder(ctx, h)
+		c, err := k.memDocker.RunHolder(ctx, h)
+		if k.answers != nil && err == nil {
+			<-k.answers
+		}
+		return c, err
 	}
 	k.onRun()
 	k.onRun = nil
@@ -140,4 +147,58 @@ func TestAClaimCancelledAtItsNetworkComesBackToTheHost(t *testing.T) {
 		t.Fatalf("the cancelled claim's network stays: %v", docker.networks)
 	}
 	takeClaim(t, d)
+}
+
+// Two creates of one machine: the second waits for the first, whose container
+// is in Docker before the driver knows it, and then leaves it alone.
+func TestACreateNeverTakesAnothersContainerForALeftover(t *testing.T) {
+	d, docker := killedRig(t)
+	n, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
+	docker.answers = make(chan struct{})
+	type made struct {
+		ref driver.MachineRef
+		err error
+	}
+	got := make(chan made, 2)
+	create := func() {
+		ref, err := d.Create(context.Background(), spec)
+		got <- made{ref, err}
+	}
+	go create()
+	inDocker := func() string {
+		docker.mu.Lock()
+		defer docker.mu.Unlock()
+		return docker.containers[machineName(spec)].ID
+	}
+	for inDocker() == "" {
+		time.Sleep(time.Millisecond)
+	}
+	first := inDocker()
+	go create()
+	time.Sleep(50 * time.Millisecond)
+	if now := inDocker(); now != first {
+		t.Fatalf("the container being made was %q, is %q", first, now)
+	}
+	close(docker.answers)
+	a, b := <-got, <-got
+	if (a.err == nil) == (b.err == nil) {
+		t.Fatalf("one create makes the machine: %v, %v", a.err, b.err)
+	}
+	if now := inDocker(); now != first {
+		t.Fatalf("the live container was %q, is %q", first, now)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	release, err := d.makeAlone(ctx, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := d.makeAlone(ctx, "x"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled call waits on: %v", err)
+	}
+	release()
 }
