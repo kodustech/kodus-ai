@@ -534,8 +534,9 @@ export function lensRunsOf(
  * Costs are in whatever unit the scan is capped in (USD, or tokens). Before
  * MIN_LENSES_FOR_MEAN lenses there is no dear end to speak of: what a lens is
  * expected to cost stands in for it, or a low limit would start lenses at
- * once that it can only cut, and end with none read. One that runs alone is
- * never refused then: an expectation is no reason to read nothing.
+ * once that it can only cut, and end with none read. The first is never
+ * refused, an expectation is no reason to read nothing, and once one ended
+ * its real cost is what counts.
  */
 export class LensCostLedger {
     private readonly costs: number[] = [];
@@ -590,10 +591,9 @@ export class LensCostLedger {
     ): boolean {
         if (headroom === undefined) return true;
         if (!this.ready) {
-            if (!this.expected || !inFlight) return true;
-            // Each lens that ended corrects the expectation.
-            const each =
-                (this.expected + this.mean * this.count) / (1 + this.count);
+            if (!this.expected || (!inFlight && !this.count)) return true;
+            // What lenses really cost, as soon as one says.
+            const each = this.max || this.expected;
             return headroom - inFlight * each >= each * checks;
         }
         return headroom - inFlight * this.mean >= this.p80 * checks;

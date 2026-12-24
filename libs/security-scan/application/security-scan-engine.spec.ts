@@ -805,7 +805,6 @@ describe('SecurityScanEngine', () => {
             'done',
             'skipped_budget',
         ]);
-        expect(runLens).toHaveBeenCalledTimes(1);
         expect(meter.snapshot().usd).toBeLessThanOrEqual(0.2);
     });
 
@@ -5126,6 +5125,24 @@ describe('SecurityScanEngine lens admission, forecast and trace', () => {
         expect(result.stoppedByBudget).toBe(true);
         expect(runLens.cut).toEqual([]);
         expect(runLens.done).toHaveLength(2);
+    });
+
+    it('reads the whole plan when lenses cost far less than expected, instead of stopping with money left', async () => {
+        const runLens = costedLens();
+        // 6 lenses at 0.10 each fit in 1.00; at the 0.50 expected, only two.
+        const result = await run(
+            runLens,
+            new ScanBudgetMeter({ maxUsd: 1 }, RATES),
+            {
+                units: unitsOf(6, ['authz']),
+                progress: [],
+                lensCostBasis: { usdPerLensRun: 0.5 },
+            },
+        );
+
+        expect(runLens.cut).toEqual([]);
+        expect(runLens.done).toHaveLength(6);
+        expect(result.finished).toBe(true);
     });
 
     it('starts one lens even when the limit is under what it is expected to cost', async () => {

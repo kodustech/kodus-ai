@@ -1988,6 +1988,14 @@ export class SecurityScanEngine {
         }
     }
 
+    /** Units waiting for a running lens to end. */
+    private readonly waiting: (() => void)[] = [];
+
+    /** Resolves when any running lens ends, whatever its end. */
+    private lensEnded(): Promise<void> {
+        return new Promise((wake) => this.waiting.push(wake));
+    }
+
     /** Whether what the limit leaves covers one more lens, at the dear end of the lenses so far. */
     private mayStartLens(
         params: SecurityScanEngineParams,
@@ -2143,7 +2151,18 @@ export class SecurityScanEngine {
             }
             // A lens the limit cannot see through would be cut midway, paid
             // for and read in part: it is not started. The unit's lenses that
-            // ran stay ran, and the carried-on scan runs the rest.
+            // ran stay ran, and the carried-on scan runs the rest. While others
+            // run, what they end up costing decides, not what was expected.
+            while (
+                !this.mayStartLens(params, classes.length) &&
+                this.gate.inFlight > 0 &&
+                !signal.aborted
+            ) {
+                await this.lensEnded();
+            }
+            if (signal.aborted) {
+                return { findings, aborted: true, ...progressSoFar() };
+            }
             if (!this.mayStartLens(params, classes.length)) {
                 return {
                     findings,
@@ -2184,6 +2203,7 @@ export class SecurityScanEngine {
                         return out;
                     } finally {
                         this.gate.inFlight -= classes.length;
+                        this.waiting.splice(0).forEach((wake) => wake());
                     }
                 };
                 let output = await run();
