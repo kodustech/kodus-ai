@@ -13,7 +13,7 @@ import {
  * the lines it actually covers. Both ends are real, only their order is not:
  * swap them.
  */
-function normalizeLines(suggestion: Partial<CodeSuggestion>): {
+export function normalizeLines(suggestion: Partial<CodeSuggestion>): {
     start?: number;
     end?: number;
 } {

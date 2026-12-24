@@ -1,5 +1,6 @@
 import {
     resolveAddedLineAnchor,
+    touchesRemovedLine,
     AddedLineAnchor,
 } from '@/shared/utils/resolve-added-line-anchor';
 
@@ -192,5 +193,57 @@ describe('resolve-added-line-anchor', () => {
 
             expect(result).toBeNull();
         });
+    });
+});
+
+/**
+ * #2941: a GitLab finding on lines a change removed has no added line to
+ * anchor to. `touchesRemovedLine` says whether a removal-only run sits in a
+ * range or directly next to it.
+ */
+describe('touchesRemovedLine', () => {
+    // The removal falls between new lines 5 and 6.
+    it.each([
+        [{ start: 5, end: 5 }, true],
+        [{ start: 6, end: 6 }, true],
+        [{ start: 4, end: 5 }, true],
+        [{ start: 7, end: 7 }, false],
+        [{ start: 1, end: 4 }, false],
+    ])('a pure removal: range %j is %s', (range, expected) => {
+        expect(touchesRemovedLine(DELETION_ONLY_PATCH, range)).toBe(expected);
+    });
+
+    // `-old` / `+new` is an edit of a line that still exists.
+    const SWAP_PATCH = `@@ -10,3 +10,3 @@ function edit()
+   before();
+-  old();
++  edited();
+   after();`;
+
+    it.each([
+        ['above', { start: 10, end: 10 }],
+        ['on', { start: 11, end: 11 }],
+        ['below', { start: 12, end: 12 }],
+    ])('a one-line swap never counts: range %s it', (_, range) => {
+        expect(touchesRemovedLine(SWAP_PATCH, range)).toBe(false);
+    });
+
+    it('does not count a change that only moves the end-of-file newline', () => {
+        const patch = `@@ -1,2 +1,2 @@
+ keep();
+-last();
+\\ No newline at end of file
++last();`;
+        expect(touchesRemovedLine(patch, { start: 1, end: 2 })).toBe(false);
+    });
+
+    it('finds a removal in a later hunk and at the top of a hunk', () => {
+        const patch = `${TWO_ADDS_PATCH}
+@@ -40,3 +42,2 @@ function tail()
+-  dropped();
+   keep1();
+   keep2();`;
+        expect(touchesRemovedLine(patch, { start: 41, end: 41 })).toBe(true);
+        expect(touchesRemovedLine(patch, { start: 20, end: 30 })).toBe(false);
     });
 });
