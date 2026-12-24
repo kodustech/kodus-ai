@@ -5,7 +5,8 @@ import { AgentsModule } from '@libs/agents/modules/agents.module';
 import { AuthModule } from '@libs/identity/modules/auth.module';
 
 import { ChatConversationService } from './chat-conversation.service';
-import { ChatLinksService } from './chat-links.service';
+import { ChatConnectionsService } from './chat-connections.service';
+import { DiscordApp } from './discord/discord-app';
 import { DiscordGatewayService } from './discord/discord-gateway.service';
 import { CHAT_CHANNELS_MODELS } from './persistence/chat-channels.models';
 import { ChatChannelsRepository } from './persistence/chat-channels.repository';
@@ -19,10 +20,11 @@ import { ChatChannelsRepository } from './persistence/chat-channels.repository';
     ],
     providers: [
         ChatChannelsRepository,
-        ChatLinksService,
+        ChatConnectionsService,
         ChatConversationService,
+        DiscordApp,
         DiscordGatewayService,
     ],
-    exports: [ChatLinksService],
+    exports: [ChatConnectionsService],
 })
 export class ChatChannelsModule {}

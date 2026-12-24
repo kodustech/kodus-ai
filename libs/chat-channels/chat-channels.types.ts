@@ -9,20 +9,12 @@ export interface ChatIdentity {
     userName: string;
 }
 
-export interface ChatWorkspace {
-    name: string;
-    /** Whether this person administers the chat workspace itself. */
-    managedByUser: boolean;
-}
-
 export interface IncomingChatMessage {
     from: ChatIdentity;
     /** The conversation on the platform (a thread). */
     threadId: string;
     /** What they wrote, without the mention of Kody. */
     text: string;
-    /** Read only when the person or the workspace is not linked yet. */
-    workspace: () => Promise<ChatWorkspace>;
 }
 
 export interface IncomingChatAnswer {

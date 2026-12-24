@@ -155,7 +155,6 @@ export async function openDiscordChat(options: DiscordChatOptions) {
                 from,
                 threadId: thread.id,
                 text: message.text.replace(mention, '').trim(),
-                workspace: () => api.server(from.workspaceId, from.userId),
             });
             for (const reply of replies) await post(thread, reply);
         } catch (error) {

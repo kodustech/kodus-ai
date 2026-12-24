@@ -26,7 +26,6 @@ function setup({
         ],
     }));
     const answer = jest.fn();
-    const redeem = jest.fn(async (): Promise<string | null> => null);
     const service = new ChatConversationService(
         {
             findConnection: async () =>
@@ -35,7 +34,7 @@ function setup({
                     : null,
             findMember: async () => member,
         } as any,
-        { redeem, invite: async () => 'https://kodus.test/chat/link' } as any,
+        { webUrl: (path: string) => `https://kodus.test${path}` } as any,
         { execute: chat } as any,
         { execute: answer } as any,
         { createMemberSession: async () => session } as any,
@@ -45,9 +44,8 @@ function setup({
             from: who,
             threadId,
             text,
-            workspace: async () => ({ name: 'Acme', managedByUser: true }),
         });
-    return { service, chat, answer, redeem, say };
+    return { service, chat, answer, say };
 }
 
 describe('ChatConversationService', () => {
@@ -81,31 +79,32 @@ describe('ChatConversationService', () => {
     });
 
     it.each([
-        ['the server is not connected', { connected: false }],
-        ['the person is not linked', { member: null }],
-        ['the account no longer has access', { session: null }],
-    ])('only offers to sign in when %s', async (_, state) => {
+        [
+            'the settings when the server is not connected',
+            { connected: false },
+            '/settings/chat',
+        ],
+        [
+            'their account when they are not connected',
+            { member: null },
+            '/chat/connect?server=server-1',
+        ],
+        [
+            'their account when it no longer has access',
+            { session: null },
+            '/chat/connect?server=server-1',
+        ],
+    ])('only shows the way to %s', async (_, state, path) => {
         const { chat, say } = setup(state);
 
         expect(await say('review PR 12')).toEqual([
             expect.objectContaining({
                 kind: 'link',
-                url: 'https://kodus.test/chat/link',
+                url: `https://kodus.test${path}`,
             }),
         ]);
         expect(chat).not.toHaveBeenCalled();
     });
-
-    it.each(['linked', 'refused'])(
-        'never sends a code to the model (%s)',
-        async (result) => {
-            const { chat, redeem, say } = setup();
-            redeem.mockResolvedValue(result);
-
-            expect(await say('KODY-AAAAAAAA')).toHaveLength(1);
-            expect(chat).not.toHaveBeenCalled();
-        },
-    );
 
     it('keeps the conversation of each person in a thread apart', async () => {
         const first = setup();

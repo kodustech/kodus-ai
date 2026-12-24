@@ -11,6 +11,7 @@ import {
     GaugeIcon,
     GitPullRequestIcon,
     LockIcon,
+    MessageSquareIcon,
     ShieldCheckIcon,
     SparklesIcon,
     type LucideIcon,
@@ -42,7 +43,8 @@ export type MainNavItem = {
         | "proof"
         | "environments"
         | "ai-providers"
-        | "plugins";
+        | "plugins"
+        | "chat";
     label: string;
     icon: LucideIcon;
     href: string;
@@ -228,6 +230,13 @@ export const useMainNavItems = () => {
                 href: "/settings/plugins",
                 visible: canReadPlugins && isMCPAvailable,
                 badge: BETA_BADGE,
+            },
+            {
+                id: "chat",
+                label: "Discord",
+                icon: MessageSquareIcon,
+                href: "/settings/chat",
+                visible: true,
             },
         ];
 

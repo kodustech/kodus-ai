@@ -121,6 +121,28 @@
     }
   },
   {
+    "key": "chat-connections.controller.ts#disconnectServer",
+    "httpMethod": "DELETE",
+    "urlPath": "/chat/discord/server",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "chat-connections.controller.ts#startServer",
+    "httpMethod": "POST",
+    "urlPath": "/chat/discord/server",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "cli-reviews.controller.ts#detail",
     "httpMethod": "GET",
     "urlPath": "/cli-reviews/:executionUuid",

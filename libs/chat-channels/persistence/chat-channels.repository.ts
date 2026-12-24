@@ -2,10 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
-import type { ChatIdentity } from '../chat-channels.types';
+import type { ChatIdentity, ChatPlatform } from '../chat-channels.types';
 import {
+    ChatAuthorizationModel,
     ChatConnectionModel,
-    ChatLinkRequestModel,
     ChatMemberModel,
 } from './chat-channels.models';
 
@@ -19,17 +19,20 @@ export type ChatConnection = Pick<
     | 'connectedBy'
 >;
 
-export type ChatLinkRequest = Omit<
-    ChatLinkRequestModel,
-    keyof import('mongoose').Document | 'createdAt' | 'updatedAt'
+export type ChatMember = Pick<
+    ChatMemberModel,
+    'platform' | 'chatUserId' | 'chatUserName' | 'organizationId' | 'userId'
 >;
 
-/** What approving a request adds to it. */
-export type ChatLinkApproval = Required<
-    Pick<
-        ChatLinkRequest,
-        'codeHash' | 'userId' | 'organizationId' | 'teamId' | 'connects'
-    >
+export type ChatAuthorization = Pick<
+    ChatAuthorizationModel,
+    | 'stateHash'
+    | 'platform'
+    | 'connects'
+    | 'organizationId'
+    | 'teamId'
+    | 'userId'
+    | 'expiresAt'
 >;
 
 @Injectable()
@@ -39,15 +42,27 @@ export class ChatChannelsRepository {
         private readonly connections: Model<ChatConnectionModel>,
         @InjectModel(ChatMemberModel.name)
         private readonly members: Model<ChatMemberModel>,
-        @InjectModel(ChatLinkRequestModel.name)
-        private readonly requests: Model<ChatLinkRequestModel>,
+        @InjectModel(ChatAuthorizationModel.name)
+        private readonly authorizations: Model<ChatAuthorizationModel>,
     ) {}
 
     async findConnection(
-        at: Pick<ChatIdentity, 'platform' | 'workspaceId'>,
+        platform: ChatPlatform,
+        workspaceId: string,
     ): Promise<ChatConnection | null> {
         return this.connections
-            .findOne({ platform: at.platform, workspaceId: at.workspaceId })
+            .findOne({ platform, workspaceId })
+            .lean<ChatConnection>()
+            .exec();
+    }
+
+    async findTeamConnection(
+        platform: ChatPlatform,
+        organizationId: string,
+        teamId: string,
+    ): Promise<ChatConnection | null> {
+        return this.connections
+            .findOne({ platform, organizationId, teamId })
             .lean<ChatConnection>()
             .exec();
     }
@@ -73,6 +88,16 @@ export class ChatChannelsRepository {
         }
     }
 
+    async disconnect(
+        platform: ChatPlatform,
+        organizationId: string,
+        teamId: string,
+    ): Promise<void> {
+        await this.connections
+            .deleteOne({ platform, organizationId, teamId })
+            .exec();
+    }
+
     /** The Kodus user this person is in the organization. */
     async findMember(
         who: Pick<ChatIdentity, 'platform' | 'userId'>,
@@ -84,72 +109,69 @@ export class ChatChannelsRepository {
                 chatUserId: who.userId,
                 organizationId,
             })
-            .lean<ChatMemberModel>()
+            .lean<ChatMember>()
             .exec();
         return member?.userId ?? null;
     }
 
-    async linkMember(
-        who: ChatIdentity,
+    async findAccount(
+        platform: ChatPlatform,
+        organizationId: string,
+        userId: string,
+    ): Promise<ChatMember | null> {
+        return this.members
+            .findOne({ platform, organizationId, userId })
+            .lean<ChatMember>()
+            .exec();
+    }
+
+    /** Links the account, in place of any other this member had there. */
+    async linkMember(member: ChatMember): Promise<void> {
+        const { platform, chatUserId, organizationId, userId } = member;
+        await this.members
+            .updateOne(
+                { platform, chatUserId, organizationId },
+                { $set: { chatUserName: member.chatUserName, userId } },
+                { upsert: true },
+            )
+            .exec();
+        await this.members
+            .deleteMany({
+                platform,
+                organizationId,
+                userId,
+                chatUserId: { $ne: chatUserId },
+            })
+            .exec();
+    }
+
+    async unlinkMember(
+        platform: ChatPlatform,
         organizationId: string,
         userId: string,
     ): Promise<void> {
         await this.members
-            .updateOne(
-                {
-                    platform: who.platform,
-                    chatUserId: who.userId,
-                    organizationId,
-                },
-                { $set: { chatUserName: who.userName, userId } },
-                { upsert: true },
-            )
+            .deleteMany({ platform, organizationId, userId })
             .exec();
     }
 
-    async createRequest(request: ChatLinkRequest): Promise<void> {
-        await this.requests.create(request);
+    async startAuthorization(authorization: ChatAuthorization): Promise<void> {
+        await this.authorizations.create(authorization);
     }
 
-    async findRequest(tokenHash: string): Promise<ChatLinkRequest | null> {
-        return this.requests
-            .findOne({ tokenHash, expiresAt: { $gt: new Date() } })
-            .lean<ChatLinkRequest>()
-            .exec();
-    }
-
-    /** Approves a request nobody approved yet. False when there is none. */
-    async approveRequest(
-        tokenHash: string,
-        approval: ChatLinkApproval,
-    ): Promise<boolean> {
-        const { matchedCount } = await this.requests
-            .updateOne(
-                {
-                    tokenHash,
-                    codeHash: { $exists: false },
-                    expiresAt: { $gt: new Date() },
-                },
-                { $set: approval },
-            )
-            .exec();
-        return matchedCount === 1;
-    }
-
-    /** Takes the approved request this person's code opens, once. */
-    async takeApproved(
-        who: ChatIdentity,
-        codeHash: string,
-    ): Promise<(ChatLinkRequest & ChatLinkApproval) | null> {
-        return this.requests
+    /** Takes what this member started, once. */
+    async takeAuthorization(
+        stateHash: string,
+        by: Pick<ChatAuthorization, 'organizationId' | 'userId'>,
+    ): Promise<ChatAuthorization | null> {
+        return this.authorizations
             .findOneAndDelete({
-                codeHash,
-                platform: who.platform,
-                chatUserId: who.userId,
-                workspaceId: who.workspaceId,
+                stateHash,
+                organizationId: by.organizationId,
+                userId: by.userId,
                 expiresAt: { $gt: new Date() },
             })
-            .lean<ChatLinkRequest & ChatLinkApproval>()
+            .lean<ChatAuthorization>()
             .exec();
     }
 }

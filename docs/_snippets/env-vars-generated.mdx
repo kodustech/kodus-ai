@@ -417,6 +417,7 @@
 | Variable | Required | Type | Scope | Description |
 | --- | --- | --- | --- | --- |
 | `DISCORD_BOT_TOKEN` | – | secret | ⚙️ Both | Token of the Discord bot people talk to Kody through. Empty: Kody is not in Discord. The bot connects out, so the install needs no public address. In Discord's developer portal, turn on the bot's Message Content Intent and leave the application's Interactions Endpoint URL empty. |
+| `DISCORD_CLIENT_SECRET` | – | secret | ⚙️ Both | Client secret of the same Discord application (OAuth2 page), so people can connect Discord in Kodus's settings. On that page, add the redirect <web address>/chat/discord. It is opened by the person's browser, so it does not have to be reachable from the internet. |
 
 ## Misc runtime flags
 

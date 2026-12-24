@@ -55,8 +55,10 @@ const INTENTIONALLY_UNGATED = new Set<string>([
     'notification.controller.ts#seedFakeNotifications', // dev-only (NODE_ENV guard)
 
     'agent.controller.ts#chat', // reads and changes only through the API, with the caller's own session
-    'chat-link.controller.ts#view', // the caller's own chat account
-    'chat-link.controller.ts#approve', // links the caller's own chat account; connecting a server checks PluginSettings
+    'chat-connections.controller.ts#view', // the connected server's name and the caller's own chat account
+    'chat-connections.controller.ts#startAccount', // caller's own chat account
+    'chat-connections.controller.ts#disconnectAccount', // caller's own chat account
+    'chat-connections.controller.ts#finish', // only what the caller started; connecting a server checks PluginSettings again
     'agent.controller.ts#answerAction', // caller's own proposed action, run with their own session
 
     // --- Static catalog / low-sensitivity metadata for the caller's own org ---

@@ -38,6 +38,7 @@ import {
     KeyRoundIcon,
     ListChecksIcon,
     LockIcon,
+    MessageSquareIcon,
     MessageSquareTextIcon,
     PuzzleIcon,
     ScanSearchIcon,
@@ -130,6 +131,12 @@ const PAGES: Array<{
             action: Action.Read,
             resource: ResourceType.PluginSettings,
         },
+    },
+    {
+        label: "Discord",
+        href: "/settings/chat",
+        icon: MessageSquareIcon,
+        keywords: "chat talk kody bot connect",
     },
     {
         label: "Repositories",

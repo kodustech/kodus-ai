@@ -4,8 +4,10 @@ import { CoreDocument } from '@libs/core/infrastructure/repositories/model/mongo
 
 import type { ChatPlatform } from '../chat-channels.types';
 
-/** How long a link and the code it gives are good for. */
-export const LINK_REQUEST_TTL_MS = 15 * 60 * 1000;
+export type ChatAuthorizationTarget = 'workspace' | 'account';
+
+/** How long someone has to come back from authorizing. */
+export const AUTHORIZATION_TTL_MS = 15 * 60 * 1000;
 
 /** The Kodus workspace a chat workspace talks to. */
 @Schema({
@@ -42,6 +44,10 @@ ChatConnectionSchema.index(
     { platform: 1, workspaceId: 1 },
     { name: 'uniq_workspace', unique: true },
 );
+ChatConnectionSchema.index(
+    { platform: 1, teamId: 1 },
+    { name: 'uniq_team', unique: true },
+);
 
 /** Which member of an organization a chat user is. */
 @Schema({
@@ -73,67 +79,48 @@ ChatMemberSchema.index(
 );
 
 /**
- * A chat user asking to be recognized. The link opens it in Kodus, where a
- * signed-in member approves it and gets a code; only the chat user it was
- * made for can hand that code back. Both sides are proven: a link sent to
- * someone else is worth nothing without the code they were shown.
+ * A member who left Kodus to authorize us in Discord and has not come back
+ * yet. Only they can finish it, once: an authorization started by one person
+ * is never completed in the session of another.
  */
 @Schema({
-    collection: 'kodus_chat_link_requests',
+    collection: 'kodus_chat_authorizations',
     timestamps: true,
     autoIndex: true,
 })
-export class ChatLinkRequestModel extends CoreDocument {
+export class ChatAuthorizationModel extends CoreDocument {
+    /** The `state` Discord hands back, hashed. */
     @Prop({ type: String, required: true })
-    tokenHash: string;
+    stateHash: string;
 
     @Prop({ type: String, required: true })
     platform: ChatPlatform;
 
+    /** Connecting the chat workspace, or only this person's account. */
     @Prop({ type: String, required: true })
-    chatUserId: string;
+    connects: ChatAuthorizationTarget;
 
     @Prop({ type: String, required: true })
-    chatUserName: string;
+    organizationId: string;
 
     @Prop({ type: String, required: true })
-    workspaceId: string;
+    teamId: string;
 
     @Prop({ type: String, required: true })
-    workspaceName: string;
-
-    /** Whether they administer the chat workspace, so may connect it. */
-    @Prop({ type: Boolean, required: true })
-    managesWorkspace: boolean;
+    userId: string;
 
     @Prop({ type: Date, required: true })
     expiresAt: Date;
-
-    // Set when a member approves it.
-    @Prop({ type: String, required: false })
-    codeHash?: string;
-
-    @Prop({ type: String, required: false })
-    userId?: string;
-
-    @Prop({ type: String, required: false })
-    organizationId?: string;
-
-    @Prop({ type: String, required: false })
-    teamId?: string;
-
-    /** Whether the member may connect a chat workspace to Kodus. */
-    @Prop({ type: Boolean, required: false })
-    connects?: boolean;
 }
 
-export const ChatLinkRequestSchema =
-    SchemaFactory.createForClass(ChatLinkRequestModel);
-ChatLinkRequestSchema.index(
-    { tokenHash: 1 },
-    { name: 'uniq_token', unique: true },
+export const ChatAuthorizationSchema = SchemaFactory.createForClass(
+    ChatAuthorizationModel,
 );
-ChatLinkRequestSchema.index(
+ChatAuthorizationSchema.index(
+    { stateHash: 1 },
+    { name: 'uniq_state', unique: true },
+);
+ChatAuthorizationSchema.index(
     { expiresAt: 1 },
     { name: 'ttl_expiresAt', expireAfterSeconds: 0 },
 );
@@ -141,5 +128,5 @@ ChatLinkRequestSchema.index(
 export const CHAT_CHANNELS_MODELS = [
     { name: ChatConnectionModel.name, schema: ChatConnectionSchema },
     { name: ChatMemberModel.name, schema: ChatMemberSchema },
-    { name: ChatLinkRequestModel.name, schema: ChatLinkRequestSchema },
+    { name: ChatAuthorizationModel.name, schema: ChatAuthorizationSchema },
 ];

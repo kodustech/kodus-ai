@@ -3,7 +3,6 @@ import {
     Injectable,
     OnApplicationBootstrap,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
@@ -11,7 +10,7 @@ import { createLogger } from '@libs/core/log/logger';
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
 import { ChatConversationService } from '../chat-conversation.service';
-import { DiscordApi } from './discord-api';
+import { DiscordApp } from './discord-app';
 import { openDiscordChat } from './discord-chat';
 
 const LOCK_KEY = 'chat-channels:discord';
@@ -40,7 +39,7 @@ export class DiscordGatewayService
     private running?: Promise<void>;
 
     constructor(
-        private readonly config: ConfigService,
+        private readonly discord: DiscordApp,
         private readonly locks: DistributedLockService,
         private readonly conversation: ChatConversationService,
         @InjectDataSource()
@@ -48,8 +47,7 @@ export class DiscordGatewayService
     ) {}
 
     onApplicationBootstrap(): void {
-        const token = this.config.get<string>('DISCORD_BOT_TOKEN')?.trim();
-        if (token) this.running = this.run(token);
+        if (this.discord.botToken) this.running = this.run();
     }
 
     /**
@@ -65,7 +63,7 @@ export class DiscordGatewayService
         ]);
     }
 
-    private async run(token: string): Promise<void> {
+    private async run(): Promise<void> {
         const { signal } = this.stopping;
         while (!signal.aborted) {
             let wait = TAKEOVER_MS;
@@ -73,7 +71,7 @@ export class DiscordGatewayService
                 const lock = await this.locks.acquire(LOCK_KEY);
                 if (lock) {
                     try {
-                        await this.stayConnected(token, () => lock.isLost());
+                        await this.stayConnected(() => lock.isLost());
                         wait = lock.isLost() ? TAKEOVER_MS : RETRY_MS;
                     } finally {
                         await lock.release().catch(() => undefined);
@@ -92,18 +90,15 @@ export class DiscordGatewayService
     }
 
     /** Resolves when the connection ends, for whatever reason. */
-    private async stayConnected(
-        token: string,
-        lostLock: () => boolean,
-    ): Promise<void> {
+    private async stayConnected(lostLock: () => boolean): Promise<void> {
         const end = new AbortController();
         const stop = () => end.abort();
         this.stopping.signal.addEventListener('abort', stop, { once: true });
         const watch = setInterval(() => lostLock() && stop(), 1_000);
         try {
             const chat = await openDiscordChat({
-                token,
-                api: new DiscordApi(token),
+                token: this.discord.botToken,
+                api: this.discord.api,
                 conversation: this.conversation,
                 // The pool TypeORM already has open.
                 pool: (this.dataSource.driver as unknown as { master: unknown })

@@ -25,7 +25,9 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
         // CLI device-authorize flow: open to every authenticated role, no
         // dedicated backend resource.
         "/cli/*",
-        // Linking a chat account: every member links their own.
+        // Every member connects their own chat account; the page shows the
+        // server's buttons only to who may use them.
+        "/settings/chat",
         "/chat/*",
     ],
     [ResourceType.Billing]: ["/settings/subscription/*", "/choose-plan"],

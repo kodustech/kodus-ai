@@ -24,7 +24,15 @@
     }
   },
   {
-    "route": "/chat/link",
+    "route": "/chat/connect",
+    "expected": {
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "route": "/chat/discord",
     "expected": {
       "billing_manager": "allow",
       "repo_admin": "allow",
@@ -313,6 +321,14 @@
   },
   {
     "route": "/settings",
+    "expected": {
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "route": "/settings/chat",
     "expected": {
       "billing_manager": "allow",
       "repo_admin": "allow",

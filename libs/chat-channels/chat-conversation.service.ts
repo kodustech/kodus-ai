@@ -18,7 +18,7 @@ import type {
     IncomingChatMessage,
     OutgoingChatMessage,
 } from './chat-channels.types';
-import { ChatLinksService } from './chat-links.service';
+import { DiscordApp } from './discord/discord-app';
 import { ChatChannelsRepository } from './persistence/chat-channels.repository';
 
 interface LinkedMember {
@@ -37,7 +37,7 @@ interface LinkedMember {
 export class ChatConversationService {
     constructor(
         private readonly repository: ChatChannelsRepository,
-        private readonly links: ChatLinksService,
+        private readonly discord: DiscordApp,
         private readonly chatWithMember: ChatWithMemberUseCase,
         private readonly answerPendingAction: AnswerPendingActionUseCase,
         @Inject(AUTH_SERVICE_TOKEN)
@@ -47,33 +47,8 @@ export class ChatConversationService {
     async reply(message: IncomingChatMessage): Promise<OutgoingChatMessage[]> {
         const { from, text, threadId } = message;
 
-        // Before anything else: a code never reaches the model.
-        const linked = await this.links.redeem(from, text);
-        if (linked === 'linked') {
-            return say(
-                `You're linked, ${from.userName}. Ask me about your pull requests, your reviews or your settings, or ask me to change something.`,
-            );
-        }
-        if (linked === 'refused') {
-            return say(
-                'That code is not valid for you, or it expired. Mention me again to get a new link.',
-            );
-        }
-
         const member = await this.memberFor(from);
-        if (!member) {
-            return [
-                {
-                    kind: 'link',
-                    text: `Hi ${from.userName}! Sign in to Kodus so I know who you are. You'll get a code to send me here. The link works for 15 minutes.`,
-                    label: 'Sign in to Kodus',
-                    url: await this.links.invite(
-                        from,
-                        await message.workspace(),
-                    ),
-                },
-            ];
-        }
+        if ('missing' in member) return [this.wayIn(member.missing, from)];
 
         const { reply, actions } = await this.chatWithMember.execute({
             message: text,
@@ -110,10 +85,10 @@ export class ChatConversationService {
 
     async answer(input: IncomingChatAnswer): Promise<ChatAnswerOutcome> {
         const member = await this.memberFor(input.from);
-        if (!member) {
+        if ('missing' in member) {
             return {
                 settled: false,
-                text: `${input.from.userName}, I don't know who you are in Kodus yet. Mention me to link your account.`,
+                text: `${input.from.userName}, I don't know who you are in Kodus yet. Mention me to connect your account.`,
             };
         }
         try {
@@ -146,19 +121,45 @@ export class ChatConversationService {
         }
     }
 
+    /** How someone Kody cannot act for yet gets there. */
+    private wayIn(
+        missing: 'server' | 'account',
+        { userName, workspaceId }: ChatIdentity,
+    ): OutgoingChatMessage {
+        if (missing === 'server') {
+            return {
+                kind: 'link',
+                text: `Hi ${userName}! This server isn't connected to Kodus yet. An owner of your Kodus organization can connect it in the settings.`,
+                label: 'Open Kodus settings',
+                url: this.discord.webUrl('/settings/chat'),
+            };
+        }
+        return {
+            kind: 'link',
+            text: `Hi ${userName}! Connect your Discord account to Kodus so I know who you are, then ask me again.`,
+            label: 'Connect my account',
+            url: this.discord.webUrl(
+                `/chat/connect?server=${encodeURIComponent(workspaceId)}`,
+            ),
+        };
+    }
+
     /** Who this is in Kodus, with a session of their own to act with. */
-    private async memberFor(who: ChatIdentity): Promise<LinkedMember | null> {
-        const connection = await this.repository.findConnection(who);
-        if (!connection) return null;
+    private async memberFor(
+        who: ChatIdentity,
+    ): Promise<LinkedMember | { missing: 'server' | 'account' }> {
+        const connection = await this.repository.findConnection(
+            who.platform,
+            who.workspaceId,
+        );
+        if (!connection) return { missing: 'server' };
         const { organizationId, teamId } = connection;
         const userId = await this.repository.findMember(who, organizationId);
-        if (!userId) return null;
-        // Null once they left the organization or lost their account.
-        const token = await this.auth.createMemberSession(
-            userId,
-            organizationId,
-        );
-        if (!token) return null;
+        // No session once they left the organization or lost their account.
+        const token =
+            userId &&
+            (await this.auth.createMemberSession(userId, organizationId));
+        if (!token) return { missing: 'account' };
         return {
             userId,
             organizationId,
