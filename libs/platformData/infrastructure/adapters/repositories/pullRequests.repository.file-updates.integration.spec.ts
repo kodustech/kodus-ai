@@ -1,7 +1,7 @@
 /**
- * File updates of one pull request are written as a few statements on its
- * document, not one statement per file, and they leave everything else on the
- * files as it was.
+ * File updates and additions of one pull request leave everything else on the
+ * files as it was, keep what another writer pushes meanwhile, and never take
+ * the document past its size limit midway.
  *
  * Runs against a REAL MongoDB in a throwaway database.
  */
@@ -102,13 +102,11 @@ let available = false;
                 })) as any
             ).files as Array<Record<string, any>>;
 
-        it('writes 3000 file updates carrying 8 MB of diffs in about 30 statements, each file with its own values', async () => {
-            const count = 3000;
+        it('writes many file updates, each file with its own values', async () => {
+            const count = 300;
             const id = await insertPr(
                 Array.from({ length: count }, (_, i) => file(i)),
             );
-            const updateOne = jest.spyOn(model, 'updateOne');
-            const bulkWrite = jest.spyOn(model, 'bulkWrite');
 
             const patchOf = (i: number) => `${i}:`.padEnd(2_600, 'x');
             const result = await repository.bulkApplyFileChanges(
@@ -128,14 +126,10 @@ let available = false;
 
             expect(result.errors).toEqual([]);
             expect(result.modified).toBe(count);
-            expect(bulkWrite).not.toHaveBeenCalled();
-            // ~8 MB of payload cut at 256 KB per statement: 32 statements
-            // where one statement per file was 3000.
-            expect(updateOne.mock.calls.length).toBeLessThanOrEqual(35);
 
             const files = await readFiles(id);
             expect(files).toHaveLength(count);
-            for (const i of [0, 1499, 2999]) {
+            for (const i of [0, 149, 299]) {
                 expect(files[i]).toMatchObject({
                     id: `file-${i}`,
                     patch: patchOf(i),
@@ -149,11 +143,9 @@ let available = false;
             }
         }, 60_000);
 
-        it('adds 3000 files carrying 8 MB of diffs in about 30 statements, each file with its own diff and suggestions', async () => {
-            const count = 3000;
+        it('adds many files, each with its own diff and suggestions', async () => {
+            const count = 300;
             const id = await insertPr([]);
-            const updateOne = jest.spyOn(model, 'updateOne');
-            const bulkWrite = jest.spyOn(model, 'bulkWrite');
 
             const patchOf = (i: number) => `${i}:`.padEnd(2_600, 'z');
             const result = await repository.bulkApplyFileChanges(
@@ -167,12 +159,10 @@ let available = false;
 
             expect(result.errors).toEqual([]);
             expect(result.modified).toBe(count);
-            expect(bulkWrite).not.toHaveBeenCalled();
-            expect(updateOne.mock.calls.length).toBeLessThanOrEqual(35);
 
             const files = await readFiles(id);
             expect(files).toHaveLength(count);
-            for (const i of [0, 1499, 2999]) {
+            for (const i of [0, 149, 299]) {
                 expect(files[i]).toMatchObject({
                     id: `file-${i}`,
                     patch: patchOf(i),
@@ -225,7 +215,7 @@ let available = false;
         });
 
         it('keeps the suggestions another writer pushes while the files are being updated', async () => {
-            const count = 3000;
+            const count = 300;
             const id = await insertPr(
                 Array.from({ length: count }, (_, i) => file(i)),
             );

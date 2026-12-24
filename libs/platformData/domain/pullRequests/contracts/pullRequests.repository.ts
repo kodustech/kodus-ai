@@ -60,8 +60,7 @@ export interface IPeriodFilter {
  * op. Variants are intentionally narrow:
  *  - `addFile` pushes a new file onto `files`.
  *  - `updateFile` updates the matched file's primitive fields
- *    (no suggestion mutation). The updates of one call are written
- *    together, as few statements on the document.
+ *    in-place via positional `$` operator (no suggestion mutation).
  *  - `addSuggestions` pushes one or more suggestions onto an
  *    existing file's `suggestions` array.
  *
