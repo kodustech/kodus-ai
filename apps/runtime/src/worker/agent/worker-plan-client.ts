@@ -325,7 +325,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
             return tree;
         };
         // A tree that cannot be listed leaves the common words: what it would have confirmed is not kept.
-        const routeWords = async () => routeWordsOf((await baseTree().catch(() => null)) ?? []);
+        const routeWords = async () => routeWordsOf((await settled(baseTree(), 'planner_route_words', { runId: call.runId })) ?? []);
         let baseFiles: Promise<Set<string> | null> | undefined;
         const batched: Pick<RepoReader, 'paths' | 'readMany'> = {
             paths: async () => {
