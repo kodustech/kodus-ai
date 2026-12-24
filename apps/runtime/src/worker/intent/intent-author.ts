@@ -149,7 +149,9 @@ export class IntentAuthor implements StatedIntentAuthor {
                         turns.push({ ...turnOf(fixed), repair: true });
                         const merged = withRepairedProbes(res.text, checked, fixed.text);
                         const rechecked = checkIntentProbes(merged.text, input);
-                        const repaired = Math.max(0, rechecked.probes.length - checked.probes.length);
+                        // A probe asked only for a stronger check was already kept: it counts as repaired once nothing is asked of it again.
+                        const weak = (c: typeof checked) => (c.repairable ?? []).filter((r) => r.kept).length;
+                        const repaired = Math.max(0, rechecked.probes.length - checked.probes.length) + Math.max(0, weak(checked) - weak(rechecked));
                         const asRules = Math.max(0, (rechecked.rules?.length ?? 0) - (checked.rules?.length ?? 0));
                         checked = { ...rechecked, dropped: [...rechecked.dropped, ...merged.refused] };
                         repair = { asked, repaired, ...(asRules ? { rules: asRules } : {}), dropped: Math.max(0, asked - repaired - asRules) };

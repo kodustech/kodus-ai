@@ -359,7 +359,7 @@ describe('a sentence whose request needs data made first is kept as a rule only 
     it('never played: it is still dropped with why, and kept as a rule with its quote, request and assertions', () => {
         const checked = checkIntentProbes(answer([stock()]), cart);
         expect(checked.probes).toEqual([]);
-        expect(checked.dropped).toEqual([{ reason: 'probe 1: its request sends id={{cart_id}}, which its source never gives' }]);
+        expect(checked.dropped).toEqual([{ reason: 'probe 1: its request sends {{cart_id}}, a placeholder and not a value' }]);
         expect(checked.rules).toHaveLength(1);
         const [rule] = checked.rules!;
         expect(rule).toMatchObject({ entryPoint: 'POST /carts/{{cart_id}}/items', intent: { quote: STOCK, source: 'description' }, intentAssertions: [{ kind: 'status', status: 409 }] });
@@ -632,5 +632,90 @@ describe('a sentence about the problem the PR fixes is never asserted', () => {
     it('tells the author so', () => {
         const [system] = intentAuthorMessages(input());
         expect(system.content).toMatch(/Never quote a sentence about the problem the pull request fixes/);
+    });
+});
+
+// The 20 bug/correct pairs of kr-shop (docs/runtime/intent-oracle.md "Done when"): shapes the author's answers had there.
+describe('a request that sends a placeholder of the text', () => {
+    const total = (over: Partial<IntentAuthorInput> = {}) =>
+        input({ title: 'Order total', description: '`GET /orders/:id` also returns the order\'s price: `total` is `unitPrice` times `quantity`.', entryPoints: [{ id: 'GET /orders/:id' }], ...over });
+    const quote = '`total` is `unitPrice` times `quantity`.';
+    const rule = { kind: 'computed', path: '$.total', expr: '$.unitPrice * $.quantity' };
+    const get = (path: string, assertions: unknown[]) => answer([{ quote, source: 'description', request: { method: 'GET', path }, assertions }]);
+
+    // Behavior: a route parameter is never sent as the text writes it.
+    it.each(['/orders/:id', '/orders/{id}', '/orders/{{id}}', '/orders/%3Aid'])('%s is not played; its sentence stays as a rule', (path) => {
+        const out = checkIntentProbes(get(path, [{ kind: 'status', status: 200 }]), total());
+        expect(out.probes).toEqual([]);
+        expect(out.dropped[0].reason).toContain('a placeholder and not a value');
+        expect(out.rules?.[0].probe.spec).toMatchObject({ path: '/orders/{{id}}' });
+    });
+
+    it('a rule over the answer takes the record of the planner request to the same route', () => {
+        const out = checkIntentProbes(get('/orders/:id', [rule]), total({ requestTemplates: [{ method: 'DELETE', path: '/orders/9' }, { method: 'GET', path: '/orders/1' }] }));
+        expect(out.probes.map((p) => (p.probe.spec as { path: string }).path)).toEqual(['/orders/1']);
+    });
+
+    // Behavior: the planner's record may be a missing one, so a status is never asserted on it.
+    it('a status does not take the record of the planner request', () => {
+        const out = checkIntentProbes(get('/orders/:id', [{ kind: 'status', status: 200 }, rule]), total({ requestTemplates: [{ method: 'GET', path: '/orders/999' }] }));
+        expect(out.probes).toEqual([]);
+        expect(out.rules).toHaveLength(1);
+    });
+
+    it('a variable of the text is no query value', () => {
+        const description = '`GET /orders?min_quantity=N` lists orders of at least N units.';
+        const ask = (path: string) =>
+            checkIntentProbes(answer([{ quote: description, source: 'description', request: { method: 'GET', path }, assertions: [{ kind: 'status', status: 200 }] }]), input({ description, entryPoints: [{ id: 'GET /orders' }] }));
+        expect(ask('/orders?min_quantity=N').probes).toEqual([]);
+    });
+});
+
+describe('an includes that names a field', () => {
+    const check = (description: string, value: string) =>
+        checkIntentProbes(
+            answer([{ quote: description, source: 'description', request: { method: 'GET', path: '/items' }, assertions: [{ kind: 'status', status: 200 }, { kind: 'includes', path: '$', value }] }]),
+            input({ description, entryPoints: [{ id: 'GET /items', added: true }] }),
+        ).probes[0].intentAssertions.map((a) => a.kind);
+
+    it('a word the text never quotes is dropped', () => {
+        expect(check("The items route also returns the item's price.", 'price')).toEqual(['status']);
+    });
+
+    it.each([
+        ['The items route refuses it with `unknown item`.', 'unknown'],
+        ['The items route refuses it with an unknown item message.', 'unknown item'],
+    ])('a text the answer shows is kept: %s', (description, value) => {
+        expect(check(description, value)).toEqual(['status', 'includes']);
+    });
+});
+
+describe('a sentence about which elements come back, checked by their number alone', () => {
+    const quote = 'With the seed, `GET /orders?sort=desc` returns order 2 first, then order 1.';
+    const sorted = input({ description: quote, entryPoints: [{ id: 'GET /orders' }] });
+    const probe = (assertions: unknown[]) => ({ quote, source: 'description', request: { method: 'GET', path: '/orders?sort=desc' }, assertions });
+    const length = { kind: 'equals', path: '$.length', value: 2 };
+    const positions = [{ kind: 'equals', path: '$[0].id', value: 2 }, { kind: 'equals', path: '$[1].id', value: 1 }];
+
+    it('plays as it is and is asked again for the elements', () => {
+        const first = answer([probe([length])]);
+        const checked = checkIntentProbes(first, sorted);
+        expect(checked.probes).toHaveLength(1);
+        expect(checked.repairable).toEqual([{ index: 0, kept: true, reason: expect.stringContaining('only how many elements') }]);
+        const merged = withRepairedProbes(first, checked, answer([probe([length, ...positions])]));
+        expect(checkIntentProbes(merged.text, sorted)).toMatchObject({ probes: [{ intentAssertions: [length, ...positions] }] });
+        expect(checkIntentProbes(merged.text, sorted).repairable).toBeUndefined();
+    });
+
+    it('a repair that gives nothing keeps the first check', () => {
+        const first = answer([probe([length])]);
+        const merged = withRepairedProbes(first, checkIntentProbes(first, sorted), answer([null]));
+        expect(checkIntentProbes(merged.text, sorted).probes[0].intentAssertions).toEqual([length]);
+    });
+
+    it('a sentence that gives only the count is not asked again', () => {
+        const description = 'With the seed, `GET /orders` returns 2 orders.';
+        const out = checkIntentProbes(answer([{ quote: description, source: 'description', request: { method: 'GET', path: '/orders' }, assertions: [length] }]), input({ description, entryPoints: [{ id: 'GET /orders' }] }));
+        expect(out.repairable).toBeUndefined();
     });
 });

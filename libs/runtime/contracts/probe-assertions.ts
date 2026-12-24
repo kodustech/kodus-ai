@@ -220,6 +220,18 @@ export const IntentAssertionSchema = z.discriminatedUnion('kind', [
     }),
     /** A path's string value contains a literal; on `$`, any string of the answer or a body that is not JSON (a quoted error message). */
     z.strictObject({ kind: z.literal('includes'), path: JsonPathSchema, value: z.string().min(1).max(INTENT_ASSERTION_LIMITS.literalChars) }),
+    /**
+     * The elements of an array are in the order of one of their fields (`$[*].price`, "cheapest first").
+     * Read over numbers or ISO dates only; it cannot be evaluated on another value, an absent list or field, or fewer than two distinct values.
+     */
+    z.strictObject({
+        kind: z.literal('sorted'),
+        path: z
+            .string()
+            .max(INTENT_ASSERTION_LIMITS.pathChars)
+            .refine((p) => parseEveryPath(p) !== undefined, { message: 'a sorted path is an array path, one [*], then .key or [index] inside each element' }),
+        order: z.enum(['asc', 'desc']),
+    }),
     z.strictObject({
         kind: z.literal('computed'),
         path: JsonPathSchema,
@@ -318,6 +330,19 @@ function compute(e: IntentExpression, answer: IntentAnswer): number | undefined 
 const strings = (v: unknown): string[] =>
     typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatMap(strings) : isPlainObject(v) ? Object.values(v).flatMap(strings) : [];
 
+/** Every object key of a JSON value. */
+const objectKeys = (v: unknown): string[] =>
+    Array.isArray(v) ? v.flatMap(objectKeys) : isPlainObject(v) ? Object.entries(v).flatMap(([k, x]) => [k, ...objectKeys(x)]) : [];
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+/** Values an order can be read over: all numbers, or all ISO dates (as time). Undefined for anything else: another string's order depends on a collation. */
+function orderable(values: readonly unknown[]): number[] | undefined {
+    if (values.every((v) => typeof v === 'number' && Number.isFinite(v))) return values as number[];
+    if (!values.every((v) => typeof v === 'string' && ISO_DATE.test(v))) return undefined;
+    const times = values.map((v) => Date.parse(v as string));
+    return times.every(Number.isFinite) ? times : undefined;
+}
+
 const VALUE_SHOWN = 200;
 const cutShown = (s: string) => (s.length > VALUE_SHOWN ? `${s.slice(0, VALUE_SHOWN - 1)}…` : s);
 
@@ -353,13 +378,28 @@ export function evaluateIntentAssertion(a: IntentAssertion, answer: IntentAnswer
             const expected = `${a.path} includes ${JSON.stringify(a.value)}`;
             if (!parseJsonPath(a.path)!.length) {
                 const body = answer.body;
-                if (body.json) return { held: strings(body.value).some((x) => x.includes(a.value)), expected, received: cutShown(stable(body.value)) };
+                // A field the text names is a key of the answer, not a value ("`{ name, price }`", kr-shop #26): a whole key counts.
+                if (body.json) return { held: strings(body.value).some((x) => x.includes(a.value)) || objectKeys(body.value).includes(a.value), expected, received: cutShown(stable(body.value)) };
                 // The runtime tsconfig is not strict: the discriminant does not narrow the false branch.
                 const text = (body as { text?: string }).text;
                 return { held: !!text?.includes(a.value), expected, received: text === undefined ? 'absent' : cutShown(JSON.stringify(text)) };
             }
             const got = responsePath(answer, a.path);
             return { held: got.found && typeof got.value === 'string' && got.value.includes(a.value), expected, received: cutShown(shown(got)) };
+        }
+        case 'sorted': {
+            const { array, element } = parseEveryPath(a.path)!;
+            const expected = `${a.path} ${a.order === 'asc' ? 'ascending' : 'descending'}`;
+            const list = answer.body.json ? resolve(answer.body.value, array) : ({ found: false } as const);
+            // The text states an order, never where the list sits in the answer: a list that is not there is not a wrong order.
+            if (!list.found || !Array.isArray(list.value)) return { held: false, expected, received: list.found ? `not an array: ${cutShown(stable(list.value))}` : 'absent', inconclusive: true };
+            const got = list.value.map((el) => resolve(el, element));
+            const values = got.map((r) => (r.found ? r.value : undefined));
+            const received = cutShown(`[${got.map(shown).join(',')}]`);
+            const read = orderable(values);
+            if (!read || new Set(read).size < 2) return { held: false, expected, received, inconclusive: true };
+            const held = read.every((v, i) => i === 0 || (a.order === 'asc' ? read[i - 1] <= v : read[i - 1] >= v));
+            return { held, expected, received };
         }
         case 'computed': {
             const got = responsePath(answer, a.path);
@@ -386,6 +426,8 @@ export function intentAssertionText(a: IntentAssertion): string {
             return `${a.path} == ${stable(a.value)}`;
         case 'includes':
             return `${a.path} includes ${JSON.stringify(a.value)}`;
+        case 'sorted':
+            return `${a.path} ${a.order === 'asc' ? 'ascending' : 'descending'}`;
         case 'computed':
             return `${a.path} == ${a.expr}`;
     }
@@ -419,13 +461,15 @@ export function isRouteInvariant(a: IntentAssertion): boolean {
  * What an assertion reads of the response: the status, its response paths (a
  * `$request` path is not the response) and, for `every`, the array it reads
  * the elements of (whether that explains the array is the gate's call). An
- * `includes` reads a substring: it explains no field.
+ * `includes` reads a substring: it explains no field. A `sorted` reads the
+ * order alone, never a value: the gate explains a pure reorder with it.
  */
 export function intentAssertionReads(a: IntentAssertion): { status: boolean; paths: JsonPathSegment[][]; arrays?: JsonPathSegment[][] } {
     switch (a.kind) {
         case 'every':
             return { status: false, paths: [], arrays: [parseEveryPath(a.path)!.array] };
         case 'includes':
+        case 'sorted':
             return { status: false, paths: [] };
         case 'status':
             return { status: true, paths: [] };
