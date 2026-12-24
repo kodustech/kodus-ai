@@ -28,7 +28,7 @@ env:
         github.sha }}
     BUILDX_PLATFORMS: linux/arm64
     BUILDX_CACHE_SCOPE: kodus-ai-arm64
-    # Scan the published architecture even when using the x64 fallback.
+    # Scan the published architecture in both the native and emulated jobs.
     TRIVY_PLATFORM: linux/arm64
 
     # ECR repositories (required)
@@ -52,7 +52,10 @@ env:
 jobs:
     build_push_and_deploy:
         name: Build/push backend images and open deploy PR
-        runs-on: ${{ vars.PROD_ARM64_RUNNER == 'true' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+        # The images are arm64-only: build them on an arm64 runner, natively.
+        # Under QEMU on an amd64 runner, `pnpm install` can die with SIGILL
+        # and leave the build hanging.
+        runs-on: ubuntu-24.04-arm
         environment: production
         if: |
             github.event_name == 'workflow_dispatch' ||
@@ -156,12 +159,6 @@ jobs:
               env:
                   ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
               run: echo "::add-mask::$ECR_REGISTRY"
-
-            - name: Set up QEMU
-              if: runner.arch != 'ARM64'
-              uses: docker/setup-qemu-action@v4.0.0
-              with:
-                  platforms: arm64
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4.0.0
