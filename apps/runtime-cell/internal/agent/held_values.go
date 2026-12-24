@@ -42,8 +42,9 @@ func heldAllowed(b *protocol.ProbeRunBody) error {
 
 // holdCaptured keeps the captured values the redaction would mask and names them in the result. A value that leaves the
 // cell as it is (an id) is not kept and not registered: masking "1" would blank it in every answer of the claim, and the
-// worker reads it from the body.
-func (a *Agent) holdCaptured(c *claims.Claim, b *protocol.ProbeRunBody, res *protocol.StepResultBody) {
+// worker reads it from the body. epoch is the machine state the probe started on: a reset since then drops the value, masked all
+// the same.
+func (a *Agent) holdCaptured(c *claims.Claim, epoch int, b *protocol.ProbeRunBody, res *protocol.StepResultBody) {
 	res.Held = nil // the cell's word, never the observer's
 	if b.Hold == nil || len(b.Hold.Capture) == 0 || b.Probe.Spec.HTTP == nil || !a.hubAccepts(protocol.FeatureHeldValues) {
 		return
@@ -59,6 +60,7 @@ func (a *Agent) holdCaptured(c *claims.Claim, b *protocol.ProbeRunBody, res *pro
 	clean, _ := redactorOf(c).String(res.Probe.HTTP.Body)
 	masked, readable := decodeBody(clean)
 	derived := probeCarriesCredential(c, b)
+	registered := false
 	for _, capture := range b.Hold.Capture {
 		value, ok := textAt(raw, capture.Path)
 		if !ok || value == "" || len(value) > protocol.MaxHeldValueBytes || strings.ContainsAny(value, "\r\n\x00") {
@@ -76,13 +78,15 @@ func (a *Agent) holdCaptured(c *claims.Claim, b *protocol.ProbeRunBody, res *pro
 			continue
 		}
 		rememberSessionValue(c, value)
+		registered = true
 		if schemed {
 			rememberSessionValue(c, token)
 		}
-		c.Hold(b.StepID, capture.Name, claims.HeldValue{Service: b.Probe.Spec.HTTP.Target.Service, Value: value, Derived: derived})
-		res.Held = append(res.Held, capture.Name)
+		if c.Hold(epoch, b.StepID, capture.Name, claims.HeldValue{Service: b.Probe.Spec.HTTP.Target.Service, Value: value, Derived: derived}) {
+			res.Held = append(res.Held, capture.Name)
+		}
 	}
-	if len(res.Held) > 0 {
+	if registered {
 		c.SetRedactor(a.claimRedactor(c))
 	}
 }

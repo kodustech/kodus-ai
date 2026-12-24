@@ -259,7 +259,7 @@ describe('fleetHostVault: what a new host is told of the vault', () => {
     });
 
     it('refuses a missing CA and a file that holds a key: every host gets this text', () => {
-        expect(() => fleetHostVault(on)).toThrow(/RUNTIME_OPENBAO_CA_FILE/);
-        expect(() => fleetHostVault({ ...on, RUNTIME_OPENBAO_CA_FILE: file('c.pem', `${pem}-----BEGIN PRIVATE KEY-----\ny\n`) })).toThrow(/no key in it/);
+        expect(() => fleetHostVault(on)).toThrow(new Error('RUNTIME_OPENBAO_RELAY=on on the fleet needs RUNTIME_OPENBAO_CA_FILE: the CA of the OpenBao certificate, and no key in it'));
+        expect(() => fleetHostVault({ ...on, RUNTIME_OPENBAO_CA_FILE: file('c.pem', `${pem}-----BEGIN PRIVATE KEY-----\ny\n`) })).toThrow(new Error('RUNTIME_OPENBAO_RELAY=on on the fleet needs RUNTIME_OPENBAO_CA_FILE: the CA of the OpenBao certificate, and no key in it'));
     });
 });

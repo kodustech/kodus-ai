@@ -27,6 +27,7 @@ func syntheticJWT(sub string) string {
 // signInApp is an app with a sign-in and a guarded route that echoes what it was sent, as a careless one would.
 type signInApp struct {
 	mu              sync.Mutex
+	during          func() // runs while the app answers a sign-in
 	access, refresh string
 	sent            []protocol.HTTPProbe
 }
@@ -45,6 +46,9 @@ func (o *signInApp) Run(_ context.Context, frame []byte) (*protocol.StepResultBo
 	status, headers := int64(200), map[string]string{"content-type": "application/json"}
 	switch auth := http.Headers["Authorization"]; {
 	case http.Path == "/login":
+		if o.during != nil {
+			o.during()
+		}
 		body = `{"data":{"accessToken":"` + o.access + `","refreshToken":"` + o.refresh + `"},"id":7}`
 	case auth == "Bearer "+o.access:
 		headers["x-echo"] = auth
@@ -127,7 +131,7 @@ func assertNoToken(t *testing.T, app *signInApp, r *protocol.StepResultBody) {
 	}
 	for _, v := range []string{app.access, app.refresh, strings.Split(app.access, ".")[2]} {
 		if strings.Contains(string(text), v) {
-			t.Fatalf("a token left the cell: %s", text)
+			t.Fatal("a token left the cell")
 		}
 	}
 }
@@ -140,19 +144,19 @@ func TestAHeldTokenSignsTheNextProbeInAndNeverLeavesTheCell(t *testing.T) {
 	}
 	assertNoToken(t, app, login)
 	if !strings.Contains(login.Probe.HTTP.Body, `"id":7`) {
-		t.Fatalf("an id was masked: %s", login.Probe.HTTP.Body)
+		t.Fatal("an id was masked")
 	}
 
 	me := h.playHeld(t, guarded(heldCall, "api", heldLogin))
 	if me.Probe == nil || me.Probe.HTTP.Status != 200 {
-		t.Fatalf("the guarded route: %+v", me.Probe)
+		t.Fatal("the guarded route did not answer 200")
 	}
 	if got := app.last(t); got.Headers["Authorization"] != "Bearer "+app.access || !strings.Contains(got.Path, "o={{other}}") {
-		t.Fatalf("sent %+v", got)
+		t.Fatal("the token was not written into the request, or another placeholder was")
 	}
 	assertNoToken(t, app, me)
 	if !strings.Contains(me.Probe.HTTP.Body, `"count":7`) {
-		t.Fatalf("an ordinary number was masked: %s", me.Probe.HTTP.Body)
+		t.Fatal("an ordinary number was masked")
 	}
 }
 
@@ -164,20 +168,38 @@ func TestAHeldTokenGoesOnlyToTheServiceAndTheMachineStateThatIssuedIt(t *testing
 		"a step that held nothing": guarded(heldReset, "api", heldAgain),
 	} {
 		if r := h.playHeld(t, b); r.Probe != nil {
-			t.Fatalf("%s: answered %+v", name, r.Probe)
+			t.Fatalf("%s: answered", name)
 		}
 	}
 	c, _ := h.a.claims.Get("claim-1")
 	c.DropSessions() // what machine.reset does first
 	if r := h.playHeld(t, guarded(heldAgain, "api", heldLogin)); r.Probe != nil {
-		t.Fatalf("after a reset: %+v", r.Probe)
+		t.Fatal("after a reset: answered")
 	}
 	if sent := app.requests(); len(sent) != 1 {
-		t.Fatalf("a refused probe reached the app: %+v", sent[1:])
+		t.Fatalf("%d refused probes reached the app", len(sent)-1)
 	}
 	// The token of the old state may still be in a log: it stays masked.
 	if text, _ := redactorOf(c).String("log " + app.access); strings.Contains(text, app.access) {
 		t.Fatal("the mask was dropped with the value")
+	}
+}
+
+func TestATokenAnsweredAcrossAResetIsNotKeptAndStaysMasked(t *testing.T) {
+	h, app := heldHarness(t, protocol.FeatureHeldValues)
+	c, _ := h.a.claims.Get("claim-1")
+	app.during = c.DropSessions // machine.reset, while the sign-in is still being answered
+	login := h.playHeld(t, signIn())
+	if len(login.Held) != 0 {
+		t.Fatalf("held %q of the state before the reset", login.Held)
+	}
+	assertNoToken(t, app, login)
+	if r := h.playHeld(t, guarded(heldCall, "api", heldLogin)); r.Probe != nil {
+		t.Fatal("a token of the state before the reset was sent")
+	}
+	app.during = nil
+	if r := h.playHeld(t, func() *protocol.ProbeRunBody { b := signIn(); b.StepID = heldAgain; return b }()); len(r.Held) != 2 {
+		t.Fatalf("held %q after the reset", r.Held)
 	}
 }
 
@@ -199,6 +221,6 @@ func TestAFilledValueIsNeverExpandedAgain(t *testing.T) {
 	h.playHeld(t, b)
 	got := app.last(t)
 	if strings.Contains(got.Headers["Authorization"], app.refresh) || strings.Contains(got.Path, " ") {
-		t.Fatalf("sent %+v", got)
+		t.Fatal("a filled value was expanded again")
 	}
 }

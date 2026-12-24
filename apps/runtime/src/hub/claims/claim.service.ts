@@ -292,6 +292,13 @@ function pairUnavailable(fit: Extract<MemoryAdmission, { kind: 'pair_too_large' 
     };
 }
 
+/** Why a claim with environment bindings is not sent. Names no binding. */
+function bindingRefusal(bindings: ReadonlyArray<{ consumer: string }>, permitted: boolean): string {
+    if (!permitted) return 'This environment has secrets or test accounts (Variables & Secrets) that this kind of run may not receive, so the app was not started.';
+    const what = bindings.some((b) => b.consumer === 'app') ? 'a secret for the app' : 'secrets or test accounts';
+    return `This environment has ${what} (Variables & Secrets), and the test machine cannot receive secrets, so the app was not started.`;
+}
+
 export class ClaimService {
     tickets?: TicketService;
     /** claim.ready / claim.failed already taken, by claimId: a resend (the cell lost the ack) is acked again. Bounded. */
@@ -758,7 +765,7 @@ export class ClaimService {
             // A login binding goes only to a cell that names loginSessions: an older one would refuse the consumer at decode.
             const loginOk = !req.environmentBindings.some(b => b.consumer === 'login') || supports(session, 'loginSessions');
             if (!permitted || !loginOk || !supports(session, 'environmentBindings') || !this.opts.secretTokens)
-                return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'environment_binding_unavailable', message: 'This environment has a secret for the app (Variables & Secrets), and the test machine cannot receive secrets, so the app was not started without it.' }] };
+                return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'environment_binding_unavailable', message: bindingRefusal(req.environmentBindings, permitted) }] };
         }
         if (req.consumer === 'suite' && !supports(session, 'suite')) {
             // Nothing was sent or recorded: a cell that does not name the feature would refuse the consumer at decode.

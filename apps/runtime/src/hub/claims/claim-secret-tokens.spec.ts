@@ -649,6 +649,6 @@ describe('hubClaimTokensConfig', () => {
         expect(hubClaimTokensConfig(false, warn, {})).toBeUndefined();
         expect(warn).not.toHaveBeenCalled();
         expect(hubClaimTokensConfig(true, warn, {})).toBeUndefined();
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('RUNTIME_OPENBAO_ADDR is not set'));
+        expect(warn).toHaveBeenCalledWith('RUNTIME_OPENBAO_ADDR is not set: a cell that holds no OpenBao identity gets claims without the secrets token, and its injector refuses their secrets.');
     });
 });

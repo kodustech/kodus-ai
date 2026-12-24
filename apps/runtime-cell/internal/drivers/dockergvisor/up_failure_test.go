@@ -15,6 +15,7 @@ import (
 // failingUpDocker is a compose project whose up fails or hangs, with the
 // containers and logs a daemon would show for it.
 type failingUpDocker struct {
+	windowErr error
 	*limitsPathDocker
 	upErr      error // returned by ComposeUp; nil: wait for the context
 	progress   []string
@@ -254,6 +255,9 @@ func (f *failingUpDocker) ComposeLogsWindow(_ context.Context, _, service string
 	if !until.After(since) {
 		return nil, errors.New("an empty window")
 	}
+	if f.windowErr != nil {
+		return nil, f.windowErr
+	}
 	return []byte(f.logs[service+" before"]), nil
 }
 
@@ -270,6 +274,11 @@ func TestFailedComposeUpKeepsWhatAServiceSaidBeforeItsRestart(t *testing.T) {
 	_, err := bootFailing(t, f, 5*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "before its last restart: init: killed by signal 9") {
 		t.Fatalf("the first death is missing: %v", err)
+	}
+	f.windowErr = errors.New("synthetic-canary")
+	_, err = bootFailing(t, f, 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "before its last restart: unavailable") || strings.Contains(err.Error(), "synthetic-canary") {
+		t.Fatal("an unreadable log before the restart is not reported by the fixed text alone")
 	}
 }
 
