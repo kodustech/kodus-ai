@@ -156,7 +156,10 @@ describe('ChatConversationService', () => {
             changes: [
                 { ...reviewOf12, outcome: '✅ Done.' },
                 { ...second, outcome: '❌ Failed. Pull request not found' },
-                { ...third, outcome: '⚠️ Already answered or expired.' },
+                {
+                    ...third,
+                    outcome: '⚠️ Already answered, replaced or expired.',
+                },
             ],
         });
         expect(answer).toHaveBeenCalledWith({
@@ -164,6 +167,28 @@ describe('ChatConversationService', () => {
             answer: 'confirm',
             owner: { organizationId: 'org-1', userId: 'user-1' },
             session: expect.objectContaining({ authorization: 'Bearer jwt' }),
+        });
+    });
+
+    it('says it is their role when Kodus refuses the change', async () => {
+        const { service, answer } = setup();
+        answer.mockResolvedValue({
+            status: 'failed',
+            result: { statusCode: 403, message: 'Forbidden resource' },
+        });
+        expect(
+            await service.answer({
+                from,
+                changes: [reviewOf12],
+                answer: 'confirm',
+            }),
+        ).toMatchObject({
+            changes: [
+                {
+                    outcome:
+                        '❌ Failed. Your role in Kodus does not allow this.',
+                },
+            ],
         });
     });
 

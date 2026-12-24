@@ -74,6 +74,7 @@ import {
 import {
     CONVERSATION_FALLBACK_MESSAGE,
     CONVERSATION_PROVIDER_ERROR_MESSAGE,
+    CONVERSATION_TIMEOUT_MESSAGE,
     normalizeConversationResponse,
 } from './conversation-response.util';
 
@@ -84,6 +85,12 @@ import {
  * exploration, bounded so a stuck loop can't run away.
  */
 const CONVERSATION_MAX_STEPS = 12;
+
+/** A member can ask for several things at once, each found, read and called. */
+const MEMBER_MAX_STEPS = 20;
+
+/** Someone is waiting for the answer in a chat. */
+const MEMBER_RUN_TIMEOUT_MS = 3 * 60 * 1000;
 
 /** Of the message budget, what the first prompt may take: the rest is for
  *  the tool results of the steps after it. */
@@ -338,7 +345,9 @@ export class ConversationAgentProvider {
                 // this, one large PR overflowed the model's window (#2233).
                 await conversationCompression(windowParams),
             ],
-            maxSteps: CONVERSATION_MAX_STEPS,
+            maxSteps: memberOperations
+                ? MEMBER_MAX_STEPS
+                : CONVERSATION_MAX_STEPS,
             // Conversation keeps its own max-output default, sized to the
             // slot's window (#2233): LLM.run applies it only when the slot
             // leaves `maxOutputTokens` unset. Temperature is deliberately not
@@ -351,6 +360,7 @@ export class ConversationAgentProvider {
         // code-review and business agents (a stuck run can't run forever).
         const { ctx, cleanup } = createAgentRunContext({
             runId: `conversation:${organizationAndTeamData.organizationId}`,
+            ...(memberOperations ? { timeoutMs: MEMBER_RUN_TIMEOUT_MS } : {}),
         });
 
         try {
@@ -376,6 +386,7 @@ export class ConversationAgentProvider {
                     toolMetadata: mcp.metadata,
                     hasSandbox: Boolean(openSandbox),
                     guidance: memberOperations?.guidance,
+                    outsidePullRequest: Boolean(memberOperations),
                     priorTurns: seedMessages,
                 },
                 Math.floor(
@@ -496,9 +507,11 @@ export class ConversationAgentProvider {
             // before anyone reads the reply.
             const userFacing = response
                 ? withVerifiedOutcome(response, writes)
-                : finishReason === 'error'
-                  ? CONVERSATION_PROVIDER_ERROR_MESSAGE
-                  : CONVERSATION_FALLBACK_MESSAGE;
+                : memberOperations && ctx.signal.aborted
+                  ? CONVERSATION_TIMEOUT_MESSAGE
+                  : finishReason === 'error'
+                    ? CONVERSATION_PROVIDER_ERROR_MESSAGE
+                    : CONVERSATION_FALLBACK_MESSAGE;
 
             // Persist the exchange to `kodus-agent-sessions` (best-effort —
             // never blocks the reply). Records the turn even when it fell back,

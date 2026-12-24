@@ -7,7 +7,10 @@ import {
     ChatWithMemberUseCase,
     ProposedAction,
 } from '@libs/agents/application/use-cases/chat-with-member.use-case';
-import type { MemberSession } from '@libs/agents/infrastructure/services/agents/operations/member-api.client';
+import {
+    callAsMember,
+    type MemberSession,
+} from '@libs/agents/infrastructure/services/agents/operations/member-api.client';
 import { createThreadId } from '@libs/common/utils/thread-id';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import {
@@ -31,7 +34,12 @@ import type {
 } from './chat-channels.types';
 import { DiscordApp } from './discord/discord-app';
 import { ChatChannelsRepository } from './persistence/chat-channels.repository';
-import { describeFields } from './proposal-text';
+import {
+    describeFields,
+    namesRepository,
+    namesRule,
+    type KnownRule,
+} from './proposal-text';
 
 interface LinkedMember {
     userId: string;
@@ -111,13 +119,13 @@ export class ChatConversationService {
             if (outcome) answered += 1;
             ended.push({
                 ...change,
-                outcome: outcome ?? '⚠️ Already answered or expired.',
+                outcome: outcome ?? '⚠️ Already answered, replaced or expired.',
             });
         }
         if (!answered) {
             return {
                 settled: false,
-                text: `${from.userName}, only the person who asked can answer that, once and within 15 minutes.`,
+                text: `${from.userName}, this can no longer be answered: only the person who asked can, once, within 15 minutes, and not after asking for something else instead.`,
             };
         }
         return { settled: true, changes: ended, by: from.userName };
@@ -149,23 +157,31 @@ export class ChatConversationService {
 
     private async inWords(
         actions: ProposedAction[],
-        { organizationId, teamId }: LinkedMember,
+        member: LinkedMember,
     ): Promise<ProposedChange[]> {
-        const named = actions.some(({ fields }) =>
-            fields.some(({ name }) => name === 'repositoryId'),
-        );
-        const repositories = named
-            ? ((await this.integrationConfig.findIntegrationConfigFormatted<
-                  Repositories[]
-              >(IntegrationConfigKey.REPOSITORIES, {
-                  organizationId,
-                  teamId,
-              })) ?? [])
-            : [];
-        return actions.map(({ id, title, fields }) => ({
+        const { organizationId, teamId } = member;
+        const fields = actions.flatMap((action) => action.fields);
+        const [repositories, rules] = await Promise.all([
+            namesRepository(fields)
+                ? this.integrationConfig.findIntegrationConfigFormatted<
+                      Repositories[]
+                  >(IntegrationConfigKey.REPOSITORIES, {
+                      organizationId,
+                      teamId,
+                  })
+                : [],
+            namesRule(fields) ? rulesSeenBy(member) : [],
+        ]);
+        const known = {
+            organizationId,
+            teamId,
+            repositories: repositories ?? [],
+            rules,
+        };
+        return actions.map(({ id, title, fields: own }) => ({
             actionId: id,
             title,
-            text: describeFields(fields, { teamId, repositories }),
+            text: describeFields(own, known),
         }));
     }
 
@@ -235,10 +251,32 @@ function addressOf(userId: string): string {
     return `fd00:${groups.join(':')}`;
 }
 
+/** Without the names, the card shows the ids: it is still the same change. */
+async function rulesSeenBy({ session }: LinkedMember): Promise<KnownRule[]> {
+    try {
+        const { ok, data } = await callAsMember(
+            {
+                operationId: 'KodyRulesController_getKodyRulesIndex',
+                method: 'GET',
+                url: '/kody-rules/index',
+            },
+            session,
+        );
+        const rules = (data as { data?: unknown } | undefined)?.data;
+        return ok && Array.isArray(rules) ? rules : [];
+    } catch {
+        return [];
+    }
+}
+
+/** What Nest says when a role is refused. */
+const REFUSED = 'Forbidden resource';
+
 /** The API's own explanation of a refusal, when it gave one. */
 function reasonOf(result: unknown): string {
     if (typeof result === 'string') return result.slice(0, 300);
     const message = (result as { message?: unknown } | undefined)?.message;
     const text = Array.isArray(message) ? message.join('. ') : message;
+    if (text === REFUSED) return 'Your role in Kodus does not allow this.';
     return typeof text === 'string' ? text.slice(0, 300) : '';
 }

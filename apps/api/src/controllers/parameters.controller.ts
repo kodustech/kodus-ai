@@ -67,7 +67,7 @@ import { ListCodeReviewAutomationLabelsWithStatusUseCase } from '@libs/code-revi
 import { UpdateCodeReviewParameterRepositoriesUseCase } from '@libs/code-review/application/use-cases/configuration/update-code-review-parameter-repositories-use-case';
 import { UpdateOrCreateCodeReviewParameterUseCase } from '@libs/code-review/application/use-cases/configuration/update-or-create-code-review-parameter-use-case';
 import { PreviewPrSummaryUseCase } from '@libs/code-review/application/use-cases/summary/preview-pr-summary.use-case';
-import { ParametersKey } from '@libs/core/domain/enums';
+import { LanguageValue, ParametersKey } from '@libs/core/domain/enums';
 import {
     checkPermissions,
     checkRepoPermissions,
@@ -128,7 +128,8 @@ export class ParametersController {
     @Post('/create-or-update')
     @ApiOperation({
         summary: 'Create or update parameter',
-        description: 'Create or update a parameter configuration by key.',
+        description:
+            'Create or update a parameter configuration by key. `language_config` is the language Kody writes reviews and comments in, for the whole team; its value is one of the language codes. Code review settings have their own operation, `create-or-update-code-review`.',
     })
     @ApiCreatedResponse({ type: ParametersStoredResponseDto })
     @ApiBody({
@@ -141,7 +142,10 @@ export class ParametersController {
                     enum: Object.values(ParametersKey),
                 },
                 configValue: {
-                    type: 'object',
+                    oneOf: [
+                        { type: 'object' },
+                        { type: 'string', enum: Object.values(LanguageValue) },
+                    ],
                 },
                 organizationAndTeamData: {
                     type: 'object',

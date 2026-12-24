@@ -3,20 +3,29 @@ import {
     buildOperationTools,
     CALL_OPERATION_TOOL,
     FIND_OPERATIONS_TOOL,
+    operationsGuidance,
+    WITHDRAW_TOOL,
+    type WaitingChange,
 } from './operation-tools';
 import { documentFixture } from './operations.fixture';
 
-function setup(result: unknown = { ok: true, status: 200, data: { n: 1 } }) {
+function setup(
+    result: unknown = { ok: true, status: 200, data: { n: 1 } },
+    waiting: WaitingChange[] = [],
+) {
     const read = jest.fn().mockResolvedValue(result);
     const propose = jest.fn().mockResolvedValue(undefined);
+    const withdraw = jest.fn().mockResolvedValue(true);
     const tools = buildOperationTools({
+        waiting,
+        withdraw,
         operations: buildOperationCatalog(documentFixture),
         read,
         propose,
     });
     const run = (name: string, args: unknown) =>
         (tools[name].execute as any)(args, {}) as Promise<string>;
-    return { read, propose, run };
+    return { read, propose, run, tools, withdraw };
 }
 
 const UPDATE = {
@@ -25,7 +34,34 @@ const UPDATE = {
     body: { title: 'x' },
 };
 
+const WAITING: WaitingChange = {
+    id: 'a1',
+    title: 'Update a rule',
+    request: {
+        operationId: UPDATE.operation,
+        method: 'PUT',
+        url: '/kody-rules/r1',
+        body: { title: 'x' },
+    },
+};
+
 describe('operation tools', () => {
+    it('takes back only what is waiting, and only when something is', async () => {
+        expect(setup().tools[WITHDRAW_TOOL]).toBeUndefined();
+        expect(operationsGuidance([])).not.toContain(WITHDRAW_TOOL);
+        expect(operationsGuidance([WAITING])).toContain(
+            '- a1: Update a rule. PUT /kody-rules/r1 {"title":"x"}',
+        );
+
+        const { run, withdraw } = setup(undefined, [WAITING]);
+        expect(await run(WITHDRAW_TOOL, { ids: ['a1', 'a2'] })).toMatch(
+            /^NOT done/,
+        );
+        expect(withdraw).not.toHaveBeenCalled();
+        expect(await run(WITHDRAW_TOOL, { ids: ['a1'] })).toMatch(/^Done/);
+        expect(withdraw).toHaveBeenCalledWith(['a1']);
+    });
+
     it('gives the input of the matches it finds', async () => {
         const found = JSON.parse(
             await setup().run(FIND_OPERATIONS_TOOL, { query: 'update rule' }),

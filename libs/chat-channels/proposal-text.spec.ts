@@ -1,7 +1,12 @@
 import { describeFields, titleOf } from './proposal-text';
 
 const known = {
+    organizationId: 'org-1',
     teamId: 'team-1',
+    rules: [
+        { uuid: 'r1', title: 'No console.log' },
+        { uuid: 'r2', title: 'Tests for endpoints' },
+    ],
     repositories: [{ id: '7', name: 'api', full_name: 'acme/api' }],
 };
 const describeCall = (call: object) =>
@@ -15,6 +20,28 @@ describe('describeFields', () => {
         expect(
             describeCall({ teamId: 'team-1', repositoryId: 7, prNumber: 3 }),
         ).toBe('Repository: acme/api · PR number: 3');
+    });
+
+    it('says rules by their titles, and their ids only when one is not known', () => {
+        expect(describeCall({ ruleIds: ['r1', 'r2'], status: 'paused' })).toBe(
+            'Rule: No console.log, Tests for endpoints · Status: paused',
+        );
+        expect(describeCall({ ruleIds: ['r1', 'r9'] })).toBe(
+            'Rule IDs: r1, r9',
+        );
+        expect(describeCall({ uuid: 'r1', title: 'No logs' })).toBe(
+            'Existing rule: No console.log · Title: No logs',
+        );
+    });
+
+    it('leaves out the workspace they are in, however it is written, and no other', () => {
+        const at = (organizationId: string) =>
+            describeCall({
+                organizationAndTeamData: { organizationId, teamId: 'team-1' },
+                name: 'x',
+            });
+        expect(at('org-1')).toBe('Name: x');
+        expect(at('org-2')).toContain('Organization ID: org-2');
     });
 
     it('leaves nothing else out: another team, an unknown repository, empty values', () => {

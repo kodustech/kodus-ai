@@ -14,6 +14,9 @@ function setup(found: unknown = null) {
         create: jest.fn(async (doc: object) => ({ _id: ID, ...doc })),
         updateOne: jest.fn(() => ({ exec: async () => undefined })),
         findOneAndUpdate: jest.fn(() => ({ exec: async () => found })),
+        find: jest.fn(() => ({
+            sort: () => ({ exec: async () => (found ? [found] : []) }),
+        })),
     };
     return { model, repository: new PendingActionRepository(model as any) };
 }
@@ -58,6 +61,24 @@ describe('PendingActionRepository', () => {
             { _id: ID, status: 'running' },
             { $set: { status: 'done' } },
         );
+    });
+
+    it('lists only what this member can still answer in the thread', async () => {
+        const { repository, model } = setup({
+            _id: ID,
+            title: 't',
+            request: JSON.stringify(request),
+            threadId: 'th',
+        });
+        expect(await repository.listPending(owner, 'th')).toMatchObject([
+            { id: ID, request },
+        ]);
+        expect(model.find).toHaveBeenCalledWith({
+            ...owner,
+            threadId: 'th',
+            status: 'pending',
+            expiresAt: { $gt: expect.any(Date) },
+        });
     });
 
     it('does not query for something that is not an id', async () => {

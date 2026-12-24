@@ -22,7 +22,7 @@ import {
 import { OperationCatalogService } from '../../infrastructure/services/agents/operations/operation-catalog.service';
 import {
     buildOperationTools,
-    OPERATIONS_GUIDANCE,
+    operationsGuidance,
 } from '../../infrastructure/services/agents/operations/operation-tools';
 import { ConversationAgentUseCase } from './conversation-agent.use-case';
 
@@ -72,6 +72,9 @@ export class ChatWithMemberUseCase implements IUseCase {
             organizationId: organizationAndTeamData.organizationId,
             userId,
         };
+        const waiting = await this.pendingActions.listPending(owner, threadId);
+        const withdraw = async (id: string) =>
+            Boolean(await this.pendingActions.claim(owner, id, 'cancelled'));
         const asked: OperationRequest[] = [];
         const proposed: ProposedAction[] = [];
 
@@ -84,6 +87,13 @@ export class ChatWithMemberUseCase implements IUseCase {
                 if (asked.some((r) => isDeepStrictEqual(r, request))) return;
                 asked.push(request);
                 try {
+                    // Asked again, it is shown again: only the new one counts,
+                    // or confirming both would run it twice.
+                    for (const { id, request: before } of waiting) {
+                        if (isDeepStrictEqual(before, request)) {
+                            await withdraw(id);
+                        }
+                    }
                     const action = await this.pendingActions.create(owner, {
                         title: operation.summary,
                         request,
@@ -99,6 +109,9 @@ export class ChatWithMemberUseCase implements IUseCase {
                     throw error;
                 }
             },
+            waiting,
+            withdraw: async (ids) =>
+                (await Promise.all(ids.map(withdraw))).every(Boolean),
         });
 
         const reply: string = await this.agent.execute({
@@ -107,7 +120,10 @@ export class ChatWithMemberUseCase implements IUseCase {
             prompt: redactKeys(input.message),
             organizationAndTeamData,
             thread: { id: threadId, metadata: { channel: input.channel } },
-            memberOperations: { tools, guidance: OPERATIONS_GUIDANCE },
+            memberOperations: {
+                tools,
+                guidance: operationsGuidance(waiting),
+            },
         });
 
         return { reply, actions: proposed };

@@ -73,6 +73,24 @@ export class PendingActionRepository {
         return doc ? toAction(doc) : null;
     }
 
+    /** What this member was asked to confirm in a thread and still can. */
+    async listPending(
+        owner: PendingActionOwner,
+        threadId: string,
+    ): Promise<PendingAction[]> {
+        const docs = await this.model
+            .find({
+                organizationId: owner.organizationId,
+                userId: owner.userId,
+                threadId,
+                status: 'pending',
+                expiresAt: { $gt: new Date() },
+            })
+            .sort({ createdAt: 1 })
+            .exec();
+        return docs.map(toAction);
+    }
+
     async finish(id: string, status: 'done' | 'failed'): Promise<void> {
         await this.model
             .updateOne({ _id: id, status: 'running' }, { $set: { status } })

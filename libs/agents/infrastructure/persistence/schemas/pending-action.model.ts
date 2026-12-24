@@ -63,6 +63,12 @@ PendingActionSchema.index(
     },
 );
 
+/** What waits for an answer in a thread, read at each of its messages. */
+PendingActionSchema.index(
+    { threadId: 1, status: 1 },
+    { name: 'threadId_status', background: true },
+);
+
 export const PendingActionModelInstance = {
     name: PendingActionModel.name,
     schema: PendingActionSchema,
