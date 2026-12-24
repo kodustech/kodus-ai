@@ -26,6 +26,7 @@ import {
     type CanaryVault,
     CanaryLeakError,
 } from '../canary/canary';
+import { routeWordsOf } from '@libs/runtime/planner/known-access';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { stableStepId } from '../run/step-id';
 import type { SecretOpener } from '../secrets/sealed-tokens';
@@ -247,7 +248,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
         const base = call.live;
         const live: LivePlanner | undefined = base && {
             exec: (commands) => orStop(base.exec(commands)),
-            rehearse: (probes) => orStop(base.rehearse(probes)),
+            rehearse: (probes) => orStop(base.rehearse(probes, routeWords)),
             ...(base.browse ? { browse: (request) => orStop(base.browse!(request)) } : {}),
             ...(base.knownAccess ? { knownAccess: base.knownAccess } : {}),
             ...(base.holdsAppSecret ? { holdsAppSecret: true } : {}),
@@ -323,6 +324,8 @@ export class WorkerRunPlanClient implements RunPlanClient {
             tree.catch(() => (tree = undefined));
             return tree;
         };
+        // A tree that cannot be listed leaves the common words: what it would have confirmed is not kept.
+        const routeWords = async () => routeWordsOf((await baseTree().catch(() => null)) ?? []);
         let baseFiles: Promise<Set<string> | null> | undefined;
         const batched: Pick<RepoReader, 'paths' | 'readMany'> = {
             paths: async () => {

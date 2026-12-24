@@ -266,7 +266,7 @@ describe('a sign-in whose signed-in page nobody saw', () => {
         expect(h.checked[0]).toMatchObject({ role: 'admin', target: { service: 'web' }, steps: [{ goto: '/login' }, { waitFor: '#email' }] });
     });
 
-    it.each([['the form shows again', page('observed', 2)], ['nothing answered', { code: 'cell_lost', stepId: 's' }], ['the browser did not run', page('unavailable', 0)]])('is not saved when %s, and the model reads nothing of the page', async (_why, check) => {
+    it.each([['the form shows again', page('observed', 2)], ['nothing answered', { code: 'cell_lost', stepId: 's' }], ['the browser did not run', page('unavailable', 0)], ['the page never opened', page('timeout', 0)], ['the page failed to open', page('failed', 0)]])('is not saved when %s, and the model reads nothing of the page', async (_why, check) => {
         const h = await learn(check);
         expect(h.r).toMatchObject({ status: 'failed', code: 'not_signed_in' });
         expect(h.saved).toEqual([]);

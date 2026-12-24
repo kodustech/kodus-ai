@@ -71,6 +71,22 @@ export async function readRuntimeRpc(
 }
 /** Waits before asking again when the API's request limit refused a call: past its window, well inside a planning. */
 const RATE_LIMIT_WAITS_MS = [1_000, 2_000, 4_000, 8_000, 16_000];
+/** The longest wait a Retry-After is followed for; the caller's signal still ends it. */
+const RETRY_AFTER_MAX_MS = 60_000;
+/** What the refusal asks to wait, in seconds or as a date; 0 when it says nothing readable. */
+export function retryAfterMs(response: Response): number {
+    const said = response.headers.get('retry-after')?.trim();
+    if (!said) return 0;
+    const ms = /^\d+$/.test(said)
+        ? Number(said) * 1_000
+        : Date.parse(said) - Date.now();
+    return ms > 0 ? Math.min(ms, RETRY_AFTER_MAX_MS) : 0;
+}
+/** A text cut in the middle of an emoji holds half a character, which some model APIs refuse: the half becomes the replacement character. */
+const wellFormed = <T>(value: T): T =>
+    JSON.parse(JSON.stringify(value), (_key, v: unknown) =>
+        typeof v === 'string' ? v.toWellFormed() : v,
+    ) as T;
 
 /**
  * A call to the product, asked again while its request limit refuses it. That limit answers in front of the routes, with
@@ -88,8 +104,11 @@ export async function pastRequestLimit(
             /json/i.test(response.headers.get('content-type') ?? 'json')
         )
             return response;
+        const asked = retryAfterMs(response);
         await response.text();
-        await sleep(ms * (1 + Math.random() / 4), undefined, { signal });
+        await sleep(Math.max(asked, ms) * (1 + Math.random() / 4), undefined, {
+            signal,
+        });
     }
     return ask();
 }
@@ -113,7 +132,7 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
     async complete(
         call: Parameters<WorkerModelTurnClient['complete']>[0],
     ): Promise<ModelTurnResponse> {
-        const request = parseModelTurnRequest(call.request);
+        const request = parseModelTurnRequest(wellFormed(call.request));
         if (request.scope.runId !== call.runId)
             throw new LlmUnavailableError('Model turn scope mismatch');
         const bait = this.opts.canaries.forRun(call);

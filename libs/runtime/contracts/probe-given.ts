@@ -133,7 +133,7 @@ export function captureHoldOf(r: GivenRequest): ProbeHold['capture'] {
 /** The held values a request uses, for the cell to write in; undefined when it uses none. */
 export function fillHoldOf(probe: Probe, held: GivenHeld): ProbeHold['fill'] {
     if (probe.spec.kind !== 'http') return undefined;
-    const names = [...new Set(usedBy(probe.spec))].filter((n) => n in held);
+    const names = [...new Set(usedBy(probe.spec))].filter((n) => Object.hasOwn(held, n));
     return names.length ? names.map((name) => ({ name, from: held[name] })) : undefined;
 }
 
@@ -141,11 +141,11 @@ export function fillHoldOf(probe: Probe, held: GivenHeld): ProbeHold['fill'] {
 function fill(text: string, vars: GivenVars, encode: boolean, held: GivenHeld = {}): string | undefined {
     let missing = false;
     const out = text.replace(PLACEHOLDER, (_m, name: string) => {
-        if (!(name in vars)) {
+        if (!Object.hasOwn(vars, name)) {
             missing = true;
             return '';
         }
-        return encode && !(name in held) ? encodeURIComponent(vars[name]) : vars[name];
+        return encode && !Object.hasOwn(held, name) ? encodeURIComponent(vars[name]) : vars[name];
     });
     return missing ? undefined : out;
 }
@@ -164,7 +164,7 @@ function filled<T extends { path: string; body?: string; headers?: Record<string
     }
     if (path === undefined || (r.body !== undefined && body === undefined)) return undefined;
     // The cell writes a held value wherever the request reads its name: a captured value that reads as one adds no place to it.
-    const places = (text: string | undefined) => usedIn(text).filter((n) => n in held).length;
+    const places = (text: string | undefined) => usedIn(text).filter((n) => Object.hasOwn(held, n)).length;
     if (places(path) !== places(r.path) || places(body) !== places(r.body) || Object.entries(headers).some(([k, v]) => places(v) !== places(r.headers?.[k]))) return undefined;
     const out = { ...r, path, ...(r.body !== undefined ? { body } : {}), ...(r.headers ? { headers } : {}) };
     return HttpProbeSchema.shape.path.safeParse(out.path).success && Object.values(headers).every((v) => HttpProbeSchema.shape.headers.safeParse({ x: v }).success) ? out : undefined;
