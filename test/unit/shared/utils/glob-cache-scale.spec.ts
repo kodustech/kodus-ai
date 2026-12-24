@@ -47,6 +47,13 @@ const DEFAULT_IGNORE_PATHS: string[] = (
     ) as { ignorePaths: string[] }
 ).ignorePaths;
 
+function normalizePath(filename: string): string {
+    return (filename || '')
+        .replace(/\\/g, '/')
+        .replace(/^\.\/+/, '')
+        .replace(/^\/+/, '');
+}
+
 /** The matching rule glob-utils implements, with no cache at all. */
 function referenceMatch(
     filename: string,
@@ -56,10 +63,7 @@ function referenceMatch(
     if (!patterns || patterns.length === 0) {
         return false;
     }
-    const normalized = (filename || '')
-        .replace(/\\/g, '/')
-        .replace(/^\.\/+/, '')
-        .replace(/^\/+/, '');
+    const normalized = normalizePath(filename);
     for (const pattern of patterns) {
         const matcher = actualPicomatch(pattern, {
             dot: true,
@@ -365,12 +369,23 @@ describe('glob-utils literal prefilter (2026-11-23 stall)', () => {
             const match = caseInsensitive
                 ? isFileMatchingGlobCaseInsensitive
                 : isFileMatchingGlob;
-            const files = nearMisses();
-            const mismatches = files.filter(
-                (file) =>
-                    match(file, DEFAULT_IGNORE_PATHS) !==
-                    referenceMatch(file, DEFAULT_IGNORE_PATHS, caseInsensitive),
+            // This corpus has a fixed, valid pattern list. Keep picomatch
+            // independent of the production cache and prefilter. Invalid
+            // pattern tests above still exercise the uncached reference.
+            const reference = DEFAULT_IGNORE_PATHS.map((pattern) =>
+                actualPicomatch(pattern, {
+                    dot: true,
+                    nocase: caseInsensitive,
+                }),
             );
+            const files = nearMisses();
+            const mismatches = files.filter((file) => {
+                const normalized = normalizePath(file);
+                return (
+                    match(file, DEFAULT_IGNORE_PATHS) !==
+                    reference.some((matcher) => matcher(normalized))
+                );
+            });
             expect(mismatches).toEqual([]);
             // The corpus exercises both outcomes.
             expect(files.some((f) => match(f, DEFAULT_IGNORE_PATHS))).toBe(
