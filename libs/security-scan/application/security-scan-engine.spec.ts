@@ -802,10 +802,10 @@ describe('SecurityScanEngine', () => {
         expect(result.stoppedByBudget).toBe(true);
         expect(result.finished).toBe(false);
         expect(result.progress.map((p) => p.state)).toEqual([
-            'skipped_budget',
+            'done',
             'skipped_budget',
         ]);
-        expect(result.examinedFiles).toEqual([]);
+        expect(runLens).toHaveBeenCalledTimes(1);
         expect(meter.snapshot().usd).toBeLessThanOrEqual(0.2);
     });
 
@@ -5109,19 +5109,34 @@ describe('SecurityScanEngine lens admission, forecast and trace', () => {
         );
     });
 
-    it('refuses nothing before 8 lenses have shown what they cost', async () => {
+    it('starts at a low limit only the lenses it can see through, from what the last scan paid for one', async () => {
         const runLens = costedLens();
-        // Room for 4 lenses only: with fewer than 8 recorded, the meter's own
-        // cap is the only one, as before.
-        const meter = new ScanBudgetMeter({ maxUsd: 0.45 }, RATES);
-
-        const result = await run(runLens, meter, {
-            units: unitsOf(6, ['authz']),
-            progress: [],
-        });
+        // Room for 2 lenses at 0.10 each: started together, all 6 would be
+        // cut and the whole limit spent on none.
+        const result = await run(
+            runLens,
+            new ScanBudgetMeter({ maxUsd: 0.25 }, RATES),
+            {
+                units: unitsOf(6, ['authz']),
+                progress: [],
+                lensCostBasis: { usdPerLensRun: 0.1 },
+            },
+        );
 
         expect(result.stoppedByBudget).toBe(true);
-        expect(runLens.done.length).toBeGreaterThan(0);
+        expect(runLens.cut).toEqual([]);
+        expect(runLens.done).toHaveLength(2);
+    });
+
+    it('starts one lens even when the limit is under what it is expected to cost', async () => {
+        const runLens = costedLens();
+        await run(runLens, new ScanBudgetMeter({ maxUsd: 0.15 }, RATES), {
+            units: unitsOf(3, ['authz']),
+            progress: [],
+            lensCostBasis: { usdPerLensRun: 5 },
+        });
+        expect(runLens.done).toHaveLength(1);
+        expect(runLens.cut).toEqual([]);
     });
 
     it('a carried-on scan runs exactly the lenses not yet run: none twice, none lost', async () => {

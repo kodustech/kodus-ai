@@ -532,11 +532,16 @@ export function lensRunsOf(
  * read in part and runs again from the start in the carried-on scan.
  *
  * Costs are in whatever unit the scan is capped in (USD, or tokens). Before
- * MIN_LENSES_FOR_MEAN lenses there is no dear end to speak of: nothing is
- * refused here, and the meter's own cap is the only one.
+ * MIN_LENSES_FOR_MEAN lenses there is no dear end to speak of: what a lens is
+ * expected to cost stands in for it, or a low limit would start lenses at
+ * once that it can only cut, and end with none read. One that runs alone is
+ * never refused then: an expectation is no reason to read nothing.
  */
 export class LensCostLedger {
     private readonly costs: number[] = [];
+
+    /** `expected`: what one lens should cost, when something says. */
+    constructor(private readonly expected?: number) {}
 
     /** `checks`: how many the run concluded; each takes its share of the cost. */
     record(cost: number, checks = 1): void {
@@ -583,7 +588,14 @@ export class LensCostLedger {
         /** Checks the run about to start holds. */
         checks = 1,
     ): boolean {
-        if (headroom === undefined || !this.ready) return true;
+        if (headroom === undefined) return true;
+        if (!this.ready) {
+            if (!this.expected || !inFlight) return true;
+            // Each lens that ended corrects the expectation.
+            const each =
+                (this.expected + this.mean * this.count) / (1 + this.count);
+            return headroom - inFlight * each >= each * checks;
+        }
         return headroom - inFlight * this.mean >= this.p80 * checks;
     }
 }

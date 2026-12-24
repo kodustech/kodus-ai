@@ -705,7 +705,15 @@ export class SecurityScanEngine {
             ? fullListing.filter((f) => !generated.includes(f))
             : fullListing;
         const existingFiles = new Set(listing);
-        this.gate = { ledger: new LensCostLedger(), inFlight: 0 };
+        const typical = params.meter.priceOf(TYPICAL_LENS_RUN_USAGE);
+        this.gate = {
+            ledger: new LensCostLedger(
+                params.meter.headroom()?.unit === 'usd'
+                    ? (params.lensCostBasis?.usdPerLensRun ?? typical.usd)
+                    : typical.tokens,
+            ),
+            inFlight: 0,
+        };
         this.trace = emptyTrace(LENS_MAX_STEPS);
         let forecast: PlanForecast | undefined = params.forecast;
         // Our own checklists for the frameworks this repository uses.
