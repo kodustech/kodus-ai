@@ -16,6 +16,8 @@ import (
 type killedDocker struct {
 	*memDocker
 	onRun, onConnect func()
+	// refused runs as Docker refuses a create.
+	refused func()
 	// answers holds a create's answer back once the container is there.
 	answers chan struct{}
 	late    []func()
@@ -28,6 +30,10 @@ func (k *killedDocker) RunHolder(ctx context.Context, h dockercli.HolderSpec) (d
 		c, err := k.memDocker.RunHolder(ctx, h)
 		if k.answers != nil && err == nil {
 			<-k.answers
+		}
+		if k.refused != nil && err != nil {
+			k.refused()
+			k.refused = nil
 		}
 		return c, err
 	}
@@ -44,6 +50,20 @@ func (k *killedDocker) NetworkConnect(ctx context.Context, network, container st
 	k.onConnect()
 	k.onConnect = nil
 	return "", errKilled
+}
+
+// NetworkCreate stamps the network, as the daemon does.
+func (k *killedDocker) NetworkCreate(ctx context.Context, n dockercli.NetworkSpec) error {
+	err := k.memDocker.NetworkCreate(ctx, n)
+	if err == nil {
+		k.mu.Lock()
+		if k.networkCreated == nil {
+			k.networkCreated = map[string]time.Time{}
+		}
+		k.networkCreated[n.Name] = time.Now()
+		k.mu.Unlock()
+	}
+	return err
 }
 
 // As the real client: a command under a cancelled context never runs.
@@ -109,7 +129,7 @@ func TestAContainerThatComesAfterTheClaimsReturnGivesItsNameBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
-	docker.plant(dockercli.Container{ID: "clate", Name: machineName(spec)})
+	docker.plant(dockercli.Container{ID: "clate", Name: machineName(spec), StartedAt: time.Now(), Labels: map[string]string{"kodus.cell": "cell-1", "kodus.claim": "claim-1"}})
 	ref, err := d.Create(context.Background(), spec)
 	if err != nil || ref.DriverRef == "clate" {
 		t.Fatalf("ref %+v err %v", ref, err)
@@ -147,6 +167,82 @@ func TestAClaimCancelledAtItsNetworkComesBackToTheHost(t *testing.T) {
 		t.Fatalf("the cancelled claim's network stays: %v", docker.networks)
 	}
 	takeClaim(t, d)
+}
+
+// started gives the claim's running container the time the daemon would.
+func (k *killedDocker) started(name string, at time.Time) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	c := k.containers[name]
+	c.StartedAt = at
+	k.containers[name] = c
+	return c.ID
+}
+
+func (k *killedDocker) id(name string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.containers[name].ID
+}
+
+// The retry of a claim that is up, cancelled in its turn: Docker refuses the
+// name, or its client is killed before it can. The first try's machine stays.
+func TestACancelledRetryLeavesTheRunningMachine(t *testing.T) {
+	d, docker := killedRig(t)
+	takeClaim(t, d)
+	n := driver.ClaimNetwork{WorkloadGroupID: networkName("claim-1"), ObserverGroupID: networkName("claim-1")}
+	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
+	first := docker.started(machineName(spec), time.Now())
+	for _, onRun := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		if onRun {
+			docker.onRun = cancel
+		} else {
+			docker.refused = cancel
+		}
+		if _, err := d.Create(ctx, spec); err == nil {
+			t.Fatal("created a live machine again")
+		}
+		cancel()
+		if got := docker.id(machineName(spec)); got != first {
+			t.Fatalf("the running machine was %q, is %q (client killed: %v)", first, got, onRun)
+		}
+	}
+}
+
+// A cell that restarted knows none of its claims. A claim sent again then finds
+// its own network and machine up: they are not what a cancelled try left.
+func TestAClaimFromBeforeARestartIsNotALeftover(t *testing.T) {
+	before, docker := killedRig(t)
+	takeClaim(t, before)
+	n := driver.ClaimNetwork{WorkloadGroupID: networkName("claim-1"), ObserverGroupID: networkName("claim-1")}
+	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
+	first := docker.started(machineName(spec), time.Now())
+	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir(), EgressContainer: "kodus-egress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"}); !dockercli.NameTaken(err) {
+		t.Fatalf("prepared over a running claim: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, c := range []context.Context{context.Background(), ctx} {
+		if c != ctx {
+			docker.onRun = nil
+		} else {
+			docker.onRun = cancel
+		}
+		if _, err := d.Create(c, spec); err == nil {
+			t.Fatal("created over a running claim")
+		}
+		if got := docker.id(machineName(spec)); got != first {
+			t.Fatalf("the claim's machine was %q, is %q", first, got)
+		}
+	}
+	if _, ok := docker.networks[n.WorkloadGroupID]; !ok {
+		t.Fatal("the running claim lost its network")
+	}
 }
 
 // Two creates of one machine: the second waits for the first, whose container
@@ -208,4 +304,37 @@ func TestACreateNeverTakesAnothersContainerForALeftover(t *testing.T) {
 		t.Fatalf("a cancelled call waits on: %v", err)
 	}
 	release()
+}
+
+// goneStates records the machines the build state was told are gone.
+type goneStates struct {
+	noStates
+	gone []string
+}
+
+func (g *goneStates) MachineGone(machine string) { g.gone = append(g.gone, machine) }
+
+// A destroy that Docker does not answer still lets the machine's build work go:
+// nothing else would, once the sweep has taken the machine.
+func TestADestroyThatFailsEarlyLetsTheBuildWorkGo(t *testing.T) {
+	r := &recorder{answers: map[string]string{"info": `{"runsc":{}}`}}
+	down := false
+	d, err := New(context.Background(), dockercli.CLI{Run: func(ctx context.Context, stdin []byte, bin string, args ...string) ([]byte, error) {
+		if down {
+			return nil, errors.New("Cannot connect to the Docker daemon")
+		}
+		return r.run(ctx, stdin, bin, args...)
+	}}, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := &goneStates{}
+	d.states, down = states, true
+	name := machineName(spec())
+	if err := d.Destroy(context.Background(), driver.MachineRef{MachineID: name}); err == nil {
+		t.Fatal("destroyed with Docker down")
+	}
+	if len(states.gone) != 1 || states.gone[0] != name {
+		t.Fatalf("gone %v", states.gone)
+	}
 }

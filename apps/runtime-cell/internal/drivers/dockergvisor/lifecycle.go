@@ -135,7 +135,7 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 		h.AlsoOn = []string{observerNet}
 	}
 	c, err := d.backend.Create(ctx, h)
-	if dockercli.NameTaken(err) && d.leftMachine(name) {
+	if dockercli.NameTaken(err) && d.leftMachine(ctx, name) {
 		if err = d.backend.Discard(ctx, name); err == nil {
 			c, err = d.backend.Create(ctx, h)
 		}
@@ -144,7 +144,9 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 		if ctx.Err() != nil {
 			cleanup, cancel := cleanupContext(ctx)
 			defer cancel()
-			err = errors.Join(err, d.backend.Discard(cleanup, name))
+			if d.leftMachine(cleanup, name) {
+				err = errors.Join(err, d.backend.Discard(cleanup, name))
+			}
 		}
 		return driver.MachineRef{}, err
 	}
@@ -241,11 +243,11 @@ func (d *Driver) Reset(ctx context.Context, ref driver.MachineRef, snap driver.S
 // Destroy takes the project down and removes the holder, only when every
 // container under that name is this cell's.
 func (d *Driver) Destroy(ctx context.Context, ref driver.MachineRef) error {
+	defer d.states.MachineGone(ref.MachineID)
 	exists, err := d.owned(ctx, ref.MachineID)
 	if err != nil {
 		return err
 	}
-	defer d.states.MachineGone(ref.MachineID)
 	// A machine whose data a bake is copying keeps its volumes past the
 	// down; whichever of the two finishes last removes them.
 	d.mu.Lock()

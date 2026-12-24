@@ -134,9 +134,11 @@ type Store struct {
 
 	// parked is the work a released view leaves, by its machine, until the
 	// machine is gone (parked.go); due holds the states whose next spare
-	// Evict makes.
-	parked map[string]parkedWork
-	due    map[string]bool
+	// Evict makes. live are the machines that took a view and are not gone.
+	parkViews bool
+	parked    map[string]parkedWork
+	due       map[string]bool
+	live      map[string]bool
 
 	// warming are the background reads of Warm (warm.go).
 	warming sync.WaitGroup
@@ -198,6 +200,10 @@ type Config struct {
 	// take it (spare.go). Only with a mounter whose view is a plain
 	// directory (a clone): a mounted overlay cannot be moved.
 	SpareViews bool
+	// ParkViews leaves a released view's removal and the next spare until the
+	// view's machine is gone (parked.go): only for a host thrown away with its
+	// claim. On any other the next build would find no spare.
+	ParkViews bool
 }
 
 // New also unmounts the overlays a crashed cell left (see
@@ -219,7 +225,7 @@ func New(c Config) (*Store, error) {
 		root: c.Root, views: views, self: c.CellID, cell: cell, minFree: c.MinFree, builderDir: c.BuilderDir, mounter: c.Mounter, freeBytes: c.FreeBytes,
 		clock: clock.Or(c.Clock), log: c.Log, seedWait: c.SeedWait, holds: map[string]*stateHold{},
 		removing: map[string]bool{}, removeAll: os.RemoveAll,
-		spareViews: c.SpareViews, gen: map[string]uint64{}, spares: map[string]spareView{}, making: map[string]bool{},
+		spareViews: c.SpareViews, parkViews: c.ParkViews, live: map[string]bool{}, gen: map[string]uint64{}, spares: map[string]spareView{}, making: map[string]bool{},
 		parked: map[string]parkedWork{}, due: map[string]bool{},
 		evicted: map[string]Evicted{},
 	}
@@ -293,6 +299,7 @@ func (s *Store) Acquire(ctx context.Context, req Request) (State, bool) {
 		s.log.Warn("build.state.missing", "machine", req.Machine, "service", req.Service, "evicted", false, "cell", s.cell(), "key", filepath.Base(dir), "others", s.stateCount())
 		return State{}, false
 	}
+	s.machineLives(req.Machine)
 	base := filepath.Join(s.views, "machine", req.Machine, req.Service)
 	st := State{Dir: filepath.Join(base, "merged"), Mode: ModeOverlay, env: dir, overlay: base, machine: req.Machine}
 	upper, work := filepath.Join(base, "upper"), filepath.Join(base, "work")
@@ -359,7 +366,11 @@ func (s *Store) Release(st State) {
 			s.quarantine(stuckOverlay{target: st.Dir, base: st.overlay, env: st.env})
 			return
 		}
-		s.parkView(st)
+		if s.parkViews {
+			s.parkView(st)
+		} else {
+			s.removeView(st)
+		}
 	}
 	if seeds && st.Fresh {
 		// The build made the state from none: what that took is what evicting
@@ -367,10 +378,29 @@ func (s *Store) Release(st State) {
 		s.recordRebuild(st.env, s.clock.Now().Sub(st.since))
 	}
 	s.unlock(st.env, seeds)
-	if seeds {
-		// The next build of this environment finds its view made. After a view,
-		// that waits for the view's machine to go (parked.go).
+	if seeds || !s.parkViews {
+		// The next build of this environment finds its view made. Where views
+		// are parked, that waits for the view's machine to go (parked.go).
 		s.makeSpare(st.env)
+	}
+}
+
+// removeView takes a released view out of the tree and deletes it after,
+// off the build's path: a clone of a large state holds hundreds of thousands
+// of entries, and deleting them took about 25 s of a PR side's boot on a
+// large TypeScript monorepo. Nothing reads it any more (it is unmounted, and a
+// clone shares no file with the state), so only its bytes wait. What a
+// restart interrupts stays in the trash, which Evict empties.
+func (s *Store) removeView(st State) {
+	s.mu.Lock()
+	trash, err := s.trashLocked(st.overlay, "view")
+	if err == nil {
+		s.removeLaterLocked(trash, "build.state.view", st.machine)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		// Not in the trash: removed here, as before.
+		_ = os.RemoveAll(st.overlay)
 	}
 }
 
@@ -395,12 +425,12 @@ func (s *Store) removeLaterLocked(trash, event, machine string) {
 	}()
 }
 
-// WaitRemovals returns once every dropped spare's removal has ended, for a
+// WaitRemovals returns once every removal in the background has ended, for a
 // caller that must see the disk settled (a test, a cell that stops).
 func (s *Store) WaitRemovals() { s.removals.Wait() }
 
 // Settle returns once no spare is being made, no state is being warmed and
-// every dropped spare's removal has ended: the store's background work, which the driver's
+// every removal in the background has ended: the store's background work, which the driver's
 // Shutdown waits for.
 func (s *Store) Settle() {
 	s.WaitSpares()

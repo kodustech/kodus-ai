@@ -186,6 +186,22 @@ describe('short Cypress CI batches', () => {
         expect(together).toBe(3);
     });
 
+    // Due after half its specs alone, a pull of one short spec was late before Cypress had launched.
+    it("lets a pull's runner start before it counts as late", async () => {
+        const w = world({ specs, slowdown: (claim) => (claim === 'claim:suite:sr-1:0' ? 20 : 1) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w, 12_000);
+        const late: Array<{ msg: string; specs: number; ranMs: number; dueMs: number }> = [];
+        (w.engine as unknown as { d: { log?: (e: (typeof late)[number]) => void } }).d.log = (e) => e.msg === 'suite.pull_overdue' && late.push(e);
+        await w.engine.run(request(), w.inputs(paths));
+        expect(late.length).toBeGreaterThan(0);
+        // Every spec is stored at 30 s, and the runner's start at 12 s.
+        for (const e of late) {
+            expect((e.dueMs - 12_000) % 15_000).toBe(0);
+            expect(e.dueMs).toBeGreaterThanOrEqual(27_000);
+            expect(e.ranMs).toBeGreaterThan(e.dueMs);
+        }
+    });
+
     // Two places for the whole suite: one a gone shard kept would leave a later slow pull with nobody beside it.
     it('gives back the place of a helper that left', async () => {
         const w = world({ specs, slowdown: (claim) => (claim === 'claim:suite:sr-1:0' ? 20 : 1) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });

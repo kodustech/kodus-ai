@@ -703,6 +703,27 @@ func TestAWarmKeyIsNoBoundKey(t *testing.T) {
 	}
 }
 
+// A Run's host with no side builds base and head: the head's build takes what
+// the base's left, so its cleanup does not wait for the base's machine.
+func TestOnlyAHostOfOneClaimParksItsBuildViews(t *testing.T) {
+	dir := t.TempDir()
+	cert, unit := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "kodus-cell-seal.service")
+	if err := os.WriteFile(unit, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]bool{
+		"suite:org-3/suite-run-1/2": true, "run:org-1/run-9/pr": true, "run:org-1/run-9": false,
+		"template:org-2/env-1": false, "setup:org-4/0123456789abcdef0123456789abcdef": false, "warm:org-2/env-1": false,
+	} {
+		if err := os.WriteFile(boundKeyFile(cert), []byte(k+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := oneClaimHost(unit, cert, "kodus"); got != want {
+			t.Fatalf("%s: one claim %v, want %v", k, got, want)
+		}
+	}
+}
+
 func TestOnlyARunOrSuiteHostIsDisposable(t *testing.T) {
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "cert.pem")

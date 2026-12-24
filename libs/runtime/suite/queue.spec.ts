@@ -106,9 +106,13 @@ describe('the spec cap of a pull', () => {
 });
 
 describe('pullDueMs', () => {
-    it('lets an idle shard run a pull too after half its stored time', () => {
-        expect(pullDueMs([16_000])).toBe(8_000);
-        expect(pullDueMs([60_000, 20_000])).toBe(40_000);
+    it("lets an idle shard run a pull too after the runner's start and half its stored time", () => {
+        expect(pullDueMs([16_000], 10_000)).toBe(18_000);
+        expect(pullDueMs([60_000, 20_000], 10_000)).toBe(50_000);
+    });
+
+    it('allows a start nobody measured 15 s', () => {
+        expect(pullDueMs([10_000])).toBe(20_000);
     });
 
     it('has no due time for a spec nothing is stored for', () => {

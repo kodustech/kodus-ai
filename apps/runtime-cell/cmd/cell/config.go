@@ -626,6 +626,14 @@ func disposableHost(sealUnit, cert, owner string) bool {
 	return strings.HasPrefix(key, "run:") || strings.HasPrefix(key, "suite:")
 }
 
+// oneClaimHost: a disposableHost that serves a single claim, a suite shard or
+// one side of a Run ("run:<org>/<run>/<side>"). A Run's host with no side builds
+// base and head one after the other, and the second takes what the first left.
+func oneClaimHost(sealUnit, cert, owner string) bool {
+	key := fleetHostBoundKey(sealUnit, cert, owner)
+	return strings.HasPrefix(key, "suite:") || strings.HasPrefix(key, "run:") && strings.Count(key, "/") == 2
+}
+
 // buildSectionRuntime is the runtime of a claim's build sections: the template
 // host's (templateBuildRuntime) when set, else the workload's. A host that runs
 // the org's code outside gVisor gains nothing by building the same code under it.

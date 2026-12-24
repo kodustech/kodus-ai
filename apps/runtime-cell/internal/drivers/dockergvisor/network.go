@@ -43,7 +43,7 @@ func (d *Driver) PrepareClaim(ctx context.Context, spec driver.ClaimNetworkSpec)
 	// which join it here.
 	network := placement.NetworkSpec{Name: name, Key: spec.ClaimID, Labels: labels, Pool: d.cfg.ClaimSubnets}
 	subnet, err := d.place.CreateNetwork(ctx, network)
-	if dockercli.NameTaken(err) && d.leftNetwork(name) {
+	if dockercli.NameTaken(err) && d.leftNetwork(ctx, spec.ClaimID, name) {
 		if err = d.clearLeftBehind(ctx, spec.ClaimID, name); err == nil {
 			subnet, err = d.place.CreateNetwork(ctx, network)
 		}

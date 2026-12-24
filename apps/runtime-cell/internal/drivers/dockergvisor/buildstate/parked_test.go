@@ -14,6 +14,7 @@ func parkedView(t *testing.T) (*Store, *copyMounter, string) {
 	t.Helper()
 	m := &copyMounter{}
 	st := newSpareStore(t, filepath.Join(t.TempDir(), "buildkit"), m)
+	st.parkViews = true
 	seedWith(t, st, "layer-main")
 	st.WaitSpares()
 	view, ok := st.Acquire(context.Background(), pr("m-pr"))
@@ -29,6 +30,18 @@ func parkedView(t *testing.T) (*Store, *copyMounter, string) {
 		t.Fatalf("parked %v, want the one view", w.trash)
 	}
 	return st, m, w.trash[0]
+}
+
+// inTrash is what still waits to be deleted.
+func inTrash(st *Store) []string {
+	var left []string
+	for _, dir := range st.trashDirs() {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			left = append(left, e.Name())
+		}
+	}
+	return left
 }
 
 func deleted(p string) bool {
@@ -95,10 +108,70 @@ func TestTheDiskFloorTakesAParkedView(t *testing.T) {
 }
 
 // A template sealed after a build that took the spare still carries one: its
-// hosts would clone the state on their first build's path otherwise.
-func TestASealMakesTheSpareAParkedBuildLeft(t *testing.T) {
-	st, _, _ := parkedView(t)
+// hosts would clone the state on their first build's path otherwise. The view
+// that build left is not on its disk: every host would read and delete it.
+func TestASealLeavesNothingParked(t *testing.T) {
+	st, _, trash := parkedView(t)
 	if n, err := st.SealSpares(); err != nil || n != 1 {
 		t.Fatalf("sealed %d spares (%v), want 1", n, err)
+	}
+	if !deleted(trash) || len(st.parked) != 0 {
+		t.Fatalf("the sealed disk carries the released view (deleted %v, parked %v)", deleted(trash), st.parked)
+	}
+}
+
+// A claim cancelled mid-build is destroyed before its build lets the view go:
+// no one comes for that machine again, so the next sweep does the work.
+func TestABuildReleasedAfterItsMachineWentParksNothing(t *testing.T) {
+	m := &copyMounter{}
+	st := newSpareStore(t, filepath.Join(t.TempDir(), "buildkit"), m)
+	st.parkViews = true
+	seedWith(t, st, "layer-main")
+	st.WaitSpares()
+	view, ok := st.Acquire(context.Background(), pr("m-pr"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	made := m.made()
+	st.MachineGone("m-pr")
+	st.Release(view)
+	if len(st.parked) != 0 || len(st.live) != 0 {
+		t.Fatalf("parked %v under a machine that is gone (live %v)", st.parked, st.live)
+	}
+	if err := st.Evict(); err != nil {
+		t.Fatal(err)
+	}
+	st.WaitSpares()
+	left := inTrash(st)
+	if len(left) != 0 || m.made() != made+1 {
+		t.Fatalf("the sweep left %v and made %d spares, want 1", left, m.made()-made)
+	}
+}
+
+// A cell that lives on takes the next build of the state while the last one's
+// machine still runs (a Run's base and head, a preview kept for a day).
+func TestAHostThatIsKeptParksNothing(t *testing.T) {
+	m := &copyMounter{}
+	st := newSpareStore(t, filepath.Join(t.TempDir(), "buildkit"), m)
+	seedWith(t, st, "layer-main")
+	st.WaitSpares()
+	view, ok := st.Acquire(context.Background(), pr("m-base"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	st.Release(view)
+	st.WaitSpares()
+	st.WaitRemovals()
+	if left := inTrash(st); !deleted(view.overlay) || len(left) != 0 {
+		t.Fatalf("the released view waits: %v", left)
+	}
+	made := m.made()
+	next, ok := st.Acquire(context.Background(), pr("m-head"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	defer st.Release(next)
+	if m.made() != made {
+		t.Fatal("the next build cloned the state on its own path")
 	}
 }

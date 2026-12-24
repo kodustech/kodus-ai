@@ -1537,7 +1537,7 @@ export class SuiteEngine {
             // pulls other specs, and the cell refuses a step id it saw with another command (step_conflict), which ended every shard
             // at its first pull and left the queue to the fresh host (dev 2026-12-08, suite 45c59a93).
             const tag = batchTag(batch);
-            const pull: Pull = { specs: ordered, since: clock.now(), dueMs: pullDueMs(batch.map((s) => ctx.stats[s]?.p50Ms)) ?? Infinity, done: new Map(), giveUp: new AbortController() };
+            const pull: Pull = { specs: ordered, since: clock.now(), dueMs: pullDueMs(batch.map((s) => ctx.stats[s]?.p50Ms), ctx.stats[PULL_START_KEY]?.p50Ms) ?? Infinity, done: new Map(), giveUp: new AbortController() };
             ctx.pulls.set(shard.shard, pull);
             const pullBeat = async () => {
                 stopWhenCovered(pull);

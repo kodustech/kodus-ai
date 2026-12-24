@@ -45,21 +45,45 @@ func (d *Driver) makeAlone(ctx context.Context, name string) (made func(), err e
 	}
 }
 
-// leftNetwork: this driver holds no claim on network, so one Docker has is what
-// a cancelled try left.
-func (d *Driver) leftNetwork(network string) bool {
+// leftNetwork: the claim's network in Docker is what a cancelled try left. This
+// driver holds no claim on it, and it was made since this driver started: one
+// made before may be a claim that outlived a restart of the cell, which this
+// driver's memory does not know. That one is left to the claim or the sweep.
+func (d *Driver) leftNetwork(ctx context.Context, claimID, network string) bool {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	_, held := d.subnets[network]
-	return !held
+	d.mu.Unlock()
+	if held {
+		return false
+	}
+	nets, err := d.d.NetworksLabelled(ctx, map[string]string{
+		dockercli.LabelFromTag(driver.TagCell): d.cfg.CellID, dockercli.LabelFromTag(driver.TagClaim): claimID,
+	})
+	if err != nil {
+		return false
+	}
+	for _, n := range nets {
+		if n.Name == network {
+			return n.Created.After(d.born)
+		}
+	}
+	return false
 }
 
-// leftMachine is leftNetwork for a machine's container.
-func (d *Driver) leftMachine(name string) bool {
+// leftMachine is leftNetwork for a machine's container. One that never started
+// runs nothing, whoever made it.
+func (d *Driver) leftMachine(ctx context.Context, name string) bool {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	_, held := d.machines[name]
-	return !held
+	d.mu.Unlock()
+	if held {
+		return false
+	}
+	cs, err := d.d.Inspect(ctx, name)
+	if err != nil || len(cs) == 0 || cs[0].Labels[dockercli.LabelFromTag(driver.TagCell)] != d.cfg.CellID {
+		return false
+	}
+	return cs[0].StartedAt.IsZero() || cs[0].StartedAt.After(d.born)
 }
 
 // clearLeftBehind removes the network a cancelled try of the claim left and

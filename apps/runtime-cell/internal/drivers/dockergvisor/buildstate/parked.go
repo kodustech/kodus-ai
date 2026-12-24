@@ -1,19 +1,25 @@
 package buildstate
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
 // A pull request's build leaves two pieces of work on the state it read: its
 // view to delete, and the next build's spare to clone. Both walk every entry
 // of the state, and the build ends exactly when the claim's app starts: run
 // then, they held the disk and the CPUs for 67 to 308 s of the boot (2026-12-23,
 // a 22 GB state), and a host made for one claim is thrown away before
-// anything takes that spare. So they are parked under the build's machine:
+// anything takes that spare. So on such a host (Config.ParkViews) they are
+// parked under the build's machine:
 // MachineGone lets them go, and the cell's next sweep (Evict) does them. A
 // host that ends with its claim never pays for them.
 //
 // Two callers do not wait for the machine: Evict under the disk floor deletes
-// parked views (their bytes are what it needs), and SealSpares makes the
-// spares (a template's hosts take them).
+// parked views (their bytes are what it needs), and SealSpares leaves nothing
+// parked (a template's hosts would carry the trash and miss the spare). A build
+// released after its machine went (a claim cancelled mid-build) parks nothing:
+// no one would let it go.
 type parkedWork struct {
 	trash []string
 	envs  map[string]bool
@@ -25,21 +31,35 @@ type parkedWork struct {
 func (s *Store) parkView(st State) {
 	s.mu.Lock()
 	trash, err := s.trashLocked(st.overlay, "view")
-	w := s.parked[st.machine]
-	if w.envs == nil {
-		w.envs = map[string]bool{}
+	if s.live[st.machine] {
+		w := s.parked[st.machine]
+		if w.envs == nil {
+			w.envs = map[string]bool{}
+		}
+		w.envs[st.env] = true
+		if err == nil {
+			s.removing[trash] = true
+			w.trash = append(w.trash, trash)
+		}
+		s.parked[st.machine] = w
+	} else {
+		s.due[st.env] = true
 	}
-	w.envs[st.env] = true
-	if err == nil {
-		s.removing[trash] = true
-		w.trash = append(w.trash, trash)
-	}
-	s.parked[st.machine] = w
 	s.mu.Unlock()
 	if err != nil {
 		// Not in the trash: removed here.
 		_ = os.RemoveAll(st.overlay)
 	}
+}
+
+// machineLives notes that a build of machine takes a view, until MachineGone.
+func (s *Store) machineLives(machine string) {
+	if !s.parkViews {
+		return
+	}
+	s.mu.Lock()
+	s.live[machine] = true
+	s.mu.Unlock()
 }
 
 // MachineGone lets the work parked under a destroyed machine go: the next
@@ -48,10 +68,14 @@ func (s *Store) parkView(st State) {
 func (s *Store) MachineGone(machine string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	w, ok := s.parked[machine]
-	if !ok {
-		return
-	}
+	delete(s.live, machine)
+	s.unparkLocked(machine)
+}
+
+// unparkLocked makes a machine's parked work due and returns its trash. The
+// caller holds s.mu.
+func (s *Store) unparkLocked(machine string) []string {
+	w := s.parked[machine]
 	delete(s.parked, machine)
 	for _, t := range w.trash {
 		delete(s.removing, t)
@@ -59,6 +83,7 @@ func (s *Store) MachineGone(machine string) {
 	for env := range w.envs {
 		s.due[env] = true
 	}
+	return w.trash
 }
 
 // unparkBelowFloor gives the parked views' bytes to the running Evict when the
@@ -92,14 +117,19 @@ func (s *Store) makeDueSpares() {
 	}
 }
 
-// makeParkedSpares starts every spare still waited for, its machine gone or not.
-func (s *Store) makeParkedSpares() {
+// unparkAll does every piece of parked work now, its machine gone or not: it
+// deletes the views and starts the spares.
+func (s *Store) unparkAll() error {
 	s.mu.Lock()
-	for _, w := range s.parked {
-		for env := range w.envs {
-			s.due[env] = true
-		}
+	var trash []string
+	for machine := range s.parked {
+		trash = append(trash, s.unparkLocked(machine)...)
 	}
 	s.mu.Unlock()
+	errs := make([]error, 0, len(trash))
+	for _, t := range trash {
+		errs = append(errs, os.RemoveAll(t))
+	}
 	s.makeDueSpares()
+	return errors.Join(errs...)
 }
