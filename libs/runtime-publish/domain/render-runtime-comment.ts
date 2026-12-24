@@ -645,6 +645,11 @@ export function checkOf(original: RuntimeRunReport): CheckOutcome {
     return regressionNotProven(original) ? { ...check, title: check.title.replace(new RegExp(`^(Partly tested|${NOTHING_TESTED_LABEL})`), `$1${NOT_PROVEN_SUFFIX}`) } : check;
 }
 
+/** What holds a partly tested Run beside its untested entry points: a reason that says "only" is never the only one with any of them. */
+const heldByMoreThanUntested = (report: RuntimeRunReport): boolean =>
+    !!(report.blockedOutbound.length || report.prEgressDenied || report.keptChecks?.notRun.length || report.dependencyChangeUntested || intentMismatchesOf(report).length) ||
+    report.paths.some((p) => p.verdict === 'finding');
+
 /**
  * The report of a Run whose only untested entry points are ones Kody judged no request reaches (onlyUnreachableLeft):
  * its check is neutral and its comment says to review them as code. The worker decides it (`unreachableOnly`, with
@@ -654,7 +659,7 @@ export function checkOf(original: RuntimeRunReport): CheckOutcome {
  */
 function unreachableOnlyOf(report: RuntimeRunReport): boolean {
     if (!report.unreachableOnly || report.state !== 'partly_tested' || report.verdictState !== 'partly_tested') return false;
-    if (report.blockedOutbound.length || report.prEgressDenied || report.keptChecks?.notRun.length || report.dependencyChangeUntested) return false;
+    if (heldByMoreThanUntested(report)) return false;
     const verdict = {
         verdictState: report.verdictState,
         findings: report.paths.filter(isFailing) as any[],
@@ -1349,7 +1354,7 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
 
 /** The withheld accounts, when they are all that keeps a partly tested Run from a verdict. */
 const onlyUndeliveredOf = (report: RuntimeRunReport) =>
-    report.state === 'partly_tested' && report.uncovered.length > 0 && !exercisedShortfallOf(report) && report.uncovered.every((u) => stoppedByUndelivered(u, report.undeliveredAccounts)) ? undeliveredOf(report) : undefined;
+    report.state === 'partly_tested' && report.uncovered.length > 0 && !heldByMoreThanUntested(report) && !exercisedShortfallOf(report) && report.uncovered.every((u) => stoppedByUndelivered(u, report.undeliveredAccounts)) ? undeliveredOf(report) : undefined;
 
 function partlyTestedCheckLine(report: RuntimeRunReport): string {
     if (!report.paths.length && !report.uncovered.length) {

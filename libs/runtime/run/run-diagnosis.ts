@@ -134,7 +134,7 @@ export const undeliveredOf = (i: { undeliveredAccounts?: string[] }): { causeTex
     const one = names.length === 1;
     return {
         causeText: `the test ${one ? 'account' : 'accounts'} ${names.slice(0, 8).map((a) => `"${a}"`).join(', ')} could not reach the test machines, so nothing was tested signed in as ${one ? 'it' : 'them'}`,
-        fix: 'Nothing to change in the pull request: this installation does not deliver secrets to its test machines yet (docs/runtime/sandbox.md, "Secrets: OpenBao").',
+        fix: 'Nothing in the pull request causes it: this installation does not deliver secrets to its test machines yet (docs/runtime/sandbox.md, "Secrets: OpenBao").',
     };
 };
 

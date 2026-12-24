@@ -341,16 +341,37 @@ const isSignUp = (r: GivenRequest): boolean => {
 };
 
 /**
+ * What a request sends as someone signed in is no account of its own: an administrator who creates a user, a password
+ * confirmed again. It carries a value taken since an account was sent; one taken before is a guest's.
+ */
+function signedOutSecretsOf(given: readonly GivenRequest[]): string[][] {
+    const session = new Set<string>();
+    return given.map((r) => {
+        const own = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k, v.replace(/\{\{([a-z][a-z0-9_]{0,31})\}\}/g, (slot, name) => (session.has(name) ? slot : ''))]));
+        const signedIn = carriesSession(own);
+        const secrets = signedIn ? [] : accountSecretsOf(r.body);
+        for (const name of Object.keys(r.capture ?? {})) {
+            if (signedIn || secrets.length) session.add(name);
+            else session.delete(name);
+        }
+        return secrets;
+    });
+}
+
+/**
  * How well a way in stands by itself: undefined when it sends no account, so a token it took is a guest's and proves no
  * sign-in; true when it makes the account it signs in with: the same secret sent twice (an account made and then signed in
- * with, or a password and its confirmation), or one sent to a sign-up route. Any other may need an account the application
- * already had, whose values are not kept.
+ * with, or a password and its confirmation), or one sent to a sign-up route. The session `headers` carry must be that
+ * account's. Any other may need an account the application already had, whose values are not kept.
  */
-function makesItsAccount(given: readonly GivenRequest[]): boolean | undefined {
-    const sent = given.map((r) => accountSecretsOf(r.body));
+function makesItsAccount(given: readonly GivenRequest[], headers: Record<string, string>): boolean | undefined {
+    const sent = signedOutSecretsOf(given);
     const all = sent.flat();
     if (!all.length) return undefined;
-    return new Set(all).size < all.length || given.some((r, i) => sent[i].length > 0 && isSignUp(r));
+    const made = new Set([...all.filter((s, i) => all.indexOf(s) !== i), ...given.flatMap((r, i) => (isSignUp(r) ? sent[i] : []))]);
+    const used = new Set(slotsIn(...Object.values(headers)));
+    const ofAnother = given.some((r, i) => sent[i].length > 0 && !sent[i].some((s) => made.has(s)) && Object.keys(r.capture ?? {}).some((n) => used.has(n)));
+    return made.size > 0 && !ofAnother;
 }
 
 /**
@@ -367,7 +388,7 @@ export function accessProvedBy(probes: readonly PlannedProbe[], answers: readonl
         const headers = Object.fromEntries(Object.entries(spec.headers ?? {}).filter(([, v]) => USES_CAPTURED.test(v)));
         // Before anything reads it: what is too long is not kept.
         if (JSON.stringify({ given: p.given, headers }).length > KNOWN_ACCESS_LIMITS.chars) continue;
-        const own = makesItsAccount(p.given);
+        const own = makesItsAccount(p.given, headers);
         if (own === undefined || !carriesSession(headers)) continue;
         const access = accessStructure({ given: p.given, headers }, words);
         if (access && (!best || (own !== best.own ? own : access.given.length < best.access.given.length))) best = { access, own };
