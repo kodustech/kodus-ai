@@ -96,7 +96,8 @@ const until = async (what: string, fn: () => Promise<boolean>, ms = 20_000) => {
         expect(hub.retired).toEqual([hostId]);
         const events = (await pool.query(`SELECT to_state, reason FROM runtime.runtime_host_events WHERE host_id = $1 ORDER BY id`, [hostId])).rows;
         expect(events.map((e) => e.to_state)).toEqual(['requested', 'provisioning', 'bootstrapping', 'ready', 'terminating', 'terminated']);
-        expect((await DBOS.getWorkflowStatus(perRunWorkflowId(hostId)))?.status).toBe('SUCCESS');
+        // The host's row says terminated a step before DBOS records the workflow's end.
+        await until('the workflow to succeed', async () => (await DBOS.getWorkflowStatus(perRunWorkflowId(hostId)))?.status === 'SUCCESS');
         // The token the host got was minted once and never reached the workflow's stored step outputs in the clear.
         const outputs = await DBOS.listWorkflowSteps(perRunWorkflowId(hostId));
         expect(JSON.stringify(outputs)).not.toContain(hub.minted[0].token);

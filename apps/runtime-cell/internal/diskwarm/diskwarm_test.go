@@ -2,6 +2,7 @@ package diskwarm
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -71,5 +72,21 @@ func TestABuildLeavesRoomForTheApp(t *testing.T) {
 	r.add(100<<30, Block)
 	if len(r.order) != buildBlocks+1 {
 		t.Fatal("the app's read found no room")
+	}
+}
+
+// A build that ends while its list is read leaves the list to the next build;
+// read whole, it is not read again.
+func TestAReadCutShortIsDoneByTheNextBuild(t *testing.T) {
+	var o wholeOnce
+	reads := 0
+	short, end := context.WithCancel(context.Background())
+	o.do(short, func() { reads++; end() })
+	o.do(short, func() { t.Error("read for a build that is over") })
+	for range 3 {
+		o.do(context.Background(), func() { reads++ })
+	}
+	if reads != 2 {
+		t.Fatalf("%d reads, want the one cut short and a whole one", reads)
 	}
 }

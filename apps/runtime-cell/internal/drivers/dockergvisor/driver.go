@@ -111,6 +111,9 @@ type Config struct {
 	// BuildViewsVolatile mounts those views with overlayfs volatile (fsync is a
 	// no-op): only on a host whose disk ends with its Run or suite shard.
 	BuildViewsVolatile bool
+	// ParkBuildViews leaves a build's cleanup until its machine is gone
+	// (buildstate.Config.ParkViews): only on a host that serves one claim.
+	ParkBuildViews bool
 	// DiskMinFreeBytes is the cell's free-disk floor (-disk-min-free-gb),
 	// under which the agent's watchdog stops every claim of the cell. The
 	// driver keeps a margin of the same size above it (diskfloor.go): a
@@ -351,6 +354,8 @@ type Driver struct {
 	// observerSQL never participates in a machine snapshot or persisted state.
 	observerSQL map[string]*observerSQLAccount
 	limitGroups map[string]limitGroup
+	// making is, by name, the network or machine a call makes now (left_behind.go).
+	making map[string]chan struct{}
 	// subnets is each claim network's subnet, from PrepareClaim (or the
 	// first Up that read it) to ReleaseClaim: a network's subnet never
 	// changes while it exists, so each Up does not ask Docker again (G4).
@@ -405,7 +410,10 @@ type Driver struct {
 	// it; zero: off.
 	healthEvery time.Duration
 	// clock times boots and resets (BootTiming).
-	clock           clock.Clock
+	clock clock.Clock
+	// born is when this driver started: what Docker made before is another's
+	// (left_behind.go).
+	born            time.Time
 	catalogMu       sync.Mutex
 	bakeOwnerID     atomic.Value // string: the cell id bakes are named after (see bakeCell)
 	adoptWarned     atomic.Bool  // envCell said once that adopting the template's catalog failed
@@ -634,6 +642,7 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 	}
 	clk := clock.Or(cfg.Clock)
 	dr.clock = clk
+	dr.born = clk.Now()
 	if cfg.ToolLayers.Enabled {
 		if err := dr.openToolLayers(ctx); err != nil {
 			return nil, err
@@ -691,7 +700,7 @@ func New(ctx context.Context, d Docker, cfg Config) (*Driver, error) {
 			BuilderDir: dr.dirs.builderDir, Mounter: mounter, FreeBytes: buildstate.FreeBytes, Clock: clk, Log: dr.log(),
 			// A clone is a plain directory: the next build's view can be made
 			// ahead of it (buildstate/spare.go). A kernel overlay is made at once.
-			SpareViews: view == "clone",
+			SpareViews: view == "clone", ParkViews: cfg.ParkBuildViews,
 		}); err != nil {
 			return nil, err
 		}

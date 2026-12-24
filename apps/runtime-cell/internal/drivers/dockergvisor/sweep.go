@@ -180,13 +180,28 @@ func (r *diskReclaim) wait() { r.running.Wait() }
 // so the images have to go here too (dev 2026-12-11: a lockfile change filled
 // the disk mid-build beside 26 GB of the template's bake).
 func (d *Driver) ReclaimDisk() error {
-	err := errors.Join(d.caches.Sweep(), d.evictCaches(), d.states.Evict())
+	err := errors.Join(d.dropParkedViews(), d.caches.Sweep(), d.evictCaches(), d.states.Evict())
 	ctx, cancel := context.WithTimeout(context.Background(), bakeReclaimTimeout)
 	defer cancel()
 	if short := d.diskShort(ctx); short != nil && !errors.Is(short, driver.ErrDiskCapacity) {
 		err = errors.Join(err, short)
 	}
 	return err
+}
+
+// dropParkedViews gives the released build views' bytes back while a disk is
+// under the cell's own margin, which may be above the state store's floor: the
+// watchdog and the build margin stop claims by it.
+func (d *Driver) dropParkedViews() error {
+	if d.cfg.DiskMinFreeBytes <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	if what, _ := d.diskUnder(ctx, d.diskMargin()); what == "" {
+		return nil
+	}
+	return d.states.DropParked()
 }
 
 // bakeReclaimTimeout bounds the bake images ReclaimDisk removes from Docker.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -133,8 +134,8 @@ func (d *Delta) Seed(ctx context.Context, token, dir, sha string) error {
 	return err
 }
 
-// Diff is what makes base's tree head's. A symlink that is new or changed, a
-// submodule that comes or goes and any other mode are errors; a submodule
+// Diff is what makes base's tree head's. A submodule that comes or goes and
+// any other mode are errors; a submodule
 // that only moves is no difference, since an archive leaves it empty.
 func (d *Delta) Diff(ctx context.Context, token, dir, base, head string) (*tarball.Difference, error) {
 	if !commitSHA.MatchString(base) || !commitSHA.MatchString(head) {
@@ -231,6 +232,8 @@ func parseDiff(raw []byte) ([]tarball.FileOp, error) {
 			ops = append(ops, tarball.FileOp{Path: p, Blob: m[3], Mode: 0o644})
 		case after == "100755":
 			ops = append(ops, tarball.FileOp{Path: p, Blob: m[3], Mode: 0o755})
+		case after == "120000":
+			ops = append(ops, tarball.FileOp{Path: p, Blob: m[3], Mode: fs.ModeSymlink})
 		default:
 			return nil, fmt.Errorf("%s has mode %s", p, after)
 		}

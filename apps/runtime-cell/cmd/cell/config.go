@@ -616,13 +616,22 @@ func templateBuildRuntime(asked, sealUnit, cert, owner string) string {
 	return asked
 }
 
-// buildViewsVolatile: the build views ignore fsync (overlayfs volatile) on a
-// fleet host bound to a Run or a suite shard, whose disk is destroyed with
-// it. A template or setup host is saved and keeps every write; any other cell
-// lives on and keeps its views as before.
-func buildViewsVolatile(sealUnit, cert, owner string) bool {
+// disposableHost: this fleet host is bound to a Run or a suite shard, and its
+// disk is destroyed with it. Nothing on it has to survive a power loss, so its
+// disks skip flushes (skipDiskFlushes) and its overlay build views ignore
+// fsync. A template or setup host is saved and keeps every write; any other
+// cell lives on.
+func disposableHost(sealUnit, cert, owner string) bool {
 	key := fleetHostBoundKey(sealUnit, cert, owner)
 	return strings.HasPrefix(key, "run:") || strings.HasPrefix(key, "suite:")
+}
+
+// oneClaimHost: a disposableHost that serves a single claim, a suite shard or
+// one side of a Run ("run:<org>/<run>/<side>"). A Run's host with no side builds
+// base and head one after the other, and the second takes what the first left.
+func oneClaimHost(sealUnit, cert, owner string) bool {
+	key := fleetHostBoundKey(sealUnit, cert, owner)
+	return strings.HasPrefix(key, "suite:") || strings.HasPrefix(key, "run:") && strings.Count(key, "/") == 2
 }
 
 // buildSectionRuntime is the runtime of a claim's build sections: the template
