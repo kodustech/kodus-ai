@@ -195,8 +195,8 @@ export class ScanFixReview {
             repositoryId: id,
             number,
             branch,
-            sha,
         } = job;
+        let { sha } = job;
         const organizationAndTeamData = { organizationId, teamId };
         const scope = {
             organizationId,
@@ -284,6 +284,8 @@ export class ScanFixReview {
         const tip = job.state === 'merged' ? await readHead() : undefined;
         if (job.state === 'merged') {
             if (!tip || !sha) return;
+            // Shortened by the platform: the head's own id when it is the head.
+            if (tip.startsWith(sha)) sha = tip;
             // A busy target branch may already contain more merges. Only trust
             // an ancestor of its current head, and require unchanged file contents.
             if (tip !== sha) {

@@ -64,6 +64,43 @@ it.each([
         url,
     });
 });
+it.each([
+    [
+        'the shortened id Bitbucket Cloud sends',
+        PlatformType.BITBUCKET,
+        {
+            pullrequest: {
+                links: { html: { href: url } },
+                destination: { branch: { name: 'main' } },
+                state: 'MERGED',
+                merge_commit: { hash: sha.slice(0, 12) },
+                updated_on: updated_at,
+            },
+        },
+        sha.slice(0, 12),
+    ],
+    [
+        'the last commit of a GitLab fast-forward, which makes no merge commit',
+        PlatformType.GITLAB,
+        {
+            object_attributes: {
+                url,
+                target_branch: 'main',
+                action: 'merge',
+                state: 'merged',
+                merge_commit_sha: null,
+                last_commit: { id: sha },
+                updated_at,
+            },
+        },
+        sha,
+    ],
+] as const)('keeps %s', (_name, platform, payload, expected) => {
+    expect(scanFixEvent(payload, platform, scope, '12', 9)).toMatchObject({
+        state: 'merged',
+        sha: expected,
+    });
+});
 it('does not accept an unsafe link or equate a provisional merge SHA with a merge', () => {
     expect(
         scanFixEvent(

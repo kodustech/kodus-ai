@@ -78,7 +78,9 @@ export function scanFixEvent(
         pr.merge_commit?.hash ??
         pr.properties?.mergeCommit?.id ??
         pr.lastMergeCommit?.commitId ??
-        pr.squash_commit_sha;
+        pr.squash_commit_sha ??
+        // GitLab: a fast-forward makes no commit, so the last one is the merge.
+        pr.last_commit?.id;
     const eventAt = new Date(
         pr.merged_at ??
             pr.closed_at ??
@@ -113,7 +115,8 @@ export function scanFixEvent(
         state,
         eventAt,
         sha:
-            merged && typeof sha === 'string' && /^[a-f0-9]{40,64}$/i.test(sha)
+            // Bitbucket Cloud sends it shortened.
+            merged && typeof sha === 'string' && /^[a-f0-9]{7,64}$/i.test(sha)
                 ? sha
                 : '',
         due: new Date(Date.now() + 5000),

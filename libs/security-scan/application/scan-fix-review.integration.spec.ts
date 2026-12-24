@@ -240,6 +240,13 @@ const gate = resolveMongoTestGate('kodus_test', false);
             expect((await issue())?.status).toBe('resolved');
             list.mockRestore();
         });
+        it('checks a merge known by a shortened commit id, as Bitbucket Cloud sends it', async () => {
+            await deliver('merged', 'main', ++seq, 7, sha.slice(0, 12));
+            const done: any = await issue();
+            expect(done.status).toBe('resolved');
+            expect(done.verifiedFixes[0].sha).toBe(sha);
+            expect(git.compareCommits).not.toHaveBeenCalled();
+        });
         it('checks an issue whose last scan stopped at its spending limit', async () => {
             await scans.updateMany(
                 {},
