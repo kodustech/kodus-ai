@@ -566,9 +566,15 @@ describe('heavy lenses failed (#2364)', () => {
         expect(warning.detail).toBe(
             'gpt-x: 3 of 9 specialist lenses failed, so their findings are missing. Failed: a, b, c.',
         );
-        expect(warning).toMatchObject({
+        expect(warning).toEqual({
             kind: 'HEAVY_LENSES_FAILED',
             reason: 'lens_failed',
+            contextWindowTokens: 0,
+            modelName: 'gpt-x',
+            detail: warning.detail,
+            lensesFailed: ['a', 'b', 'c'],
+            lensesRan: ['d', 'e', 'f', 'g', 'h', 'i'],
+            agentName: undefined,
         });
     });
 
@@ -606,6 +612,16 @@ describe('heavy lenses failed (#2364)', () => {
         );
         expect(line).toBe(
             'Ultra review: on evilteam xhttp://ey, 1 of 9 specialist lenses failed, so their findings are missing.',
+        );
+    });
+
+    it('keeps underscores out and the distinguishing tail of a long model name', () => {
+        const long = `provider_${'x'.repeat(100)}-v1`;
+        const [line] = formatHeavyLensesNotices([warn(['a'], NINE.slice(1), long)], {
+            ultra: true,
+        });
+        expect(line).toBe(
+            `Ultra review: on provider-${'x'.repeat(31)}...${'x'.repeat(34)}-v1, 1 of 9 specialist lenses failed, so their findings are missing.`,
         );
     });
 

@@ -376,11 +376,13 @@ function heavyLensesDetail(
 /** A BYOK model name is customer-written text and lands in a PR comment:
  *  keep only characters that cannot form Markdown, a mention or a line break. */
 function publishableModelName(name: string): string {
-    return name
-        .replace(/[^\w.:/+ -]/g, '')
+    const safe = name
+        .replace(/_/g, '-')
+        .replace(/[^A-Za-z0-9.:/+ -]/g, '')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 80);
+        .trim();
+    // The tail is kept: BYOK identifiers that share a long prefix differ there.
+    return safe.length > 80 ? `${safe.slice(0, 40)}...${safe.slice(-37)}` : safe;
 }
 
 /**
