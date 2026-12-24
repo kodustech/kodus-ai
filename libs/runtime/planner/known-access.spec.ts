@@ -121,7 +121,12 @@ describe('a sign-in is what sends an account', () => {
             expect(paths([seeded, made])).toEqual([path]);
             expect(paths([made, seeded])).toEqual([path]);
         });
-        it.each(['/users/login', '/accounts/sign_in', '/register/login', '/auth/token'])('a sign-in under such a word is not one (%s)', (path) => {
+        it.each(['/api/auth/sign-up/email', '/v1/accounts:signUp?key=demo', '/auth/register-user'])('a sign-up route that ends in how, not in what (%s)', (path) => {
+            const made = one('made', path, account);
+            expect(accessProvedBy([seeded, made], ok, words)?.given[0].path).toMatch(/sign-?up|register/i);
+            expect(accessProvedBy([made, seeded], ok, words)?.given[0].path).toMatch(/sign-?up|register/i);
+        });
+        it.each(['/users/login', '/accounts/sign_in', '/register/login', '/auth/token', '/api/auth/sign-in/email', '/v1/accounts:signInWithPassword', '/users/email', '/signup/verify'])('a sign-in under such a word is not one (%s)', (path) => {
             expect(paths([seeded, one('made', path, account)])).toEqual(['/sessions']);
         });
     });

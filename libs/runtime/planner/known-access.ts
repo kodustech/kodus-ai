@@ -268,11 +268,19 @@ function accountSecretsOf(body: string | undefined): string[] {
     return out;
 }
 
-/** The last word of a route that makes an account, in any framework: "/register", "/sign-up", and "/users", never "/users/login". */
-const SIGN_UP = /^(?:register|registrations?|signup|users|accounts|customers|members|create(?:user|account))$/;
+/** The word a route that makes an account ends in, in any framework: "/register", "/sign-up", "accounts:signUp", and "/users", never "/users/login". */
+const SIGN_UP = /^(?:registrations?|users|accounts|customers|members|(?:register|signup)(?:user|account)?|create(?:user|account))$/;
+/** One that may be followed by how the account signs in: "/sign-up/email". A noun may not: "/users/email" changes one. */
+const SIGN_UP_VERB = /^(?:register|registration|signup)$/;
+const SIGN_UP_BY = /^(?:email|password|credentials|username|phone)$/;
 const isSignUp = (r: GivenRequest): boolean => {
-    const last = r.path.split(/[?#]/)[0].split('/').filter(Boolean).at(-1) ?? '';
-    return r.method === 'POST' && SIGN_UP.test(last.toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z]/g, ''));
+    const words = r.path
+        .split(/[?#]/)[0]
+        .split(/[/:]/)
+        .filter(Boolean)
+        .map((s) => s.toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z]/g, ''));
+    const [before = '', last = ''] = ['', ...words].slice(-2);
+    return r.method === 'POST' && (SIGN_UP.test(last) || (SIGN_UP_BY.test(last) && SIGN_UP_VERB.test(before)));
 };
 
 /**
