@@ -196,8 +196,7 @@ describe('short Cypress CI batches', () => {
         expect(late.length).toBeGreaterThan(0);
         // Every spec is stored at 30 s, and the runner's start at 12 s.
         for (const e of late) {
-            expect((e.dueMs - 12_000) % 15_000).toBe(0);
-            expect(e.dueMs).toBeGreaterThanOrEqual(27_000);
+            expect(e.dueMs).toBe(12_000 + e.specs * 15_000);
             expect(e.ranMs).toBeGreaterThan(e.dueMs);
         }
     });

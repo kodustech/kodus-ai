@@ -3,6 +3,7 @@ package dockergvisor
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -49,41 +50,44 @@ func (d *Driver) makeAlone(ctx context.Context, name string) (made func(), err e
 // driver holds no claim on it, and it was made since this driver started: one
 // made before may be a claim that outlived a restart of the cell, which this
 // driver's memory does not know. That one is left to the claim or the sweep.
-func (d *Driver) leftNetwork(ctx context.Context, claimID, network string) bool {
+func (d *Driver) leftNetwork(ctx context.Context, claimID, network string) (bool, error) {
 	d.mu.Lock()
 	_, held := d.subnets[network]
 	d.mu.Unlock()
 	if held {
-		return false
+		return false, nil
 	}
 	nets, err := d.d.NetworksLabelled(ctx, map[string]string{
 		dockercli.LabelFromTag(driver.TagCell): d.cfg.CellID, dockercli.LabelFromTag(driver.TagClaim): claimID,
 	})
 	if err != nil {
-		return false
+		return false, fmt.Errorf("dockergvisor: whether network %s is a leftover: %w", network, err)
 	}
 	for _, n := range nets {
 		if n.Name == network {
-			return n.Created.After(d.born)
+			return n.Created.After(d.born), nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // leftMachine is leftNetwork for a machine's container. One that never started
 // runs nothing, whoever made it.
-func (d *Driver) leftMachine(ctx context.Context, name string) bool {
+func (d *Driver) leftMachine(ctx context.Context, name string) (bool, error) {
 	d.mu.Lock()
 	_, held := d.machines[name]
 	d.mu.Unlock()
 	if held {
-		return false
+		return false, nil
 	}
 	cs, err := d.d.Inspect(ctx, name)
-	if err != nil || len(cs) == 0 || cs[0].Labels[dockercli.LabelFromTag(driver.TagCell)] != d.cfg.CellID {
-		return false
+	if err != nil {
+		return false, fmt.Errorf("dockergvisor: whether container %s is a leftover: %w", name, err)
 	}
-	return cs[0].StartedAt.IsZero() || cs[0].StartedAt.After(d.born)
+	if len(cs) == 0 || cs[0].Labels[dockercli.LabelFromTag(driver.TagCell)] != d.cfg.CellID {
+		return false, nil
+	}
+	return cs[0].StartedAt.IsZero() || cs[0].StartedAt.After(d.born), nil
 }
 
 // clearLeftBehind removes the network a cancelled try of the claim left and

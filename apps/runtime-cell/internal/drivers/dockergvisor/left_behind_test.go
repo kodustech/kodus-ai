@@ -3,6 +3,7 @@ package dockergvisor
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 type killedDocker struct {
 	*memDocker
 	onRun, onConnect func()
+	// unreadable is what Docker answers to a look at a container or network.
+	unreadable error
 	// refused runs as Docker refuses a create.
 	refused func()
 	// answers holds a create's answer back once the container is there.
@@ -218,7 +221,7 @@ func TestAClaimFromBeforeARestartIsNotALeftover(t *testing.T) {
 	n := driver.ClaimNetwork{WorkloadGroupID: networkName("claim-1"), ObserverGroupID: networkName("claim-1")}
 	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
 	first := docker.started(machineName(spec), time.Now())
-	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir(), EgressContainer: "kodus-egress"})
+	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: before.cfg.WorkDir, EgressContainer: "kodus-egress"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,8 +236,8 @@ func TestAClaimFromBeforeARestartIsNotALeftover(t *testing.T) {
 		} else {
 			docker.onRun = cancel
 		}
-		if _, err := d.Create(c, spec); err == nil {
-			t.Fatal("created over a running claim")
+		if _, err := d.Create(c, spec); !dockercli.NameTaken(err) && !errors.Is(err, errKilled) {
+			t.Fatalf("created over a running claim: %v", err)
 		}
 		if got := docker.id(machineName(spec)); got != first {
 			t.Fatalf("the claim's machine was %q, is %q", first, got)
@@ -242,6 +245,45 @@ func TestAClaimFromBeforeARestartIsNotALeftover(t *testing.T) {
 	}
 	if _, ok := docker.networks[n.WorkloadGroupID]; !ok {
 		t.Fatal("the running claim lost its network")
+	}
+}
+
+func (k *killedDocker) Inspect(ctx context.Context, ids ...string) ([]dockercli.Container, error) {
+	if k.unreadable != nil {
+		return nil, k.unreadable
+	}
+	return k.memDocker.Inspect(ctx, ids...)
+}
+
+func (k *killedDocker) NetworksLabelled(ctx context.Context, labels map[string]string) ([]dockercli.Network, error) {
+	if k.unreadable != nil {
+		return nil, k.unreadable
+	}
+	return k.memDocker.NetworksLabelled(ctx, labels)
+}
+
+// Docker that cannot say whose the name is: nothing is removed, and the claim's
+// failure carries both the conflict and why it was not settled.
+func TestANameWhoseOwnerIsUnknownIsLeftAndSaid(t *testing.T) {
+	before, docker := killedRig(t)
+	takeClaim(t, before)
+	d, err := New(context.Background(), docker, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: before.cfg.WorkDir, EgressContainer: "kodus-egress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := driver.ClaimNetwork{WorkloadGroupID: networkName("claim-1"), ObserverGroupID: networkName("claim-1")}
+	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
+	first := docker.id(machineName(spec))
+	docker.unreadable = errors.New("daemon busy")
+	_, nerr := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"})
+	_, merr := d.Create(context.Background(), spec)
+	for _, err := range []error{nerr, merr} {
+		if !dockercli.NameTaken(err) || !errors.Is(err, docker.unreadable) {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if got := docker.id(machineName(spec)); got != first {
+		t.Fatalf("the machine was %q, is %q", first, got)
 	}
 }
 
@@ -306,13 +348,40 @@ func TestACreateNeverTakesAnothersContainerForALeftover(t *testing.T) {
 	release()
 }
 
-// goneStates records the machines the build state was told are gone.
+// goneStates records the machines the build state was told of.
 type goneStates struct {
 	noStates
-	gone []string
+	made, gone []string
 }
 
+func (g *goneStates) MachineMade(machine string) { g.made = append(g.made, machine) }
+
 func (g *goneStates) MachineGone(machine string) { g.gone = append(g.gone, machine) }
+
+// The build state hears of a machine when it is there, and of its end: without
+// the first, a build's cleanup would run as the claim's app starts.
+func TestTheBuildStateHearsOfAMachinesLife(t *testing.T) {
+	d, _ := killedRig(t)
+	states := &goneStates{}
+	d.states = states
+	n, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := d.Create(context.Background(), drivertest.BaseSpec("cell-1", "claim-1", n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(states.made, []string{ref.MachineID}) || len(states.gone) != 0 {
+		t.Fatalf("after the create: made %v, gone %v", states.made, states.gone)
+	}
+	if err := d.Destroy(context.Background(), ref); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(states.gone, []string{ref.MachineID}) {
+		t.Fatalf("after the destroy: gone %v", states.gone)
+	}
+}
 
 // A destroy that Docker does not answer still lets the machine's build work go:
 // nothing else would, once the sweep has taken the machine.

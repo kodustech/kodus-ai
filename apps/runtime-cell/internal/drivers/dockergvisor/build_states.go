@@ -20,6 +20,9 @@ type stateStore interface {
 	Warm(org, env string)
 	// Release gives back what Acquire handed out.
 	Release(st buildstate.State)
+	// MachineMade says a machine exists, until MachineGone: its builds' cleanup
+	// may wait for its end.
+	MachineMade(machine string)
 	// MachineGone says a machine is destroyed: the views its builds released
 	// are deleted, and the states' next spares made, by the next Evict.
 	MachineGone(machine string)
@@ -53,6 +56,7 @@ func (noStates) Acquire(context.Context, buildstate.Request) (buildstate.State, 
 	return buildstate.State{}, false
 }
 func (noStates) Release(buildstate.State)                    {}
+func (noStates) MachineMade(string)                          {}
 func (noStates) MachineGone(string)                          {}
 func (noStates) Warm(string, string)                         {}
 func (noStates) Settle()                                     {}

@@ -135,18 +135,24 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 		h.AlsoOn = []string{observerNet}
 	}
 	c, err := d.backend.Create(ctx, h)
-	if dockercli.NameTaken(err) && d.leftMachine(ctx, name) {
-		if err = d.backend.Discard(ctx, name); err == nil {
-			c, err = d.backend.Create(ctx, h)
+	if dockercli.NameTaken(err) {
+		left, lerr := d.leftMachine(ctx, name)
+		if left {
+			if err = d.backend.Discard(ctx, name); err == nil {
+				c, err = d.backend.Create(ctx, h)
+			}
 		}
+		err = errors.Join(err, lerr)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			cleanup, cancel := cleanupContext(ctx)
 			defer cancel()
-			if d.leftMachine(cleanup, name) {
-				err = errors.Join(err, d.backend.Discard(cleanup, name))
+			left, lerr := d.leftMachine(cleanup, name)
+			if left {
+				lerr = d.backend.Discard(cleanup, name)
 			}
+			err = errors.Join(err, lerr)
 		}
 		return driver.MachineRef{}, err
 	}
@@ -171,6 +177,7 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 	m.setup, m.seeds = spec.Setup, spec.Setup && spec.SeedsCache
 	d.mu.Unlock()
 	created = true
+	d.states.MachineMade(name)
 	return driver.MachineRef{MachineID: name, DriverRef: c.ID, PrivateAddress: address, ImageID: spec.ImageID, Tags: tags}, nil
 }
 

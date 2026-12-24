@@ -134,7 +134,7 @@ type Store struct {
 
 	// parked is the work a released view leaves, by its machine, until the
 	// machine is gone (parked.go); due holds the states whose next spare
-	// Evict makes. live are the machines that took a view and are not gone.
+	// Evict makes. live are the machines made and not gone.
 	parkViews bool
 	parked    map[string]parkedWork
 	due       map[string]bool
@@ -299,7 +299,6 @@ func (s *Store) Acquire(ctx context.Context, req Request) (State, bool) {
 		s.log.Warn("build.state.missing", "machine", req.Machine, "service", req.Service, "evicted", false, "cell", s.cell(), "key", filepath.Base(dir), "others", s.stateCount())
 		return State{}, false
 	}
-	s.machineLives(req.Machine)
 	base := filepath.Join(s.views, "machine", req.Machine, req.Service)
 	st := State{Dir: filepath.Join(base, "merged"), Mode: ModeOverlay, env: dir, overlay: base, machine: req.Machine}
 	upper, work := filepath.Join(base, "upper"), filepath.Join(base, "work")

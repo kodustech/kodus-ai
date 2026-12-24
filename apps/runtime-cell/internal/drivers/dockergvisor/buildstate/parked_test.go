@@ -15,6 +15,7 @@ func parkedView(t *testing.T) (*Store, *copyMounter, string) {
 	m := &copyMounter{}
 	st := newSpareStore(t, filepath.Join(t.TempDir(), "buildkit"), m)
 	st.parkViews = true
+	st.MachineMade("m-pr")
 	seedWith(t, st, "layer-main")
 	st.WaitSpares()
 	view, ok := st.Acquire(context.Background(), pr("m-pr"))
@@ -126,6 +127,7 @@ func TestABuildReleasedAfterItsMachineWentParksNothing(t *testing.T) {
 	m := &copyMounter{}
 	st := newSpareStore(t, filepath.Join(t.TempDir(), "buildkit"), m)
 	st.parkViews = true
+	st.MachineMade("m-pr")
 	seedWith(t, st, "layer-main")
 	st.WaitSpares()
 	view, ok := st.Acquire(context.Background(), pr("m-pr"))
@@ -145,6 +147,28 @@ func TestABuildReleasedAfterItsMachineWentParksNothing(t *testing.T) {
 	left := inTrash(st)
 	if len(left) != 0 || m.made() != made+1 {
 		t.Fatalf("the sweep left %v and made %d spares, want 1", left, m.made()-made)
+	}
+}
+
+// The same claim destroyed a moment earlier: its build takes the view after.
+func TestABuildThatStartsAfterItsMachineWentParksNothing(t *testing.T) {
+	st := newSpareStore(t, filepath.Join(t.TempDir(), "buildkit"), &copyMounter{})
+	st.parkViews = true
+	st.MachineMade("m-pr")
+	seedWith(t, st, "layer-main")
+	st.WaitSpares()
+	st.MachineGone("m-pr")
+	view, ok := st.Acquire(context.Background(), pr("m-pr"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	st.Release(view)
+	if err := st.Evict(); err != nil {
+		t.Fatal(err)
+	}
+	st.WaitSpares()
+	if left := inTrash(st); len(left) != 0 || len(st.parked) != 0 {
+		t.Fatalf("a machine that is gone holds %v", left)
 	}
 }
 

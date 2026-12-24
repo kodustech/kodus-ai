@@ -52,8 +52,10 @@ func (s *Store) parkView(st State) {
 	}
 }
 
-// machineLives notes that a build of machine takes a view, until MachineGone.
-func (s *Store) machineLives(machine string) {
+// MachineMade notes a machine whose end MachineGone will say. Its creation says
+// so, never a build: one that starts late, its claim destroyed meanwhile, would
+// bring the machine back.
+func (s *Store) MachineMade(machine string) {
 	if !s.parkViews {
 		return
 	}
