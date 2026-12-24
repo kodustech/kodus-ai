@@ -225,7 +225,7 @@ func FuzzExtractStaysInsideDestAndItsLimits(f *testing.F) {
 }
 
 func TestExtractionOfRandomArchivesStaysInsideDestAndItsLimits(t *testing.T) {
-	rng := rand.New(rand.NewSource(7))
+	rng := rand.New(rand.NewSource(7)) //nolint:gosec // G404: a fixed seed, so a failure repeats
 	for i := 0; i < 1500; i++ {
 		data := make([]byte, 3*(1+rng.Intn(14)))
 		rng.Read(data)
