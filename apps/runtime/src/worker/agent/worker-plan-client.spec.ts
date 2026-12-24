@@ -31,6 +31,7 @@ import { SealedSecretOpener } from '../secrets/sealed-tokens';
 import { WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
+import { configureDegrade } from '../../shared/observability/degrade';
 import { CanaryGuardedRunPlanClient } from './http-run-plan';
 import { RuntimeAgent } from './runtime-agent';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
@@ -1080,6 +1081,27 @@ describe('a planner that works on the running base machine', () => {
             const [[access]] = proved.mock.calls as any;
             expect(access.given.map((g: any) => g.path)).toEqual(['/signup', '/login/<text_1>']);
             expect(JSON.stringify(access)).not.toContain('opensesame');
+        });
+
+        it('keeps the common words, and says so, when the files cannot be listed', async () => {
+            const h = await fixture();
+            const real = h.fetch;
+            h.fetch = async (url: string, init: RequestInit) =>
+                url.endsWith('/planner-source') && JSON.parse(init.body as string).op === 'tree' ? new Response('{}', { status: 502 }) : real(url, init);
+            const submitted = signedIn('proof-1@example.com');
+            (submitted.probes[0] as any).given[1].path = '/login/opensesame';
+            script([{ tool: 'submit_plan', input: submitted }]);
+            const proved = jest.fn(async () => undefined);
+            const recordDegraded = jest.fn();
+            configureDegrade({ log: { write: () => undefined }, metrics: { recordDegraded, recordDegradeSinkFailed: () => undefined } });
+            try {
+                await agentOf(h, machine('ok')).plan({ ...agentInput(h), access: { known: async () => undefined, proved } } as any);
+            } finally {
+                configureDegrade(undefined);
+            }
+            const [[access]] = proved.mock.calls as any;
+            expect(access.given.map((g: any) => g.path)).toEqual(['/signup', '/login/<text_1>']);
+            expect(recordDegraded).toHaveBeenCalledWith('planner_route_words');
         });
 
         it('shows the planner the one already kept', async () => {

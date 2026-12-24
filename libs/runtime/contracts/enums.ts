@@ -421,6 +421,7 @@ export const DEGRADE_FEATURES = [
     'source_token_refresh',
     'run_repo_tokens',
     'planner_source_refusal_body',
+    'planner_route_words',
     'model_turn_refusal_body',
 ] as const;
 export type DegradeFeature = (typeof DEGRADE_FEATURES)[number];
