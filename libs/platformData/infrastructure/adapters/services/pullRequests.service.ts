@@ -2382,6 +2382,25 @@ export class PullRequestsService implements IPullRequestsService {
             };
 
             reconcileFailedPatchBytes(bulkResult.errors, patchBytesByOpIndex);
+
+            // A file whose addition was rejected is not on the document, so a
+            // retry below could not write its patch. Left in the list it would
+            // still take its share of the tightened budget and cut the patches
+            // of the files that are there.
+            const failedAddIds = new Set<string>();
+            for (const e of bulkResult.errors) {
+                const op = ops[e.opIndex];
+                if (op?.kind === 'addFile') {
+                    failedAddIds.add(op.file.id);
+                }
+            }
+            if (failedAddIds.size > 0) {
+                for (let i = patchUpdates.length - 1; i >= 0; i--) {
+                    if (failedAddIds.has(patchUpdates[i].fileId)) {
+                        patchUpdates.splice(i, 1);
+                    }
+                }
+            }
             // Only the initial write carries suggestions; the retries below
             // rewrite patches alone.
             if (bulkResult.errors.length > 0) {

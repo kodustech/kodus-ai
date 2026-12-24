@@ -12,6 +12,10 @@ import {
     PullRequestsModel,
     PullRequestsSchema,
 } from './schemas/pullRequests.model';
+import {
+    MAX_PATCH_BYTES_PER_FILE,
+    TRUNCATED_DIFF_MARKER,
+} from '../../../domain/pullRequests/utils/diff-budget';
 import { resolveMongoTestGate } from '../../../../../test/integration/mongo-test-uri';
 
 const gate = resolveMongoTestGate('kodus_test', false);
@@ -342,6 +346,34 @@ let available = false;
             expect(stored.patch).toBe('');
         });
 
+        it('adds a file to a document near the size limit when the same call shrinks a stored patch', async () => {
+            // 16.65 MB stored: adding 190 KB before the shrink would pass the
+            // 16 MB document limit, though the final document is far under it.
+            const id = await insertPr([
+                file(0, { patch: 'o'.repeat(16_650_000) }),
+            ]);
+            const added = 'a'.repeat(190_000);
+
+            const result = await repository.bulkApplyFileChanges(id, ORG, [
+                {
+                    kind: 'addFile',
+                    file: file(1, { patch: added, suggestions: [] }) as any,
+                },
+                {
+                    kind: 'updateFile',
+                    fileId: 'file-0',
+                    data: { patch: 'small', patchTruncated: false },
+                },
+            ]);
+
+            expect(result.errors).toEqual([]);
+            const files = await readFiles(id);
+            expect(files.map((f) => [f.id, f.patch])).toEqual([
+                ['file-0', 'small'],
+                ['file-1', added],
+            ]);
+        }, 60_000);
+
         it('clamps an oversized patch and marks the file truncated, on updates and additions', async () => {
             const id = await insertPr([file(0)]);
             const huge = 'y'.repeat(300_000);
@@ -358,11 +390,16 @@ let available = false;
                 },
             ]);
 
+            // The head of the diff, cut to fit the marker in the 200 KB cap.
+            const clamped =
+                'y'.repeat(
+                    MAX_PATCH_BYTES_PER_FILE -
+                        Buffer.byteLength(TRUNCATED_DIFF_MARKER, 'utf8'),
+                ) + TRUNCATED_DIFF_MARKER;
             const files = await readFiles(id);
+            expect(files.map((f) => f.id)).toEqual(['file-0', 'file-1']);
             for (const stored of files) {
-                expect(Buffer.byteLength(stored.patch)).toBeLessThanOrEqual(
-                    200_000,
-                );
+                expect(stored.patch).toBe(clamped);
                 expect(stored.patchTruncated).toBe(true);
             }
         });
