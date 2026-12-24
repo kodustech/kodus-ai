@@ -344,6 +344,26 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 expect.objectContaining({ base: sha, head: tip }),
             );
         });
+        it('checks a fix under a later commit on a platform that cannot compare commits, and still not one that commit undid', async () => {
+            git.getDefaultBranchHead.mockResolvedValue({
+                branch: 'main',
+                sha: 'd'.repeat(40),
+            });
+            git.compareCommits.mockResolvedValue(undefined);
+            await deliver('merged');
+            expect((await issue())?.status).toBe('resolved');
+
+            await jobs.deleteMany({});
+            await issues.updateMany(
+                {},
+                { $set: { status: 'open' }, $unset: { verifiedFixes: 1 } },
+            );
+            git.getFileContentAtRef.mockImplementation(async ({ ref }) =>
+                ref === sha ? added : 'return oldValue();',
+            );
+            await deliver('merged');
+            expect((await issue())?.status).toBe('open');
+        });
         it('does not credit a fix that a subsequent merge changed', async () => {
             const tip = 'd'.repeat(40);
             git.getDefaultBranchHead.mockResolvedValue({

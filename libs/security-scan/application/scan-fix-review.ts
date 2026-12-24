@@ -292,7 +292,10 @@ export class ScanFixReview {
                     base: sha,
                     head: tip,
                 });
-                if (comparison?.mergeBase !== sha) return;
+                // undefined: only GitHub says. Elsewhere the merge event names
+                // this branch, and each file is still compared with its head.
+                if (comparison !== undefined && comparison?.mergeBase !== sha)
+                    return;
             }
         }
         const atHead = async () => !!tip && tip === (await readHead());
