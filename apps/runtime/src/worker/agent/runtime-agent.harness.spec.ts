@@ -519,6 +519,17 @@ describe('a base machine whose app holds a secret (its cell refuses commands and
         expect(e.execs).toEqual([]);
     });
 
+    it('tells a planner in the product, which would write browser probes that are all dropped', async () => {
+        const asked = async (from: any) => {
+            const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+            await new RuntimeAgent(noLlm, env(), p.client).plan(from);
+            return RunPlanRequestSchema.parse(p.calls[0].body);
+        };
+        expect(await asked(secret)).toMatchObject({ holdsAppSecret: true });
+        // Absent otherwise: a product of the release before refuses a key it does not know.
+        expect(await asked(input)).not.toHaveProperty('holdsAppSecret');
+    });
+
     it('runs nothing a planner asks for anyway, and keeps no repository test', async () => {
         const asked = planner([{ status: 'explore', commands: ['env'], usage, steps: 1 }]);
         const e = env();
@@ -547,6 +558,15 @@ describe('test accounts in a live rehearsal', () => {
         const plan = new RuntimeAgent(noLlm, env(), client).plan({ ...input, roles, signIn } as any);
         return { plan, answers: () => answers, thrown: () => thrown };
     }
+
+    it.each([['timeout', true], ['runner_failed', true], ['not_signed_in', false], ['credential_unavailable', false], ['unavailable', false]])('drops the role from the plan unless the sign-in is worth another try (%s)', async (code, again) => {
+        const roles = rolesWithMember();
+        const r = await rehearsed(async (names) => names.forEach((n) => roles.withholdSession(n, { code })), roles);
+        await r.plan;
+        const [doubt] = r.answers()[0].doubts;
+        expect(doubt.includes('Do not name this role again')).toBe(!again);
+        expect(doubt.includes('tries this sign-in again')).toBe(again);
+    });
 
     // Regression: the plan named an account whose login was only tried after planning, so every probe of the Run was withheld.
     it('tries the account before the probes are played, and says to get in another way when it cannot sign in', async () => {

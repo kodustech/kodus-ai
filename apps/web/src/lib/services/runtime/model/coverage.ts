@@ -1,4 +1,5 @@
 import { BROWSER_REFUSAL_WORDS } from "@libs/runtime/run/browser-refusal-words";
+import { stoppedByUndelivered, undeliveredOf } from "@libs/runtime/run/run-diagnosis";
 
 import type { ProbeVerdict, RuntimeRun, RunUncovered } from "../contracts";
 import {
@@ -123,8 +124,12 @@ export const untestedReason = (
     uncovered: RunUncovered | undefined,
     environmentId: string,
     baseLabel = baseVersionLabel(),
+    undeliveredAccounts?: string[],
 ): Pick<CoverageRow, "detail" | "action"> => {
     if (!uncovered) return { detail: [UNCOVERED_REASON.no_probe] };
+    // The account exists and the machines never got it: the words of the Run's card, and nothing to add.
+    const undelivered = stoppedByUndelivered(uncovered, undeliveredAccounts) ? undeliveredOf({ undeliveredAccounts }) : undefined;
+    if (undelivered) return { detail: [`Not tested: ${undelivered.causeText}. ${undelivered.fix}`] };
     const blocker = uncovered.blocker;
     if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "not_authenticated")
         return uncovered.refusedRole
@@ -339,6 +344,7 @@ export const coverageRows = (
                             fromReport,
                             run.environmentId,
                             baseLabel,
+                            run.undeliveredAccounts,
                         ),
                     };
                 const verdict = verdictOf.get(base.key);
@@ -405,6 +411,7 @@ export const coverageRows = (
                 uncoveredBy.get(u.entryPoint),
                 run.environmentId,
                 recordedBaseLabel,
+                run.undeliveredAccounts,
             ),
         });
     }

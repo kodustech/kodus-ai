@@ -26,7 +26,7 @@ export type GivenPlayed =
     /** Every given request answered 2xx: the probe to send, with the captured values written in. `hold`: the ones the cell keeps and writes itself, to send with every send of this probe. */
     | { probe: Probe; hold?: ProbeHold }
     /** One did not, or a value it should have answered is missing: the probe is not sent. `failure` says which and how. */
-    | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true; /** The machine did not keep a masked value: other values in the request change nothing. */ notKept?: true }
+    | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true; /** The Run tries that sign-in again before the replay (RolePrepared). */ retried?: true; /** What the request answered, when that is the failure. */ status?: number; /** The machine did not keep a masked value: other values in the request change nothing. */ notKept?: true }
     /** The link or the machine failed: the round ends as that error, as a failed reset does. */
     | { error: EnvError };
 
@@ -59,7 +59,7 @@ export async function playGiven(args: {
         // The header of its role, read from the machine this request goes to; never sent as `role`. Try GIVEN_MAX_TRIES is no send's: its step id is the read's.
         const prepared = await prepareRole(args.roles, { env: args.env, claimId: args.claimId, probe: toSend, stepId: args.stepIdOf(i, GIVEN_MAX_TRIES) });
         if ('error' in prepared) return { error: prepared.error };
-        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId, ...(prepared.withheld ? { withheld: true as const } : {}) };
+        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId, ...(prepared.withheld ? { withheld: true as const } : {}), ...(prepared.retried ? { retried: true as const } : {}) };
         for (let t = 0; t < GIVEN_MAX_TRIES; t++) {
             // Masked the moment it comes back: nothing below reads a role value.
             const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t), undefined, hold);
@@ -76,7 +76,7 @@ export async function playGiven(args: {
             if (status === undefined || !sendAgain(r.method, status)) break;
             if (t < GIVEN_MAX_TRIES - 1) await args.sleep(GIVEN_INTERVAL_MS);
         }
-        if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId };
+        if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId, ...(status !== undefined ? { status } : {}) };
         const captured = captureFrom(r, body, kept);
         if ('masked' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} with ${captured.masked} masked, and the machine did not keep it for the next request`, imageId, notKept: true };
         if ('missing' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} without a value for ${captured.missing} at ${r.capture?.[captured.missing]}`, imageId };

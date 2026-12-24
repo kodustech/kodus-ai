@@ -21,7 +21,7 @@ const item = (id: string, over: { signUp?: object; spec?: object } = {}) =>
         entryPoint: 'GET /me',
         assertions: { kind: 'http', status: 200 },
         probe: { id, purpose: 'x', expected: '200', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/me', headers: { Authorization: 'Bearer {{token}}' }, timeoutMs: 1_000, ...over.spec } },
-        given: [{ method: 'POST', path: '/signup', headers: JSON_TYPE, body: '{"name":"a"}', capture: { token: '$.t' }, ...over.signUp }],
+        given: [{ method: 'POST', path: '/signup', headers: JSON_TYPE, body: '{"name":"a","password":"Made-up-1!"}', capture: { token: '$.t' }, ...over.signUp }],
     }) as any;
 
 function machine() {

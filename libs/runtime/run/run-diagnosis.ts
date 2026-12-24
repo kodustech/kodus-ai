@@ -128,7 +128,7 @@ const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
 };
 
 /** The accounts the environment has and this installation could not give its test machines. Asking for an account, or for its value, would be wrong: they exist. */
-const undeliveredOf = (i: { undeliveredAccounts?: string[] }): { causeText: string; fix: string } | undefined => {
+export const undeliveredOf = (i: { undeliveredAccounts?: string[] }): { causeText: string; fix: string } | undefined => {
     const names = i.undeliveredAccounts ?? [];
     if (!names.length) return undefined;
     const one = names.length === 1;
@@ -137,6 +137,13 @@ const undeliveredOf = (i: { undeliveredAccounts?: string[] }): { causeText: stri
         fix: 'Nothing to change in the pull request: this installation does not deliver secrets to its test machines yet (docs/runtime/sandbox.md, "Secrets: OpenBao").',
     };
 };
+
+/** What stopped a check is an account the machines never got: a wall no account was sent to, a declined login, or a probe that names one of them. */
+export const stoppedByUndelivered = (u: { reason?: string; noProbeCause?: string; declinedCause?: string; inconclusiveCause?: string; probeNotSent?: string; refusedRole?: string }, accounts: readonly string[] | undefined): boolean =>
+    !!accounts?.length &&
+    ((u.inconclusiveCause === 'not_authenticated' && !u.refusedRole) ||
+        (u.inconclusiveCause === 'probe_not_sent' && accounts.some((a) => !!u.probeNotSent?.includes(`"${a}"`))) ||
+        (u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && u.declinedCause === 'needs_login'));
 
 /** Every entry point the planner declined carries the closed cause needs_login (a mix has more than one fix, so it keeps the generic one). */
 export const allNeedLogin = (declined: ReadonlyArray<{ declinedCause?: string }>): boolean => declined.length > 0 && declined.every((u) => u.declinedCause === 'needs_login');
@@ -209,7 +216,7 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             // The worker's own words (a role, the recipe's login or a given request it could not prepare): a field and a variable, never a value.
             const notSent = i.uncovered?.find((u) => u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent);
             // The account it names is one the machines never got: the check is not the recipe's to fix.
-            if (notSent?.probeNotSent && undelivered && i.undeliveredAccounts?.some((a) => notSent.probeNotSent?.includes(`"${a}"`)))
+            if (notSent?.probeNotSent && undelivered && stoppedByUndelivered(notSent, i.undeliveredAccounts))
                 return { verdict: partly, cause: 'not_authenticated', ...undelivered };
             if (notSent?.probeNotSent)
                 return { verdict: partly, cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };

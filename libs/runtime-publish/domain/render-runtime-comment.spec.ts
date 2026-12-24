@@ -2189,3 +2189,30 @@ describe('a learned login that failed', () => {
         ]);
     });
 });
+
+describe('test accounts the machines could not receive', () => {
+    const entries = [
+        { entryPoint: 'POST /api/admin/users', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' },
+        { entryPoint: 'GET /declined', reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'needs_login' },
+        { entryPoint: 'GET /named', reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: 'the test account "admin" could not reach the test machines' },
+    ] as RuntimeRunReport['uncovered'];
+    const of = (patch: Partial<RuntimeRunReport>) => report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [], uncovered: entries, ...patch });
+
+    it('are never asked for again, in the reasons or in the list', () => {
+        const reasons = partlyTestedReasons(of({ undeliveredAccounts: ['admin'] }), links).join('\n');
+        const body = renderReportComment(of({ undeliveredAccounts: ['admin'] }), links);
+        for (const text of [reasons, body]) {
+            expect(text).toContain('could not reach the test machines');
+            expect(text).toContain('Nothing to change in the pull request');
+            expect(text).not.toMatch(/Add (or check )?(a|the) Header|Fix what it names/);
+        }
+        for (const { entryPoint } of entries) expect(reasons).toContain(entryPoint);
+    });
+
+    it('change nothing for an account that was sent and refused, a check another role stopped, or a Run that delivered them', () => {
+        const refused = { ...entries[0], refusedRole: 'viewer' };
+        const other = { ...entries[2], probeNotSent: 'role "viewer" is empty in that service' };
+        for (const uncovered of [[refused], [other]]) expect(partlyTestedReasons(of({ uncovered, undeliveredAccounts: ['admin'] }), links)).toEqual(partlyTestedReasons(of({ uncovered }), links));
+        expect(partlyTestedReasons(of({}), links).join('\n')).toContain('Add a Header / Token test account');
+    });
+});

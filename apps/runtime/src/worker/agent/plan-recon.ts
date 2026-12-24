@@ -65,6 +65,13 @@ type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean };
 /** A test account that did not sign in will not in the replay either: the plan has to get in another way. */
 const ACCOUNT_UNUSABLE = 'Do not name this role again in this plan: sign up and sign in with given requests, as the app does';
 
+/** One the machine did not finish: the Run signs in again before the replay, so the plan may keep the role. */
+const ACCOUNT_RETRIED = 'Kody tries this sign-in again before the replay: keep the role, or sign up and sign in with given requests';
+const accountDoubt = (f: { failure: string; retried?: true }): string => `${f.failure}. ${f.retried ? ACCOUNT_RETRIED : ACCOUNT_UNUSABLE}`;
+
+/** How an app refuses a record that is already there: a conflict, a validation, or an error it did not handle. */
+const mayAlreadyExist = (status: number | undefined): boolean => status !== undefined && ([400, 409, 422].includes(status) || status >= 500);
+
 /** The doubts one answer raises about its probe; empty when the probe reached the app and its fields can show a change. */
 export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<EntryPoint, 'id' | 'added'>[], roleNames: readonly string[] = []): string[] {
     if (a.error) return [`base gave no answer (${a.error}): the request may not reach the app`];
@@ -152,7 +159,7 @@ export async function reconOnBase(args: {
             }
             if ('failure' in g) {
                 if (g.withheld) {
-                    answers.push({ ...answer, doubts: [doubtOf(clean(`${g.failure}. ${ACCOUNT_UNUSABLE}`))] });
+                    answers.push({ ...answer, doubts: [doubtOf(clean(accountDoubt(g)))] });
                     continue;
                 }
                 if (g.notKept) {
@@ -160,7 +167,7 @@ export async function reconOnBase(args: {
                     continue;
                 }
                 // This machine is not reset between recon requests: a sign-up with an address another probe or a command already used is refused here only.
-                const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}; base is not reset before this check, so a record an earlier probe or command made is still there: give each probe values of its own`))];
+                const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}${mayAlreadyExist(g.status) ? '; base is not reset before this check, so a record an earlier probe or command made is still there: give each probe values of its own' : ''}`))];
                 answers.push({ ...answer, doubts });
                 continue;
             }
@@ -175,7 +182,7 @@ export async function reconOnBase(args: {
             continue;
         }
         if ('failure' in roleRead) {
-            answers.push({ ...answer, doubts: [doubtOf(clean(roleRead.withheld ? `${roleRead.failure}. ${ACCOUNT_UNUSABLE}` : `the probe could not be sent on base: ${roleRead.failure}`))] });
+            answers.push({ ...answer, doubts: [doubtOf(clean(roleRead.withheld ? accountDoubt(roleRead) : `the probe could not be sent on base: ${roleRead.failure}`))] });
             continue;
         }
         probe = roleRead.probe;

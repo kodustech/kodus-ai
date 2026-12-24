@@ -72,3 +72,36 @@ describe('what does not prove a sign-in', () => {
         expect(accessProvedBy([probe({ spec: { headers } })], [answer(200)], words)?.headers).toEqual(headers);
     });
 });
+
+describe('a sign-in is what sends an account', () => {
+    const guest = (id: string, given: any[], headers: any) => {
+        const p = probe({ spec: { path: '/cart', headers }, item: { given } });
+        p.probe.id = id;
+        return p;
+    };
+    const cart = guest('cart', [{ method: 'POST', path: '/cart', headers: json, body: '{"passengers":2}', capture: { order_token: '$.token' } }], { 'X-Spree-Order-Token': '{{order_token}}' });
+    const jwt = guest('jwt', [{ method: 'POST', path: '/session', capture: { token: '$.token' } }], { Authorization: 'Bearer {{token}}' });
+
+    it.each([['a guest cart', cart], ['a guest token', jwt]])('%s proves none, alone or beside the way in that worked', (_what, p) => {
+        const ok = [answer(200), answer(200, { probeId: p.probe.id })];
+        expect(accessProvedBy([p], ok, words)).toBeUndefined();
+        expect(accessProvedBy([p, probe()], ok, words)?.given).toEqual(kept);
+    });
+
+    it.each([
+        ['a client secret in a form', { path: '/oauth/token', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'client_id=a&client_secret=made-up-1' }],
+        ['a nested password', { path: '/session', headers: json, body: '{"user":{"login":"a","password":"Made-up-1!"}}' }],
+        ['variables of a query', { path: '/graphql', headers: json, body: '{"query":"mutation($p:String!){signIn(password:$p){token}}","variables":{"p":"x","newPassword":"Made-up-1!"}}' }],
+    ])('%s is one', (_what, given) => {
+        expect(accessProvedBy([probe({ item: { given: [{ method: 'POST', ...given, capture: { token: '$.token' } }] } })], [answer(200)], words)).toBeDefined();
+    });
+
+    it('one that makes its own account wins over a shorter one that needs an account already there', () => {
+        const seeded = probe({ item: { given: [{ ...given[1], body: '{"email":"seed@example.com","password":"Seeded-1!"}' }] } });
+        seeded.probe.id = 'seeded';
+        const ok = [answer(200, { probeId: 'seeded' }), answer(200)];
+        expect(accessProvedBy([seeded, probe()], ok, words)?.given).toEqual(kept);
+        expect(accessProvedBy([probe(), seeded], ok, words)?.given).toEqual(kept);
+        expect(accessProvedBy([seeded], ok, words)?.given).toHaveLength(1);
+    });
+});

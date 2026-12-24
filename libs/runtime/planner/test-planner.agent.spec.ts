@@ -1317,6 +1317,70 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         expect(state.sound?.probes).toHaveLength(1);
     });
 
+    describe('a doubted plan and a later try the checks refused', () => {
+        const http = (id: string, path: string) => ({ entryPoint: 'GET /orders', probe: { id, purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path, timeoutMs: 30000 } } });
+        const broken = { entryPoint: 'GET /orders', probe: { id: 'broken' } };
+        const played = async (...tries: unknown[][]) => {
+            const doubt = { probeId: 'orders', request: 'GET /orders', status: 404, doubts: ['base answered 404'] };
+            const runner = { run: async (spec: any) => {
+                for (const probes of tries) await spec.tools.get('submit_plan').execute({ probes });
+                return { status: 'max_steps', steps: [], trace: [], usage: {} };
+            } } as any;
+            const r: any = await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => [doubt]) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request } as any);
+            return r.plan.probes.map((p: any) => `${p.probe.id} ${p.probe.spec.path}`);
+        };
+
+        it('plays the corrected probe of the refused try', async () => {
+            expect(await played([http('orders', '/orders')], [http('orders', '/api/orders'), broken])).toEqual(['orders /api/orders']);
+        });
+        it('adds a new one, keeps what the try left out, and what an earlier refused try fixed', async () => {
+            expect(await played([http('orders', '/orders'), http('list', '/list')], [http('orders', '/api/orders'), broken], [http('extra', '/extra'), broken])).toEqual(['orders /api/orders', 'list /list', 'extra /extra']);
+        });
+        it('no longer declines an entry point the refused try has a probe for, and still declines the rest', async () => {
+            const two = { ...request, entryPoints: [...(request as any).entryPoints, { id: 'GET /list', kind: 'http_route' }, { id: 'GET /other', kind: 'http_route' }] } as any;
+            const state = plannerState();
+            const doubt = { probeId: 'orders', request: 'GET /orders', status: 404, doubts: ['base answered 404'] };
+            const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse: jest.fn(async () => [doubt]) } }, two, state), 'submit_plan');
+            const cause = (entryPoint: string) => ({ entryPoint, cause: 'other' });
+            await submit.execute({ probes: [http('orders', '/orders')], cannotProve: ['GET /list: hard to reach', 'GET /other: hard to reach'], cannotProveCauses: [cause('GET /list'), cause('GET /other')] });
+            expect(state.sound?.cannotProve).toHaveLength(2);
+            await submit.execute({ probes: [{ ...http('list', '/list'), entryPoint: 'GET /list' }, broken] });
+            expect(state.sound?.probes.map((p) => p.probe.id)).toEqual(['orders', 'list']);
+            expect(state.sound?.cannotProve).toEqual(['GET /other: hard to reach']);
+            expect(state.sound?.declinedCauses.map((d) => d.entryPoint)).toEqual(['GET /other']);
+        });
+        it('no longer declines a changed file the refused try reaches through a route', async () => {
+            const two = { ...request, entryPoints: [...(request as any).entryPoints, { id: 'unmapped:src/b.ts', kind: 'unmapped' }] } as any;
+            const state = plannerState();
+            const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse: jest.fn(async () => [{ probeId: 'orders', request: 'GET /orders', doubts: ['base answered 404'] }]) } }, two, state), 'submit_plan');
+            await submit.execute({ probes: [http('orders', '/orders')], cannotProve: ['src/b.ts: hard to reach'], cannotProveCauses: [{ entryPoint: 'src/b.ts', cause: 'other' }], unreachableTargets: [{ file: 'src/b.ts', service: 'web', port: 4000 }] });
+            expect([state.sound?.cannotProve.length, state.sound?.declinedCauses.length, state.sound?.unreachable.length]).toEqual([1, 1, 1]);
+            await submit.execute({ probes: [{ ...http('b', '/b'), entryPoint: 'GET /b', via: 'src/b.ts' }, broken] });
+            expect(state.sound?.probes.map((p) => p.probe.id)).toEqual(['orders', 'b']);
+            expect([state.sound?.cannotProve, state.sound?.declinedCauses, state.sound?.unreachable]).toEqual([[], [], []]);
+        });
+        it('keeps the doubted plan whole when the refused try has none that is valid', async () => {
+            expect(await played([http('orders', '/orders')], [broken])).toEqual(['orders /orders']);
+        });
+    });
+
+    it('is told of the secret by the request too, when the planner has no machine beside it', () => {
+        const ui = { ...request, holdsAppSecret: true, changedPaths: ['src/page.tsx'], targets: [{ service: 'app', port: 3000, kind: 'http' }], execLeft: 0 } as any;
+        const submit = toolOf(testPlannerTools(deps, ui, plannerState()), 'submit_plan');
+        expect(Object.keys(submit.inputSchema.properties)).not.toContain('tests');
+        const prompt = testPlannerPrompt({ repositoryName: 'r', baseSha: 'b', request: ui });
+        expect(prompt).toContain('holds a secret');
+        expect(prompt).not.toContain('browser probe');
+        // Kody plays a submission of this planner once, and the next round is the last.
+        const system = testPlannerSystemPrompt(['src/page.tsx'], 'secret_rounds');
+        for (const text of [prompt, system]) {
+            expect(text).toContain('once');
+            expect(text).not.toMatch(/up to \d+ times/);
+        }
+        expect(system).toContain('no browser in this run');
+        expect(system).not.toContain('Browser probe item:');
+    });
+
     it('offers no command, no browser and no repository test when the app holds a secret, and still plays a submission', async () => {
         const machine = { ...live(), holdsAppSecret: true };
         const ui = { ...request, changedPaths: ['src/page.tsx'], targets: [{ service: 'app', port: 3000, kind: 'http' }], execLeft: 5, browserExploration: { v: 1, left: 2 } } as any;

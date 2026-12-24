@@ -254,6 +254,7 @@ export class RuntimeAgent {
                 : {}),
             ...(input.howItRuns ? { howItRuns: { recipePath: input.howItRuns.recipePath, recipe: input.howItRuns.recipe.slice(0, RUN_PLAN_LIMITS.recipeChars) } } : {}),
             targets: (input.targets ?? []).slice(0, 32),
+            ...(input.holdsAppSecret ? { holdsAppSecret: true as const } : {}),
             // The credentials the routes need: the name, the header and the variable's NAME, never a value.
             ...(input.roles ? { roles: [...Object.entries(input.roles.roles).map(([name, r]) => ({ name, header: r.header, ...(r.scheme ? { scheme: r.scheme } : {}), env: r.env })), ...input.roles.sessionRoleNames().map((name) => ({ name, kind: 'session' as const }))] } : {}),
             ...(input.roles?.loginForPlanner() ? { browserLogin: input.roles.loginForPlanner() } : {}),

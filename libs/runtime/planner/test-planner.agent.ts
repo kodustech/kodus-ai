@@ -10,6 +10,8 @@ import { BudgetPolicy } from '@libs/agent-harness/infrastructure/policies/budget
 import { ForceFinalizePolicy } from '@libs/agent-harness/infrastructure/policies/force-finalize.policy';
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 import {
+    lineNames,
+    UNMAPPED_PREFIX,
     type CheckedPlan,
     checkPlanSubmission,
     legacyDeclinedCauses,
@@ -45,7 +47,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-24.1';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-24.2';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -148,7 +150,9 @@ A plan is done when its probe reached the changed code on base, not when it look
 const BEFORE_ROUNDS = `- Before you submit a plan with no probe, or leave a file in cannotProve because you could not trace a route, explore with ${EXEC_ON_BASE_TOOL}: list what the base machine serves, and call a candidate route (with the path prefix the environment notes or the app's mounts give) to see that it answers and reaches the code. cannotProve is for what no request reaches, never for "the route was hard to find".`;
 const BEFORE_LIVE = `- Never submit a plan with no probe before you called a candidate route on the base machine and saw what it answered. cannotProve is for what no request reaches, never for "it needs a login" or "the route was hard to find". Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit, different from the ones your commands used.`;
 /** With a secret in the app, the rehearsal of a submission is the only way to ask the machine (LivePlanner.holdsAppSecret). */
-const EXEC_SECRET = `- There is no ${EXEC_ON_BASE_TOOL} and no browser in this run: the application holds a secret, and a command or a page could show it. Skip whatever a rule below says about commands on the base machine and about browser probes. You try a request by submitting it: Kody plays each http probe of a submission on the running base application, its given requests first, and answers what base said, up to ${TEST_PLANNER_LIMITS.liveRehearsals} times.`;
+const execSecret = (plays: string) => `- There is no ${EXEC_ON_BASE_TOOL} and no browser in this run: the application holds a secret, and a command or a page could show it. Skip whatever a rule below says about commands on the base machine and about browser probes. You try a request by submitting it: Kody plays each http probe of a submission on the running base application, its given requests first, and answers what base said, ${plays}.`;
+const LIVE_PLAYS = `up to ${TEST_PLANNER_LIMITS.liveRehearsals} times`;
+const ROUND_PLAYS = 'once: when an answer raises a doubt, one more round starts with the answers, and the plan you submit there is the last';
 const WORK_SECRET = `Then work in short tries:
 1. Read the diff and find in the code the request that runs the changed lines, with its full path, its guards and its valid input.
 2. When a guard asks for a signed-in user, read the sign-up and sign-in handlers and write the account as given requests.
@@ -167,11 +171,14 @@ const RISKS = `Choose the probes by what could be wrong, not by what the change 
 - Something is saved: read it back through the route a person uses, since a write can answer well and store the wrong thing.
 Before you submit, reread each probe: if the changed lines were wrong, would its answer be any different? One that answers the same either way shows nothing, so change its input or drop it. A few probes that each could catch a different bug are worth more than many that repeat the same path.`;
 
-type PlannerMode = 'rounds' | 'live' | 'secret';
-const modeOf = (live: Pick<LivePlanner, 'holdsAppSecret'> | undefined): PlannerMode => (!live ? 'rounds' : live.holdsAppSecret ? 'secret' : 'live');
-const EXEC = { rounds: EXEC_ROUNDS, live: EXEC_LIVE, secret: EXEC_SECRET };
-const WORK = { rounds: WORK_ROUNDS, live: WORK_LIVE, secret: WORK_SECRET };
-const BEFORE = { rounds: BEFORE_ROUNDS, live: BEFORE_LIVE, secret: BEFORE_SECRET };
+/** `secret_rounds`: the planner of an app that holds a secret, with no machine beside it (RUNTIME_PLANNER_HOST=product). */
+type PlannerMode = 'rounds' | 'live' | 'secret' | 'secret_rounds';
+/** The app holds a secret: said by the machine beside the planner, or by the request to one that runs in the product. */
+const holdsSecret = (live: Pick<LivePlanner, 'holdsAppSecret'> | undefined, request: Pick<RunPlanRequest, 'holdsAppSecret'>): boolean => !!live?.holdsAppSecret || !!request.holdsAppSecret;
+const modeOf = (live: Pick<LivePlanner, 'holdsAppSecret'> | undefined, request: Pick<RunPlanRequest, 'holdsAppSecret'>): PlannerMode => (holdsSecret(live, request) ? (live ? 'secret' : 'secret_rounds') : live ? 'live' : 'rounds');
+const EXEC = { rounds: EXEC_ROUNDS, live: EXEC_LIVE, secret: execSecret(LIVE_PLAYS), secret_rounds: execSecret(ROUND_PLAYS) };
+const WORK = { rounds: WORK_ROUNDS, live: WORK_LIVE, secret: WORK_SECRET, secret_rounds: WORK_SECRET };
+const BEFORE = { rounds: BEFORE_ROUNDS, live: BEFORE_LIVE, secret: BEFORE_SECRET, secret_rounds: BEFORE_SECRET };
 
 const systemPrompt = (mode: PlannerMode) => `You plan the tests of a pull request for Kody Runtime. Kody Runtime boots the base branch and the pull request side by side and replays typed probes (http, sql, browser) against both, from outside the machines; a probe whose answer differs is a regression. You write the probes; you never decide a verdict.
 
@@ -243,7 +250,7 @@ Browser probe item: {"entryPoint":"GET /","via":"public/app.js","probe":{"id":"o
 
 /** The planner's system prompt: the browser probe's rules only when the diff touches UI files. */
 export function testPlannerSystemPrompt(changedPaths: readonly string[], mode: PlannerMode = 'rounds'): string {
-    return touchesUi(changedPaths) && mode !== 'secret' ? systemPrompt(mode) + BROWSER_PROBE_RULES : systemPrompt(mode);
+    return touchesUi(changedPaths) && mode !== 'secret' && mode !== 'secret_rounds' ? systemPrompt(mode) + BROWSER_PROBE_RULES : systemPrompt(mode);
 }
 
 export interface TestPlannerInput {
@@ -591,7 +598,8 @@ function browserSignIn(r: RunPlanRequest): string {
 }
 
 export function testPlannerPrompt(input: Pick<TestPlannerInput, 'repositoryName' | 'baseSha' | 'request'> & { reachedBy?: ReachedBy; entries?: EntriesBy; environmentNotes?: string; codeMap?: CodeMap; brief?: ChangeBrief; mode?: PlannerMode; knownAccess?: KnownAccess }): string {
-    const secret = input.mode === 'secret';
+    const secret = input.mode === 'secret' || !!input.request.holdsAppSecret;
+    const plays = input.mode === 'secret' ? LIVE_PLAYS : ROUND_PLAYS;
     const r = input.request;
     const mapped = r.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id);
     const unmappedFiles = unmappedFilesOf(r.entryPoints);
@@ -651,7 +659,7 @@ export function testPlannerPrompt(input: Pick<TestPlannerInput, 'repositoryName'
     if (canExploreBrowser(r)) parts.push(`Use ${BROWSER_EXPLORE_TOOL} to explore only the base app with local Chromium, against the first http target unless request.target names another http target of targets. ${input.mode === 'live' ? `Each call answers at once, in this conversation, and starts a fresh browser (${TEST_PLANNER_LIMITS.liveExplorations} calls in all)` : 'Each call ends this round and starts a fresh browser'}. Send the complete CSS action prefix starting with goto; it may repeat writes to the mutable base app. Refs eN/@eN belong only to the snapshot: use a returned stable CSS candidate or a selector read from the repository. No iframe conversion, scripts, external providers or arbitrary CLI. If no stable selector exists, use cannotProve. Observations never prove a finding; submit a closed probe for independent replay.`);
     parts.push(
         secret
-            ? `The application is running on the base machine and holds a secret: no command and no browser, only the http probes you submit, played on it up to ${TEST_PLANNER_LIMITS.liveRehearsals} times.`
+            ? `The application is running on the base machine and holds a secret: no command and no browser, only the http probes you submit, played on it ${input.request.recon ? 'once already: the plan you submit now is the last' : plays}.`
             : input.mode === 'live'
             ? `The application is running on the base machine: ${TEST_PLANNER_LIMITS.liveCommands} command(s) with ${EXEC_ON_BASE_TOOL}, answered at once.`
             : r.execLeft > 0 && r.round < RUN_PLAN_LIMITS.maxExecRounds
@@ -697,7 +705,7 @@ export function carriedNotes(notes: string, kept: PlannerState['kept']): string 
 
 /** The planner's tools over the base commit (and the changed files at the head). */
 export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; live?: LivePlanner; challenge?: (plan: CheckedPlan, answers: ReconAnswer[]) => Promise<PlanGap[]> }, request: RunPlanRequest, state: PlannerState): AgentTool[] {
-    const scope = { mapped: request.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(request.entryPoints), roles: (request.roles ?? []).map((x) => x.name), sessionRoles: sessionRolesOf(request), httpTargets: request.targets.filter((t) => t.kind === 'http'), ...(deps.live?.holdsAppSecret ? { holdsAppSecret: true } : {}) };
+    const scope = { mapped: request.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(request.entryPoints), roles: (request.roles ?? []).map((x) => x.name), sessionRoles: sessionRolesOf(request), httpTargets: request.targets.filter((t) => t.kind === 'http'), ...(holdsSecret(deps.live, request) ? { holdsAppSecret: true } : {}) };
     const changed = new Set(request.changedPaths);
     const changedLines = changedLinesByFile(request.diff);
     // The base files a search loaded are the ones a read windows: one Git read each per round.
@@ -930,6 +938,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                     return { output: 'Accepted.' };
                 }
                 state.refusals++;
+                if (state.sound) state.sound = withFixesOf(state.sound, checked);
                 const left = TEST_PLANNER_LIMITS.maxRejected - state.refusals;
                 return {
                     output: `Refused. ${left > 0 ? 'Fix and submit the whole plan again' : 'No more submissions: the last one stands with these problems'}:\n${problems.map((p) => `- ${p}`).join('\n')}`,
@@ -998,6 +1007,27 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
         },
     });
     return tools;
+}
+
+/**
+ * A plan that stands with what a later try, which the checks refused as a whole, got right: a probe they took replaces the one
+ * of its id, and a new one is added while there is room. What the later try left out stays, but no line declines what a probe
+ * now covers.
+ */
+function withFixesOf(sound: CheckedPlan, later: CheckedPlan): CheckedPlan {
+    // One with no entry point of its own was refused for that.
+    const valid = new Map(later.probes.filter((p) => !later.unlabelled.includes(p.probe.id)).map((p) => [p.probe.id, p]));
+    const kept = sound.probes.map((p) => valid.get(p.probe.id) ?? p);
+    const known = new Set(sound.probes.map((p) => p.probe.id));
+    const probes = [...kept, ...[...valid.values()].filter((p) => !known.has(p.probe.id))].slice(0, RUN_PLAN_LIMITS.maxProbes);
+    const covered = probes.filter((p) => valid.get(p.probe.id) === p).flatMap((p) => [p.entryPoint, ...(p.via ? [p.via, `${UNMAPPED_PREFIX}${p.via}`] : [])]);
+    return {
+        ...sound,
+        probes,
+        cannotProve: sound.cannotProve.filter((line) => !covered.some((c) => lineNames(line, c))),
+        declinedCauses: sound.declinedCauses.filter((d) => !covered.includes(d.entryPoint)),
+        unreachable: sound.unreachable.filter((u) => !covered.includes(u.entryPoint)),
+    };
 }
 
 /** The checked plan as the response carries it; the worker checks it again. */
@@ -1094,7 +1124,7 @@ export async function planTests(
         id: TEST_PLANNER_AGENT_ID,
         agentName: 'RuntimeTestPlanner',
         runName: 'runtime.plan',
-        systemPrompt: testPlannerSystemPrompt(input.request.changedPaths, modeOf(deps.live)),
+        systemPrompt: testPlannerSystemPrompt(input.request.changedPaths, modeOf(deps.live, input.request)),
         tools: new InMemoryToolRegistry(tools),
         policies: [new BudgetPolicy(), new ForceFinalizePolicy({ doneToolName: SUBMIT_PLAN_TOOL }), new TestPlannerStopPolicy(state, maxTokens, input.finalizeAt, !!deps.live)],
         maxSteps,
@@ -1146,7 +1176,7 @@ export async function planTests(
     state.firstCandidate = firstCandidateOf(entries, unmapped);
     state.reach = reachOf(entries, unmapped);
     state.candidates = candidatesShown(entries, unmapped);
-    const run = await deps.runner.run(spec, { prompt: testPlannerPrompt({ ...input, mode: modeOf(deps.live), reachedBy, entries, ...(brief ? { brief } : {}), ...(environmentNotes ? { environmentNotes } : {}), ...(deps.live?.knownAccess ? { knownAccess: deps.live.knownAccess } : {}) }) }, { runId: input.runId, ...(input.signal ? { signal: input.signal } : {}) });
+    const run = await deps.runner.run(spec, { prompt: testPlannerPrompt({ ...input, mode: modeOf(deps.live, input.request), reachedBy, entries, ...(brief ? { brief } : {}), ...(environmentNotes ? { environmentNotes } : {}), ...(deps.live?.knownAccess ? { knownAccess: deps.live.knownAccess } : {}) }) }, { runId: input.runId, ...(input.signal ? { signal: input.signal } : {}) });
     // The HTTP status the provider answered, when the runner recorded it on its error event (detail.status): the caller tells an overload from a refusal.
     const failure = run.status === 'error' ? run.trace.find((e) => e.kind === 'error') : undefined;
     const providerStatus = typeof failure?.detail?.status === 'number' ? failure.detail.status : undefined;

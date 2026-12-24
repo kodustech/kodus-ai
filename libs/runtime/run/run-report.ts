@@ -490,6 +490,8 @@ export const RuntimeRunReportSchema = z.strictObject({
     prEgressDenied: z.strictObject({ hosts: z.array(z.string().min(1).max(253)).min(1).max(5) }).optional(),
     /** The intent oracle (docs/runtime/intent-oracle.md); absent on Runs before it, an external finding's or a simulation's. */
     intent: ReportIntentSchema.optional(),
+    /** Test accounts the Run's machines could not receive (names only): asking for an account would be wrong. The product ships before the worker that sends it. */
+    undeliveredAccounts: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/)).min(1).max(64).optional(),
     /** Why the Run ended as it did and how to fix it; absent on Runs before it. */
     diagnosis: ReportDiagnosisSchema.optional(),
     /** What the test planner understood the PR to change, in one sentence of its own (the plan's `intent`, one line, cut); absent on Runs before it or when the planner wrote none. Untrusted text: the product shows it in a code span. */

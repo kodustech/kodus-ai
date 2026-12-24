@@ -258,15 +258,15 @@ describe('a sign-in whose signed-in page nobody saw', () => {
     };
     const page = (status: string, actionsCompleted: number) => ({ status, snapshot: 'PRIVATE', candidates: [], actionsCompleted, durationMs: 1, cliCalls: 1, truncated: false });
 
-    it.each([['sent elsewhere', page('blocked', 0)], ['shown another page', page('timeout', 1)]])('is saved when the form is gone and the session is %s', async (_how, check) => {
-        const h = await learn(check);
+    it('is saved when the form is gone and the session is shown another page', async () => {
+        const h = await learn(page('timeout', 1));
         expect(h.r).toEqual({ status: 'learned' });
         expect(h.opened[0].script.signedIn).toBe('body:not(:has(input[type="password"])):not(:has(#email)):not(:has(#password))');
         expect(h.saved).toMatchObject([{ target: { service: 'web' }, signedIn: formGoneSelector(steps as never) }]);
         expect(h.checked[0]).toMatchObject({ role: 'admin', target: { service: 'web' }, steps: [{ goto: '/login' }, { waitFor: '#email' }] });
     });
 
-    it.each([['the form shows again', page('observed', 2)], ['nothing answered', { code: 'cell_lost', stepId: 's' }], ['the browser did not run', page('unavailable', 0)], ['the page never opened', page('timeout', 0)], ['the page failed to open', page('failed', 0)]])('is not saved when %s, and the model reads nothing of the page', async (_why, check) => {
+    it.each([['the form shows again', page('observed', 2)], ['the browser refused the look', page('blocked', 0)], ['nothing answered', { code: 'cell_lost', stepId: 's' }], ['the browser did not run', page('unavailable', 0)], ['the page never opened', page('timeout', 0)], ['the page failed to open', page('failed', 0)]])('is not saved when %s, and the model reads nothing of the page', async (_why, check) => {
         const h = await learn(check);
         // Nothing seen says the sign-in is wrong: no failure of the account.
         expect(h.r).toMatchObject({ status: 'failed', code: 'unavailable' });
@@ -283,7 +283,7 @@ describe('a sign-in whose check says nothing about it', () => {
         const saved: any[] = [];
         const failed: unknown[] = [];
         const said: string[] = [];
-        const store = { saveLearned: async (_s: unknown, _d: unknown, sc: unknown) => void saved.push(sc), markFailed: async (_s: unknown, _d: unknown, f: unknown) => void failed.push(f), markUnavailable: async () => undefined };
+        const store = { get: async () => undefined, saveLearned: async (_s: unknown, _d: unknown, sc: unknown) => void saved.push(sc), markFailed: async (_s: unknown, _d: unknown, f: unknown) => void failed.push(f), markUnavailable: async () => undefined };
         const env = { exploreBrowser: async (_c: string, req: unknown) => explore(req), openSession: async () => opens.shift() ?? { status: 'open', carries: ['cookies'], durationMs: 1 } };
         const loop = async (_p: string, handle: any) => {
             for (const s of saves) said.push(await handle('save_login', s));
@@ -313,5 +313,33 @@ describe('a sign-in whose check says nothing about it', () => {
         const h = await learn(saves, refuses, [{ status: 'open', durationMs: 1 }, { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 }]);
         expect(h.saved).toEqual([]);
         expect(h.failed).toEqual([{ code: 'not_signed_in', step: 3 }]);
+    });
+
+    const named = { steps, signedIn: '#logout' };
+    it.each([['refused what the page asked for', page('blocked', 0)], ['refused it after the page opened', page('blocked', 1)], ['saw the form, then ran out of time', page('timeout', 2)], ['saw the form, then failed', page('failed', 2)], ['saw the form, then was refused', page('blocked', 2)]])('stores no script when the look %s, and asks for a signed-in element', async (_why, check) => {
+        const h = await learn([{ steps }], () => check);
+        expect(h.saved).toEqual([]);
+        expect(h.failed).toEqual([]);
+        expect(h.r).toMatchObject({ status: 'failed', code: 'unavailable' });
+        expect(h.said[0]).toContain('signedIn');
+    });
+
+    it('an app whose pages are refused to a browser still gets its login learned, once an element is named', async () => {
+        expect((await learn([{ steps }, named], () => page('blocked', 0))).saved).toMatchObject([{ signedIn: '#logout' }]);
+        expect((await learn([{ steps }, named], (req) => (req.role ? page('blocked', 0) : page('blocked', 2)))).saved).toEqual([]);
+    });
+
+    it('a session that opened leaves one more save to name the element, and no more than one', async () => {
+        const wrong = { status: 'failed', code: 'field_missing', step: 1, durationMs: 1 };
+        expect((await learn([{ steps }, { steps }, named], () => page('blocked', 0), [wrong])).saved).toHaveLength(1);
+        const h = await learn([{ steps }, { steps }, { steps }, named], () => page('blocked', 0), [wrong]);
+        expect(h.saved).toEqual([]);
+        expect(h.said[3]).toBe('No save attempts left.');
+    });
+
+    it('a sign-in that did not show as one asks for the element: a page may keep a hidden password field', async () => {
+        const out = { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 };
+        expect((await learn([{ steps }], () => page('timeout', 1), [out])).said[0]).toContain('signedIn');
+        expect((await learn([named], () => page('timeout', 1), [out])).said[0]).not.toContain('signedIn:');
     });
 });

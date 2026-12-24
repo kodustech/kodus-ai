@@ -191,6 +191,15 @@ describe('reconOnBase with given requests', () => {
         expect(answer).toMatchObject({ status: 200 });
     });
 
+    it.each([400, 409, 422, 500])('says base is not reset when a given request was refused as a record already there may be (%s)', async (status) => {
+        expect((await recon([{ status, body: '' }, { status, body: '' }, { status, body: '' }])).answer.doubts[0]).toContain('base is not reset');
+    });
+    it.each([[401, ''], [403, ''], [404, ''], [405, ''], [201, '{"uuid":1}']])('does not blame the values for another failure (%s)', async (status, body) => {
+        const [doubt] = (await recon([{ status, body }])).answer.doubts;
+        expect(doubt).toContain('given request 1');
+        expect(doubt).not.toContain('values of its own');
+    });
+
     it('reports failed given requests as the probe\'s doubt and does not send the probe', async () => {
         const { sent, answer } = await recon([{ status: 422, body: '{}' }]);
         expect(sent).toEqual(['POST /api/products']);
