@@ -68,6 +68,39 @@ describe('learned login in a Run', () => {
         expect(out.sides.length).toBeGreaterThanOrEqual(3);
         expect(new Set(out.sides).size).toBe(2);
     });
+    it.each([[false, true], [true, false]])('tells the planner a role with no script is still learned, unless this machine cannot (app secret %s)', async (holdsAppSecret, learns) => {
+        const seen: boolean[] = [];
+        await run(async () => undefined, [], undefined, {}, false, 'probe', (h) => {
+            h.deps.pastPlans = undefined;
+            const plan = h.deps.agent.plan.bind(h.deps.agent);
+            h.deps.agent.plan = async (input: any) => (seen.push(input.roles.stillLearned('admin')), plan(input));
+            const acquire = h.deps.env.acquire.bind(h.deps.env);
+            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => ({ ...(await acquire(...a)), ...(holdsAppSecret ? { holdsAppSecret } : {}) }) as never;
+        });
+        expect(seen[0]).toBe(learns);
+    });
+    describe('a stored script while the Run is planned', () => {
+        const planning = async (pullRequest: Record<string, unknown>, claim: Record<string, unknown>) => {
+            let opened: unknown = 'no roles';
+            await run(async () => undefined, ['open', 'open', 'open', 'open'], undefined, pullRequest, true, 'probe', (h) => {
+                h.deps.pastPlans = undefined;
+                const plan = h.deps.agent.plan.bind(h.deps.agent);
+                h.deps.agent.plan = async (input: any) => {
+                    if (input.roles?.sessionRoleNames().includes('admin')) opened = await input.roles.ensureSession(h.deps.env, input.baseClaimId, 'admin', 'plan');
+                    return plan(input);
+                };
+                const acquire = h.deps.env.acquire.bind(h.deps.env);
+                h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => ({ ...(await acquire(...a)), ...claim }) as never;
+            });
+            return opened;
+        };
+        it('opens on a machine that cannot learn a login', async () => {
+            expect(await planning({}, { holdsAppSecret: true })).toEqual({ ok: true });
+        });
+        it.each([{ fork: true }, { authorIsBot: true }])('is not even known to the planner of a pull request nobody in the organization reviewed (%j)', async (pr) => {
+            expect(await planning(pr, {})).toBe('no roles');
+        });
+    });
     it('a role only a given request names is learned and opened on both sides too', async () => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, {}, false, 'given');
         expect(out.store.get('admin')).toEqual(script);

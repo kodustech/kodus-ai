@@ -2209,6 +2209,29 @@ describe('test accounts the machines could not receive', () => {
         for (const { entryPoint } of entries) expect(reasons).toContain(entryPoint);
     });
 
+    describe('as the only cause', () => {
+        const passed = [{ entryPoint: 'GET /health', outcome: 'not_reproduced' }] as unknown as RuntimeRunReport['paths'];
+        const texts = (patch: Partial<RuntimeRunReport>) => [renderReportComment(of({ undeliveredAccounts: ['admin'], ...patch }), links), renderCheckOutput(of({ undeliveredAccounts: ['admin'], ...patch }), links).summary];
+
+        it('ask for no new Run, and the check says why too', () => {
+            for (const paths of [[], passed]) {
+                const [body, summary] = texts({ paths });
+                for (const text of [body, summary]) {
+                    expect(text).toContain('This check waits for you');
+                    expect(text).not.toMatch(/run it again|once it is fixed/);
+                    expect(text).toContain('could not reach the test machines');
+                }
+                expect(summary).not.toContain('POST /api/admin/users');
+            }
+        });
+        it('leave the line as it was when something else is left', () => {
+            const mixed = [...entries, { entryPoint: 'GET /other', reason: 'inconclusive', inconclusiveCause: 'not_authenticated', refusedRole: 'viewer' }] as RuntimeRunReport['uncovered'];
+            for (const text of texts({ uncovered: mixed })) expect(text).toContain('once it is fixed');
+            const few = { summary: { measured: true, exercised: 1, changed: 10, threshold: 0.8 }, files: [] } as never;
+            for (const text of texts({ paths: passed, exercised: few })) expect(text).toContain('once it is fixed');
+        });
+    });
+
     it('change nothing for an account that was sent and refused, a check another role stopped, or a Run that delivered them', () => {
         const refused = { ...entries[0], refusedRole: 'viewer' };
         const other = { ...entries[2], probeNotSent: 'role "viewer" is empty in that service' };

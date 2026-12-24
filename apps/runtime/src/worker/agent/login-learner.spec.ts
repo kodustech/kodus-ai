@@ -312,10 +312,38 @@ describe('a sign-in whose check says nothing about it', () => {
         expect((await learn(saves, refuses)).saved).toHaveLength(1);
         const h = await learn(saves, refuses, [{ status: 'open', durationMs: 1 }, { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 }]);
         expect(h.saved).toEqual([]);
-        expect(h.failed).toEqual([{ code: 'not_signed_in', step: 3 }]);
+        // The same steps opened a session before: the element was the wrong one, not the account.
+        expect(h.failed).toEqual([]);
+        expect(h.said[1]).not.toContain('Fix it');
     });
 
     const named = { steps, signedIn: '#logout' };
+    describe('an app that sends a signed-in user away from its sign-in page', () => {
+        const away = (req: any) => (req.role ? page('blocked', 0) : page('observed', 2));
+        it('gets its login learned on the first save: only the session differs between the two looks', async () => {
+            const h = await learn([{ steps }], away);
+            expect(h.r).toEqual({ status: 'learned' });
+            expect(h.saved).toHaveLength(1);
+        });
+        it('stores nothing when the page refuses a signed-out browser too, or only refused the session once', async () => {
+            expect((await learn([{ steps }], () => page('blocked', 0))).saved).toEqual([]);
+            const looks = [page('blocked', 0), page('observed', 2)];
+            expect((await learn([{ steps }], () => looks.shift() ?? page('observed', 2))).saved).toEqual([]);
+        });
+    });
+    it('marks nothing when elements the model guessed do not show after steps that opened a session', async () => {
+        const wrong = { status: 'failed', code: 'not_signed_in', durationMs: 1 };
+        const guesses = [{ steps }, named, { steps, signedIn: 'a[href="/logout"]' }];
+        const h = await learn(guesses, () => page('blocked', 0), [{ status: 'open', durationMs: 1 }, wrong, wrong]);
+        expect(h.r).toMatchObject({ status: 'failed', code: 'unavailable' });
+        expect([h.saved, h.failed]).toEqual([[], []]);
+        expect(h.said[1]).toContain('Keep the steps');
+    });
+    it('still marks the account when other steps do not sign in', async () => {
+        const other = { steps: [...steps.slice(0, 3), { press: 'Enter' }], signedIn: '#logout' };
+        const h = await learn([{ steps }, other], () => page('blocked', 0), [{ status: 'open', durationMs: 1 }, { status: 'failed', code: 'not_signed_in', durationMs: 1 }]);
+        expect(h.failed).toEqual([{ code: 'not_signed_in' }]);
+    });
     it.each([['refused what the page asked for', page('blocked', 0)], ['refused it after the page opened', page('blocked', 1)], ['saw the form, then ran out of time', page('timeout', 2)], ['saw the form, then failed', page('failed', 2)], ['saw the form, then was refused', page('blocked', 2)]])('stores no script when the look %s, and asks for a signed-in element', async (_why, check) => {
         const h = await learn([{ steps }], () => check);
         expect(h.saved).toEqual([]);

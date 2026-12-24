@@ -134,9 +134,9 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
     /**
      * What the sign-in page showed: the element waited for, the page without it, no page, a look the machine did not run, or one
      * the browser's guard refused. The hub says why of neither: a refusal is a signed-in user sent elsewhere, or any request of the
-     * page answered with a redirect, as many apps answer a signed-out one.
+     * page answered with a redirect, as many apps answer a signed-out one. `refused_at_once`: before the page had opened.
      */
-    type Seen = 'shown' | 'absent' | 'unknown' | 'not_run' | 'refused';
+    type Seen = 'shown' | 'absent' | 'unknown' | 'not_run' | 'refused' | 'refused_at_once' | 'shown_then_refused';
     const seenOn = async ({ steps, target }: LearnedLogin, selector: string, as: { role?: string }, step: string): Promise<Seen> => {
         const request = BrowserExploreRequestSchema.parse({
             ...as,
@@ -151,8 +151,8 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         let seen: Seen = 'absent';
         if (!('status' in r)) seen = 'not_run';
         // Both steps played: the element was there, whatever ended the look after it.
-        else if (r.actionsCompleted === 2) seen = 'shown';
-        else if (r.status === 'blocked') seen = 'refused';
+        else if (r.actionsCompleted === 2) seen = r.status === 'blocked' ? 'shown_then_refused' : 'shown';
+        else if (r.status === 'blocked') seen = r.actionsCompleted === 0 ? 'refused_at_once' : 'refused';
         // The page never opened: no page was seen, which is not "not there".
         else if (r.status === 'unavailable' || r.actionsCompleted === 0) seen = 'unknown';
         a.log?.info({ msg: 'login.learn.checked', runId: a.runId, role: scope.role, check: step, status, seen });
@@ -161,13 +161,22 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
     /**
      * Whether the sign-in page still shows its form to the session just opened. "The form is gone" also holds for a page that is
      * only loading, or for an error, so a script that names no signed-in element is stored only once the form is seen to be gone.
-     * The page is never shown to the model. A refused look proves neither, so the script has to name an
-     * element. A form that shows proves nothing either way: many apps draw it for a signed-in user too.
+     * The page is never shown to the model. A form that shows proves nothing either way: many apps draw it for a signed-in user
+     * too. A page refused to the session at once, twice, and shown whole with its form to a signed-out browser in between is an app
+     * that sends a signed-in user elsewhere: only the session differs. Any other refused look needs an element named.
      */
-    const formGone = async (login: LearnedLogin): Promise<boolean> => (await seenOn(login, filledSelectors(login.steps)[0], { role: scope.role }, 'check')) === 'absent';
+    const formGone = async (login: LearnedLogin): Promise<boolean> => {
+        const form = filledSelectors(login.steps)[0];
+        const seen = await seenOn(login, form, { role: scope.role }, 'check');
+        if (seen !== 'refused_at_once') return seen === 'absent';
+        return (await seenOn(login, form, {}, 'check-signed-out')) === 'shown' && (await seenOn(login, form, { role: scope.role }, 'check-again')) === 'refused_at_once';
+    };
     /** Whether an element named after an unsettled check tells a session from none: a signed-out sign-in page must not show it. Where the machine runs no look (an app that holds a secret) or the browser's guard refuses it, the sign-in's own wait for the element decides, as for one named at first. */
-    const tellsSession = async (login: LearnedLogin, signedIn: string): Promise<boolean> => ['absent', 'not_run', 'refused'].includes(await seenOn(login, signedIn, {}, 'signed-out'));
+    const tellsSession = async (login: LearnedLogin, signedIn: string): Promise<boolean> => ['absent', 'not_run', 'refused', 'refused_at_once'].includes(await seenOn(login, signedIn, {}, 'signed-out'));
     let unsettled = false;
+    /** The steps that opened a session nobody could tell is signed in: a later failure of the same steps is not the account's. */
+    const openedWith = new Set<string>();
+    const stepsKey = ({ steps, target }: LearnedLogin): string => JSON.stringify([target ?? null, steps]);
     /** A session that opened with nobody able to tell it is signed in leaves one more save, to name the element. */
     const savesAllowed = (): number => LOGIN_LEARNER_LIMITS.saveAttempts + (unsettled ? 1 : 0);
     // Why the loop was stopped from inside a tool: a canary, the Run's stop or any error. The model loop (AI SDK) turns a throw
@@ -208,6 +217,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
             if (!proved) {
                 // Not a failure of the account: nothing is stored and nothing is marked.
                 unsettled = true;
+                openedWith.add(stepsKey(script));
                 last = { status: 'failed', code: 'unavailable' };
                 const next = saves < savesAllowed() ? 'Save again with signedIn: a stable selector of an element only a signed-in user sees, never one of the sign-in page.' : 'No attempts left.';
                 return `The form went away, but Kody could not tell whether the session is signed in. ${next}`;
@@ -223,6 +233,11 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         if (failure.code === 'credential_unavailable') {
             done = true;
             return 'The account\'s credential could not be read. Stop.';
+        }
+        if (failure.code === 'not_signed_in' && openedWith.has(stepsKey(script))) {
+            // The steps signed in before, as far as Kody could see: the element is the wrong one. Nothing is marked.
+            last = { status: 'failed', code: 'unavailable' };
+            return `The element signedIn names did not show after the sign-in. ${saves < savesAllowed() ? 'Keep the steps and save again with another signedIn.' : 'No attempts left.'}`;
         }
         // The default check reads any password field as signed out, one a signed-in page keeps hidden included.
         const hidden = failure.code === 'not_signed_in' && signedIn === undefined ? ' If the steps are right, the page after the sign-in may keep a password field: name signedIn, a stable selector of an element only a signed-in user sees.' : '';

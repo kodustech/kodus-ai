@@ -47,7 +47,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-24.2';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-24.3';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -150,7 +150,7 @@ A plan is done when its probe reached the changed code on base, not when it look
 const BEFORE_ROUNDS = `- Before you submit a plan with no probe, or leave a file in cannotProve because you could not trace a route, explore with ${EXEC_ON_BASE_TOOL}: list what the base machine serves, and call a candidate route (with the path prefix the environment notes or the app's mounts give) to see that it answers and reaches the code. cannotProve is for what no request reaches, never for "the route was hard to find".`;
 const BEFORE_LIVE = `- Never submit a plan with no probe before you called a candidate route on the base machine and saw what it answered. cannotProve is for what no request reaches, never for "it needs a login" or "the route was hard to find". Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit, different from the ones your commands used.`;
 /** With a secret in the app, the rehearsal of a submission is the only way to ask the machine (LivePlanner.holdsAppSecret). */
-const execSecret = (plays: string) => `- There is no ${EXEC_ON_BASE_TOOL} and no browser in this run: the application holds a secret, and a command or a page could show it. Skip whatever a rule below says about commands on the base machine and about browser probes. You try a request by submitting it: Kody plays each http probe of a submission on the running base application, its given requests first, and answers what base said, ${plays}.`;
+const execSecret = (plays: string) => `- There is no ${EXEC_ON_BASE_TOOL} and no browser in this run: the application holds a secret, and a command or a page could show it. Skip whatever a rule below says about commands on the base machine and about browser probes. Kody plays each http probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${plays}.`;
 const LIVE_PLAYS = `up to ${TEST_PLANNER_LIMITS.liveRehearsals} times`;
 const ROUND_PLAYS = 'once: when an answer raises a doubt, one more round starts with the answers, and the plan you submit there is the last';
 const WORK_SECRET = `Then work in short tries:
@@ -171,14 +171,21 @@ const RISKS = `Choose the probes by what could be wrong, not by what the change 
 - Something is saved: read it back through the route a person uses, since a write can answer well and store the wrong thing.
 Before you submit, reread each probe: if the changed lines were wrong, would its answer be any different? One that answers the same either way shows nothing, so change its input or drop it. A few probes that each could catch a different bug are worth more than many that repeat the same path.`;
 
+/** The same with no machine beside the planner: nothing answers inside the round, so the plan is finished before it is submitted. */
+const WORK_SECRET_ROUNDS = `Then finish the plan before you submit it. The first plan Kody accepts ends the round, and base answers only after that:
+1. Read the diff and find in the code the request that runs the changed lines, with its full path (the mount prefix included), its guards and its valid input.
+2. When a guard asks for a signed-in user, read the sign-up and sign-in handlers and write the account as given requests.
+3. Do this for every entry point and changed file before ${SUBMIT_PLAN_TOOL}. You plan again only when a base answer raises a doubt, so take what you decline as final.
+4. A changed file only a browser shows (a page's text, a style, a component) goes in cannotProve at once, with the reason "${NO_BROWSER_WITH_APP_SECRET}" and the cause other. Do not trace it.`;
+const BEFORE_SECRET_ROUNDS = `- cannotProve is for what no http request shows, never for "the route was hard to find". The machine is not reset after base answers: in a later round, give the records you create (an address, a name) new values.`;
 /** `secret_rounds`: the planner of an app that holds a secret, with no machine beside it (RUNTIME_PLANNER_HOST=product). */
 type PlannerMode = 'rounds' | 'live' | 'secret' | 'secret_rounds';
 /** The app holds a secret: said by the machine beside the planner, or by the request to one that runs in the product. */
 const holdsSecret = (live: Pick<LivePlanner, 'holdsAppSecret'> | undefined, request: Pick<RunPlanRequest, 'holdsAppSecret'>): boolean => !!live?.holdsAppSecret || !!request.holdsAppSecret;
 const modeOf = (live: Pick<LivePlanner, 'holdsAppSecret'> | undefined, request: Pick<RunPlanRequest, 'holdsAppSecret'>): PlannerMode => (holdsSecret(live, request) ? (live ? 'secret' : 'secret_rounds') : live ? 'live' : 'rounds');
 const EXEC = { rounds: EXEC_ROUNDS, live: EXEC_LIVE, secret: execSecret(LIVE_PLAYS), secret_rounds: execSecret(ROUND_PLAYS) };
-const WORK = { rounds: WORK_ROUNDS, live: WORK_LIVE, secret: WORK_SECRET, secret_rounds: WORK_SECRET };
-const BEFORE = { rounds: BEFORE_ROUNDS, live: BEFORE_LIVE, secret: BEFORE_SECRET, secret_rounds: BEFORE_SECRET };
+const WORK = { rounds: WORK_ROUNDS, live: WORK_LIVE, secret: WORK_SECRET, secret_rounds: WORK_SECRET_ROUNDS };
+const BEFORE = { rounds: BEFORE_ROUNDS, live: BEFORE_LIVE, secret: BEFORE_SECRET, secret_rounds: BEFORE_SECRET_ROUNDS };
 
 const systemPrompt = (mode: PlannerMode) => `You plan the tests of a pull request for Kody Runtime. Kody Runtime boots the base branch and the pull request side by side and replays typed probes (http, sql, browser) against both, from outside the machines; a probe whose answer differs is a regression. You write the probes; you never decide a verdict.
 

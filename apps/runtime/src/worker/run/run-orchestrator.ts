@@ -2510,8 +2510,13 @@ function canLearnLogins(run: RunScope, base: Claim): boolean {
 /** The planner's sign-in (AgentInput.signIn): inside the plan's own step, so nothing here starts a step. Each account is tried once a Run. */
 function signInOf(run: RunScope, base: Claim): Pick<AgentInput, 'signIn'> {
     const { deps, req, roles } = run;
-    if (!roles || !roles.sessionRoleNames().length || !canLearnLogins(run, base)) return {};
+    if (!roles || !roles.sessionRoleNames().length) return {};
+    // A script an earlier Run stored opens without learning.
     attachLogins(run);
+    if (!canLearnLogins(run, base)) {
+        roles.noteNoLearning();
+        return {};
+    }
     return {
         signIn: async (names) => {
             for (const role of names) {

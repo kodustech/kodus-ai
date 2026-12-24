@@ -559,13 +559,20 @@ describe('test accounts in a live rehearsal', () => {
         return { plan, answers: () => answers, thrown: () => thrown };
     }
 
-    it.each([['timeout', true], ['runner_failed', true], ['not_signed_in', false], ['credential_unavailable', false], ['unavailable', false]])('drops the role from the plan unless the sign-in is worth another try (%s)', async (code, again) => {
+    it.each([['timeout', true], ['runner_failed', true], ['not_signed_in', false], ['credential_unavailable', false], ['unavailable', true]])('drops the role from the plan unless the sign-in is worth another try (%s)', async (code, again) => {
         const roles = rolesWithMember();
         const r = await rehearsed(async (names) => names.forEach((n) => roles.withholdSession(n, { code })), roles);
         await r.plan;
         const [doubt] = r.answers()[0].doubts;
         expect(doubt.includes('Do not name this role again')).toBe(!again);
         expect(doubt.includes('tries this sign-in again')).toBe(again);
+    });
+
+    it.each([['tried', (r: any) => r.noteLoginTried('member')], ['not learned by this Run', (r: any) => r.noteNoLearning()]])('drops a role with no script once its login was %s', async (_why, note) => {
+        const roles = rolesWithMember();
+        const r = await rehearsed(async (names) => names.forEach((n) => (note(roles), roles.withholdSession(n, { code: 'unavailable' }))), roles);
+        await r.plan;
+        expect(r.answers()[0].doubts[0]).toContain('Do not name this role again');
     });
 
     // Regression: the plan named an account whose login was only tried after planning, so every probe of the Run was withheld.

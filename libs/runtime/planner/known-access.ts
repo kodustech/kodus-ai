@@ -268,15 +268,24 @@ function accountSecretsOf(body: string | undefined): string[] {
     return out;
 }
 
+/** The last word of a route that makes an account, in any framework: "/register", "/sign-up", and "/users", never "/users/login". */
+const SIGN_UP = /^(?:register|registrations?|signup|users|accounts|customers|members|create(?:user|account))$/;
+const isSignUp = (r: GivenRequest): boolean => {
+    const last = r.path.split(/[?#]/)[0].split('/').filter(Boolean).at(-1) ?? '';
+    return r.method === 'POST' && SIGN_UP.test(last.toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z]/g, ''));
+};
+
 /**
  * How well a way in stands by itself: undefined when it sends no account, so a token it took is a guest's and proves no
- * sign-in; true when two requests send the same secret, an account made and then signed in with. One that signs in once may
- * need an account the application already had, whose values are not kept.
+ * sign-in; true when it makes the account it signs in with: the same secret sent twice (an account made and then signed in
+ * with, or a password and its confirmation), or one sent to a sign-up route. Any other may need an account the application
+ * already had, whose values are not kept.
  */
 function makesItsAccount(given: readonly GivenRequest[]): boolean | undefined {
-    const sent = given.map((r) => new Set(accountSecretsOf(r.body)));
-    if (!sent.some((s) => s.size)) return undefined;
-    return sent.some((s, i) => sent.slice(i + 1).some((later) => [...s].some((v) => later.has(v))));
+    const sent = given.map((r) => accountSecretsOf(r.body));
+    const all = sent.flat();
+    if (!all.length) return undefined;
+    return new Set(all).size < all.length || given.some((r, i) => sent[i].length > 0 && isSignUp(r));
 }
 
 /**
