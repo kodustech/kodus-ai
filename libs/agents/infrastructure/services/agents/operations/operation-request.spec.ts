@@ -1,5 +1,9 @@
 import { buildOperationCatalog } from './operation-catalog';
-import { InvalidOperationInput, toOperationRequest } from './operation-request';
+import {
+    fieldsOf,
+    InvalidOperationInput,
+    toOperationRequest,
+} from './operation-request';
 import { documentFixture } from './operations.fixture';
 
 const [read, change] = buildOperationCatalog(documentFixture);
@@ -47,4 +51,22 @@ describe('toOperationRequest', () => {
             expect(() => toOperationRequest(operation, input)).toThrow(message);
         },
     );
+});
+
+describe('fieldsOf', () => {
+    it('gives back everything the call carries', () => {
+        const query = { teamId: 't 1', status: ['a', 'b'] };
+        expect(fieldsOf(read, toOperationRequest(read, { query }))).toEqual([
+            { name: 'teamId', value: 't 1' },
+            { name: 'status', value: ['a', 'b'] },
+        ]);
+        const path = { ruleId: 'a/b' };
+        const body = { title: 'x' };
+        expect(
+            fieldsOf(change, toOperationRequest(change, { path, body })),
+        ).toEqual([
+            { name: 'ruleId', value: 'a/b' },
+            { name: 'title', value: 'x' },
+        ]);
+    });
 });

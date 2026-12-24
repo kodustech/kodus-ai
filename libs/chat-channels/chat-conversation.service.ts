@@ -3,23 +3,35 @@ import { createHash } from 'node:crypto';
 import { GoneException, Inject, Injectable } from '@nestjs/common';
 
 import { AnswerPendingActionUseCase } from '@libs/agents/application/use-cases/answer-pending-action.use-case';
-import { ChatWithMemberUseCase } from '@libs/agents/application/use-cases/chat-with-member.use-case';
+import {
+    ChatWithMemberUseCase,
+    ProposedAction,
+} from '@libs/agents/application/use-cases/chat-with-member.use-case';
 import type { MemberSession } from '@libs/agents/infrastructure/services/agents/operations/member-api.client';
 import { createThreadId } from '@libs/common/utils/thread-id';
+import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
 } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
+import {
+    IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import type { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 
 import type {
+    AnsweredChange,
     ChatAnswerOutcome,
     ChatIdentity,
     IncomingChatAnswer,
     IncomingChatMessage,
     OutgoingChatMessage,
+    ProposedChange,
 } from './chat-channels.types';
 import { DiscordApp } from './discord/discord-app';
 import { ChatChannelsRepository } from './persistence/chat-channels.repository';
+import { describeFields } from './proposal-text';
 
 interface LinkedMember {
     userId: string;
@@ -40,6 +52,8 @@ export class ChatConversationService {
         private readonly discord: DiscordApp,
         private readonly chatWithMember: ChatWithMemberUseCase,
         private readonly answerPendingAction: AnswerPendingActionUseCase,
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfig: IIntegrationConfigService,
         @Inject(AUTH_SERVICE_TOKEN)
         private readonly auth: IAuthService,
     ) {}
@@ -72,53 +86,87 @@ export class ChatConversationService {
             session: member.session,
         });
 
+        const changes = await this.inWords(actions, member);
         return [
             ...(reply.trim() ? say(reply) : []),
-            ...actions.map(({ id, title, detail }) => ({
-                kind: 'proposal' as const,
-                actionId: id,
-                title,
-                detail,
-            })),
+            ...(changes.length ? [{ kind: 'proposal' as const, changes }] : []),
         ];
     }
 
     async answer(input: IncomingChatAnswer): Promise<ChatAnswerOutcome> {
-        const member = await this.memberFor(input.from);
+        const { from, changes, answer } = input;
+        const member = await this.memberFor(from);
         if ('missing' in member) {
             return {
                 settled: false,
-                text: `${input.from.userName}, I don't know who you are in Kodus yet. Mention me to connect your account.`,
+                text: `${from.userName}, I don't know who you are in Kodus yet. Mention me to connect your account.`,
             };
         }
-        try {
-            const { title, status, result } =
-                await this.answerPendingAction.execute({
-                    id: input.actionId,
-                    answer: input.answer,
-                    owner: {
-                        organizationId: member.organizationId,
-                        userId: member.userId,
-                    },
-                    session: member.session,
-                });
-            const by = input.from.userName;
-            return {
-                settled: true,
-                title,
-                text: {
-                    done: `✅ Done. Confirmed by ${by}.`,
-                    cancelled: `Cancelled by ${by}.`,
-                    failed: `❌ It failed. ${reasonOf(result)}`.trim(),
-                }[status],
-            };
-        } catch (error) {
-            if (!(error instanceof GoneException)) throw error;
+
+        const ended: AnsweredChange[] = [];
+        let answered = 0;
+        // One at a time, in the order they were shown.
+        for (const change of changes) {
+            const outcome = await this.answerOne(change, answer, member);
+            if (outcome) answered += 1;
+            ended.push({
+                ...change,
+                outcome: outcome ?? '⚠️ Already answered or expired.',
+            });
+        }
+        if (!answered) {
             return {
                 settled: false,
-                text: `${input.from.userName}, only the person who asked can answer that, once and within 15 minutes.`,
+                text: `${from.userName}, only the person who asked can answer that, once and within 15 minutes.`,
             };
         }
+        return { settled: true, changes: ended, by: from.userName };
+    }
+
+    /** How it ended, or null when there was nothing left to answer. */
+    private async answerOne(
+        change: ProposedChange,
+        answer: IncomingChatAnswer['answer'],
+        { organizationId, userId, session }: LinkedMember,
+    ): Promise<string | null> {
+        try {
+            const { status, result } = await this.answerPendingAction.execute({
+                id: change.actionId,
+                answer,
+                owner: { organizationId, userId },
+                session,
+            });
+            return {
+                done: '✅ Done.',
+                cancelled: '✖️ Cancelled.',
+                failed: `❌ Failed. ${reasonOf(result)}`.trim(),
+            }[status];
+        } catch (error) {
+            if (error instanceof GoneException) return null;
+            throw error;
+        }
+    }
+
+    private async inWords(
+        actions: ProposedAction[],
+        { organizationId, teamId }: LinkedMember,
+    ): Promise<ProposedChange[]> {
+        const named = actions.some(({ fields }) =>
+            fields.some(({ name }) => name === 'repositoryId'),
+        );
+        const repositories = named
+            ? ((await this.integrationConfig.findIntegrationConfigFormatted<
+                  Repositories[]
+              >(IntegrationConfigKey.REPOSITORIES, {
+                  organizationId,
+                  teamId,
+              })) ?? [])
+            : [];
+        return actions.map(({ id, title, fields }) => ({
+            actionId: id,
+            title,
+            text: describeFields(fields, { teamId, repositories }),
+        }));
     }
 
     /** How someone Kody cannot act for yet gets there. */

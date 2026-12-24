@@ -14,7 +14,11 @@ import {
     callAsMember,
     MemberSession,
 } from '../../infrastructure/services/agents/operations/member-api.client';
-import type { OperationRequest } from '../../infrastructure/services/agents/operations/operation-request';
+import {
+    fieldsOf,
+    OperationRequest,
+    RequestField,
+} from '../../infrastructure/services/agents/operations/operation-request';
 import { OperationCatalogService } from '../../infrastructure/services/agents/operations/operation-catalog.service';
 import {
     buildOperationTools,
@@ -39,6 +43,8 @@ export interface ProposedAction {
     title: string;
     /** The call that runs on confirmation, written by the server. */
     detail: string;
+    /** What that call carries, to be shown to a person. */
+    fields: RequestField[];
     expiresAt: Date;
 }
 
@@ -67,7 +73,7 @@ export class ChatWithMemberUseCase implements IUseCase {
             userId,
         };
         const asked: OperationRequest[] = [];
-        const proposed: PendingAction[] = [];
+        const proposed: ProposedAction[] = [];
 
         const tools = buildOperationTools({
             operations: this.catalog.list(),
@@ -78,13 +84,14 @@ export class ChatWithMemberUseCase implements IUseCase {
                 if (asked.some((r) => isDeepStrictEqual(r, request))) return;
                 asked.push(request);
                 try {
+                    const action = await this.pendingActions.create(owner, {
+                        title: operation.summary,
+                        request,
+                        threadId,
+                        teamId: organizationAndTeamData.teamId,
+                    });
                     proposed.push(
-                        await this.pendingActions.create(owner, {
-                            title: operation.summary,
-                            request,
-                            threadId,
-                            teamId: organizationAndTeamData.teamId,
-                        }),
+                        present(action, fieldsOf(operation, request)),
                     );
                 } catch (error) {
                     // Not kept, so asking again is not a repeat.
@@ -103,11 +110,14 @@ export class ChatWithMemberUseCase implements IUseCase {
             memberOperations: { tools, guidance: OPERATIONS_GUIDANCE },
         });
 
-        return { reply, actions: proposed.map(present) };
+        return { reply, actions: proposed };
     }
 }
 
-function present(action: PendingAction): ProposedAction {
+function present(
+    action: PendingAction,
+    fields: RequestField[],
+): ProposedAction {
     const { method, url, body } = action.request;
     return {
         id: action.id,
@@ -116,6 +126,7 @@ function present(action: PendingAction): ProposedAction {
             `${method} ${url}`,
             ...(body === undefined ? [] : [JSON.stringify(body, null, 2)]),
         ].join('\n'),
+        fields,
         expiresAt: action.expiresAt,
     };
 }

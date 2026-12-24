@@ -61,6 +61,11 @@ describe('ChatWithMemberUseCase', () => {
                     id: 'a1',
                     title: 'Update a rule',
                     detail: 'PUT /kody-rules/r1\n{\n  "title": "x",\n  "severity": "high"\n}',
+                    fields: [
+                        { name: 'ruleId', value: 'r1' },
+                        { name: 'title', value: 'x' },
+                        { name: 'severity', value: 'high' },
+                    ],
                     expiresAt: new Date(0),
                 },
             ],

@@ -1,3 +1,5 @@
+import type { AnsweredChange, ProposedChange } from '../chat-channels.types';
+
 /** Discord refuses a message above 2000 characters. */
 const MESSAGE_LIMIT = 1900;
 /** What fits in a card beside its title and buttons. */
@@ -30,12 +32,51 @@ function openFence(text: string): string | undefined {
     return fences.length % 2 ? fences.at(-1) : undefined;
 }
 
-/** The call a change makes, saying so when it does not fit whole. */
-export function proposalDetail(detail: string): string {
-    const shown = detail.slice(0, DETAIL_LIMIT).replaceAll('```', "'''");
-    const hidden = detail.length - DETAIL_LIMIT;
-    return (
-        `\`\`\`\n${shown}\n\`\`\`` +
-        (hidden > 0 ? `\n${hidden} more characters are not shown here.` : '')
-    );
+/** What Discord would show as written: no formatting, link or mention in it. */
+const PLAIN = /^[\p{L}\p{N} \n./:,·_-]*$/u;
+const FORMATS = /\b_|_\b|:\/\/|^\s*(-|\d+\.) |\n /m;
+
+/**
+ * Whether Discord shows it as written. Values come from people and from the
+ * model: what could be drawn as something else goes in a code block.
+ */
+const isPlain = (text: string) => PLAIN.test(text) && !FORMATS.test(text);
+
+const itemOf = ({ title, text }: ProposedChange, showsTitle: boolean) => {
+    const shown =
+        !text || isPlain(text)
+            ? text
+            : `\`\`\`\n${text.replaceAll('```', "'''")}\n\`\`\``;
+    return [showsTitle ? `**${title}**` : '', shown].filter(Boolean).join('\n');
+};
+
+/** The changes of a card in words, saying so when they do not fit whole. */
+export function proposalText(changes: ProposedChange[]): string {
+    const showsTitles = new Set(changes.map((c) => c.title)).size > 1;
+    const [only] = changes;
+    if (changes.length === 1 && only.text.length > DETAIL_LIMIT) {
+        const hidden = only.text.length - DETAIL_LIMIT;
+        const text = only.text.slice(0, DETAIL_LIMIT);
+        return `${itemOf({ ...only, text }, false)}\n${hidden} more characters are not shown here.`;
+    }
+    return changes
+        .map((c) => itemOf(c, showsTitles))
+        .filter(Boolean)
+        .join('\n');
+}
+
+/** One card for all of them when they fit; otherwise a card for each. */
+export function cardsOf(changes: ProposedChange[]): ProposedChange[][] {
+    return proposalText(changes).length <= DETAIL_LIMIT
+        ? [changes]
+        : changes.map((change) => [change]);
+}
+
+/** How the changes of a card ended, in place of its buttons. */
+export function outcomeText(changes: AnsweredChange[], by: string): string {
+    const lines = changes.map(({ outcome, text, title }) => {
+        const inLine = text && isPlain(text) && !text.includes('\n');
+        return `${outcome} ${inLine ? text : title}`;
+    });
+    return [...lines, `Answered by ${by}.`].join('\n');
 }

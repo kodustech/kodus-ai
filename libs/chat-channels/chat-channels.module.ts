@@ -2,6 +2,7 @@ import { forwardRef, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { AgentsModule } from '@libs/agents/modules/agents.module';
+import { IntegrationConfigModule } from '@libs/integrations/modules/config.module';
 import { AuthModule } from '@libs/identity/modules/auth.module';
 
 import { ChatConversationService } from './chat-conversation.service';
@@ -16,6 +17,7 @@ import { ChatChannelsRepository } from './persistence/chat-channels.repository';
     imports: [
         forwardRef(() => AgentsModule),
         forwardRef(() => AuthModule),
+        forwardRef(() => IntegrationConfigModule),
         MongooseModule.forFeature(CHAT_CHANNELS_MODELS),
     ],
     providers: [

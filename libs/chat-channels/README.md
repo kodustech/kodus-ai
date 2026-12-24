@@ -20,3 +20,4 @@ flowchart LR
 - **Connecting** starts in Kodus (Settings, Discord). An owner picks the server in Discord and comes back with it connected, their own account included. Everyone else connects only their account, from the same page or from the button Kody shows in Discord. Discord's sign-in says who they are and which server they manage. Only the member who started it can finish it, once, within 15 minutes.
 - **One server, one Kodus workspace:** a server connected elsewhere is refused.
 - **In a thread,** Kody answers whoever mentioned it there, without a new mention. Each person has their own conversation: what Kody read for one is not there for another to ask.
+- **Changes to confirm** come in one card, in words the server writes from the call itself (`proposal-text.ts`), never the model's: what is read is what runs.

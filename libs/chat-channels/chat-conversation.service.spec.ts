@@ -9,6 +9,12 @@ const from = {
     userName: 'Ana',
 };
 
+const reviewOf12 = {
+    actionId: 'a1',
+    title: 'Start a review',
+    text: 'Repository: acme/api · PR number: 12',
+};
+
 function setup({
     connected = true,
     member = 'user-1' as string | null,
@@ -21,6 +27,11 @@ function setup({
                 id: 'a1',
                 title: 'Start a review',
                 detail: 'POST /pull-requests/review',
+                fields: [
+                    { name: 'teamId', value: 'team-1' },
+                    { name: 'repositoryId', value: '7' },
+                    { name: 'prNumber', value: 12 },
+                ],
                 expiresAt: new Date(0),
             },
         ],
@@ -37,6 +48,11 @@ function setup({
         { webUrl: (path: string) => `https://kodus.test${path}` } as any,
         { execute: chat } as any,
         { execute: answer } as any,
+        {
+            findIntegrationConfigFormatted: async () => [
+                { id: '7', name: 'api', full_name: 'acme/api' },
+            ],
+        } as any,
         { createMemberSession: async () => session } as any,
     );
     const say = (text: string, who = from, threadId = 'th') =>
@@ -56,9 +72,7 @@ describe('ChatConversationService', () => {
             { kind: 'text', text: 'I can start it.' },
             {
                 kind: 'proposal',
-                actionId: 'a1',
-                title: 'Start a review',
-                detail: 'POST /pull-requests/review',
+                changes: [reviewOf12],
             },
         ]);
         expect(chat).toHaveBeenCalledWith(
@@ -118,20 +132,32 @@ describe('ChatConversationService', () => {
         expect(second.chat.mock.calls[0][0].threadId).not.toBe(a);
     });
 
-    it('confirms as the member who clicked and reports how it ended', async () => {
+    it('confirms them all as the member who clicked and reports how each ended', async () => {
         const { service, answer } = setup();
-        answer.mockResolvedValue({
-            title: 'Start a review',
-            status: 'failed',
-            result: { message: 'Pull request not found' },
-        });
+        const second = { ...reviewOf12, actionId: 'a2' };
+        const third = { ...reviewOf12, actionId: 'a3' };
+        answer
+            .mockResolvedValueOnce({ status: 'done' })
+            .mockResolvedValueOnce({
+                status: 'failed',
+                result: { message: 'Pull request not found' },
+            })
+            .mockRejectedValueOnce(new GoneException());
 
         expect(
-            await service.answer({ from, actionId: 'a1', answer: 'confirm' }),
+            await service.answer({
+                from,
+                changes: [reviewOf12, second, third],
+                answer: 'confirm',
+            }),
         ).toEqual({
             settled: true,
-            title: 'Start a review',
-            text: '❌ It failed. Pull request not found',
+            by: 'Ana',
+            changes: [
+                { ...reviewOf12, outcome: '✅ Done.' },
+                { ...second, outcome: '❌ Failed. Pull request not found' },
+                { ...third, outcome: '⚠️ Already answered or expired.' },
+            ],
         });
         expect(answer).toHaveBeenCalledWith({
             id: 'a1',
@@ -141,12 +167,15 @@ describe('ChatConversationService', () => {
         });
     });
 
-    it('leaves the buttons for the person who asked when someone else clicks', async () => {
+    it.each([
+        ['someone else clicks', [reviewOf12]],
+        ['the card is too old to be known', []],
+    ])('leaves the buttons when %s', async (_, changes) => {
         const { service, answer } = setup();
         answer.mockRejectedValue(new GoneException());
 
         expect(
-            await service.answer({ from, actionId: 'a1', answer: 'confirm' }),
+            await service.answer({ from, changes, answer: 'confirm' }),
         ).toMatchObject({ settled: false });
     });
 });

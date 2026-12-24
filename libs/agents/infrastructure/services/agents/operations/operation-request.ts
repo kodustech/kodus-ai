@@ -15,6 +15,12 @@ export interface OperationRequest {
     body?: unknown;
 }
 
+/** One value a call carries, by its name in the API. */
+export interface RequestField {
+    name: string;
+    value: unknown;
+}
+
 /** The input does not make a call to this operation; the message says why. */
 export class InvalidOperationInput extends Error {}
 
@@ -72,6 +78,35 @@ export function toOperationRequest(
         url: search ? `${path}?${search}` : path,
         ...(isAbsent(input.body) ? {} : { body: input.body }),
     };
+}
+
+/** Everything the call carries, for whoever shows it to a person. */
+export function fieldsOf(
+    operation: Operation,
+    request: OperationRequest,
+): RequestField[] {
+    const [path, search = ''] = request.url.split('?');
+    const values = path.split('/');
+    const fields: RequestField[] = operation.path
+        .split('/')
+        .flatMap((segment, i) => {
+            const name = /^\{([^}]+)\}$/.exec(segment)?.[1];
+            return name ? [{ name, value: decodeURIComponent(values[i]) }] : [];
+        });
+    const query = new URLSearchParams(search);
+    for (const name of new Set(query.keys())) {
+        const all = query.getAll(name);
+        fields.push({ name, value: all.length > 1 ? all : all[0] });
+    }
+    const { body } = request;
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+        for (const [name, value] of Object.entries(body)) {
+            fields.push({ name, value });
+        }
+    } else if (body !== undefined) {
+        fields.push({ name: 'body', value: body });
+    }
+    return fields;
 }
 
 const isAbsent = (value: unknown): boolean =>

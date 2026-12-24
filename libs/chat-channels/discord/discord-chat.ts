@@ -1,13 +1,25 @@
+import { randomUUID } from 'node:crypto';
+
 import type { ActionEvent, Author, Logger, Message, Thread } from 'chat';
 
 import { Agent } from 'undici';
 
 import type { createLogger } from '@libs/core/log/logger';
 
-import type { ChatIdentity, OutgoingChatMessage } from '../chat-channels.types';
+import type {
+    ChatIdentity,
+    OutgoingChatMessage,
+    ProposedChange,
+} from '../chat-channels.types';
+import { titleOf } from '../proposal-text';
 import type { ChatConversationService } from '../chat-conversation.service';
 import type { DiscordApi } from './discord-api';
-import { proposalDetail, splitMessage } from './discord-text';
+import {
+    cardsOf,
+    outcomeText,
+    proposalText,
+    splitMessage,
+} from './discord-text';
 
 type AppLogger = ReturnType<typeof createLogger>;
 
@@ -16,6 +28,8 @@ const CONTEXT = 'DiscordChat';
 const TYPING_MS = 8_000;
 /** The longest a timer can wait: the connection ends by the signal. */
 const FOREVER_MS = 2 ** 31 - 1;
+/** Longer than a change waits: the answer says it expired. */
+const PROPOSAL_MS = 24 * 60 * 60 * 1000;
 const EXPIRED_STATE_MS = 60 * 60 * 1000;
 /** Where a direct message comes from, instead of a server. */
 const NO_SERVER = '@me';
@@ -92,6 +106,34 @@ export async function openDiscordChat(options: DiscordChatOptions) {
         userName: author.fullName || author.userName,
     });
 
+    // A button carries 100 characters at most, so it carries a key to them.
+    const proposalKey = (id: string) => `proposal:${id}`;
+    const postProposal = async (thread: Thread, changes: ProposedChange[]) => {
+        const value = randomUUID();
+        await state.set(proposalKey(value), changes, PROPOSAL_MS);
+        const text = proposalText(changes);
+        await thread.post(
+            Card({
+                title: titleOf(changes),
+                children: [
+                    ...(text ? [CardText(text)] : []),
+                    Actions([
+                        Button({
+                            id: 'confirm',
+                            label:
+                                changes.length > 1
+                                    ? `Confirm all ${changes.length}`
+                                    : 'Confirm',
+                            style: 'primary',
+                            value,
+                        }),
+                        Button({ id: 'cancel', label: 'Cancel', value }),
+                    ]),
+                ],
+            }),
+        );
+    };
+
     const post = async (thread: Thread, message: OutgoingChatMessage) => {
         switch (message.kind) {
             case 'text':
@@ -115,27 +157,9 @@ export async function openDiscordChat(options: DiscordChatOptions) {
                 );
                 return;
             case 'proposal':
-                await thread.post(
-                    Card({
-                        title: message.title,
-                        children: [
-                            CardText(proposalDetail(message.detail)),
-                            Actions([
-                                Button({
-                                    id: 'confirm',
-                                    label: 'Confirm',
-                                    style: 'primary',
-                                    value: message.actionId,
-                                }),
-                                Button({
-                                    id: 'cancel',
-                                    label: 'Cancel',
-                                    value: message.actionId,
-                                }),
-                            ]),
-                        ],
-                    }),
-                );
+                for (const changes of cardsOf(message.changes)) {
+                    await postProposal(thread, changes);
+                }
         }
     };
 
@@ -196,10 +220,13 @@ export async function openDiscordChat(options: DiscordChatOptions) {
         try {
             const outcome = await conversation.answer({
                 from: identityOf(event.user, event.threadId),
-                actionId: event.value ?? '',
+                changes:
+                    (await state.get<ProposedChange[]>(
+                        proposalKey(event.value ?? ''),
+                    )) ?? [],
                 answer: event.actionId === 'confirm' ? 'confirm' : 'cancel',
             });
-            if (!outcome.settled) {
+            if ('text' in outcome) {
                 await event.thread?.post(outcome.text);
                 return;
             }
@@ -208,8 +235,10 @@ export async function openDiscordChat(options: DiscordChatOptions) {
                 event.threadId,
                 event.messageId,
                 Card({
-                    title: outcome.title,
-                    children: [CardText(outcome.text)],
+                    title: titleOf(outcome.changes),
+                    children: [
+                        CardText(outcomeText(outcome.changes, outcome.by)),
+                    ],
                 }),
             );
         } catch (error) {

@@ -33,6 +33,14 @@ export class AnswerAgentActionDto {
     public answer: 'confirm' | 'cancel';
 }
 
+export class AgentActionFieldDto {
+    @ApiProperty({ example: 'prNumber' })
+    public name: string;
+
+    @ApiProperty({ description: 'As the call carries it', example: 12 })
+    public value: unknown;
+}
+
 export class AgentActionDto {
     @ApiProperty()
     public id: string;
@@ -42,6 +50,9 @@ export class AgentActionDto {
 
     @ApiProperty({ description: 'The exact call that runs if confirmed' })
     public detail: string;
+
+    @ApiProperty({ type: AgentActionFieldDto, isArray: true })
+    public fields: AgentActionFieldDto[];
 
     @ApiProperty({ type: String, format: 'date-time' })
     public expiresAt: Date;

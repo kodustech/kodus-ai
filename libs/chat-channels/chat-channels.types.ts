@@ -19,17 +19,30 @@ export interface IncomingChatMessage {
 
 export interface IncomingChatAnswer {
     from: ChatIdentity;
-    actionId: string;
+    /** Everything the buttons they clicked stand for. */
+    changes: ProposedChange[];
     answer: 'confirm' | 'cancel';
 }
+
+/** A change waiting for the person who asked, in words. */
+export interface ProposedChange {
+    actionId: string;
+    /** What it does. */
+    title: string;
+    /** To what, and with which values: all of it, written by the server. */
+    text: string;
+}
+
+/** With how it ended, in words. */
+export type AnsweredChange = ProposedChange & { outcome: string };
 
 /** What Kody posts back. Each platform draws it its own way. */
 export type OutgoingChatMessage =
     | { kind: 'text'; text: string }
     | { kind: 'link'; text: string; label: string; url: string }
-    | { kind: 'proposal'; actionId: string; title: string; detail: string };
+    | { kind: 'proposal'; changes: ProposedChange[] };
 
 /** How a proposed change ended. Not `settled`: it still waits for its owner. */
 export type ChatAnswerOutcome =
-    | { settled: true; title: string; text: string }
+    | { settled: true; changes: AnsweredChange[]; by: string }
     | { settled: false; text: string };
