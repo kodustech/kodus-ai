@@ -214,11 +214,11 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     }
 
     get files(): Array<IFile> {
-        return [...this._files];
+        return [...(this._files ?? [])];
     }
 
     get prLevelSuggestions(): Array<ISuggestionByPR> {
-        return [...this._prLevelSuggestions];
+        return [...(this._prLevelSuggestions ?? [])];
     }
 
     get openedAt(): string {
@@ -250,11 +250,11 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     }
 
     get reviewers(): Array<IPullRequestUser> {
-        return [...this._reviewers];
+        return [...(this._reviewers ?? [])];
     }
 
     get assignees(): Array<IPullRequestUser> {
-        return [...this._assignees];
+        return [...(this._assignees ?? [])];
     }
 
     get organizationId(): string {
@@ -262,7 +262,7 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     }
 
     get commits(): Array<ICommit> {
-        return [...this._commits];
+        return [...(this._commits ?? [])];
     }
 
     get syncedEmbeddedSuggestions(): boolean {

@@ -410,6 +410,8 @@ describe('GenerateKodyRulesUseCase', () => {
             }),
             'org-1',
             expect.objectContaining({ userId: 'kody-system-rules-generator' }),
+            true,
+            'team-1',
         );
     });
 
@@ -452,7 +454,42 @@ describe('GenerateKodyRulesUseCase', () => {
             }),
             'org-1',
             expect.anything(),
+            true,
+            'team-1',
         );
+    });
+
+    it('saves each generated rule under the team it was generated for, with no request user', async () => {
+        parametersServiceMock.findByKey.mockImplementation((key: any): Promise<any> =>
+            Promise.resolve(
+                key === ParametersKey.CODE_REVIEW_CONFIG
+                    ? {
+                          configValue: {
+                              repositories: [
+                                  {
+                                      id: 'repo-1',
+                                      name: 'repo-one',
+                                      isSelected: true,
+                                      directories: [],
+                                  },
+                              ],
+                          },
+                      }
+                    : key === ParametersKey.PLATFORM_CONFIGS
+                      ? { configValue: { kodyLearningStatus: 'disabled' } }
+                      : null,
+            ),
+        );
+        createOrUpdateRuleUseCaseMock.execute.mockResolvedValue({
+            uuid: 'rule-1',
+        });
+
+        await useCase.execute({ teamId: 'team-7', days: 7 } as any, 'org-1');
+
+        expect(createOrUpdateRuleUseCaseMock.execute).toHaveBeenCalled();
+        for (const call of createOrUpdateRuleUseCaseMock.execute.mock.calls) {
+            expect(call[4]).toBe('team-7');
+        }
     });
 
     it('logs the model learning resolved to, under the ruleGeneration task', async () => {
