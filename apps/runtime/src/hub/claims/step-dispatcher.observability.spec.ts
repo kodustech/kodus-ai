@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
-import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import type { MessageBody } from '@libs/runtime/protocol';
 
 import { CellConnection, type CellConnectionRegistry } from '../gateway/cell-connections';
@@ -12,11 +12,11 @@ import { InMemoryHubStore } from '../testing';
 // fixture. No service, model, database, broker or wall-clock sleep is needed.
 describe('step dispatch diagnostics', () => {
     let exporter: InMemorySpanExporter;
-    let provider: BasicTracerProvider;
+    let provider: TracerProvider;
     beforeEach(() => {
         jest.useFakeTimers({ now: 100_000 });
         exporter = new InMemorySpanExporter();
-        provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+        provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: exporter })] });
         trace.setGlobalTracerProvider(provider);
     });
     afterEach(async () => { jest.useRealTimers(); trace.disable(); await provider.shutdown(); });

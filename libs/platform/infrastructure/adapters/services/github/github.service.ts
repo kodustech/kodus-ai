@@ -1215,29 +1215,6 @@ export class GithubService
     }
 
     /**
-     * Verifica se um identificador é uma organização ou uma conta pessoal
-     * @param identifier - nome da organização ou usuário
-     * @param octokit - instância do Octokit
-     * @returns true se for organização, false se for conta pessoal
-     */
-    private async isOrganization(
-        identifier: string,
-        octokit: any,
-    ): Promise<boolean> {
-        try {
-            await octokit.rest.orgs.get({ org: identifier });
-            return true;
-        } catch (error) {
-            // Se der erro 404, é conta pessoal
-            if (error.status === 404) {
-                return false;
-            }
-            // Para outros erros, re-propaga
-            throw error;
-        }
-    }
-
-    /**
      * Obtém o owner correto para operações de API GitHub
      * Para organizações: usa o nome da organização
      * Para contas pessoais: usa o nome do usuário autenticado
@@ -1906,25 +1883,6 @@ export class GithubService
                 status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
             };
         }
-    }
-
-    private async filterMembers(
-        organizationAndTeamData: OrganizationAndTeamData,
-        membersToFilter: string[],
-    ) {
-        const members = await this.getListMembers({ organizationAndTeamData });
-
-        return members?.filter((member) => {
-            const normalizedMemberName = member.name.toLowerCase();
-
-            return membersToFilter?.some((filter) => {
-                const normalizedFilter = filter.toLowerCase();
-                return (
-                    normalizedMemberName.includes(normalizedFilter) ||
-                    normalizedFilter.includes(normalizedMemberName)
-                );
-            });
-        });
     }
 
     // `User.suspendedAt` only exists on GitHub Enterprise schemas — on

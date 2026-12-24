@@ -2,10 +2,8 @@ import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 
-import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import {
-    ICodeRepository,
     CodeReviewParameter,
     RepositoryCodeReviewConfig,
 } from '@libs/core/infrastructure/config/types/general/codeReviewConfig.type';
@@ -42,9 +40,9 @@ export class CheckSyncStatusUseCase {
     private readonly logger = createLogger(CheckSyncStatusUseCase.name);
     constructor(
         @Inject(INTEGRATION_SERVICE_TOKEN)
-        private readonly integrationService: IIntegrationService,
+        integrationService: IIntegrationService,
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
-        private readonly integrationConfigService: IIntegrationConfigService,
+        integrationConfigService: IIntegrationConfigService,
         @Inject(PARAMETERS_SERVICE_TOKEN)
         private readonly parametersService: IParametersService,
         private readonly findRulesInOrganizationByRuleFilterKodyRulesUseCase: FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
@@ -196,13 +194,5 @@ export class CheckSyncStatusUseCase {
         );
 
         return codeReviewConfig?.configValue;
-    }
-
-    private async getFormattedRepositories(
-        organizationAndTeamData: OrganizationAndTeamData,
-    ) {
-        return await this.integrationConfigService.findIntegrationConfigFormatted<
-            ICodeRepository[]
-        >(IntegrationConfigKey.REPOSITORIES, organizationAndTeamData);
     }
 }

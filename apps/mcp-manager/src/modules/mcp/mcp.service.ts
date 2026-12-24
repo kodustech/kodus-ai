@@ -111,7 +111,7 @@ export class McpService {
         @InjectRepository(MCPConnectionEntity)
         private connectionRepository: Repository<MCPConnectionEntity>,
         private readonly integrationsService: IntegrationsService,
-        private readonly configService: ConfigService,
+        configService: ConfigService,
         private readonly integrationOAuthService: IntegrationOAuthService,
     ) {}
 

@@ -74,7 +74,7 @@ export class DocumentationSearchExaService {
     constructor(
         private readonly configService: ConfigService,
         private readonly documentationSearchCacheService: DocumentationSearchCacheService,
-        private readonly observabilityService: ObservabilityService,
+        _observabilityService: ObservabilityService,
     ) {
         const apiKey = this.configService.get<string>('API_EXA_KEY');
         this.exaClient = apiKey ? new Exa(apiKey) : null;

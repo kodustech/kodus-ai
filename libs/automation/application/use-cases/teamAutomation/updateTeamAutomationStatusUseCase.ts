@@ -14,7 +14,7 @@ export class UpdateTeamAutomationStatusUseCase {
         private readonly teamAutomationService: ITeamAutomationService,
 
         @Inject(REQUEST)
-        private readonly request: Request & {
+        _request: Request & {
             user: { organization: { uuid: string } };
         },
     ) {}

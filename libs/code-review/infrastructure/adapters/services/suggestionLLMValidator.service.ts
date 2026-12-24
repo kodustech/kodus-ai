@@ -22,7 +22,7 @@ export class SuggestionLLMValidator {
     private readonly logger = createLogger(SuggestionLLMValidator.name);
 
     constructor(
-        private readonly observabilityService: ObservabilityService,
+        _observabilityService: ObservabilityService,
     ) {}
 
     async validateWithLLM(

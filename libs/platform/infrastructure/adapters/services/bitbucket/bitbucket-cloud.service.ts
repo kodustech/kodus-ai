@@ -691,8 +691,6 @@ export class BitbucketCloudService implements Omit<
         );
     }
 
-    private readonly USER_CACHE_TTL = 60 * 60 * 1000; // 1 hour
-
     async getPullRequestAuthors(params: {
         organizationAndTeamData: OrganizationAndTeamData;
     }): Promise<PullRequestAuthor[]> {
@@ -2461,25 +2459,6 @@ export class BitbucketCloudService implements Omit<
             });
             return null;
         }
-    }
-
-    private dedentCode(code: string): string {
-        const lines = code.split('\n');
-        const indents = lines
-            .filter((line) => line.trim().length > 0)
-            .map((line) => line.match(/^[ \t]*/)?.[0].length ?? 0);
-        if (indents.length === 0) return code;
-        const minIndent = Math.min(...indents);
-        if (minIndent === 0) return code;
-        return lines
-            .map((line) =>
-                line.length >= minIndent ? line.slice(minIndent) : line,
-            )
-            .join('\n');
-    }
-
-    private formatCodeBlock(language: string, code: string) {
-        return `\`\`\`${language}\n${code}\n\`\`\``;
     }
 
     private formatBodyForBitbucket(lineComment: any, language?: string) {

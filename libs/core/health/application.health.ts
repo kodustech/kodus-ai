@@ -7,7 +7,7 @@ import { isUp } from './indicator-status';
 @Injectable()
 export class ApplicationHealthIndicator {
     constructor(
-        private readonly configService: ConfigService,
+        configService: ConfigService,
         private readonly memoryHealthIndicator: MemoryHealthIndicator,
     ) {}
 

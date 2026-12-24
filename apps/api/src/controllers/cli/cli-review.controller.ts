@@ -127,7 +127,7 @@ export class CliReviewController {
         @Inject(AUTHENTICATED_RATE_LIMITER_SERVICE_TOKEN)
         private readonly authenticatedRateLimiter: IAuthenticatedRateLimiterService,
         @Inject(GITHUB_PUBLIC_PR_SERVICE_TOKEN)
-        private readonly githubPublicPrService: IGitHubPublicPrService,
+        githubPublicPrService: IGitHubPublicPrService,
         private readonly publicPrReviewUseCase: PublicPrReviewUseCase,
         private readonly listFeaturedPublicReviewsUseCase: ListFeaturedPublicReviewsUseCase,
         private readonly getFeaturedPublicReviewUseCase: GetFeaturedPublicReviewUseCase,
