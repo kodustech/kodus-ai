@@ -911,7 +911,13 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
             });
 
             expect(written.patchTruncated).toBe(true);
-            expect(written.patch).toContain(TRUNCATED_DIFF_MARKER);
+            // The head of the diff, cut to fit the marker in the per-file cap.
+            expect(written.patch).toBe(
+                'a'.repeat(
+                    MAX_PATCH_BYTES_PER_FILE -
+                        Buffer.byteLength(TRUNCATED_DIFF_MARKER, 'utf8'),
+                ) + TRUNCATED_DIFF_MARKER,
+            );
         });
 
         it('passes through the payload patchTruncated when the storage clamp does not cut the patch', async () => {

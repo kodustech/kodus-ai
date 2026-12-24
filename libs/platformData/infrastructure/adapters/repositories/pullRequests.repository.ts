@@ -2738,8 +2738,18 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         let modified = 0;
         const errors: BulkApplyError[] = [];
 
-        // Files are added first, so suggestions and updates of this call
-        // find them.
+        // Updates of the stored files go first, then additions, then
+        // suggestion pushes. An update that shrinks patches then frees its
+        // room before the additions take theirs, so the document is never
+        // larger mid-call than before it or after it. Updates and
+        // suggestions only target files that were already stored.
+        modified += await this.applyFileUpdates(
+            prUuid,
+            organizationId,
+            fileUpdates,
+            errors,
+        );
+
         modified += await this.applyFileAdds(
             prUuid,
             organizationId,
@@ -2795,14 +2805,6 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 }
             }
         }
-
-        const applied = await this.applyFileUpdates(
-            prUuid,
-            organizationId,
-            fileUpdates,
-            errors,
-        );
-        modified += applied;
 
         return { attempted: ops.length, modified, errors };
     }

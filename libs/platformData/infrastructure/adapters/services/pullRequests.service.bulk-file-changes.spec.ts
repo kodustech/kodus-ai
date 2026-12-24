@@ -1174,6 +1174,66 @@ describe('PullRequestsService — #1107 bulk file changes', () => {
                 retryOps.filter((op: any) => op.kind === 'addFile'),
             ).toHaveLength(0);
         });
+
+        it('gives the retry budget only to files that are on the document, not to a file whose addition failed', async () => {
+            // The new file comes first, so before the fix it took the whole
+            // tightened budget in the retry and the stored file got none.
+            const stored = makeExistingFile('src/stored.ts', {
+                patch: 'x'.repeat(10),
+            });
+            const existingPR = { uuid: 'pr-budget-failedadd', files: [stored] };
+            pullRequestsRepository.bulkApplyFileChanges
+                .mockResolvedValueOnce({
+                    attempted: 2,
+                    modified: 1,
+                    errors: [
+                        {
+                            opIndex: 0,
+                            code: undefined,
+                            message: 'add rejected',
+                        },
+                    ],
+                })
+                .mockResolvedValueOnce({
+                    attempted: 1,
+                    modified: 1,
+                    errors: [],
+                });
+            // 10 KB over the cap; this batch landed only the 50 KB update.
+            pullRequestsRepository.computeEmbeddedPatchBytes
+                .mockResolvedValueOnce(MAX_TOTAL_EMBEDDED_PATCH_BYTES + 10_000)
+                .mockResolvedValueOnce(0);
+
+            await callHandleExisting({
+                existingPR,
+                changedFiles: [
+                    makeChangedFile('src/new.ts', {
+                        status: 'added',
+                        patch: 'n'.repeat(100_000),
+                    }),
+                    makeChangedFile('src/stored.ts', {
+                        patch: 'w'.repeat(50_000),
+                    }),
+                ],
+            });
+
+            const firstOps =
+                pullRequestsRepository.bulkApplyFileChanges.mock.calls[0][2];
+            expect(firstOps[0].kind).toBe('addFile');
+            const failedAddId = firstOps[0].file.id;
+
+            const retryOps =
+                pullRequestsRepository.bulkApplyFileChanges.mock.calls[1][2];
+            expect(retryOps.map((op: any) => op.fileId)).toEqual([stored.id]);
+            // 50 KB of ours minus the 10 KB overflow: 40 KB for the stored file.
+            expect(
+                Buffer.byteLength(retryOps[0].data.patch, 'utf8'),
+            ).toBe(40_000);
+            expect(retryOps[0].data.patchTruncated).toBe(true);
+            expect(retryOps.some((op: any) => op.fileId === failedAddId)).toBe(
+                false,
+            );
+        });
     });
     // ─────────────────────────────────────────────────────────
     // The event after the first save writes only what changed
