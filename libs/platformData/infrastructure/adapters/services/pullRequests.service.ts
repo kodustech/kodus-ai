@@ -36,6 +36,7 @@ import {
     utf8ByteLength,
     MAX_TOTAL_EMBEDDED_PATCH_BYTES,
 } from '@libs/platformData/domain/pullRequests/utils/diff-budget';
+import { BSON } from 'mongodb';
 import { PlatformType, PullRequestState } from '@libs/core/domain/enums';
 import { Repository } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -1880,7 +1881,9 @@ export class PullRequestsService implements IPullRequestsService {
                 structure.filesPending = true;
             }
 
-            return await this.create(structure as Omit<IPullRequests, 'uuid'>);
+            return await this.createWithinDocumentLimit(
+                structure as Omit<IPullRequests, 'uuid'>,
+            );
         } catch (error) {
             // Detect MongoDB duplicate key error (code 11000)
             const isDuplicateKeyError =
@@ -1949,6 +1952,42 @@ export class PullRequestsService implements IPullRequestsService {
             throw error;
         }
     }
+
+    /**
+     * The diffs fit their own budget, but with the files' other fields they
+     * can still take a new pull request past MongoDB's 16 MB document limit
+     * (the insert then fails, and the pull request would never be stored).
+     * Such a pull request is stored without its diffs, as before diffs were
+     * stored at creation; the next event writes them per file, where one that
+     * does not fit fails alone.
+     */
+    private async createWithinDocumentLimit(
+        structure: Omit<IPullRequests, 'uuid'>,
+    ): Promise<PullRequestsEntity> {
+        if (
+            BSON.calculateObjectSize(structure as Record<string, unknown>) <=
+            PullRequestsService.MAX_NEW_DOCUMENT_BYTES
+        ) {
+            return this.create(structure);
+        }
+        this.logger.warn({
+            message: `PR#${structure?.number} is over the document limit with its diffs; storing it without them`,
+            context: PullRequestsService.name,
+            metadata: {
+                pullRequestNumber: structure?.number,
+                filesCount: structure?.files?.length,
+            },
+        });
+        return this.create({
+            ...structure,
+            files: structure.files?.map(
+                ({ patch: _patch, patchTruncated: _truncated, ...rest }) => rest,
+            ),
+        } as Omit<IPullRequests, 'uuid'>);
+    }
+
+    /** MongoDB's 16 MB limit, less room for the fields the model adds. */
+    private static readonly MAX_NEW_DOCUMENT_BYTES = 16 * 1024 * 1024 - 64 * 1024;
 
     /**
      * Issue #1107: rewritten to use a single bulkWrite path instead of
