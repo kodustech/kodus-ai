@@ -19,7 +19,7 @@ const TAKEOVER_MS = 3_000;
 /** Wait after a connection that did not last: a bad token, Discord down. */
 const RETRY_MS = 60_000;
 /** Answers still being written get this long to finish on shutdown. */
-const DRAIN_MS = 25_000;
+const DRAIN_MS = 20_000;
 
 /**
  * Keeps Kody online in Discord. The bot connects out to Discord, so nothing
@@ -37,6 +37,7 @@ export class DiscordGatewayService
     /** Conversations being answered now. */
     private readonly answering = new Set<Promise<unknown>>();
     private running?: Promise<void>;
+    private chat?: Awaited<ReturnType<typeof openDiscordChat>>;
 
     constructor(
         private readonly discord: DiscordApp,
@@ -61,6 +62,7 @@ export class DiscordGatewayService
             Promise.allSettled([...this.answering]),
             pause(DRAIN_MS),
         ]);
+        await this.chat?.giveUp();
     }
 
     private async run(): Promise<void> {
@@ -114,6 +116,7 @@ export class DiscordGatewayService
                 message: 'Connecting Kody to Discord',
                 context: DiscordGatewayService.name,
             });
+            this.chat = chat;
             await chat.listen(end.signal);
         } finally {
             clearInterval(watch);

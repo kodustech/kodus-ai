@@ -14,6 +14,7 @@ import type {
 import { titleOf } from '../proposal-text';
 import type { ChatConversationService } from '../chat-conversation.service';
 import type { DiscordApi } from './discord-api';
+import { type DiscordFetch, retried } from './discord-retry';
 import {
     cardsOf,
     outcomeText,
@@ -36,6 +37,9 @@ const NO_SERVER = '@me';
 
 const SORRY =
     'Something went wrong on my side and I could not answer. Try again in a moment.';
+
+const INTERRUPTED =
+    'I had to restart before finishing this one. Ask me again, please.';
 
 export interface DiscordChatOptions {
     token: string;
@@ -68,6 +72,8 @@ export async function openDiscordChat(options: DiscordChatOptions) {
         contentFormat: 'componentsv2' as never,
         logger: sdkLogger,
     });
+    const calls = discord as unknown as { discordFetch: DiscordFetch };
+    calls.discordFetch = retried(calls.discordFetch.bind(discord));
     const state = sdk.state.createPostgresState({
         client: options.pool as never,
         keyPrefix: 'kody',
@@ -79,25 +85,27 @@ export async function openDiscordChat(options: DiscordChatOptions) {
         userName: 'kody',
         adapters: { discord },
         state,
-        // Every message is answered; `inOrder` keeps a thread's in sequence.
+        // Every message is answered; `inOrder` keeps a person's in sequence.
         concurrency: 'concurrent',
         logger: sdkLogger,
     });
 
     const mention = new RegExp(`<@[!&]?${applicationId}>`, 'g');
-    const threads = new Map<string, Promise<unknown>>();
-    /** One thing at a time in a thread, in the order it arrived. */
-    const inOrder = (threadId: string, work: () => Promise<void>) => {
-        const turn = (threads.get(threadId) ?? Promise.resolve()).then(work);
+    const queues = new Map<string, Promise<unknown>>();
+    /** One thing at a time for the same key, in the order it arrived. */
+    const inOrder = <T>(key: string, work: () => Promise<T>): Promise<T> => {
+        const turn = (queues.get(key) ?? Promise.resolve()).then(work);
         const settled = turn
             .catch(() => undefined)
             .then(() => {
-                if (threads.get(threadId) === settled) threads.delete(threadId);
+                if (queues.get(key) === settled) queues.delete(key);
             });
-        threads.set(threadId, settled);
+        queues.set(key, settled);
         track(settled);
-        return settled;
+        return turn;
     };
+    /** Where an answer is being written, to say so if it cannot be finished. */
+    const answering = new Set<Thread>();
 
     const identityOf = (author: Author, threadId: string): ChatIdentity => ({
         platform: 'discord',
@@ -165,6 +173,7 @@ export async function openDiscordChat(options: DiscordChatOptions) {
 
     const answerMessage = async (thread: Thread, message: Message) => {
         const from = identityOf(message.author, thread.id);
+        answering.add(thread);
         const typing = setInterval(
             () => void thread.startTyping().catch(() => undefined),
             TYPING_MS,
@@ -191,45 +200,57 @@ export async function openDiscordChat(options: DiscordChatOptions) {
             await thread.post(SORRY).catch(() => undefined);
         } finally {
             clearInterval(typing);
+            answering.delete(thread);
         }
     };
 
     // Whoever mentioned Kody in a thread keeps talking to it without the
     // mention; the others there may be talking to each other.
     type ThreadState = { talking?: string[] };
-    const onMessage = async (thread: Thread, message: Message) =>
-        inOrder(thread.id, async () => {
-            const { talking = [] } = ((await thread.state) ??
-                {}) as ThreadState;
-            const known = talking.includes(message.author.userId);
-            const direct = message.isMention || thread.isDM;
-            if (!known && !direct) return;
-            if (!known) {
-                await thread.subscribe();
-                await thread.setState({
-                    talking: [...talking, message.author.userId],
-                });
-            }
-            await answerMessage(thread, message);
-        });
+    const takesPart = async (thread: Thread, message: Message) => {
+        const { userId } = message.author;
+        const { talking = [] } = ((await thread.state) ?? {}) as ThreadState;
+        if (talking.includes(userId)) return true;
+        if (!message.isMention && !thread.isDM) return false;
+        await thread.subscribe();
+        await thread.setState({ talking: [...talking, userId] });
+        return true;
+    };
+    // A person waits for their own answers, never for someone else's.
+    const onMessage = (thread: Thread, message: Message) =>
+        inOrder(`${thread.id}:${message.author.userId}`, async () => {
+            const answers = await inOrder(thread.id, () =>
+                takesPart(thread, message),
+            );
+            if (answers) await answerMessage(thread, message);
+        }).catch((error: Error) =>
+            logger.error({
+                message: 'Could not read a Discord message',
+                context: CONTEXT,
+                error,
+                metadata: { threadId: thread.id },
+            }),
+        );
     chat.onNewMention(onMessage);
     chat.onDirectMessage(onMessage);
     chat.onSubscribedMessage(onMessage);
 
     const answerClick = async (event: ActionEvent) => {
         try {
+            const key = proposalKey(event.value ?? '');
+            const changes = await state.get<ProposedChange[] | 'answered'>(key);
+            // The second of two clicks: the card already says how it ended.
+            if (changes === 'answered') return;
             const outcome = await conversation.answer({
                 from: identityOf(event.user, event.threadId),
-                changes:
-                    (await state.get<ProposedChange[]>(
-                        proposalKey(event.value ?? ''),
-                    )) ?? [],
+                changes: changes ?? [],
                 answer: event.actionId === 'confirm' ? 'confirm' : 'cancel',
             });
             if ('text' in outcome) {
                 await event.thread?.post(outcome.text);
                 return;
             }
+            await state.set(key, 'answered', PROPOSAL_MS);
             // Replaces the buttons, so nobody answers it again.
             await discord.editMessage(
                 event.threadId,
@@ -252,10 +273,16 @@ export async function openDiscordChat(options: DiscordChatOptions) {
         }
     };
     chat.onAction(['confirm', 'cancel'], (event) =>
-        inOrder(event.threadId, () => answerClick(event)),
+        inOrder(event.messageId, () => answerClick(event)),
     );
 
     return {
+        /** Tells whoever is still waiting that no answer will come. */
+        async giveUp(): Promise<void> {
+            await Promise.allSettled(
+                [...answering].map((thread) => thread.post(INTERRUPTED)),
+            );
+        },
         /** Resolves when the connection ends. */
         async listen(signal: AbortSignal): Promise<void> {
             await chat.initialize();
@@ -305,12 +332,19 @@ async function loadSdk() {
 function onlyProblems(logger: AppLogger): Logger {
     const problem =
         (level: 'warn' | 'error') =>
-        (message: string, details?: unknown): void =>
+        (message: string, details?: unknown): void => {
+            const { status, error } = (details ?? {}) as {
+                status?: number;
+                error?: Error;
+            };
+            // Sent again after the wait it asks for (`retried`).
+            if (status === 429) return;
             logger[level]({
                 message: `Discord: ${message}`,
                 context: CONTEXT,
-                error: (details as { error?: Error } | undefined)?.error,
+                error,
             });
+        };
     const quiet: Logger = {
         debug: () => undefined,
         info: () => undefined,
