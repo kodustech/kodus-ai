@@ -268,7 +268,7 @@ func (c Pusher) Push(ctx context.Context, p policy.ClaimPolicy) error {
 		}
 	}
 	reported := map[string]string{}
-	err := c.each(func(ep Endpoint) (*http.Request, error) {
+	err := c.each(func(ep Endpoint) (*http.Request, error) { //nolint:contextcheck // every request carries ctx
 		body := bodyFor[ep.Name == EndpointInjector]
 		if body == nil {
 			body = bodyFor[false]
@@ -301,7 +301,7 @@ func denyListsAgree(reported map[string]string) error {
 
 func (c Pusher) Remove(ctx context.Context, claimID string) error {
 	sig, at := SignRemoval(c.Key, claimID, c.now())
-	return c.each(func(ep Endpoint) (*http.Request, error) {
+	return c.each(func(ep Endpoint) (*http.Request, error) { //nolint:contextcheck // every request carries ctx
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, ep.URL+"/v1/policy/"+url.PathEscape(claimID), nil)
 		if err == nil {
 			req.Header.Set(SignatureHeader, sig)
@@ -343,7 +343,7 @@ func (c Pusher) each(build func(ep Endpoint) (*http.Request, error), answered fu
 		resp, err := hc.Do(req)
 		for again := 1; again < endpointTries && timedOut(req.Context(), err); again++ {
 			if req, err = build(ep); err == nil {
-				resp, err = hc.Do(req)
+				resp, err = hc.Do(req) //nolint:bodyclose // closed below, whichever try answered
 			}
 		}
 		if err != nil {
