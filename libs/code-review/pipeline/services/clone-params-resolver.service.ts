@@ -43,6 +43,13 @@ export function extractRemoteHost(url: string): string | undefined {
     }
 }
 
+/** The address without its trailing slashes; linear in the address length. */
+const withoutTrailingSlashes = (value: string): string => {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+    return value.slice(0, end);
+};
+
 /**
  * Parse a git remote URL (HTTPS or SSH) into fullName/name parts.
  *
@@ -57,13 +64,6 @@ export function extractRemoteHost(url: string): string | undefined {
  *  - git@github.com:owner/repo(.git)?
  *  - git@gitlab.com:group/subgroup/repo(.git)?
  */
-/** The address without its trailing slashes; linear in the address length. */
-const withoutTrailingSlashes = (value: string): string => {
-    let end = value.length;
-    while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
-    return value.slice(0, end);
-};
-
 export function parseGitRemoteUrl(
     url: string,
 ): { fullName: string; name: string } | null {
