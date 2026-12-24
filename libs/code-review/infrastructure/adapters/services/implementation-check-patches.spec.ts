@@ -22,14 +22,14 @@ describe('patchBetween', () => {
     });
 
     it('is undefined when the diff runs past its time limit', () => {
-        const before = Array.from(
+        // The same lines in reverse order: every line exists on both sides,
+        // so the diff cannot skip any of them and has to do the full work.
+        const lines = Array.from(
             { length: 20_000 },
             (_, n) => `    line ${n}`,
-        ).join('\n');
-        const after = Array.from(
-            { length: 20_000 },
-            (_, n) => `  line ${n}`,
-        ).join('\n');
+        );
+        const before = lines.join('\n');
+        const after = [...lines].reverse().join('\n');
 
         expect(patchBetween(before, after, 1)).toBeUndefined();
     });

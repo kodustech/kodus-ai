@@ -838,7 +838,9 @@ func (s *Registries) waitRegistry(ctx context.Context, host string) error {
 	}
 }
 
-const registryStartTimeout = 20 * time.Second
+// It took up to 30 s on a restored host whose disk was slow (agent37,
+// 2026-12-23), and a build that gives up here costs the whole host.
+const registryStartTimeout = 90 * time.Second
 
 // forward listens on a loopback port and hands every connection to target,
 // for this Docker's pull; stop closes the port and every connection.

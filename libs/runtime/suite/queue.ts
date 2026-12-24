@@ -96,17 +96,22 @@ export function tailTargetMs(targetMs: number, restMs: number, shards: number): 
     return Math.min(targetMs, Math.max(QUEUE_TAIL_PULL_MS, Math.ceil(restMs / Math.max(1, shards))));
 }
 
-/** What a pull is allowed past twice its specs' stored times before an idle shard runs it too: the runner's start and one spec's retries. */
-export const QUEUE_OVERDUE_MS = 90_000;
+/** How many hosts that ran out of specs stay to run the last pulls a second time, the one kept for lost work included. */
+export const QUEUE_TAIL_HELPERS = 3;
 
-/** How long a pull may run before it is overdue: twice its specs' stored times and `QUEUE_OVERDUE_MS`. Undefined with a spec nothing is stored for. */
-export function pullDueMs(estimates: ReadonlyArray<number | undefined>): number | undefined {
+/**
+ * How long a pull may run before an idle shard runs it too: the runner's start (`startMs`, measured: `SHARD_START_KEY` for a
+ * shard's first pull, `PULL_START_KEY` for a later one; `QUEUE_TAIL_PULL_MS` when it never was) and half its specs' stored times. Undefined with a spec nothing is stored for.
+ * Half, because each spec takes the first result: a second run costs only the idle host's minutes, while one starved host holds the whole
+ * run. At twice the times plus 90 s, the help came after the damage, and 15 of 109 runs ended 45 to 280 s after their other hosts (dev 2026-12-23).
+ */
+export function pullDueMs(estimates: ReadonlyArray<number | undefined>, startMs: number = QUEUE_TAIL_PULL_MS): number | undefined {
     let sum = 0;
     for (const ms of estimates) {
         if (ms === undefined) return undefined;
         sum += ms;
     }
-    return 2 * sum + QUEUE_OVERDUE_MS;
+    return startMs + Math.ceil(sum / 2);
 }
 
 /** What a claim that was not finished becomes: back in the queue while it has attempts left, else abandoned (the engine reports it `infra`). */

@@ -31,13 +31,13 @@ export class ActiveCodeManagementTeamAutomationsUseCase implements IUseCase {
         private readonly automationService: IAutomationService,
 
         @Inject(INTEGRATION_SERVICE_TOKEN)
-        private readonly integrationService: IIntegrationService,
+        _integrationService: IIntegrationService,
 
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
-        private readonly integrationConfigService: IIntegrationConfigService,
+        _integrationConfigService: IIntegrationConfigService,
 
         @Inject(REQUEST)
-        private readonly request: Request & {
+        _request: Request & {
             user: { organization: { uuid: string } };
         },
     ) {}

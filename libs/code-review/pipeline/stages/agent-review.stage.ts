@@ -523,11 +523,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         @Inject(REPOSITORY_SERVICE_TOKEN)
         private readonly repositoryService: IRepositoryService,
         private readonly reviewOrchestrator: ReviewOrchestratorService,
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         private readonly graphContext: GraphContextService,
-        private readonly featureGate: FeatureGateService,
+        featureGate: FeatureGateService,
         @Inject(ORGANIZATION_SERVICE_TOKEN)
-        private readonly organizationService: IOrganizationService,
+        organizationService: IOrganizationService,
         private readonly codeManagementService: CodeManagementService,
         // Optional: specs construct the stage manually; when absent the
         // review simply runs on the full rule texts.

@@ -115,8 +115,8 @@ type Store struct {
 	stuck []stuckOverlay
 	seq   int
 
-	// removing are the trash entries a released view's removal is still
-	// deleting; Evict leaves them to it. removeAll deletes one (os.RemoveAll).
+	// removing are the trash entries Evict leaves alone: a parked view's, and
+	// those a removal is still deleting. removeAll deletes one (os.RemoveAll).
 	removing  map[string]bool
 	removeAll func(string) error
 	removals  sync.WaitGroup
@@ -131,6 +131,16 @@ type Store struct {
 	spares     map[string]spareView
 	making     map[string]bool
 	spareWork  sync.WaitGroup
+
+	// parked is the work a released view leaves, by its machine, until the
+	// machine is gone (parked.go); due holds the states whose next spare
+	// Evict makes. live are the machines made and not gone, siblings those
+	// that build several images.
+	parkViews bool
+	parked    map[string]parkedWork
+	due       map[string]bool
+	live      map[string]bool
+	siblings  map[string]bool
 
 	// warming are the background reads of Warm (warm.go).
 	warming sync.WaitGroup
@@ -192,6 +202,10 @@ type Config struct {
 	// take it (spare.go). Only with a mounter whose view is a plain
 	// directory (a clone): a mounted overlay cannot be moved.
 	SpareViews bool
+	// ParkViews leaves a released view's removal and the next spare until the
+	// view's machine is gone (parked.go): only for a host thrown away with its
+	// claim. On any other the next build would find no spare.
+	ParkViews bool
 }
 
 // New also unmounts the overlays a crashed cell left (see
@@ -213,7 +227,8 @@ func New(c Config) (*Store, error) {
 		root: c.Root, views: views, self: c.CellID, cell: cell, minFree: c.MinFree, builderDir: c.BuilderDir, mounter: c.Mounter, freeBytes: c.FreeBytes,
 		clock: clock.Or(c.Clock), log: c.Log, seedWait: c.SeedWait, holds: map[string]*stateHold{},
 		removing: map[string]bool{}, removeAll: os.RemoveAll,
-		spareViews: c.SpareViews, gen: map[string]uint64{}, spares: map[string]spareView{}, making: map[string]bool{},
+		spareViews: c.SpareViews, parkViews: c.ParkViews, live: map[string]bool{}, siblings: map[string]bool{}, gen: map[string]uint64{}, spares: map[string]spareView{}, making: map[string]bool{},
+		parked: map[string]parkedWork{}, due: map[string]bool{},
 		evicted: map[string]Evicted{},
 	}
 	s.loadEvicted()
@@ -341,6 +356,7 @@ func (s *Store) stateCount() int {
 
 func (s *Store) Release(st State) {
 	seeds := st.Mode == ModeSeed
+	spareNow := seeds || !s.parkViews
 	if !seeds {
 		// The upper layer goes only once nothing is mounted on it: removing
 		// through a live overlay would delete what the build sees.
@@ -352,7 +368,11 @@ func (s *Store) Release(st State) {
 			s.quarantine(stuckOverlay{target: st.Dir, base: st.overlay, env: st.env})
 			return
 		}
-		s.removeView(st)
+		if s.parkViews {
+			spareNow = s.parkView(st)
+		} else {
+			s.removeView(st)
+		}
 	}
 	if seeds && st.Fresh {
 		// The build made the state from none: what that took is what evicting
@@ -360,8 +380,12 @@ func (s *Store) Release(st State) {
 		s.recordRebuild(st.env, s.clock.Now().Sub(st.since))
 	}
 	s.unlock(st.env, seeds)
-	// The next build of this environment finds its view made.
-	s.makeSpare(st.env)
+	if spareNow {
+		// The next build of this environment finds its view made. Where views
+		// are parked, that waits for the view's machine to go, unless the
+		// machine has another build to run (parked.go).
+		s.makeSpare(st.env)
+	}
 }
 
 // removeView takes a released view out of the tree and deletes it after,
@@ -404,12 +428,12 @@ func (s *Store) removeLaterLocked(trash, event, machine string) {
 	}()
 }
 
-// WaitRemovals returns once every released view's removal has ended, for a
+// WaitRemovals returns once every removal in the background has ended, for a
 // caller that must see the disk settled (a test, a cell that stops).
 func (s *Store) WaitRemovals() { s.removals.Wait() }
 
 // Settle returns once no spare is being made, no state is being warmed and
-// every released view's removal has ended: the store's background work, which the driver's
+// every removal in the background has ended: the store's background work, which the driver's
 // Shutdown waits for.
 func (s *Store) Settle() {
 	s.WaitSpares()
@@ -549,8 +573,10 @@ func (s *Store) trashDirs() []string {
 // the cell's disk has less free space than the floor, then whatever an
 // earlier sweep took out of the tree and did not finish removing.
 // It retries the unmounts that failed first: their states stay held until then.
+// Last it starts the spares that waited for a machine to go (parked.go).
 func (s *Store) Evict() error {
-	errs := []error{s.retryStuck(), s.evictCheapest()}
+	// The parked views first: their bytes alone may be enough to keep every state.
+	errs := []error{s.dropParkedBelowFloor(), s.retryStuck(), s.evictCheapest()}
 	for _, trash := range s.trashDirs() {
 		entries, _ := os.ReadDir(trash)
 		for _, e := range entries {
@@ -559,11 +585,12 @@ func (s *Store) Evict() error {
 			busy := s.removing[p]
 			s.mu.Unlock()
 			if busy {
-				continue // a released view's removal is deleting it
+				continue // parked, or its removal is deleting it
 			}
 			errs = append(errs, os.RemoveAll(p))
 		}
 	}
+	s.makeDueSpares()
 	return errors.Join(errs...)
 }
 
@@ -574,16 +601,19 @@ func (s *Store) Evict() error {
 // does what a claim that just ran touched. Each is reported as an eviction,
 // so the environment's next Run being cold is not a mystery.
 func (s *Store) EvictOlderThan(olderThan time.Duration) (int64, error) {
+	var freed int64
+	for _, t := range s.parkedTrash() {
+		freed += treeBytes(t)
+	}
+	errs := []error{s.DropParked()}
 	root := filepath.Join(s.root, "env")
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return 0, nil //nolint:nilerr // no env tree to list means nothing to evict
+		return freed, errors.Join(errs...) // no env tree to list means nothing to evict
 	}
 	now := s.clock.Now()
 	all := s.evictionCandidates(root, entries)
 	sort.SliceStable(all, func(i, j int) bool { return all[i].used.Before(all[j].used) })
-	var freed int64
-	var errs []error
 	for _, st := range all {
 		if olderThan > 0 && !st.used.IsZero() && now.Sub(st.used) < olderThan {
 			break // sorted oldest first: the rest are newer

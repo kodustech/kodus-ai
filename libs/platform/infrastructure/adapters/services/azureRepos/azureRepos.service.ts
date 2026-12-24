@@ -5336,30 +5336,6 @@ export class AzureReposService implements Omit<
         return repositories.find((repo) => repo.id === repositoryId);
     }
 
-    private extractDiffStatsFromPatch(patch: string): {
-        additions: number;
-        deletions: number;
-        patch: string;
-    } {
-        const lines = patch.split('\n');
-        let additions = 0;
-        let deletions = 0;
-
-        for (const line of lines) {
-            if (line.startsWith('+') && !line.startsWith('+++')) {
-                additions++;
-            } else if (line.startsWith('-') && !line.startsWith('---')) {
-                deletions++;
-            }
-        }
-
-        return {
-            additions,
-            deletions,
-            patch,
-        };
-    }
-
     async verifyConnection(
         params: any,
     ): Promise<CodeManagementConnectionStatus> {
@@ -6174,10 +6150,6 @@ export class AzureReposService implements Omit<
                 throw error;
             }
         }
-    }
-
-    private formatCodeBlock(language: string, code: string) {
-        return `\`\`\`${language}\n${code}\n\`\`\``;
     }
 
     private dedentCode(code: string): string {

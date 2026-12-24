@@ -1,7 +1,8 @@
 import { AggregationTemporality, MeterProvider, MetricReader } from '@opentelemetry/sdk-metrics';
 import { context, trace } from '@opentelemetry/api';
-import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
+import { registerTracerProvider } from '@libs/core/observability/register-tracer-provider';
 
 import { activeTraceparent, exportStepsOf, METRIC, RuntimeMetrics, runContext, traceHeaders, traceIdFromCorrelationId, traceparentFor, withRunSpan } from './runtime-telemetry';
 
@@ -47,8 +48,8 @@ describe('runtime telemetry', () => {
 
     it('spans of a Run carry the correlationId, its trace, and hand their own context to the hub call', async () => {
         const exporter = new InMemorySpanExporter();
-        const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
-        provider.register();
+        const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: exporter })] });
+        registerTracerProvider(provider);
         const cid = '7d1f0c3e-2b4a-4c5d-9e6f-0a1b2c3d4e5f';
         let headers: Record<string, string> = {};
         await withRunSpan('runtime.run.boot', cid, { 'kodus.runtime.run.id': 'r1' }, async () => {

@@ -86,6 +86,11 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 	}
 	tags := spec.AllTags()
 	name := machineName(spec)
+	made, err := d.makeAlone(ctx, name)
+	if err != nil {
+		return driver.MachineRef{}, err
+	}
+	defer made()
 	// Until the machine exists, a failure gives the generation back.
 	dropGeneration, err := d.retainGeneration(ctx, spec, name, tags)
 	if err != nil {
@@ -130,7 +135,25 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 		h.AlsoOn = []string{observerNet}
 	}
 	c, err := d.backend.Create(ctx, h)
+	if dockercli.NameTaken(err) {
+		left, lerr := d.leftMachine(ctx, name)
+		if left {
+			if err = d.backend.Discard(ctx, name); err == nil {
+				c, err = d.backend.Create(ctx, h)
+			}
+		}
+		err = errors.Join(err, lerr)
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			cleanup, cancel := cleanupContext(ctx)
+			defer cancel()
+			left, lerr := d.leftMachine(cleanup, name)
+			if left {
+				lerr = d.backend.Discard(cleanup, name)
+			}
+			err = errors.Join(err, lerr)
+		}
 		return driver.MachineRef{}, err
 	}
 	if d.cfg.ClaimLimits != nil {
@@ -154,6 +177,7 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 	m.setup, m.seeds = spec.Setup, spec.Setup && spec.SeedsCache
 	d.mu.Unlock()
 	created = true
+	d.states.MachineMade(name)
 	return driver.MachineRef{MachineID: name, DriverRef: c.ID, PrivateAddress: address, ImageID: spec.ImageID, Tags: tags}, nil
 }
 
@@ -226,6 +250,7 @@ func (d *Driver) Reset(ctx context.Context, ref driver.MachineRef, snap driver.S
 // Destroy takes the project down and removes the holder, only when every
 // container under that name is this cell's.
 func (d *Driver) Destroy(ctx context.Context, ref driver.MachineRef) error {
+	defer d.states.MachineGone(ref.MachineID)
 	exists, err := d.owned(ctx, ref.MachineID)
 	if err != nil {
 		return err

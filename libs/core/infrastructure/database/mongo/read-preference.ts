@@ -13,9 +13,15 @@
  *
  * Not for anything that bills or approves: those read the primary.
  *
- * Dependency-free (only the driver), like the other helpers in this folder.
+ * Built from the driver Mongoose bundles (`mongoose.mongo`), not the `mongodb`
+ * package: every query that takes it runs through Mongoose, and the two can be
+ * different driver majors.
  */
-import { ReadPreference, type ReadPreferenceMode, type TagSet } from 'mongodb';
+import { mongo } from 'mongoose';
+
+const { ReadPreference } = mongo;
+type ReadPreferenceMode = mongo.ReadPreferenceMode;
+type TagSet = mongo.TagSet;
 
 const MAX_STALENESS_SECONDS = 90;
 

@@ -2,6 +2,7 @@ import { SuggestionService } from './suggestion.service';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { IMPLEMENTATION_CHECK_VERSION } from '@libs/platformData/domain/pullRequests/implementation-status';
+import { PullRequestsEntity } from '@libs/platformData/domain/pullRequests/entities/pullRequests.entity';
 
 const org = { organizationId: 'org-1', teamId: 'team-1' };
 
@@ -1482,6 +1483,37 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             );
 
         beforeEach(() => storeAsWritten());
+
+        it('finishes when nothing is raised and the update returns only the document id', async () => {
+            // Nothing to raise: the update asks for no field back, so the
+            // repository returns the entity of a document with only its id.
+            answerAll(ImplementationStatus.NOT_IMPLEMENTED);
+            pullRequestService.updateSuggestionsOfPullRequest.mockResolvedValue(
+                PullRequestsEntity.create({ uuid: 'pr-doc-1' } as any),
+            );
+
+            const result = await check(
+                [sent('s-1', 'app/a.rb')],
+                [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+            );
+
+            expect(batchCalls()).toHaveLength(1);
+            expect(batchCalls()[0]).toEqual([
+                [
+                    {
+                        id: 's-1',
+                        set: {
+                            implementationCheck: decidedRecord(
+                                ImplementationStatus.NOT_IMPLEMENTED,
+                            ),
+                        },
+                    },
+                ],
+                org,
+                { pullRequestId: undefined, projection: [] },
+            ]);
+            expect(result.persisted).toEqual([]);
+        });
 
         it('writes K suggestions with one update and no per-suggestion write', async () => {
             answerAll(ImplementationStatus.IMPLEMENTED);

@@ -16,6 +16,13 @@ func NoSuchContainer(err error) bool { return daemonSays(err, "No such container
 // taking down ("removal of container X is already in progress").
 func RemovalInProgress(err error) bool { return daemonSays(err, "is already in progress") }
 
+// NameTaken is a create of a container or a network whose name another one
+// has ("The container name "/x" is already in use by container", "network with
+// name x already exists").
+func NameTaken(err error) bool {
+	return daemonSays(err, "is already in use by container") || daemonSays(err, "network with name") && daemonSays(err, "already exists")
+}
+
 // NotConnected is a disconnect of a container not attached to the network.
 func NotConnected(err error) bool { return daemonSays(err, "is not connected") }
 

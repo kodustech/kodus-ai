@@ -33,7 +33,7 @@ export class DocumentationLLMPlannerService {
     private readonly logger = createLogger(DocumentationLLMPlannerService.name);
 
     constructor(
-        private readonly observabilityService: ObservabilityService,
+        _observabilityService: ObservabilityService,
     ) {}
 
     async planDocumentationByFile(params: {

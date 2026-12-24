@@ -412,3 +412,23 @@ func (c *admissionWaitContext) Done() <-chan struct{} {
 	c.once.Do(func() { close(c.joined) })
 	return c.Context.Done()
 }
+
+// The cell's margin may be above the state store's floor: the reclaim that the
+// watchdog and a build start then gives the parked views back too, and leaves
+// them alone on a disk with room.
+func TestAReclaimUnderTheCellsMarginDropsTheParkedViews(t *testing.T) {
+	d, _, _ := statefulDriver(t)
+	states := &goneStates{}
+	d.states = states
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	free := int64(100 << 30)
+	d.hooksForTest().freeBytes = func(string) (int64, error) { return free, nil }
+	if err := d.ReclaimDisk(); err != nil || states.dropped != 0 {
+		t.Fatalf("a disk with room: dropped %d (%v)", states.dropped, err)
+	}
+	free = 9 << 30
+	_ = d.ReclaimDisk()
+	if states.dropped != 1 {
+		t.Fatalf("a disk under the margin: dropped %d", states.dropped)
+	}
+}

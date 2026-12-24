@@ -14,13 +14,22 @@ import (
 type fakeDiskRecorder struct {
 	calls []string
 	read  chan struct{}
+	// ended, when set, makes a read last until its context ends, and closes then.
+	ended chan struct{}
 }
 
-func (f *fakeDiskRecorder) Record(context.Context)    { f.calls = append(f.calls, "record") }
-func (f *fakeDiskRecorder) Build()                    { f.calls = append(f.calls, "build") }
-func (f *fakeDiskRecorder) Pause(on bool)             { f.calls = append(f.calls, fmt.Sprint("pause ", on)) }
-func (f *fakeDiskRecorder) ReadBuild(context.Context) { f.read <- struct{}{} }
-func (f *fakeDiskRecorder) Save()                     { f.calls = append(f.calls, "save") }
+func (f *fakeDiskRecorder) Record(context.Context) { f.calls = append(f.calls, "record") }
+func (f *fakeDiskRecorder) Build()                 { f.calls = append(f.calls, "build") }
+func (f *fakeDiskRecorder) Pause(on bool)          { f.calls = append(f.calls, fmt.Sprint("pause ", on)) }
+
+func (f *fakeDiskRecorder) ReadBuild(ctx context.Context) {
+	f.read <- struct{}{}
+	if f.ended != nil {
+		<-ctx.Done()
+		close(f.ended)
+	}
+}
+func (f *fakeDiskRecorder) Save() { f.calls = append(f.calls, "save") }
 
 // Only the setup a template is saved from records its boot, and the seal
 // leaves the list: a pull request's boot records nothing, so nothing of it
@@ -79,5 +88,40 @@ func TestASetupsBuildIsRecordedUpToItsExport(t *testing.T) {
 	}
 	if len(rec.read) != 0 {
 		t.Fatal("the setup's build read ahead too")
+	}
+}
+
+// A build that ends before its list is read ends the reading: the app starts
+// next, on the same disk, while the claim's own context lives on.
+func TestTheReadAheadEndsWithTheBuild(t *testing.T) {
+	d, _, _ := statefulDriver(t)
+	rec := &fakeDiskRecorder{read: make(chan struct{}, 1), ended: make(chan struct{})}
+	d.cfg.DiskRecorder = rec
+	build := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
+	if _, _, err := d.runBuild(context.Background(), machine("claim-pr", bakeEnv), build, "tag", "net", "resolv", bakeSubnet, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-rec.ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still reading after the build")
+	}
+}
+
+// The build state learns that more builds follow only when the project has more
+// than one image to build.
+func TestOnlyAProjectOfSeveralImagesBuildsSeveral(t *testing.T) {
+	d, _, _ := statefulDriver(t)
+	states := &goneStates{}
+	d.states = states
+	one := sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}
+	boot(t, d, machine("claim-one", bakeEnv), one)
+	if len(states.several) != 0 {
+		t.Fatalf("one image: %v", states.several)
+	}
+	ref := machine("claim-two", bakeEnv)
+	boot(t, d, ref, one, sandbox.Build{Service: "worker", Context: project(t), Dockerfile: "Dockerfile.worker"})
+	if !slices.Equal(states.several, []string{ref.MachineID}) {
+		t.Fatalf("two images: %v", states.several)
 	}
 }

@@ -11,7 +11,10 @@
 #     --build-context scripts=scripts/runtime/dev-agent37 docker/runtime-cell-base
 FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
-RUN apk add --no-cache bash curl python3 coreutils ca-certificates \
+# The base is pinned by digest; upgrade brings its packages (busybox, openssl)
+# to the patched releases of the same Alpine branch at build time.
+RUN apk upgrade --no-cache \
+ && apk add --no-cache bash curl python3 coreutils ca-certificates \
  && install -d -m 0555 /opt/cell-base /opt/cell-base/pkg
 
 COPY --chmod=0555 --from=scripts build-cell-base.sh /opt/cell-base/build-cell-base.sh

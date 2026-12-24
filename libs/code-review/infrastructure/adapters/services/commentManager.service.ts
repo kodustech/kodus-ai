@@ -94,9 +94,9 @@ export class CommentManagerService implements ICommentManagerService {
 
     constructor(
         @Inject(PARAMETERS_SERVICE_TOKEN)
-        private readonly parametersService: IParametersService,
+        parametersService: IParametersService,
         private readonly messageProcessor: MessageTemplateProcessor,
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         private readonly permissionValidationService: PermissionValidationService,
         private readonly codeManagementService: CodeManagementService,
         @Inject(PULL_REQUESTS_SERVICE_TOKEN)

@@ -12,7 +12,6 @@
  * Command monitoring counts the write statements the server received and the
  * bytes it sent back.
  */
-import { BSON } from 'mongodb';
 import mongoose, { Connection, Model } from 'mongoose';
 
 import { PlatformType } from '@libs/core/domain/enums';
@@ -135,7 +134,9 @@ let available = false;
             });
             client.on('commandSucceeded', (event) => {
                 if (!tracked.delete(event.requestId)) return;
-                cost.replyBytes += BSON.calculateObjectSize(event.reply as any);
+                cost.replyBytes += mongoose.mongo.BSON.calculateObjectSize(
+                    event.reply as any,
+                );
             });
 
             model = connection.model<PullRequestsModel>(
@@ -216,7 +217,7 @@ let available = false;
             const doc: any = await model
                 .findOne({ organizationId: ORG, number: 7 })
                 .lean();
-            return { doc, bytes: BSON.calculateObjectSize(doc) };
+            return { doc, bytes: mongoose.mongo.BSON.calculateObjectSize(doc) };
         };
 
         it('an event that changes no file does not rewrite the files', async () => {

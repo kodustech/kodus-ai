@@ -79,7 +79,7 @@ export class CreateIntegrationUseCase implements IUseCase {
         private readonly connectionAccess: ConnectionAccessService,
 
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
-        private readonly integrationConfigService: IIntegrationConfigService,
+        integrationConfigService: IIntegrationConfigService,
 
         @Optional()
         @Inject(PARAMETERS_SERVICE_TOKEN)

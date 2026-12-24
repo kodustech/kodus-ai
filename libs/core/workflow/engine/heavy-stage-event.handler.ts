@@ -40,7 +40,7 @@ export class HeavyStageEventHandler {
     constructor(
         @Inject(WORKFLOW_JOB_REPOSITORY_TOKEN)
         private readonly jobRepository: IWorkflowJobRepository,
-        private readonly stateManager: PipelineStateManager,
+        stateManager: PipelineStateManager,
         private readonly eventBuffer: EventBufferService,
         private readonly observability: ObservabilityService,
         @Inject(MESSAGE_BROKER_SERVICE_TOKEN)

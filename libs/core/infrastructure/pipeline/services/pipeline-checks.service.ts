@@ -75,31 +75,6 @@ export class PipelineChecksService implements IPipelineChecksService {
 
     constructor(private readonly checksAdapterFactory: ChecksAdapterFactory) {}
 
-    private formatPipelineErrorDetail(
-        errorItem: CodeReviewPipelineContext['errors'][number] | undefined,
-    ): string | undefined {
-        const message = errorItem?.error?.message?.trim();
-        if (!message) {
-            return undefined;
-        }
-
-        let stage = errorItem.stage;
-        if (stage === 'PRLevelReviewStage') stage = 'PR Analysis';
-        if (stage === 'FileAnalysisStage') stage = 'File Analysis';
-        if (stage === 'FetchChangedFilesStage') stage = 'Fetch Files';
-
-        let substage = errorItem.substage;
-        if (
-            substage === 'executeStage' ||
-            substage === 'AnalyzeChangedFilesInBatches'
-        ) {
-            substage = undefined;
-        }
-
-        const location = [stage, substage].filter(Boolean).join(': ');
-        return location ? `[${location}] ${message}` : message;
-    }
-
     private isGenericFailureMessage(message: string): boolean {
         const normalized = message.trim().toLowerCase();
         return (

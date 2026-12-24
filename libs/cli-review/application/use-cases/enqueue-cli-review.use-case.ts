@@ -1,6 +1,5 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { IdGenerator } from '@libs/core/utils/id-generator';
-import { createLogger } from '@libs/core/log/logger';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
@@ -24,8 +23,6 @@ export interface EnqueueCliReviewResult {
 
 @Injectable()
 export class EnqueueCliReviewUseCase implements IUseCase {
-    private readonly logger = createLogger(EnqueueCliReviewUseCase.name);
-
     constructor(
         @Inject(JOB_QUEUE_SERVICE_TOKEN)
         private readonly jobQueueService: IJobQueueService,

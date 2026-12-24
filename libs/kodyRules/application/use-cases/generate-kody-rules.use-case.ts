@@ -571,10 +571,15 @@ export class GenerateKodyRulesUseCase {
                                 { strict: false },
                             );
 
+                        // No request user here (cron or system call): the
+                        // team goes in explicitly, or the repository config
+                        // write that follows the rule has no team to save to.
                         const createdRule = await createOrUpdateUseCase.execute(
                             dto,
                             organizationId,
                             userInfo,
+                            true,
+                            teamId,
                         );
 
                         if (!createdRule) {

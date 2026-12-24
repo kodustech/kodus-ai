@@ -18,12 +18,14 @@ package diskwarm
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -47,6 +49,23 @@ const (
 
 	header = "kodus-hot-blocks/1"
 )
+
+// wholeOnce does a piece of work until one try gets to its end: a try whose ctx
+// ends first leaves it to the next. One at a time.
+type wholeOnce struct {
+	mu   sync.Mutex
+	done bool
+}
+
+func (o *wholeOnce) do(ctx context.Context, work func()) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.done || ctx.Err() != nil {
+		return
+	}
+	work()
+	o.done = ctx.Err() == nil
+}
 
 // Range is Count blocks from Start on.
 type Range struct{ Start, Count int64 }

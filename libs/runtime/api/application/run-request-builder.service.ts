@@ -144,7 +144,7 @@ export class RuntimeRunRequestBuilder {
         // Kept for the constructor's order only: a Run request carries no suite any more (Proof and Proof Flows are separate, 2026-12-08).
         @Optional()
         @Inject(RuntimeSuiteInputs)
-        private readonly suiteInputs?: RuntimeSuiteInputs,
+        suiteInputs?: RuntimeSuiteInputs,
         // Optional: a builder made without it sends the body as the Git API answered it.
         @Optional()
         @Inject(RuntimePullRequestDescriptions)

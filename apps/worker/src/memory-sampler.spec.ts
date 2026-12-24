@@ -1,3 +1,8 @@
+import { execFile } from 'child_process';
+import { join } from 'path';
+import { constants } from 'perf_hooks';
+import { promisify } from 'util';
+
 import {
     createMemoryWindow,
     gcRecordsOf,
@@ -20,14 +25,13 @@ const sources = {
 };
 
 describe('memory window', () => {
-    it('reports the heap each full collection left, not the heap in between', () => {
+    it('adds up the pauses and counts the full collections of the window', () => {
         const w = createMemoryWindow(sources);
 
         const out = w.take([
-            // a scavenge does not say what is live
-            { major: false, costMs: 2, heapAfterBytes: 1500 * MB },
-            { major: true, costMs: 40, heapAfterBytes: 900 * MB },
-            { major: true, costMs: 60, heapAfterBytes: 700 * MB },
+            { major: false, costMs: 2 },
+            { major: true, costMs: 40 },
+            { major: true, costMs: 60 },
         ]);
 
         expect(out).toEqual({
@@ -37,17 +41,17 @@ describe('memory window', () => {
             heapLimitMb: 8192,
             externalMb: 100,
             arrayBuffersMb: 40,
-            heapAfterMajorGcMb: 700,
-            heapAfterMajorGcMinMb: 700,
+            heapAfterMajorGcMb: null,
+            heapAfterMajorGcMinMb: null,
             majorGcs: 2,
             gcPauseMs: 102,
             gcMaxPauseMs: 60,
         });
     });
 
-    it('starts each window fresh but keeps the last post-GC reading', () => {
+    it('starts each window fresh and reports the unmeasured heap as null, not zero', () => {
         const w = createMemoryWindow(sources);
-        w.take([{ major: true, costMs: 10, heapAfterBytes: 500 * MB }]);
+        w.take([{ major: true, costMs: 10 }]);
 
         expect(w.take([])).toEqual({
             rssMb: 3000,
@@ -56,65 +60,32 @@ describe('memory window', () => {
             heapLimitMb: 8192,
             externalMb: 100,
             arrayBuffersMb: 40,
-            heapAfterMajorGcMb: 500,
+            heapAfterMajorGcMb: null,
             heapAfterMajorGcMinMb: null,
             majorGcs: 0,
             gcPauseMs: 0,
             gcMaxPauseMs: 0,
         });
     });
-
-    it('counts a full collection V8 did not size without reading it as an empty heap', () => {
-        const w = createMemoryWindow(sources);
-        w.take([{ major: true, costMs: 5, heapAfterBytes: 800 * MB }]);
-
-        const out = w.take([{ major: true, costMs: 7, heapAfterBytes: null }]);
-
-        expect(out.heapAfterMajorGcMb).toBe(800);
-        expect(out.heapAfterMajorGcMinMb).toBeNull();
-        expect(out.majorGcs).toBe(1);
-        expect(out.gcPauseMs).toBe(7);
-    });
-
-    it('says when no full collection has run yet', () => {
-        const w = createMemoryWindow(sources);
-        expect(w.take([]).heapAfterMajorGcMb).toBeNull();
-    });
 });
 
 describe('gcRecordsOf', () => {
-    it('reads the type, the cost in microseconds and the heap after each collection', () => {
+    it('reads the kind and the pause of each collection', () => {
         expect(
-            gcRecordsOf({
-                statistics: [
-                    {
-                        gcType: 'Scavenge',
-                        cost: 1500,
-                        afterGC: { heapStatistics: { usedHeapSize: 10 } },
-                    },
-                    {
-                        gcType: 'MarkSweepCompact',
-                        cost: 42000,
-                        afterGC: { heapStatistics: { usedHeapSize: 7 } },
-                    },
-                ],
-            }),
+            gcRecordsOf([
+                {
+                    duration: 1.5,
+                    detail: { kind: constants.NODE_PERFORMANCE_GC_MINOR },
+                },
+                {
+                    duration: 42,
+                    detail: { kind: constants.NODE_PERFORMANCE_GC_MAJOR },
+                },
+            ]),
         ).toEqual([
-            { major: false, costMs: 1.5, heapAfterBytes: 10 },
-            { major: true, costMs: 42, heapAfterBytes: 7 },
+            { major: false, costMs: 1.5 },
+            { major: true, costMs: 42 },
         ]);
-    });
-
-    it('keeps a collection without a heap reading as unsized', () => {
-        expect(
-            gcRecordsOf({
-                statistics: [{ gcType: 'MarkSweepCompact', cost: 1000 }],
-            }),
-        ).toEqual([{ major: true, costMs: 1, heapAfterBytes: null }]);
-    });
-
-    it('reads an empty profile as no collections', () => {
-        expect(gcRecordsOf({})).toEqual([]);
     });
 });
 
@@ -137,4 +108,46 @@ describe('startMemorySampler', () => {
         expect(w.rssMb).toBeGreaterThan(0);
         expect(w.heapUsedMb).toBeGreaterThan(0);
     });
+
+    // A process of its own: RSS is per process, and forcing minor collections
+    // needs --expose-gc. Node runs the sampler's TypeScript as it is.
+    it.each(['idle', 'workload'])(
+        'does not grow the RSS over repeated windows (%s)',
+        async (mode) => {
+            const script = `
+                const { startMemorySampler } = await import(process.argv[1]);
+                const sampler = startMemorySampler();
+                let sink, first = 0, peak = 0;
+                for (let w = 1; w <= 100; w++) {
+                    for (let g = 0; g < 4; g++) {
+                        if (process.argv[2] === 'workload')
+                            for (let i = 0; i < 200; i++)
+                                sink = Array.from({ length: 50 }, (_, j) => ({ j }));
+                        globalThis.gc({ type: 'minor' });
+                        await new Promise(setImmediate);
+                    }
+                    const { rssMb } = sampler.take();
+                    if (w === 20) first = rssMb;
+                    peak = Math.max(peak, rssMb);
+                }
+                sampler.stop();
+                console.log(JSON.stringify({ first, peak }));
+            `;
+            const { stdout } = await promisify(execFile)(process.execPath, [
+                '--expose-gc',
+                '--max-old-space-size=128',
+                '--input-type=module',
+                '-e',
+                script,
+                join(__dirname, 'memory-sampler.ts'),
+                mode,
+            ]);
+            const { first, peak } = JSON.parse(stdout);
+
+            // One profiler per window grew it by about 165 MB here.
+            expect(first).toBeGreaterThan(0);
+            expect(peak - first).toBeLessThan(60);
+        },
+        60_000,
+    );
 });

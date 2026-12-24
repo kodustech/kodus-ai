@@ -40,15 +40,15 @@ export class WebhookProcessingJobProcessorService implements IJobProcessorServic
         @Inject(WORKFLOW_JOB_REPOSITORY_TOKEN)
         private readonly jobRepository: IWorkflowJobRepository,
         @Inject('GITHUB_WEBHOOK_HANDLER')
-        private readonly githubPullRequestHandler: IWebhookEventHandler,
+        githubPullRequestHandler: IWebhookEventHandler,
         @Inject('GITLAB_WEBHOOK_HANDLER')
-        private readonly gitlabMergeRequestHandler: IWebhookEventHandler,
+        gitlabMergeRequestHandler: IWebhookEventHandler,
         @Inject('BITBUCKET_WEBHOOK_HANDLER')
-        private readonly bitbucketPullRequestHandler: IWebhookEventHandler,
+        bitbucketPullRequestHandler: IWebhookEventHandler,
         @Inject('AZURE_REPOS_WEBHOOK_HANDLER')
-        private readonly azureReposPullRequestHandler: IWebhookEventHandler,
+        azureReposPullRequestHandler: IWebhookEventHandler,
         @Inject('FORGEJO_WEBHOOK_HANDLER')
-        private readonly forgejoPullRequestHandler: IWebhookEventHandler,
+        forgejoPullRequestHandler: IWebhookEventHandler,
         private readonly observability?: ObservabilityService,
     ) {
         // Initialize handlers map

@@ -34,7 +34,6 @@ import {
     ruleCompileHash,
 } from '@libs/common/utils/kody-rules/compile-hash';
 import { isCosmeticRule } from '@libs/common/utils/kody-rules/is-cosmetic-rule';
-import { ProgrammingLanguage } from '@libs/core/domain/enums';
 import {
     ActionType,
     UserInfo,
@@ -198,9 +197,9 @@ export class KodyRulesService implements IKodyRulesService {
 
         private readonly kodyRulesValidationService: KodyRulesValidationService,
 
-        private readonly mcpManagerService: MCPManagerService,
+        mcpManagerService: MCPManagerService,
 
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
 
         private readonly permissionValidationService: PermissionValidationService,
 
@@ -1811,23 +1810,6 @@ export class KodyRulesService implements IKodyRulesService {
         }
 
         return { status: KodyRulesStatus.PAUSED, lockedByPlan: true };
-    }
-
-    private addLanguageToRule(
-        kodyRule: LibraryKodyRule,
-        language: ProgrammingLanguage,
-    ): LibraryKodyRule & { language: ProgrammingLanguage } {
-        // Returns only the necessary fields
-        return {
-            uuid: kodyRule.uuid,
-            title: kodyRule.title,
-            rule: kodyRule.rule,
-            why_is_this_important: kodyRule.why_is_this_important,
-            severity: kodyRule.severity,
-            tags: kodyRule.tags,
-            examples: kodyRule.examples || [],
-            language,
-        };
     }
 
     async getLibraryKodyRules(

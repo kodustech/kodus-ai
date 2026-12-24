@@ -12,7 +12,7 @@ const closeTimeout = 30 * time.Second
 
 // Shutdown stops the driver's background work, then closes it. No reclaim
 // or push starts any more; the running ones, and the build state's own
-// (a spare's clone, a released view's removal) and the build cache's (a
+// (a spare's clone, a dropped spare's removal) and the build cache's (a
 // retired generation's removal), get until deadline ends to
 // finish. Then the pushes' context ends and the driver gives up on what is
 // left (lifecycle.ErrGaveUp, naming it). The bake catalog closes last, in

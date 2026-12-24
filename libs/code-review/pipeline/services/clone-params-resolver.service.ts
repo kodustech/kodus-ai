@@ -43,6 +43,13 @@ export function extractRemoteHost(url: string): string | undefined {
     }
 }
 
+/** The address without its trailing slashes; linear in the address length. */
+const withoutTrailingSlashes = (value: string): string => {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+    return value.slice(0, end);
+};
+
 /**
  * Parse a git remote URL (HTTPS or SSH) into fullName/name parts.
  *
@@ -61,7 +68,7 @@ export function parseGitRemoteUrl(
     url: string,
 ): { fullName: string; name: string } | null {
     const extract = (path: string) => {
-        const fullName = path.replace(/\.git$/, '').replace(/\/+$/, '');
+        const fullName = withoutTrailingSlashes(path.replace(/\.git$/, ''));
         const name = fullName.split('/').pop() || '';
 
         if (!fullName || !name) {
@@ -93,14 +100,14 @@ export function parseGitRemoteUrl(
  * address: no scheme, no user, `host/path`, no `.git`, lower case.
  */
 export function comparableGitAddress(url: string): string {
-    return url
-        .trim()
-        .toLowerCase()
-        .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
-        .replace(/^[^@/\s]+@/, '')
-        .replace(/^([^/:]+):(?!\d+(\/|$))/, '$1/')
-        .replace(/\/+$/, '')
-        .replace(/\.git$/, '');
+    return withoutTrailingSlashes(
+        url
+            .trim()
+            .toLowerCase()
+            .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+            .replace(/^[^@/\s]+@/, '')
+            .replace(/^([^/:]+):(?!\d+(\/|$))/, '$1/'),
+    ).replace(/\.git$/, '');
 }
 
 @Injectable()
@@ -310,9 +317,16 @@ export class CloneParamsResolverService {
 
         // Ensure HTTPS (E2B requires HTTPS for token auth)
         if (cloneUrl.startsWith('git@')) {
-            const sshMatch = cloneUrl.match(/git@([^:]+):(.+?)(?:\.git)?$/);
-            if (sshMatch) {
-                cloneUrl = `https://${sshMatch[1]}/${sshMatch[2]}`;
+            // `git@host:path(.git)?`, split by hand.
+            const colon = cloneUrl.indexOf(':');
+            const host = colon > 4 ? cloneUrl.slice(4, colon) : '';
+            const rest = colon > 4 ? cloneUrl.slice(colon + 1) : '';
+            const path =
+                rest.length > 4 && rest.endsWith('.git')
+                    ? rest.slice(0, -4)
+                    : rest;
+            if (host && path) {
+                cloneUrl = `https://${host}/${path}`;
             } else {
                 this.logger.warn({
                     message: `Could not parse SSH-like git remote URL: ${cloneUrl}`,
