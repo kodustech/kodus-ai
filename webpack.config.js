@@ -140,12 +140,21 @@ module.exports = function (options, webpack) {
             },
         },
         externals: [
+            // The chat SDK exports only to `import`: the `require` the line
+            // below writes for every other package cannot load it.
+            Object.fromEntries(
+                ['chat', '@chat-adapter/discord', '@chat-adapter/state-pg'].map(
+                    (name) => [name, `import ${name}`],
+                ),
+            ),
             nodeExternals({
                 allowlist: [],
             }),
         ],
         output: {
             ...options.output,
+            // Node has import(); webpack does not assume it of a target.
+            environment: { dynamicImport: true },
             devtoolModuleFilenameTemplate: (info) => {
                 return info.absoluteResourcePath.replace(/\\/g, '/');
             },

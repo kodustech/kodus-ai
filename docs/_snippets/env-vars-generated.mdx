@@ -412,6 +412,12 @@
 | `WORKFLOW_QUEUE_CIRCUIT_BREAKER_FAILURE_THRESHOLD` | – | number | ⚙️ Both (opt-in) | Circuit breaker: open after N consecutive handler failures. |
 | `WORKFLOW_QUEUE_CIRCUIT_BREAKER_TIMEOUT_MS` | – | number | ⚙️ Both (opt-in) | Circuit breaker: hold open for this long (ms) before half-open probe. |
 
+## Slack and Discord
+
+| Variable | Required | Type | Scope | Description |
+| --- | --- | --- | --- | --- |
+| `DISCORD_BOT_TOKEN` | – | secret | ⚙️ Both | Token of the Discord bot people talk to Kody through. Empty: Kody is not in Discord. The bot connects out, so the install needs no public address. In Discord's developer portal, turn on the bot's Message Content Intent and leave the application's Interactions Endpoint URL empty. |
+
 ## Misc runtime flags
 
 | Variable | Required | Type | Scope | Description |

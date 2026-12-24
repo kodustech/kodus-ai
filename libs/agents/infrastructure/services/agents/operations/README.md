@@ -1,6 +1,6 @@
 # Kody's chat with a member
 
-What lets Kody read and change Kodus from a conversation outside a pull request (`POST /agent/chat`; Slack and Discord will use the same path).
+What lets Kody read and change Kodus from a conversation outside a pull request (`POST /agent/chat`; Discord comes in through `libs/chat-channels`).
 
 - **What it can do** comes from the API's own OpenAPI document (`apps/api/src/docs/operation-catalog.ts`). A new route is one Kody can use, with nothing to register, when it takes a member's session, has an `@ApiOperation` summary and types its body with a DTO. A route with an inline body type is left out.
 - **What it may not reach** is in `operation-policy.ts`: secrets, sign-in, billing, and the agent itself.

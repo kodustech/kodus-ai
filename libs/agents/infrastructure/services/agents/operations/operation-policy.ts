@@ -9,6 +9,7 @@
 const BLOCKED_PREFIXES = [
     '/agent',
     '/auth',
+    '/chat/link',
     '/cli',
     '/code-management/auth-integration',
     '/code-management/finish-onboarding',

@@ -24,6 +24,14 @@
     }
   },
   {
+    "route": "/chat/link",
+    "expected": {
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "route": "/choose-plan",
     "expected": {
       "billing_manager": "allow",
