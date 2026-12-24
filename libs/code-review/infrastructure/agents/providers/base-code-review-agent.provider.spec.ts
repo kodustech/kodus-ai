@@ -1119,7 +1119,7 @@ describe('heavy mode lenses on the timeline (#2578)', () => {
         );
 
         expect(out.heavyLenses).toEqual({
-            modelName: expect.any(String),
+            modelName: 'openai:gpt-4o',
             failed: ['lens-b'],
             ran: ['lens-a', 'lens-c'],
         });

@@ -254,12 +254,16 @@ describe('ReviewOrchestratorService — failed heavy lenses (#2364)', () => {
         const failing = await service.execute(inputFor(ALL_ON));
 
         expect(failing.warnings).toEqual([
-            expect.objectContaining({
+            {
                 kind: 'HEAVY_LENSES_FAILED',
+                reason: 'lens_failed',
+                contextWindowTokens: 0,
                 modelName: 'm1',
+                detail: 'm1: 1 of 2 specialist lenses failed on part of the PR, so their findings there are missing. Failed: a.',
                 lensesFailed: ['a'],
                 lensesRan: ['a', 'b'],
-            }),
+                agentName: 'generalist',
+            },
         ]);
 
         generalist.execute = jest.fn(async () => ({

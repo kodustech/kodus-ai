@@ -373,6 +373,16 @@ function heavyLensesDetail(
     return `${modelName ? `${modelName}: ` : ''}${sentence} Failed: ${lensesFailed.join(', ')}.`;
 }
 
+/** A BYOK model name is customer-written text and lands in a PR comment:
+ *  keep only characters that cannot form Markdown, a mention or a line break. */
+function publishableModelName(name: string): string {
+    return name
+        .replace(/[^\w.:/+ -]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+}
+
 /**
  * The final comment's line for lenses that failed, one per model. Heavy reads
  * `Heavy review: ...`; Ultra names the model, since each model runs its own
@@ -390,7 +400,7 @@ export function formatHeavyLensesNotices(
             if (!options.ultra) {
                 return `Heavy review: ${lensesFailedSentence(w, 'the findings come from the generalist alone.')}`;
             }
-            return `Ultra review: on ${w.modelName}, ${lensesFailedSentence(w, "that model's findings come from its generalist alone.")}`;
+            return `Ultra review: on ${publishableModelName(w.modelName)}, ${lensesFailedSentence(w, "that model's findings come from its generalist alone.")}`;
         });
 }
 

@@ -556,8 +556,8 @@ describe('heavy lenses failed (#2364)', () => {
         const [line] = formatHeavyLensesNotices([
             warn(['a', 'b'], ['a', ...NINE.slice(2)]),
         ]);
-        expect(line).toContain(
-            '2 of 9 specialist lenses failed, 1 of them on part of the PR',
+        expect(line).toBe(
+            'Heavy review: 2 of 9 specialist lenses failed, 1 of them on part of the PR, so their findings are missing.',
         );
     });
 
@@ -597,6 +597,16 @@ describe('heavy lenses failed (#2364)', () => {
             "Ultra review: on model-a, all 9 specialist lenses failed; that model's findings come from its generalist alone.",
             'Ultra review: on model-b, 1 of 9 specialist lenses failed, so their findings are missing.',
         ]);
+    });
+
+    it('keeps Markdown, mentions and line breaks of a model name out of the Ultra line', () => {
+        const [line] = formatHeavyLensesNotices(
+            [warn(['a'], NINE.slice(1), 'evil`@team [x](http://e)\n**y**')],
+            { ultra: true },
+        );
+        expect(line).toBe(
+            'Ultra review: on evilteam xhttp://ey, 1 of 9 specialist lenses failed, so their findings are missing.',
+        );
     });
 
     it('says nothing without a failed lens', () => {
