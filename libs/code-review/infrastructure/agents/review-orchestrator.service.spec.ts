@@ -237,6 +237,44 @@ describe('ReviewOrchestratorService — incomplete agents (budget/step ceiling)'
     });
 });
 
+describe('ReviewOrchestratorService — failed heavy lenses (#2364)', () => {
+    it('records one warning per output with a failed lens, none without', async () => {
+        const { service, generalist } = setup();
+        generalist.execute = jest.fn(async () => ({
+            suggestions: [],
+            durationMs: 1,
+            agentName: 'generalist',
+            heavyLenses: {
+                modelName: 'm1',
+                failed: ['lens-a'],
+                ran: ['lens-a', 'lens-b'],
+            },
+        }));
+
+        const failing = await service.execute(inputFor(ALL_ON));
+
+        expect(failing.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'HEAVY_LENSES_FAILED',
+                modelName: 'm1',
+                lensesFailed: ['a'],
+                lensesRan: ['a', 'b'],
+            }),
+        ]);
+
+        generalist.execute = jest.fn(async () => ({
+            suggestions: [],
+            durationMs: 1,
+            agentName: 'generalist',
+            heavyLenses: { modelName: 'm1', failed: [], ran: ['lens-a'] },
+        }));
+
+        const clean = await service.execute(inputFor(ALL_ON));
+
+        expect(clean.warnings).toEqual([]);
+    });
+});
+
 describe('ReviewOrchestratorService — warnings from an agent that threw', () => {
     // allSettled keeps only a fulfilled agent's `warnings`, so an agent that
     // degrades hard enough to throw used to lose whatever it wanted the PR to

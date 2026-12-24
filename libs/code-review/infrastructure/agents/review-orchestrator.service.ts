@@ -34,6 +34,7 @@ import {
     ReviewAgentOutput,
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import {
+    buildHeavyLensesFailedWarning,
     dedupReviewWarnings,
     warningsFromError,
     type ReviewWarning,
@@ -607,10 +608,22 @@ export class ReviewOrchestratorService {
             },
         });
 
+        // Built here, from each output's lens labels, because a batch with no
+        // failed lens records no warning of its own (see heavyLenses).
+        const lensWarnings = agentResults.flatMap((r) =>
+            r.heavyLenses?.failed.length
+                ? [
+                      buildHeavyLensesFailedWarning({
+                          ...r.heavyLenses,
+                          agentName: r.agentName,
+                      }),
+                  ]
+                : [],
+        );
         const warnings = dedupReviewWarnings(
             agentResults
                 .flatMap((r) => r.warnings ?? [])
-                .concat(rejectedWarnings),
+                .concat(rejectedWarnings, lensWarnings),
         );
 
         return {

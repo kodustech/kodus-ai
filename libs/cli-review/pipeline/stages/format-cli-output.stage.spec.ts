@@ -54,4 +54,46 @@ describe('FormatCliOutputStage', () => {
             }),
         ]);
     });
+
+    // #2364: the CLI has no PR comment; the notice is where the person
+    // running `kodus review --heavy` learns lenses failed.
+    it('puts the failed-lenses sentence in notices', async () => {
+        const stage = new FormatCliOutputStage(new CliInputConverter());
+
+        const out = await stage.execute({
+            correlationId: 'c-2',
+            startTime: Date.now(),
+            changedFiles: [{ filename: 'src/a.ts' }],
+            validSuggestions: [],
+            validSuggestionsByPR: [],
+            reviewWarnings: [
+                {
+                    kind: 'HEAVY_LENSES_FAILED',
+                    reason: 'lens_failed',
+                    contextWindowTokens: 0,
+                    modelName: 'm',
+                    lensesFailed: ['a', 'b', 'c'],
+                    lensesRan: ['d', 'e', 'f', 'g', 'h', 'i'],
+                },
+            ],
+        } as never);
+
+        expect(out.cliResponse.notices).toEqual([
+            'Heavy review: 3 of 9 specialist lenses failed, so their findings are missing.',
+        ]);
+    });
+
+    it('adds no notice when no lens failed', async () => {
+        const stage = new FormatCliOutputStage(new CliInputConverter());
+
+        const out = await stage.execute({
+            correlationId: 'c-3',
+            startTime: Date.now(),
+            changedFiles: [],
+            validSuggestions: [],
+            validSuggestionsByPR: [],
+        } as never);
+
+        expect(out.cliResponse.notices).toBeUndefined();
+    });
 });
