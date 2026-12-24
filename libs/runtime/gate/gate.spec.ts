@@ -226,6 +226,45 @@ describe('decideProbe (ADR-050)', () => {
         expect((d as { maskedFields: string[] }).maskedFields).toEqual(expect.arrayContaining(['json.data.uuid', 'json.data.createdAt']));
     });
 
+    describe('a create route, whose answer carries more varying fields than the ceiling', () => {
+        const created = (r: number) => ({
+            status: '201',
+            'json.id': `id${r}`,
+            'json.createdAt': `c${r}`,
+            'json.updatedAt': `u${r}`,
+            'json.org.id': `o${r}`,
+            'json.org.createdAt': `oc${r}`,
+            'json.token': `t${r}`,
+            'json.role': 'owner',
+        });
+        const refused = { status: '400', 'json.message': 'not accepted' };
+
+        it('is a finding when the PR refuses on every round what main always created', () => {
+            const rounds = [step('base', 1, created(1)), step('base', 2, created(2)), step('pr', 1, refused)];
+            expect(decide(rounds)).toMatchObject({ kind: 'more_rounds', pr: 1 });
+            const d = decide([...rounds, step('pr', 2, refused)]);
+            expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', findingKind: 'behavior_change' });
+            expect((d as { differingFields: string[] }).differingFields).toContain('status');
+            expect((d as { differingFields: string[] }).differingFields).not.toContain('json.id');
+        });
+
+        it('is a finding too when main repeated a field earlier Runs saw vary, which the refusal does not carry', () => {
+            const same = { status: '201', 'json.createdAt': 'c1' };
+            const d = decideProbe([step('base', 1, same), step('base', 2, same), step('pr', 1, refused), step('pr', 2, refused)], { ...opts, knownUnstableFields: ['json.createdAt'] });
+            expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: expect.arrayContaining(['status']) });
+        });
+
+        it('stays inconclusive when the status is the same, whatever the body shows', () => {
+            const d = decide([step('base', 1, created(1)), step('base', 2, created(2)), step('pr', 1, { ...created(3), 'json.role': 'member' }), step('pr', 2, { ...created(4), 'json.role': 'member' })]);
+            expect(d).toMatchObject({ verdict: 'inconclusive', reason: 'more than 5 fields vary between base rounds' });
+        });
+
+        it('stays inconclusive when the PR status changes on some rounds only, or the base status varies', () => {
+            expect(decide([step('base', 1, created(1)), step('base', 2, created(2)), step('pr', 1, refused), step('pr', 2, created(3))])).toMatchObject({ verdict: 'inconclusive' });
+            expect(decide([step('base', 1, created(1)), step('base', 2, { ...created(2), status: '409' }), step('pr', 1, refused), step('pr', 2, refused)])).toMatchObject({ verdict: 'inconclusive' });
+        });
+    });
+
     it('fields only the PR carries that vary per round never turn an equal status into not_reproduced', () => {
         const d = decide([
             step('base', 1, { status: '200' }),
@@ -347,6 +386,36 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
             step('pr', 1, { 'json.id': 'c', 'json.build.sha': 'y' }),
         ]);
         expect(d).toMatchObject({ verdict: 'inconclusive' });
+    });
+
+    describe('a clock reading of the answer', () => {
+        const F = 'json.details.db.responseTime';
+        const run = (base: Record<string, string>[], pr: Record<string, string>[]) =>
+            decide([...base.map((f, i) => step('base', i + 1, { status: '200', ...f })), ...pr.map((f, i) => step('pr', i + 1, { status: '200', ...f }))]);
+
+        it('repeated on each side and different between them is no finding', () => {
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: '5' }, { [F]: '5' }])).toMatchObject({ verdict: 'not_reproduced', maskedFields: [F] });
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: '5' }, { [F]: '6' }])).toMatchObject({ verdict: 'not_reproduced' });
+        });
+
+        it('does not hide the field that did change, and is not named beside it', () => {
+            expect(run([{ [F]: '2', 'json.total': '10' }, { [F]: '2', 'json.total': '10' }], [{ [F]: '5', 'json.total': '9' }, { [F]: '5', 'json.total': '9' }]))
+                .toMatchObject({ verdict: 'finding', differingFields: ['json.total'] });
+        });
+
+        it('that disappears or stops being a number is still a finding', () => {
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{}, {}])).toMatchObject({ verdict: 'finding', differingFields: [F] });
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: 'null' }, { [F]: 'null' }])).toMatchObject({ verdict: 'finding', differingFields: [F] });
+        });
+
+        it('does not count toward the masked ceiling', () => {
+            const many = (v: string) => Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`json.checks[${i}].latencyMs`, v]));
+            expect(run([many('1'), many('2')], [many('3')])).toMatchObject({ verdict: 'not_reproduced' });
+        });
+
+        it.each(['json.duration', 'json.timeout', 'json.bookingTime', 'json.latencyBudget', 'json.maxResponseTime'])('%s can be data of the app: still a finding', (f) => {
+            expect(run([{ [f]: '2' }, { [f]: '2' }], [{ [f]: '5' }, { [f]: '5' }])).toMatchObject({ verdict: 'finding', differingFields: [f] });
+        });
     });
 
     it('a change in json.version or json.hash is behavior, not a build surface', () => {

@@ -129,6 +129,15 @@ export interface GateOptions {
 export const isBuildIdentityField = (field: string) =>
     /(^|\.)(sha|commit|commit_?sha|git_?sha|build_?id|etag|asset_?hash)$/i.test(field);
 
+/**
+ * A JSON leaf that times the answer itself (`responseTime`, `latencyMs`, `uptime`): a clock reading, which two rounds can
+ * repeat by chance and another machine changes. Deliberately narrow, like {@link isBuildIdentityField}: `duration`, `time`
+ * or `timeout` can be data of the app (a booking, a setting) and stay compared.
+ */
+export const isTimingField = (field: string) =>
+    /^json(?:[.[].*)?\.(response_?time|latency|elapsed(_?time)?|uptime)(_?(ms|millis|milliseconds|s|secs?|seconds))?$/i.test(field);
+const NUMBER = /^\d+(\.\d+)?(e[+-]?\d+)?$/i;
+
 /** Top-level kinds (status, exit, db_count, lines, dom, network, console, json): no dot, no sub-path. */
 export const isDecisiveField = (field: string) => !field.includes('.');
 
@@ -323,13 +332,20 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     for (const f of [...fields]) if (isMeasureField(f) && (!stepsAgree || rounds.some((s) => !(f in s.fields)))) fields.delete(f);
     const masked = [...fields].filter((f) => new Set(base.map((s) => s.fields[f])).size > 1);
     // Fields the history names that this Run's base happened to agree on are masked too (ADR-050 history).
+    // A clock reading every round answered as a number is masked even when the base's rounds repeat it: 2 ms twice on one machine
+    // and 5 ms twice on the other is the machine, not the PR. One that is missing or stops being a number stays compared.
+    const timing = [...fields].filter((f) => isTimingField(f) && rounds.every((s) => NUMBER.test(s.fields[f] ?? '')));
+    masked.push(...timing.filter((f) => !masked.includes(f)));
     const fromHistory = (opts.knownUnstableFields ?? []).filter((f) => fields.has(f) && !masked.includes(f));
     masked.push(...fromHistory);
     const maskedDecisive = masked.filter(isDecisive);
     if (maskedDecisive.length > 0) {
         return verdict('inconclusive', `the base itself varies on ${maskedDecisive.join(', ')}, which the verdict rests on`, { maskedFields: masked });
     }
-    if (masked.length > maxMasked) {
+    const stablyDiffers = (f: string) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f];
+    // The ceiling guards a verdict read off a body that is mostly noise. A status main repeats and the PR changes on every round
+    // is read off no body: a create route answers new ids, dates and tokens each time, and its 201 turned 400 is still a change.
+    if (masked.length - timing.length > maxMasked && !stablyDiffers('status')) {
         return verdict('inconclusive', `more than ${maxMasked} fields vary between base rounds`, { maskedFields: masked });
     }
     // Fields only the PR's answers carry and that vary between its rounds (a
@@ -339,7 +355,6 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     // that field, never on the masked ones. With an equal status nothing is
     // masked, so a PR-only value that changes per round still reads as
     // disagreement (demo-kodus-ai#1).
-    const stablyDiffers = (f: string) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f];
     const decisiveChange = [...fields].some((f) => isDecisive(f) && !isVersion(f) && stablyDiffers(f));
     const prOnlyVarying = decisiveChange
         ? [...fields].filter((f) => !isDecisive(f) && !masked.includes(f) && base.every((s) => !(f in s.fields)) && new Set(pr.map((s) => s.fields[f])).size > 1)
@@ -352,8 +367,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
 
     // A field only the history masks that differs on the PR: the base may vary on it again, or the PR changed it.
     // Neither is told apart by masking it away, so the base plays again and, at the ceiling, the probe stays inconclusive.
+    // A status that stably differs is told apart without them: the refusal that replaced main's answer simply lacks those fields.
     const historyDiffers = fromHistory.filter((f) => !isVersion(f) && pr.some((s) => s.fields[f] !== base[0].fields[f]));
-    if (historyDiffers.length > 0) {
+    if (historyDiffers.length > 0 && !stablyDiffers('status')) {
         if (base.length < maxRounds) return { kind: 'more_rounds', base: 1, pr: 0, reason: `the PR differs on ${historyDiffers.join(', ')}, which earlier Runs saw vary on the base` };
         return verdict('inconclusive', `the PR differs only where earlier Runs saw the base vary (${historyDiffers.join(', ')})`, { maskedFields: masked });
     }
