@@ -725,6 +725,7 @@
             "libs/runtime/gate/gate.spec.ts",
             "libs/runtime/gate/html-fields.spec.ts",
             "libs/runtime/gate/intended-change.spec.ts",
+            "libs/runtime/gate/intent-judge.spec.ts",
             "libs/runtime/gate/kept-check.spec.ts",
             "libs/runtime/gate/probe-fields.spec.ts",
             "libs/runtime/gate/stability.spec.ts",

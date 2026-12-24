@@ -17,7 +17,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 
 export const INTENT_AUTHOR_AGENT_ID = 'runtime-intent-author';
 /** Its prompt and checks: a Run records it. Change it with any change to what the author is told or allowed. */
-export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-18.3';
+export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-22.1';
 
 export const INTENT_AUTHOR_LIMITS = {
     maxProbes: 8,
@@ -210,9 +210,9 @@ const SYSTEM = [
     'The expected values come only from the text, never from a template. Leave out an assertion whose value the text does not give.',
     'Never quote a sentence about the problem the pull request fixes (under a heading such as Motivation, Context, Problem, Bug or Steps to reproduce, or one reporting what was seen before the change: "seen in production", "currently returns 401"): what it says the app answers is the bug the pull request removes, never what it must answer.',
     'Never quote a sentence about the pull request\'s tests or how it was verified (a test file, "Verified:", "Tested:", "unit tests cover ..."): what its tests send carries their credentials and fixtures, so it states nothing a probe can check.',
-    'request: {"method":"GET|POST|PUT|PATCH|DELETE","path":"/route?query","body":<JSON value, optional>}. requestTemplates are requests that reach these routes: copy the shape of the one for your route (its body fields, such as a required item) and change only values. The text wins: when it names a route, a parameter or a field, use the name the text gives even where a template differs (a template may copy a bug). Never add a field neither the text nor a template has. Never send a value neither the text nor a template gives (a probe with an exact assertion that does is dropped): use the values of the examples and the seed the text gives.',
-    'assertions, at most 6 per probe, only these: {"kind":"status","status":400}; {"kind":"equals","path":"$.total","value":320}; {"kind":"sameAs","path":"$.charge","other":"$.total"}; {"kind":"computed","path":"$.total","expr":"$.unitPrice * $.quantity","tolerance":0.01}; {"kind":"every","path":"$[*].item","value":"keyboard"} (every element of an array, also $.items[*].sku; an empty array fails unless "allowEmpty":true); {"kind":"includes","path":"$","value":"at most 10 units per order"} (the string at a path, or on $ any string of the answer, contains the text). Paths are $ (the whole JSON answer), then .key or [index]; .length is the length of an array ($.length, $.items.length). expr uses + - * /, numbers, parentheses, $.path of the answer and $request.path of the JSON body of the request ($request.quantity, never $request.body.quantity). tolerance is absolute, 0.01 by default.',
-    'For a filter claim (returns only X), assert every on the filtered field ({"kind":"every","path":"$[*].item","value":"keyboard"}) plus $.length when the text gives the count. For a claim of all, none or at most, assert $.length (or the array\'s .length), every, or the whole value, never one element: one element holds for a list that is still wrong. A quoted message in the text (an error, a label) is asserted with includes, never equals on the whole body. For a rule between fields, write it over the answer\'s fields ($.unitPrice * $.quantity), never a number copied from one example.',
+    'request: {"method":"GET|POST|PUT|PATCH|DELETE","path":"/route?query","body":<JSON value, optional>}. requestTemplates are requests that reach these routes: copy the shape of the one for your route (its body fields, such as a required item) and change only values. The text wins: when it names a route, a parameter or a field, use the name the text gives even where a template differs (a template may copy a bug). Never add a field neither the text nor a template has. Never send a value neither the text nor a template gives (a probe with an exact assertion that does is dropped): use the values of the examples and the seed the text gives. Never send a route parameter or a variable of the text as it is written (/orders/:id, /orders/{id}, ?limit=N): put a value the text or a template gives in its place.',
+    'assertions, at most 6 per probe, only these: {"kind":"status","status":400}; {"kind":"equals","path":"$.total","value":320}; {"kind":"sameAs","path":"$.charge","other":"$.total"}; {"kind":"computed","path":"$.total","expr":"$.unitPrice * $.quantity","tolerance":0.01}; {"kind":"every","path":"$[*].item","value":"keyboard"} (every element of an array, also $.items[*].sku; an empty array fails unless "allowEmpty":true); {"kind":"includes","path":"$","value":"at most 10 units per order"} (the string at a path, or on $ any string of the answer, contains the text); {"kind":"sorted","path":"$[*].price","order":"asc|desc"} (the elements are in the order of a field, numbers or dates). Paths are $ (the whole JSON answer), then .key or [index]; .length is the length of an array ($.length, $.items.length). expr uses + - * /, numbers, parentheses, $.path of the answer and $request.path of the JSON body of the request ($request.quantity, never $request.body.quantity). tolerance is absolute, 0.01 by default.',
+    'For a filter claim (returns only X), assert every on the filtered field ({"kind":"every","path":"$[*].item","value":"keyboard"}) plus $.length when the text gives the count. For a claim of all, none or at most, assert $.length (or the array\'s .length), every, or the whole value, never one element: one element holds for a list that is still wrong. A quoted message in the text (an error, a label) is asserted with includes, never equals on the whole body; never assert the name of a field with includes: assert a value or a rule of that field. For a claim of order, a length says nothing: when the text gives the sequence ("returns order 2 first, then order 1") assert the element at every position ($[0].id 2, $[1].id 1), and when it gives only the rule ("cheapest first") assert sorted on the field, when the text or a template names it. For a claim that names which elements come back ("returns only order 1"), assert those elements too ($[0].id 1), never only how many. For a rule between fields, write it over the answer\'s fields ($.unitPrice * $.quantity), never a number copied from one example.',
     'A sentence that states what a page shows (a list, a label, a column), on a page of pageTemplates, gets a page check instead of a probe: {"quote":"...","source":"description","page":"/orders","assertions":[...]}. page is one pageTemplates page; each assertion reads one selector that page\'s template lists, exactly as written. Only these, at most 4: {"kind":"textIncludes","selector":"#orders","value":"pending"} (the text the selector shows contains a label the source quotes, copied exactly); {"kind":"eachLineIncludes","selector":"#orders","anyOf":["pending","paid","shipped"]} (each row of a list or table shows one of these words: for "each order shows its status", list the values that field takes). Never a page check from "kody-summary". Assert only what the sentence says the page shows: a page check is how a difference on that page is judged intended, so a wider one hides a bug.',
     `At most ${INTENT_AUTHOR_LIMITS.maxProbes} probes and ${INTENT_AUTHOR_LIMITS.maxPages} page checks. Answer with compact JSON on one line, no prose, no code fence: {"probes":[{"quote":"...","source":"description","request":{...},"assertions":[...]}],"pages":[{"quote":"...","source":"description","page":"/","assertions":[...]}]} ("pages" only when there is a page check).`,
 ].join('\n');
@@ -340,6 +340,17 @@ const hasToken = (text: string, value: string) => {
     return new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(value)}${plural}(?![A-Za-z0-9_])`).test(text);
 };
 
+/** The first `max` characters of a text, never half of a character outside the BMP. */
+const cutCodePoints = (s: string, max: number) => Array.from(s).slice(0, max).join('');
+
+/**
+ * A percent-encoded text decoded without throwing: a `%` that starts no `%XX` stays as it is (`/orders/%`), and
+ * bytes that are not UTF-8 read as U+FFFD, where `decodeURIComponent` throws on either.
+ */
+const UTF8 = new TextDecoder();
+const decoded = (s: string) =>
+    s.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => UTF8.decode(Uint8Array.from(run.slice(1).split('%'), (h) => parseInt(h, 16))));
+
 /** A request's values by the key that names each: query values, JSON body leaves (by their own key) and path params of a matching entry point. */
 function requestValues(request: { method: string; path: string; body?: unknown }, entryPoints: IntentAuthorInput['entryPoints']): Array<{ key: string; value: string }> {
     const out: Array<{ key: string; value: string }> = [];
@@ -365,11 +376,56 @@ function requestValues(request: { method: string; path: string; body?: unknown }
         const declared = m?.[2].split('/');
         if (!m || m[1] !== request.method || declared!.length !== segments.length) continue;
         if (!declared!.every((d, i) => d.startsWith(':') || d === segments[i])) continue;
-        declared!.forEach((d, i) => d.startsWith(':') && out.push({ key: d.slice(1), value: decodeURIComponent(segments[i]) }));
+        declared!.forEach((d, i) => d.startsWith(':') && out.push({ key: d.slice(1), value: decoded(segments[i]) }));
         break;
     }
     return out;
 }
+
+/**
+ * A route parameter or a variable sent as the text writes it (`:id`, `{id}`, `{{cart_id}}`, `<id>`, the `N` of
+ * `?limit=N`): no request of the app carries it, and what the app answers to it says nothing of the sentence
+ * (kr-shop #12: `GET /orders/:id` sent as is, 400 on both sides). It is in the text, so `inventedValue` lets it through.
+ */
+const PLACEHOLDER = /^(?::[A-Za-z_]\w*|\{\{?[^{}]+\}?\}|<[^<>]+>|[NXYZ])$/;
+const isPlaceholderSegment = (s: string) => PLACEHOLDER.test(decoded(s)) && !/^[A-Z]$/.test(s);
+
+/** The first placeholder a request sends as a value: a path segment, a query value or a leaf of its JSON body. */
+function placeholderOf(request: { method: string; path: string; body?: unknown }, entryPoints: IntentAuthorInput['entryPoints']): string | undefined {
+    const [route, query] = request.path.split('?');
+    const segment = route.split('/').map(decoded).find(isPlaceholderSegment);
+    // A lone `N`, `X`… is a placeholder only as a query value (`?limit=N`): in a body or a path it may be the value itself (a product code `X`).
+    const inQuery = [...new URLSearchParams(query ?? '').values()].find((v) => PLACEHOLDER.test(v));
+    return segment ?? inQuery ?? requestValues(request, entryPoints).find(({ value }) => PLACEHOLDER.test(value) && !/^[A-Z]$/.test(value))?.value;
+}
+
+/**
+ * The request with its placeholder path segments taken from a template of the same method and route
+ * (`/orders/:id` with the planner's `/orders/1`), when every assertion is a rule over the answer's own fields:
+ * such a rule holds for any record. A status or a literal is about one record, and the template's may be a missing one.
+ */
+function withTemplatePath<R extends { method: string; path: string; body?: unknown }>(request: R, input: IntentAuthorInput): R {
+    const [route, query] = request.path.split('?');
+    const segments = route.split('/');
+    for (const t of input.requestTemplates ?? []) {
+        const given = t.path.split('?')[0].split('/');
+        if (t.method !== request.method || given.length !== segments.length || given.some(isPlaceholderSegment)) continue;
+        if (!segments.every((s, i) => isPlaceholderSegment(s) || s === given[i])) continue;
+        return { ...request, path: `${given.join('/')}${query === undefined ? '' : `?${query}`}` };
+    }
+    return request;
+}
+
+/** A sentence about an order, or about which elements come back: a length alone does not check it. */
+const NAMES_ELEMENTS = /\b(?:first|last|then|newest|oldest|cheapest|sort(?:s|ed)?|ascending|descending|only)\b|\border(?:ed)? by\b/i;
+const readsOnlyLength = (a: IntentAssertion) => a.kind === 'equals' && /\.length$/.test(a.path);
+/** The probe counts the elements its sentence names or orders, and reads none of them (kr-shop #39: `$.length == 2` for "order 2 first, then order 1"). */
+const onlyCounts = (quote: string, assertions: readonly IntentAssertion[]) =>
+    NAMES_ELEMENTS.test(quote) && assertions.some(readsOnlyLength) && assertions.every((a) => readsOnlyLength(a) || (a.kind === 'status' && a.status < 400));
+
+/** An `includes` of one word the source never quotes: the name of a thing in the sentence ("the order's price"), not a text the answer shows. */
+const namesNoText = (a: IntentAssertion, sourceText: string) =>
+    a.kind === 'includes' && !/\s/.test(a.value) && ![...sourceText.matchAll(/`([^`]+)`|"([^"]+)"|“([^”]+)”|'([^']+)'/g)].some((m) => (m[1] ?? m[2] ?? m[3] ?? m[4]).includes(a.value));
 
 /**
  * The first request value a probe with a literal assertion was not given
@@ -413,9 +469,10 @@ export interface CheckedIntentProbes {
      * index in the answer and with the check's reason: the ones the worker's
      * one repair turn asks again (`intentRepairMessage`). A quote or source
      * not found, a value the source never gives and the cap are guards, never
-     * repaired. Absent when there is none.
+     * repaired. `kept`: the probe plays as it is, and is asked again only for a
+     * stronger check (`onlyCounts`). Absent when there is none.
      */
-    repairable?: { index: number; reason: string }[];
+    repairable?: { index: number; reason: string; kept?: true }[];
     /**
      * Rule-only intents (docs/runtime/intent-oracle.md "Rule-only intents"): a
      * probe refused to play only because its request sends a value its source
@@ -450,7 +507,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
     const probes: IntentProbe[] = [];
     const rules: IntentProbe[] = [];
     const dropped: { reason: string }[] = [];
-    const repairable: { index: number; reason: string }[] = [];
+    const repairable: NonNullable<CheckedIntentProbes['repairable']> = [];
     const refuse = (index: number, reason: string) => (dropped.push({ reason }), repairable.push({ index, reason }));
     const items = answer.data.probes;
     if (items.length > INTENT_AUTHOR_LIMITS.maxProbes) dropped.push({ reason: `probes: only the first ${INTENT_AUTHOR_LIMITS.maxProbes} are kept` });
@@ -469,7 +526,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
             else dropped.push({ reason: guard ?? reason });
             continue;
         }
-        const { quote, source, request } = item.data;
+        const { quote, source } = item.data;
         const problem = citeProblem(at, { quote, source }, sources);
         if (problem) {
             dropped.push({ reason: problem });
@@ -486,20 +543,31 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         const assertions: IntentAssertion[] = [];
         for (const a of item.data.assertions.slice(0, INTENT_AUTHOR_LIMITS.maxAssertionsPerProbe)) {
             const parsed = IntentAssertionSchema.safeParse(a);
-            if (parsed.success) assertions.push(parsed.data);
-            else dropped.push({ reason: `${at}: an assertion outside the closed set (status, equals, sameAs, computed) was dropped` });
+            if (parsed.success && namesNoText(parsed.data, sourceText)) dropped.push({ reason: `${at}: an includes of a word its source never quotes was dropped` });
+            else if (parsed.success) assertions.push(parsed.data);
+            else dropped.push({ reason: `${at}: an assertion outside the closed set (status, equals, sameAs, every, includes, sorted, computed) was dropped` });
         }
         if (!assertions.length) {
             refuse(i, `${at}: no assertion left`);
             continue;
         }
         const intent: StatedIntent = { quote: quoted, source: source as StatedIntent['source'] };
-        const invented = assertions.every(isRouteInvariant) ? undefined : inventedValue(request, sourceText, input);
-        if (invented) {
-            dropped.push({ reason: `${at}: its request sends ${invented.key}=${invented.value.slice(0, 60)}, which its source never gives` });
+        const anyRecord = assertions.every(isRouteInvariant);
+        const request = anyRecord ? withTemplatePath(item.data.request, input) : item.data.request;
+        const placeholder = placeholderOf(request, input.entryPoints);
+        const invented = anyRecord || placeholder ? undefined : inventedValue(request, sourceText, input);
+        if (placeholder || invented) {
+            dropped.push({
+                reason: placeholder
+                    ? `${at}: its request sends ${cutCodePoints(placeholder, 60)}, a placeholder and not a value`
+                    : `${at}: its request sends ${invented!.key}=${cutCodePoints(invented!.value, 60)}, which its source never gives`,
+            });
             // The sentence is the PR's own: kept as a rule the gate may only lend, never played (it cannot make the data).
             if (source !== KODY_SUMMARY_SOURCE) {
-                const rule = intentProbeOf(`intent-rule-${rules.length + 1}`, request, intent, assertions, input.target);
+                // A placeholder segment is spelled `{{name}}`, which the gate reads as one path parameter (stated-intent.ts intentRouteOf).
+                const [route, query] = request.path.split('?');
+                const path = route.split('/').map((s) => (isPlaceholderSegment(s) ? `{{${decoded(s).replace(/^\W+|\W+$/g, '')}}}` : s)).join('/');
+                const rule = intentProbeOf(`intent-rule-${rules.length + 1}`, { ...request, path: query === undefined ? path : `${path}?${query}` }, intent, assertions, input.target);
                 if (typeof rule !== 'string') rules.push(rule);
             }
             continue;
@@ -510,6 +578,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
             continue;
         }
         probes.push(built);
+        if (onlyCounts(quoted, assertions)) repairable.push({ index: i, kept: true, reason: `${at}: it asserts only how many elements come back, where its sentence says which or in what order` });
     }
     const browserIntents = checkPages(answer.data.pages ?? [], input, sources, dropped);
     return {
@@ -547,9 +616,12 @@ export function intentRepairMessage(text: string, checked: CheckedIntentProbes):
  * `intent-<n>` in answer order). A repair that is not the JSON asked for, or
  * gives fewer items, leaves the rest as they were. A repaired probe that cites
  * another quote or source, or asserts only a status its sentence never names,
- * is refused (`refused`, with why) and the refused one stays dropped.
+ * is refused (`refused`, with why) and the refused one stays dropped. A probe
+ * that already played (`kept`) is replaced only by a repair that passes the
+ * checks on its own (`input`): a stronger check that fails them leaves the
+ * first one playing.
  */
-export function withRepairedProbes(text: string, checked: CheckedIntentProbes, repairText: string): { text: string; refused: { reason: string }[] } {
+export function withRepairedProbes(text: string, checked: CheckedIntentProbes, repairText: string, input?: IntentAuthorInput): { text: string; refused: { reason: string }[] } {
     const answer = AnswerSchema.safeParse(jsonOf(text));
     const repair = AnswerSchema.safeParse(jsonOf(repairText));
     if (!answer.success || !repair.success) return { text, refused: [] };
@@ -560,7 +632,9 @@ export function withRepairedProbes(text: string, checked: CheckedIntentProbes, r
         if (repaired === undefined || repaired === null) continue;
         const problem = repairProblem(`probe ${r.index + 1}`, answer.data.probes[r.index], repaired);
         if (problem) refused.push({ reason: problem });
-        else probes[r.index] = repaired;
+        else if (r.kept && input && !checkIntentProbes(JSON.stringify({ probes: [repaired] }), input).probes.length) {
+            refused.push({ reason: `probe ${r.index + 1}: the stronger check failed the checks; the first one plays` });
+        } else probes[r.index] = repaired;
     }
     return { text: JSON.stringify({ ...answer.data, probes }), refused };
 }

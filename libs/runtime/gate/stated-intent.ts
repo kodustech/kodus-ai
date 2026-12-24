@@ -8,6 +8,8 @@ import {
     intentAssertionText,
     isRouteInvariant,
     KODY_SUMMARY_SOURCE,
+    orderable,
+    parseEveryPath,
     type StatedIntent,
 } from '@libs/runtime/contracts/probe-assertions';
 import { requestMatchesEntryPoint, routeShapeOf } from '@libs/runtime/entry-points/coverage';
@@ -396,7 +398,8 @@ function arrayOn(field: string, steps: readonly GateStep[]): string[] | undefine
 /**
  * The differing arrays the PR only reorders as its text states (kr-shop #40,
  * "returns order 2 first, then order 1"): on every round the PR answers main's
- * very elements in another order, and a passed assertion reads every position.
+ * very elements in another order, and a passed assertion reads every position,
+ * or states the order by a field no two elements share ("cheapest first").
  * A changed element, a missing one or a position the text leaves open is not
  * explained.
  */
@@ -404,6 +407,7 @@ function reorderedAsStated(differing: string[], steps: readonly GateStep[], prRo
     const base = steps.filter((s) => s.executor === 'observer' && s.side === 'base');
     if (!base.length) return [];
     const reads = checks.flatMap((c) => c.assertions.flatMap((a) => intentAssertionReads(a).paths));
+    const orders = checks.flatMap((c) => c.assertions.flatMap((a) => (a.kind === 'sorted' ? [parseEveryPath(a.path)!] : [])));
     return differing.filter((f) => {
         if (f !== 'json' && !f.startsWith('json.')) return false;
         const at = f === 'json' ? [] : f.slice('json.'.length).split('.');
@@ -412,7 +416,15 @@ function reorderedAsStated(differing: string[], steps: readonly GateStep[], prRo
         if (!pr || !main || pr.length < 2 || pr.length !== main.length) return false;
         if (JSON.stringify([...pr].sort()) !== JSON.stringify([...main].sort())) return false;
         const positionRead = (i: number) => reads.some((p) => p.length > at.length && at.every((seg, k) => p[k] === seg) && p[at.length] === i);
-        return pr.every((_, i) => positionRead(i));
+        // A held `sorted` leaves no position open only when its field tells every element apart: with a tie, the text does not say which comes first.
+        const orderStated = orders.some((o) => {
+            if (JSON.stringify(o.array) !== JSON.stringify(at)) return false;
+            const values = pr.map((e) => o.element.reduce<any>((v, seg) => v?.[seg], JSON.parse(e)));
+            // Read as `sorted` reads them: two spellings of one instant are a tie.
+            const keys: Array<number | string | undefined> = orderable(values) ?? values.map((v) => JSON.stringify(v));
+            return keys.every((k) => k !== undefined) && new Set(keys).size === keys.length;
+        });
+        return orderStated || pr.every((_, i) => positionRead(i));
     });
 }
 

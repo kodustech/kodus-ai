@@ -208,3 +208,43 @@ describe('includes (kr-shop #13: a quoted error message)', () => {
         expect(IntentAssertionSchema.safeParse({ kind: 'includes', path: '$', value: '' }).success).toBe(false);
     });
 });
+
+describe('includes over the name of a field (kr-shop #26: "`{ name, price }`")', () => {
+    const includes = (value: string) => IntentAssertionSchema.parse({ kind: 'includes', path: '$', value });
+
+    it('on $ a whole key of the answer counts, at any depth', () => {
+        expect(evaluateIntentAssertion(includes('price'), json([{ name: 'mouse', price: 25 }])).held).toBe(true);
+    });
+
+    it('a part of a key does not', () => {
+        expect(evaluateIntentAssertion(includes('price'), json([{ name: 'mouse', unitprice: 25 }])).held).toBe(false);
+    });
+});
+
+describe('sorted (kr-shop #25: "cheapest first")', () => {
+    const by = (order: string, path = '$[*].price') => IntentAssertionSchema.parse({ kind: 'sorted', path, order });
+    const prices = (...values: unknown[]) => json(values.map((price) => ({ price })));
+
+    it('holds for the order it states and fails for another', () => {
+        expect(evaluateIntentAssertion(by('asc'), prices(25, 50, 50, 200))).toMatchObject({ held: true });
+        expect(evaluateIntentAssertion(by('asc'), prices(50, 200, 25))).toEqual({ held: false, expected: '$[*].price ascending', received: '[50,200,25]' });
+        expect(evaluateIntentAssertion(by('desc'), prices(200, 50, 25)).held).toBe(true);
+    });
+
+    it('reads ISO dates as times', () => {
+        // 09:00Z is after 10:00+02:00 (08:00Z), though it sorts before it as text.
+        const dates = prices('2026-12-02T09:00:00Z', '2026-12-02T10:00:00+02:00');
+        expect(evaluateIntentAssertion(by('desc'), dates).held).toBe(true);
+        expect(evaluateIntentAssertion(by('asc'), dates).held).toBe(false);
+    });
+
+    // Behavior: what cannot show an order is never a failure.
+    it.each([[prices(25)], [prices(50, 50)], [prices('b', 'a')], [prices(1, undefined)], [json({ items: [] })], [json([])]])('is not evaluated on %o', (answer) => {
+        expect(evaluateIntentAssertion(by('asc'), answer)).toMatchObject({ held: false, inconclusive: true });
+    });
+
+    it('takes one array path and two orders only', () => {
+        expect(IntentAssertionSchema.safeParse({ kind: 'sorted', path: '$.price', order: 'asc' }).success).toBe(false);
+        expect(IntentAssertionSchema.safeParse({ kind: 'sorted', path: '$[*].price', order: 'newest' }).success).toBe(false);
+    });
+});
