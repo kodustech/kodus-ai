@@ -565,3 +565,16 @@ describe('the planner\'s declined cause in uncoveredOf', () => {
         expect(out[0]).not.toHaveProperty('declinedCause');
     });
 });
+
+describe('test accounts the machines could not receive', () => {
+    const built = (undeliveredAccounts?: string[]) =>
+        buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested', verdictState: 'partly_tested', probes: [], steps: [], uncovered: ['GET /a'], ...(undeliveredAccounts ? { undeliveredAccounts } : {}) } as any);
+    it('are named in the report, which stays valid', () => {
+        expect(built(['admin']).undeliveredAccounts).toEqual(['admin']);
+        expect(RuntimeRunReportSchema.safeParse(built(['admin'])).success).toBe(true);
+        // One name the schema refuses would lose the whole report.
+        expect(RuntimeRunReportSchema.safeParse(built(['Not a name', 'admin'])).success).toBe(true);
+        expect(built([])).not.toHaveProperty('undeliveredAccounts');
+        expect(built()).not.toHaveProperty('undeliveredAccounts');
+    });
+});

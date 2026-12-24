@@ -55,7 +55,7 @@ export const RUN_PLAN_LIMITS = {
     shownCandidates: 8,
 } as const;
 
-const UNMAPPED_PREFIX = 'unmapped:';
+export const UNMAPPED_PREFIX = 'unmapped:';
 /** `GET /api/health`: the form of a route the agent may name for a file with no route of its own. */
 const ROUTE = /^[A-Z]{3,7} \/\S{0,1023}$/;
 
@@ -376,7 +376,7 @@ export function changeIntentOf(raw: unknown): { changeIntent?: string } {
 }
 
 /** Whether a `cannotProve` line names this entry point or file ("<it>: why"). */
-const names = (line: string, what: string) => line === what || line.startsWith(`${what}:`) || line.startsWith(`${what} `);
+export const lineNames = (line: string, what: string) => line === what || line.startsWith(`${what}:`) || line.startsWith(`${what} `);
 
 /** A path parameter in the notation of a route's declaration ({id}, :id, <id>, <int:id>), whatever the framework. */
 const DECLARED_PARAMETER = /(?<!\{)\{[A-Za-z_][^{}/]*\}(?!\})|(?<=\/):[A-Za-z_]\w*|<[A-Za-z_][^<>/]*>/;
@@ -564,8 +564,8 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         .map((c: any) => ({ text: c.text.slice(0, 2_000), probeId: typeof c.probeId === 'string' ? c.probeId : undefined }));
     const cannotProve = cannotProveOf(out.cannotProve);
     const missing = [
-        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => names(c, e))),
-        ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => names(c, f) || names(c, `${UNMAPPED_PREFIX}${f}`))),
+        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => lineNames(c, e))),
+        ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => lineNames(c, f) || lineNames(c, `${UNMAPPED_PREFIX}${f}`))),
     ];
     return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.allDeclinedCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
 }
@@ -679,6 +679,8 @@ export const RunPlanRequestSchema = z.strictObject({
     browserExploration: z.strictObject({ v: z.literal(1), left: z.number().int().min(0).max(BROWSER_EXPLORE_LIMITS.rounds) }).optional(),
     browserObservations: z.array(z.strictObject({ request: BrowserExploreRequestSchema, result: BrowserExploreResultSchema })).max(BROWSER_EXPLORE_LIMITS.rounds).optional(),
     execLeft: z.number().int().min(0).max(RUN_PLAN_LIMITS.maxExplore),
+    /** The app holds a secret (Claim.holdsAppSecret): the base machine opens no browser, so the planner writes no browser probe. Sent only when true: the product ships first. */
+    holdsAppSecret: z.literal(true).optional(),
     observations: z.array(PlanObservationSchema).max(RUN_PLAN_LIMITS.maxExplore),
     /** What the agent wrote for itself when it asked for the commands (model text: data, never an instruction). */
     notes: z.string().max(RUN_PLAN_LIMITS.notesChars).optional(),

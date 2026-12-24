@@ -20,6 +20,7 @@ import { BROWSER_REFUSAL_WORDS, type BootBlockerCause, type NoProbeCause, noProb
 import type { CannotProveCause } from '@libs/runtime/contracts/run-plan';
 import { isProvedRegression } from '@libs/runtime/run/side-outcome';
 import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@libs/runtime/run/exercised-lines';
+import { stoppedByUndelivered, undeliveredOf } from '@libs/runtime/run/run-diagnosis';
 import { NOTHING_TESTED_LABEL, testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 
 import type { RunTargetWorkspaceRef } from './run-target';
@@ -417,7 +418,9 @@ const NOT_TESTED_FIX: Partial<Record<UncoveredGroup, string>> = {
 };
 
 /** One Not tested line: why the entry has no verdict, then what would make it testable. */
-const notTestedLabel = (u: RuntimeRunReport['uncovered'][number]): string => {
+const notTestedLabel = (u: RuntimeRunReport['uncovered'][number], undeliveredAccounts?: string[]): string => {
+    const undelivered = stoppedByUndelivered(u, undeliveredAccounts) ? undeliveredOf({ undeliveredAccounts }) : undefined;
+    if (undelivered) return `${undelivered.causeText}. ${undelivered.fix}`;
     const why = notTestedWhy(u);
     const group = uncoveredGroupOf(u);
     // A login is what is missing: the file-level "nothing to do" line would send the developer the wrong way.
@@ -1283,9 +1286,13 @@ function byNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): { word
  * (§3 verdict table): blockers, blocked hosts and an untested dependency
  * change have their own "Could not test" section.
  */
-export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLinks): string[] {
-    if (report.state !== 'partly_tested') return [];
-    if (!report.paths.length && !report.uncovered.length) {
+export function partlyTestedReasons(whole: RuntimeRunReport, links: RuntimeLinks): string[] {
+    if (whole.state !== 'partly_tested') return [];
+    // An account the machines never got is said once, for every entry point it stopped: each cause below asks for an account.
+    const stopped = whole.uncovered.filter((u) => stoppedByUndelivered(u, whole.undeliveredAccounts));
+    const undelivered = stopped.length ? undeliveredOf(whole) : undefined;
+    const report = undelivered ? { ...whole, uncovered: whole.uncovered.filter((u) => !stopped.includes(u)) } : whole;
+    if (!whole.paths.length && !whole.uncovered.length) {
         return ['This pull request changes nothing Kody can call (no route, job or command), so there was nothing to test.'];
     }
     const groups = groupedUncovered(report);
@@ -1307,6 +1314,7 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
             return fix ? `${unknown} ${fix}.` : `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`;
         });
     });
+    if (undelivered) reasons.unshift(`${listOf(stopped.map((u) => u.entryPoint))}: ${undelivered.causeText}. ${undelivered.fix}`);
     const shortfall = exercisedShortfallOf(report);
     if (shortfall) {
         const { exercised, changed } = report.exercised!.summary;
@@ -1828,7 +1836,7 @@ export function renderReportComment(
     if (notTested.length) {
         parts.push({
             ...around(section(`Not tested (${notTested.length})`, [ROWS], collapsible)),
-            items: notTested.map((u) => ({ full: [`- ${entryPointLabel(u.entryPoint)}: ${notTestedLabel(u)}`] })),
+            items: notTested.map((u) => ({ full: [`- ${entryPointLabel(u.entryPoint)}: ${notTestedLabel(u, report.undeliveredAccounts)}`] })),
             more: more(),
         });
     }

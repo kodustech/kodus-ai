@@ -707,6 +707,7 @@ export async function publish(
                       bootFailure: current?.bootFailure,
                       noRuntimeEffect: current?.noRuntimeEffect,
                       coldBuild: current?.coldBuild,
+                      undeliveredAccounts: current?.undeliveredAccounts,
                       budgetCause: current?.budgetCause,
                       providerQuota: current?.providerQuota,
                       timeoutCause: current?.timeoutCause,

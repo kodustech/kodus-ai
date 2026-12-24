@@ -179,6 +179,8 @@ export function buildReport(args: {
     noRuntimeEffect?: { file: string }[];
     /** The projection's coldBuild: a side that built with no cache because the cell had evicted the environment's state. */
     coldBuild?: RuntimeRunReport['coldBuild'];
+    /** The projection's undeliveredAccounts. */
+    undeliveredAccounts?: string[];
     /** The projection's budgetCause: the LLM budget that stopped an errored Run. */
     budgetCause?: RuntimeRunReport['budgetCause'];
     /** The projection's providerQuota: the organization's model provider ran out of quota. */
@@ -262,6 +264,7 @@ export function buildReport(args: {
         ...(args.partlyTestedCheck ? { partlyTestedCheck: args.partlyTestedCheck } : {}),
         ...reportPrEgressDeniedOf(args.state, args.bootFailure),
         ...(args.intentChecks ? { intent: intentOf(args.intentChecks.state, args.probes) } : {}),
+        ...undeliveredAccountsOf(args.undeliveredAccounts),
         ...(args.diagnosis ? { diagnosis: args.diagnosis } : {}),
         ...(args.changeIntent ? { changeIntent: clip(args.changeIntent, CHANGE_INTENT_MAX) } : {}),
     };
@@ -318,6 +321,12 @@ function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportI
 }
 
 /** A PR boot the egress proxy stopped (bootFailure.deniedHosts): the hosts the check asks to approve. Never on a regression. */
+/** The names the report's schema takes: one it refuses would lose the whole report. */
+function undeliveredAccountsOf(names: string[] | undefined): Pick<RuntimeRunReport, 'undeliveredAccounts'> {
+    const kept = (names ?? []).filter((n) => /^[a-z][a-z0-9_-]{0,31}$/.test(n)).slice(0, 64);
+    return kept.length ? { undeliveredAccounts: kept } : {};
+}
+
 function reportPrEgressDeniedOf(state: RunState, f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'prEgressDenied'> {
     const denied = prEgressDeniedOf(state, f);
     return denied ? { prEgressDenied: denied } : {};

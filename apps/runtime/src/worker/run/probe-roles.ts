@@ -36,9 +36,12 @@ export type RolePrepared =
     /** The probe to send: no `role`, the header set (or the probe itself when it names no role). */
     | { probe: Probe }
     /** The role could not be resolved: the probe is not sent. `failure` names the role and the reason, never the value. */
-    | { failure: string; /** The role's login session could not open: the Run withholds the role on both sides (never the PR's data). */ withheld?: true }
+    | { failure: string; /** The role's login session could not open: the Run withholds the role on both sides (never the PR's data). */ withheld?: true; /** What stopped it says nothing about the account, and the Run signs in again before the replay (precheckLogins). */ retried?: true }
     /** The machine or the link failed: the round ends as that error. */
     | { error: EnvError };
+
+/** Not `unavailable`: it also stands for an account with no script to sign in with, which another try does not change. */
+const retriedOf = (code: string): { retried?: true } => (code === 'timeout' || code === 'runner_failed' ? { retried: true } : {});
 
 /** The sign-in step that failed, as a person counts it: the cell numbers the script's steps from 0, the account screen and this text from 1. */
 const atStep = (step: number | undefined): string => (step !== undefined ? ` at step ${step + 1}` : '');
@@ -287,7 +290,7 @@ export class RunRoles {
 
     private async prepareSessionRole(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }, name: string): Promise<RolePrepared> {
         const failed = this.sessionFailures.get(name);
-        if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${atStep(failed.step)}): its probes were not sent on either side`, withheld: true };
+        if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${atStep(failed.step)}): its probes were not sent on either side`, withheld: true, ...retriedOf(failed.code) };
         // The cell applies the open session of this role to the request; the worker holds nothing. Each side opens the session on
         // its OWN claim only (after a machine.reset, or for a role first used by a kept check or an intent probe): the other side's
         // round runs beside this one and may be resetting its machine, so opening it from here would sign in against a machine
@@ -297,7 +300,7 @@ export class RunRoles {
         const opened = await this.ensureSession(env, args.claimId, name, args.stepId);
         if ('code' in opened) {
             this.withholdSession(name, opened);
-            return { failure: `the login of role "${name}" failed (${opened.code}${atStep(opened.step)}): its probes were not sent`, withheld: true };
+            return { failure: `the login of role "${name}" failed (${opened.code}${atStep(opened.step)}): its probes were not sent`, withheld: true, ...retriedOf(opened.code) };
         }
         return { probe: args.probe };
     }

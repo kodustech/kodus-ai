@@ -252,23 +252,51 @@ const carriesSession = (headers: Record<string, string>): boolean =>
         return USES_CAPTURED.test(value) && SESSION_HEADER.test(key);
     });
 
+/** A field that holds what an account signs in with. Narrower than a marker's kind, which reads "passengers" as a password too. */
+const ACCOUNT_SECRET = /pass(?:$|[-_]|wd|word|phrase|code)|pwd|secret|(?:^|[_.-])pin$/i;
+/** The passwords and secrets a request sends in its body; none for one a guest sends. */
+function accountSecretsOf(body: string | undefined): string[] {
+    if (!body) return [];
+    const json = parsedJson(quoted(body));
+    const out: string[] = [];
+    const walk = (v: unknown, field: string): void => {
+        if ((typeof v === 'string' || typeof v === 'number') && v !== '' && ACCOUNT_SECRET.test(field)) out.push(String(v));
+        else if (v && typeof v === 'object') for (const [k, e] of Object.entries(v)) walk(e, Array.isArray(v) ? field : k);
+    };
+    if (json.ok) walk(json.value, '');
+    else for (const [k, v] of new URLSearchParams(body)) walk(v, k);
+    return out;
+}
+
 /**
- * The access a rehearsal on base proved, from the shortest such probe; undefined when none did. One that names a role is the
+ * How well a way in stands by itself: undefined when it sends no account, so a token it took is a guest's and proves no
+ * sign-in; true when two requests send the same secret, an account made and then signed in with. One that signs in once may
+ * need an account the application already had, whose values are not kept.
+ */
+function makesItsAccount(given: readonly GivenRequest[]): boolean | undefined {
+    const sent = given.map((r) => new Set(accountSecretsOf(r.body)));
+    if (!sent.some((s) => s.size)) return undefined;
+    return sent.some((s, i) => sent.slice(i + 1).some((later) => [...s].some((v) => later.has(v))));
+}
+
+/**
+ * The access a rehearsal on base proved: one that makes its own account first, then the shortest; undefined when none did. One that names a role is the
  * environment's own account, not one the app gave; text the redaction would mask holds a credential, so it is not kept.
  * `words` is what a path may keep (routeWordsOf).
  */
 export function accessProvedBy(probes: readonly PlannedProbe[], answers: readonly ReconAnswer[], words: ReadonlySet<string>): KnownAccess | undefined {
-    let best: KnownAccess | undefined;
+    let best: { access: KnownAccess; own: boolean } | undefined;
     for (const p of probes) {
         const spec = p.probe.spec;
         const answer = answers.find((a) => a.probeId === p.probe.id);
         if (spec.kind !== 'http' || spec.role || !p.given?.length || !answer || !letIn(answer)) continue;
         const headers = Object.fromEntries(Object.entries(spec.headers ?? {}).filter(([, v]) => USES_CAPTURED.test(v)));
-        if (!carriesSession(headers)) continue;
+        const own = makesItsAccount(p.given);
+        if (own === undefined || !carriesSession(headers)) continue;
         const access = accessStructure({ given: p.given, headers }, words);
-        if (access && (!best || access.given.length < best.given.length)) best = access;
+        if (access && (!best || (own !== best.own ? own : access.given.length < best.access.given.length))) best = { access, own };
     }
-    return best;
+    return best?.access;
 }
 
 /** The structure of an access, a proved one or a kept row; undefined when it holds a credential or text with no closed shape. */
