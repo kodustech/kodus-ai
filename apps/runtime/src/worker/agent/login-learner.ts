@@ -219,7 +219,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
                 unsettled = true;
                 openedWith.add(stepsKey(script));
                 last = { status: 'failed', code: 'unavailable' };
-                const next = saves < savesAllowed() ? 'Save again with signedIn: a stable selector of an element only a signed-in user sees, never one of the sign-in page.' : 'No attempts left.';
+                const next = saves < savesAllowed() ? 'Keep the steps and save again with signedIn: a stable selector of an element only a signed-in user sees, never one of the sign-in page.' : 'No attempts left.';
                 return `The form went away, but Kody could not tell whether the session is signed in. ${next}`;
             }
             await a.store.saveLearned(scope, a.recipeDigest, script, startedAt);
