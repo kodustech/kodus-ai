@@ -921,8 +921,12 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
             expect(doc.updateOne.update.$set['files.$.patchTruncated']).toBe(
                 true,
             );
-            expect(doc.updateOne.update.$set['files.$.patch']).toContain(
-                TRUNCATED_DIFF_MARKER,
+            // The head of the diff, cut to fit the marker in the per-file cap.
+            expect(doc.updateOne.update.$set['files.$.patch']).toBe(
+                'a'.repeat(
+                    MAX_PATCH_BYTES_PER_FILE -
+                        Buffer.byteLength(TRUNCATED_DIFF_MARKER, 'utf8'),
+                ) + TRUNCATED_DIFF_MARKER,
             );
         });
 

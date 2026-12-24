@@ -843,23 +843,27 @@ describe('PullRequestsService — #1107 bulk file changes', () => {
             expect(byFile('docs/notpng.md').data.patch).toBe(medium);
         });
 
-        it("addFile op does NOT carry `patch` either (defense in depth — locks down today's behavior)", async () => {
+        it('addFile op carries the budgeted `patch`, with binary diffs stripped', async () => {
             const existingPR = { uuid: 'pr-uuid-fresh', files: [] };
+            const sourcePatch = '@@ -0,0 +1,5 @@\n+new code\n';
             const changedFiles = [
-                makeChangedFile('src/new.ts', {
-                    patch: '@@ -0,0 +1,5 @@\n+new code\n',
-                }),
+                makeChangedFile('src/new.ts', { patch: sourcePatch }),
+                makeChangedFile('assets/new.png', { patch: 'X'.repeat(64) }),
             ];
 
             await callHandleExisting({ existingPR, changedFiles });
 
             const [, , opsArg] =
                 pullRequestsRepository.bulkApplyFileChanges.mock.calls[0];
-            const addOp = opsArg.find((op: any) => op.kind === 'addFile');
+            const added = (path: string) =>
+                opsArg.find(
+                    (op: any) => op.kind === 'addFile' && op.file.path === path,
+                ).file;
 
-            expect(addOp).toBeDefined();
-            expect(addOp.file).not.toHaveProperty('patch');
-            expect(addOp.file).not.toHaveProperty('content');
+            expect(added('src/new.ts').patch).toBe(sourcePatch);
+            expect(added('src/new.ts').patchTruncated).toBe(false);
+            expect(added('assets/new.png').patch).toBe('');
+            expect(added('src/new.ts')).not.toHaveProperty('content');
         });
 
         it('keeps the realistic worst-case PR (100 files, 20% binary) under the BSON cap', async () => {
@@ -1169,6 +1173,147 @@ describe('PullRequestsService — #1107 bulk file changes', () => {
             expect(
                 retryOps.filter((op: any) => op.kind === 'addFile'),
             ).toHaveLength(0);
+        });
+
+        it('gives the retry budget only to files that are on the document, not to a file whose addition failed', async () => {
+            // The new file comes first, so before the fix it took the whole
+            // tightened budget in the retry and the stored file got none.
+            const stored = makeExistingFile('src/stored.ts', {
+                patch: 'x'.repeat(10),
+            });
+            const existingPR = { uuid: 'pr-budget-failedadd', files: [stored] };
+            pullRequestsRepository.bulkApplyFileChanges
+                .mockResolvedValueOnce({
+                    attempted: 2,
+                    modified: 1,
+                    errors: [
+                        {
+                            opIndex: 0,
+                            code: undefined,
+                            message: 'add rejected',
+                        },
+                    ],
+                })
+                .mockResolvedValueOnce({
+                    attempted: 1,
+                    modified: 1,
+                    errors: [],
+                });
+            // 10 KB over the cap; this batch landed only the 50 KB update.
+            pullRequestsRepository.computeEmbeddedPatchBytes
+                .mockResolvedValueOnce(MAX_TOTAL_EMBEDDED_PATCH_BYTES + 10_000)
+                .mockResolvedValueOnce(0);
+
+            await callHandleExisting({
+                existingPR,
+                changedFiles: [
+                    makeChangedFile('src/new.ts', {
+                        status: 'added',
+                        patch: 'n'.repeat(100_000),
+                    }),
+                    makeChangedFile('src/stored.ts', {
+                        patch: 'w'.repeat(50_000),
+                    }),
+                ],
+            });
+
+            const firstOps =
+                pullRequestsRepository.bulkApplyFileChanges.mock.calls[0][2];
+            expect(firstOps[0].kind).toBe('addFile');
+            const failedAddId = firstOps[0].file.id;
+
+            const retryOps =
+                pullRequestsRepository.bulkApplyFileChanges.mock.calls[1][2];
+            expect(retryOps.map((op: any) => op.fileId)).toEqual([stored.id]);
+            // 50 KB of ours minus the 10 KB overflow: 40 KB for the stored file.
+            expect(
+                Buffer.byteLength(retryOps[0].data.patch, 'utf8'),
+            ).toBe(40_000);
+            expect(retryOps[0].data.patchTruncated).toBe(true);
+            expect(retryOps.some((op: any) => op.fileId === failedAddId)).toBe(
+                false,
+            );
+        });
+    });
+    // ─────────────────────────────────────────────────────────
+    // The event after the first save writes only what changed
+    // ─────────────────────────────────────────────────────────
+
+    describe('the next event of a pull request rewrites no unchanged file', () => {
+        const patchOf = (i: number) =>
+            `@@ -1,2 +1,3 @@\n line ${i}\n-old\n+new ${i}\n`;
+
+        it('a pull request saved for the first time and sent again with the same files writes no file', async () => {
+            const changedFiles = Array.from({ length: 50 }, (_, i) =>
+                makeChangedFile(`src/file-${i}.ts`, { patch: patchOf(i) }),
+            );
+            const structure = await (service as any).addFilesToStructure(
+                {},
+                changedFiles,
+                [],
+                [],
+            );
+
+            await callHandleExisting({
+                existingPR: { uuid: 'pr-uuid-1', files: structure.files },
+                changedFiles,
+            });
+
+            const ops =
+                pullRequestsRepository.bulkApplyFileChanges.mock
+                    .calls[0]?.[2] ?? [];
+            expect(ops).toEqual([]);
+        });
+
+        it('a file added by one event is not rewritten by the next event that carries the same file', async () => {
+            const changedFiles = [
+                makeChangedFile('src/new.ts', { patch: patchOf(1) }),
+            ];
+            await callHandleExisting({
+                existingPR: { uuid: 'pr-uuid-1', files: [] },
+                changedFiles,
+            });
+            const [, , firstOps] =
+                pullRequestsRepository.bulkApplyFileChanges.mock.calls[0];
+            const storedFile = firstOps.find(
+                (op: any) => op.kind === 'addFile',
+            ).file;
+
+            pullRequestsRepository.bulkApplyFileChanges.mockClear();
+            await callHandleExisting({
+                existingPR: { uuid: 'pr-uuid-1', files: [storedFile] },
+                changedFiles,
+            });
+
+            const ops =
+                pullRequestsRepository.bulkApplyFileChanges.mock
+                    .calls[0]?.[2] ?? [];
+            expect(ops).toEqual([]);
+        });
+
+        it('the first save keeps the whole set of diffs under the embedded-diff budget', async () => {
+            // 60 files of 190 KB: 11.4 MB of diffs against an 8 MB budget.
+            const changedFiles = Array.from({ length: 60 }, (_, i) =>
+                makeChangedFile(`src/big-${i}.ts`, {
+                    patch: `${i}`.padEnd(190_000, 'x'),
+                }),
+            );
+            const structure = await (service as any).addFilesToStructure(
+                {},
+                changedFiles,
+                [],
+                [],
+            );
+
+            const total = structure.files.reduce(
+                (sum: number, f: any) => sum + Buffer.byteLength(f.patch),
+                0,
+            );
+            expect(total).toBeLessThanOrEqual(8_000_000);
+            expect(
+                structure.files.some((f: any) => f.patchTruncated === true),
+            ).toBe(true);
+            expect(structure.files[0].patch).toBe(changedFiles[0].patch);
         });
     });
 });
