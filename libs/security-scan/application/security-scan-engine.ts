@@ -5,6 +5,7 @@
  * into findings. The job processor persists what this returns; the eval runs
  * this same engine and scores its findings, so both see one code path.
  */
+import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
 import { createHash } from 'crypto';
 
 import {
@@ -1000,6 +1001,25 @@ export class SecurityScanEngine {
         // bug, and of two reports of one bug the higher-priority unit's stays.
         let folded: Promise<void> = Promise.resolve();
 
+        /** The classes this run read to the end, tied to what each read. */
+        const conclusionsOf = (
+            unit: ScanUnit,
+            classes: readonly VulnClass[],
+            readByClass: AuditResult['readByClass'] = {},
+        ): CoverageEntry[] =>
+            classes.flatMap((vulnerabilityClass) => {
+                const read = readByClass[vulnerabilityClass];
+                const entry =
+                    read &&
+                    coverageEntryOf({
+                        file: unit.file,
+                        vulnerabilityClass,
+                        evidence: [...unit.relatedFiles, ...read],
+                        blobs,
+                    });
+                return entry ? [entry] : [];
+            });
+
         const fold = async (unit: ScanUnit, result: AuditResult) => {
             refuted.push(...(result.refuted ?? []));
             const refutedHere = result.refuted?.length
@@ -1032,6 +1052,10 @@ export class SecurityScanEngine {
                     budgetSignal.aborted ||
                     params.meter.isExhausted() ||
                     !!result.deferredByBudget;
+                // A class whose finding is dropped here is not over: carried
+                // on or recorded as read, the bug would never be looked for
+                // again.
+                const dropped = new Set<VulnClass>();
                 result.findings = result.findings.filter((f) => {
                     if (
                         !stoppedAtLimit ||
@@ -1053,8 +1077,15 @@ export class SecurityScanEngine {
                             filePath: f.filePath,
                         },
                     });
+                    dropped.add(f.vulnerabilityClass);
                     return false;
                 });
+                result.lensesRun = result.lensesRun?.filter(
+                    (c) => !dropped.has(c),
+                );
+                result.lensesExamined = result.lensesExamined?.filter(
+                    (c) => !dropped.has(c),
+                );
                 result.findings = result.findings.filter((f) => {
                     const repeats = duplicatesOf(reportedSoFar, f);
                     if (repeats.length) {
@@ -1066,6 +1097,29 @@ export class SecurityScanEngine {
                     result.sighted!.push(...repeats);
                     return !repeats.length;
                 });
+                // The classes read to the end before the stop hold as those of
+                // a finished unit do: a new commit drops the plan, not them.
+                // One with an open finding this run did not see again is left
+                // out: only a read that ends can say the finding is gone.
+                const seen = new Set(result.sighted.map((s) => s.fingerprint));
+                const open = new Set(
+                    known
+                        .filter(
+                            (k) =>
+                                normalizeScanPath(k.filePath) ===
+                                    normalizeScanPath(unit.file) &&
+                                !seen.has(k.fingerprint) &&
+                                !result.findings.some(
+                                    (f) => f.storedAs === k.fingerprint,
+                                ),
+                        )
+                        .map((k) => k.vulnerabilityClass),
+                );
+                const ended = conclusionsOf(
+                    unit,
+                    (result.lensesExamined ?? []).filter((c) => !open.has(c)),
+                    result.readByClass,
+                );
                 this.mergeByEvidence(params, result.findings, reportedSoFar);
                 findings.push(...result.findings);
                 if (stoppedAtLimit) {
@@ -1094,6 +1148,7 @@ export class SecurityScanEngine {
                         progress.get(unit.id),
                         result.findings,
                         withFingerprint(result.sighted),
+                        ended,
                     );
                 } else {
                     // The slice ended mid-unit: the unit runs again in the
@@ -1121,6 +1176,7 @@ export class SecurityScanEngine {
                             pending,
                             result.findings,
                             withFingerprint(result.sighted),
+                            ended,
                         );
                     }
                 }
@@ -1146,6 +1202,7 @@ export class SecurityScanEngine {
             });
             result.findings = await this.consolidate(params, fresh, reported);
 
+            const before = progress.get(unit.id);
             const unitProgress: ScanUnitProgress = {
                 unitId: unit.id,
                 state: result.error ? 'failed' : 'done',
@@ -1177,37 +1234,31 @@ export class SecurityScanEngine {
             // Only a class read to the end is a conclusion that holds; a class
             // of the unit that was not is recorded as incomplete, so an
             // earlier conclusion of it no longer keeps the file out.
-            const examinedHere = new Set(result.examinedClasses ?? []);
-            const covered = blobs.size
-                ? [
-                      ...[...examinedHere].map((vulnerabilityClass) =>
-                          coverageEntryOf({
-                              file: unit.file,
-                              vulnerabilityClass,
-                              evidence: [
-                                  ...unit.relatedFiles,
-                                  ...(result.readByClass?.[
-                                      vulnerabilityClass
-                                  ] ?? []),
-                              ],
-                              blobs,
-                          }),
-                      ),
-                      ...unit.classes
-                          .filter((c) => !examinedHere.has(c))
-                          .map((vulnerabilityClass) => {
-                              const entry = coverageEntryOf({
-                                  file: unit.file,
-                                  vulnerabilityClass,
-                                  evidence: [],
-                                  blobs,
-                              });
-                              return entry
-                                  ? { ...entry, incomplete: true }
-                                  : null;
-                          }),
-                  ].filter((e): e is CoverageEntry => !!e)
-                : [];
+            // One read to the end before the unit stopped halfway was recorded
+            // then, with the files it read: neither incomplete nor recorded
+            // again without them.
+            const examinedHere = new Set([
+                ...(result.examinedClasses ?? []),
+                ...(before?.lensesInherited ?? []),
+            ]);
+            const covered = [
+                ...conclusionsOf(
+                    unit,
+                    result.examinedClasses ?? [],
+                    result.readByClass,
+                ),
+                ...unit.classes
+                    .filter((c) => !examinedHere.has(c))
+                    .flatMap((vulnerabilityClass) => {
+                        const entry = coverageEntryOf({
+                            file: unit.file,
+                            vulnerabilityClass,
+                            evidence: [],
+                            blobs,
+                        });
+                        return entry ? [{ ...entry, incomplete: true }] : [];
+                    }),
+            ];
             await params.onUnitDone?.(
                 unitProgress,
                 result.findings,

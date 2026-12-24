@@ -4136,6 +4136,113 @@ describe('incremental scans', () => {
         ]);
     });
 
+    describe('a scan that stops at its limit halfway through a file', () => {
+        const classes = [
+            'authz',
+            'injection',
+            'ssrf',
+            'data_exposure',
+            'secret_identity',
+            'misconfiguration',
+            'resource_exhaustion',
+            'llm',
+        ];
+        const files = [controller, 'src/orders/orders.service.ts'];
+        const units = files.map((file, i) => ({
+            id: `u${i}`,
+            file,
+            relatedFiles: [],
+            language: 'typescript',
+            classes,
+            priority: 90 - i,
+            reasons: [],
+        }));
+        const scan = async (
+            runLens: any,
+            maxUsd: number,
+            extra: Record<string, unknown> = {},
+        ) => {
+            const covered: any[] = [];
+            const result = await new SecurityScanEngine({
+                runLens,
+                llm: fakeLlm(),
+                collectSurface: jest.fn(async () => SURFACE),
+                verify: jest.fn(async () => ({
+                    keep: true,
+                    judged: true,
+                    rationale: '',
+                })),
+            }).run({
+                ...baseParams(),
+                sandbox: stagedSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd }, RATES),
+                units,
+                progress: [],
+                onUnitDone: async (_p: any, _f: any, _s: any, e: any[]) =>
+                    covered.push(...(e ?? [])),
+                ...extra,
+            } as any);
+            return { result, covered };
+        };
+        const key = (e: any) => `${e.filePath}:${e.vulnerabilityClass}`;
+
+        it('records the classes it finished, so a new commit does not pay for them again', async () => {
+            const lens = costedLens();
+            const { result, covered } = await scan(lens, 1.25);
+
+            expect(result.stoppedByBudget).toBe(true);
+            expect(lens.done.length).toBeGreaterThan(0);
+            expect(covered.map(key).sort()).toEqual(
+                lens.done.map((d) => `${d.file}:${d.cls}`).sort(),
+            );
+            expect(covered.some((e) => e.incomplete)).toBe(false);
+        });
+
+        it('keeps those records when the next scan finishes the file', async () => {
+            const { result } = await scan(costedLens(), 1.25);
+            const carried = result.progress
+                .filter((p) => p.lensesExamined?.length)
+                .map((p) => ({
+                    ...p,
+                    state: 'pending' as const,
+                    lensesExamined: [],
+                    lensesInherited: p.lensesExamined,
+                }));
+            expect(carried.length).toBeGreaterThan(0);
+
+            const lens = costedLens();
+            const second = await scan(lens, 100, { progress: carried });
+
+            // Only what this run read: nothing it inherited turns incomplete.
+            expect(second.covered.map(key).sort()).toEqual(
+                lens.done.map((d) => `${d.file}:${d.cls}`).sort(),
+            );
+            expect(second.covered.some((e) => e.incomplete)).toBe(false);
+        });
+
+        it('does not record a class whose open finding it did not see again', async () => {
+            const known = files.map((filePath) => ({
+                vulnerabilityClass: 'authz',
+                cwe: 'CWE-639',
+                title: 'Open since an earlier scan',
+                description: 'd',
+                severity: 'high',
+                filePath,
+                startLine: 1,
+                endLine: 1,
+                fingerprint: 'fp-' + filePath,
+            }));
+            const lens = costedLens();
+            const { covered } = await scan(lens, 1.25, { known });
+
+            expect(lens.done.some((d) => d.cls === 'authz')).toBe(true);
+            expect(covered.length).toBeGreaterThan(0);
+            expect(
+                covered.filter((e) => e.vulnerabilityClass === 'authz'),
+            ).toEqual([]);
+        });
+    });
+
     it('reads everything again in a full scan', async () => {
         const runLens = fakeLens(() => []);
         const engine = new SecurityScanEngine({
