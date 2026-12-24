@@ -230,6 +230,16 @@ const gate = resolveMongoTestGate('kodus_test', false);
             });
             expect(LLM.run).toHaveBeenCalledTimes(1);
         });
+        it('links and checks a change whose paths start with a slash, as Azure Repos lists them', async () => {
+            const list = jest
+                .spyOn(git, 'getFilesByPullRequestId')
+                .mockResolvedValue([{ ...files[0], filename: '/example.ts' }]);
+            await deliver('open');
+            expect((await issue())?.candidateFixes).toHaveLength(1);
+            await deliver('merged');
+            expect((await issue())?.status).toBe('resolved');
+            list.mockRestore();
+        });
         it('checks an issue whose last scan stopped at its spending limit', async () => {
             await scans.updateMany(
                 {},

@@ -299,11 +299,19 @@ export class ScanFixReview {
             }
         }
         const atHead = async () => !!tip && tip === (await readHead());
-        const files = await this.git.getFilesByPullRequestId(
+        const listed = await this.git.getFilesByPullRequestId(
             { ...remote, prNumber: number },
             platform,
         );
-        if (!Array.isArray(files)) throw Error('PR files unavailable');
+        if (!Array.isArray(listed)) throw Error('PR files unavailable');
+        // Azure Repos roots each path (`/src/a.ts`); a finding's never is.
+        const files = listed.map((f) => ({
+            ...f,
+            filename:
+                typeof f.filename === 'string'
+                    ? f.filename.replace(/^\/(?!\/)/, '')
+                    : f.filename,
+        }));
         const paths = [
             ...new Set<string>(
                 files
