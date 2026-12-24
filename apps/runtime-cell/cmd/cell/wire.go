@@ -99,13 +99,21 @@ func wireDockerGVisor(ctx context.Context, w wiring, cfg *agent.Config) (opened,
 	// The driver trims as the watchdog does: a build under the disk margin
 	// gets back what was deleted inside the work file before it is stopped.
 	trim := trimmer(diskOptions{trimPaths: []string{st.WorkDir, st.DockerDataRoot}})
+	disposable := disposableHost(hostSealUnitFile, st.Cert, st.Owner)
+	if disposable {
+		if disks, err := skipDiskFlushes("/sys", st.WorkDir, blockDeviceOf); err != nil {
+			log.Warn("disk.flushes.kept", "changed", disks, "err", err)
+		} else {
+			log.Info("disk.flushes.skipped", "disks", disks)
+		}
+	}
 	recorder, stopWarm := warmDisk(log, hostSealUnitFile, st) //nolint:contextcheck // the read outlives this setup: stopWarm ends it
 	closers = append(closers, stopWarm)
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
 		DiskRecorder:    recorder,
 		WorkloadRuntime: workload, HostMemoryMB: hostMB, HostCPUs: runtime.NumCPU(),
 		BakeStateDir: filepath.Join(st.StateDir, "bakes"), IOLimits: st.MicroVM.gvisorIOLimits(),
-		ClaimLimits: limits, ClaimBudgets: budgets, ClaimLimitBackend: st.GVisorClaimLimitBackend, CellID: w.cellID, BakeAdoptOrg: org, BakeAdoptEnvironment: environment, HolderImage: st.GVisorHolderImage, SandboxImage: st.Sandbox.Image, WorkDir: filepath.Join(st.WorkDir, "compose"), EgressContainer: st.GVisorEgressContainer, BuilderImage: st.GVisorBuilderImage, BuilderRuntime: buildSectionRuntime(templateBuildRuntime(st.GVisorTemplateBuildRuntime, hostSealUnitFile, st.Cert, st.Owner), workload), BuilderTrustsCellCA: builderTrustsCellCA(st.GVisorBuilderImage, st.GVisorBuilderTrust), HelperImage: st.GVisorHelperImage, MaxBuilds: st.GVisorMaxBuilds, ClaimBuilds: st.GVisorClaimBuilds, MirrorGoProxy: st.GVisorMirrorGoProxy, MirrorNPM: st.GVisorMirrorNPM, MirrorPyPI: st.GVisorMirrorPyPI, MirrorArtifacts: st.GVisorMirrorArtifacts, MirrorRegistry: st.GVisorMirrorRegistry, BuildViewsVolatile: buildViewsVolatile(hostSealUnitFile, st.Cert, st.Owner), MemLimit: st.GVisorMemLimit,
+		ClaimLimits: limits, ClaimBudgets: budgets, ClaimLimitBackend: st.GVisorClaimLimitBackend, CellID: w.cellID, BakeAdoptOrg: org, BakeAdoptEnvironment: environment, HolderImage: st.GVisorHolderImage, SandboxImage: st.Sandbox.Image, WorkDir: filepath.Join(st.WorkDir, "compose"), EgressContainer: st.GVisorEgressContainer, BuilderImage: st.GVisorBuilderImage, BuilderRuntime: buildSectionRuntime(templateBuildRuntime(st.GVisorTemplateBuildRuntime, hostSealUnitFile, st.Cert, st.Owner), workload), BuilderTrustsCellCA: builderTrustsCellCA(st.GVisorBuilderImage, st.GVisorBuilderTrust), HelperImage: st.GVisorHelperImage, MaxBuilds: st.GVisorMaxBuilds, ClaimBuilds: st.GVisorClaimBuilds, MirrorGoProxy: st.GVisorMirrorGoProxy, MirrorNPM: st.GVisorMirrorNPM, MirrorPyPI: st.GVisorMirrorPyPI, MirrorArtifacts: st.GVisorMirrorArtifacts, MirrorRegistry: st.GVisorMirrorRegistry, BuildViewsVolatile: disposable, MemLimit: st.GVisorMemLimit,
 		MemMax: st.GVisorMemMax, CPUsMax: st.GVisorCPUsMax, MemReady: st.GVisorMemReady, HealthStartInterval: st.GVisorHealthStart, NoGoldenData: !st.GVisorGoldenData, WarmForkReset: st.GVisorWarmForkReset, BuilderUID: st.GVisorBuilderUID, BuilderGID: st.GVisorBuilderGID,
 		PersistBuildState: st.GVisorBuildState, BuildStateKeep: st.GVisorBuildStateKeep, BuildStateViewsDir: st.GVisorBuildStateViewsDir, BuildStateMinFreeBytes: int64(st.GVisorBuildStateMinFreeGB) << 30,
 		BuildCacheRemote: st.GVisorBuildCacheRemote, BuildCacheRemoteAuth: remoteAuth,
