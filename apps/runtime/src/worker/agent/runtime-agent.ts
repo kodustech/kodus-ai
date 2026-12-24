@@ -444,13 +444,26 @@ export class RuntimeAgent {
         // Taken before the machine answers: the model may call a tool twice in one turn, and both run at once.
         let nextExec = observations.length;
         let nextBrowse = browsed?.length ?? 0;
+        // The app itself reads an account's credential once a probe uses it, and a command runs inside the app's container: from
+        // then on nothing the model writes runs there, and what was under way ends before the account is used.
+        let closed = false;
+        const running = new Set<Promise<unknown>>();
+        const tracked = async <T>(work: Promise<T>): Promise<T> => {
+            running.add(work);
+            try {
+                return await work;
+            } finally {
+                running.delete(work);
+            }
+        };
         const planner: LivePlanner = {
             ...(input.holdsAppSecret ? { holdsAppSecret: true } : {}),
             ...(knownAccess ? { knownAccess } : {}),
+            closed: () => closed,
             exec: async (commands) => {
                 const from = nextExec;
                 nextExec += commands.length;
-                const ran = await this.explore(input, commands, from, `live:${planning}`);
+                const ran = await tracked(this.explore(input, commands, from, `live:${planning}`, () => closed));
                 observations.push(...ran.observations);
                 exploration.push(...ran.exploration);
                 if (containsCanary(JSON.stringify(ran.observations), canaries)) throw new CanaryLeakError('probe_output');
@@ -459,7 +472,8 @@ export class RuntimeAgent {
             ...(browsed
                 ? {
                       browse: async (request: BrowserExploreRequest) => {
-                          const saw = await this.browseBase(input, request, stableStepId(input.runId, input.attempt, `agent:plan:browser-explore:${planning}:${nextBrowse++}`), browsed);
+                          if (closed) return undefined;
+                          const saw = await tracked(this.browseBase(input, request, stableStepId(input.runId, input.attempt, `agent:plan:browser-explore:${planning}:${nextBrowse++}`), browsed));
                           if ('violation' in saw) {
                               seen.violation = saw.violation;
                               throw new Error('browser exploration stopped for security');
@@ -475,7 +489,13 @@ export class RuntimeAgent {
                 // As in the final plan: a probe the model wrote a role value in is answered with why, never sent and never kept.
                 const refused = new Map(probes.map((p) => [p, roleValueRefusal(p, input.roles)]));
                 const toPlay = probes.filter((p) => refused.get(p) === undefined);
-                const accounts = sessionRolesNamed(toPlay, input.roles);
+                const named = rolesNamed(toPlay);
+                if (named.some((role) => input.roles?.heldByCell(role))) {
+                    closed = true;
+                    await Promise.allSettled(running);
+                }
+                const sessions = new Set(input.roles?.sessionRoleNames());
+                const accounts = named.filter((role) => sessions.has(role));
                 if (accounts.length && input.signIn) {
                     // The model loop turns a throw in a tool into text: the leak is kept, and stops the Run when the round returns.
                     await input.signIn(accounts).catch((e: unknown) => {
@@ -565,7 +585,7 @@ export class RuntimeAgent {
      * reasoning about it is never kept. `from`: the index of the first one
      * among all the plan's commands, so step ids stay stable across rounds.
      */
-    private async explore(input: AgentInput, commands: string[], from: number, scope = 'explore'): Promise<{ observations: Observation[]; exploration: ExploredCommand[] }> {
+    private async explore(input: AgentInput, commands: string[], from: number, scope = 'explore', stopped = (): boolean => false): Promise<{ observations: Observation[]; exploration: ExploredCommand[] }> {
         const observations: Observation[] = [];
         const exploration: ExploredCommand[] = [];
         // The last line before the base machine: an unreviewed PR's planner runs nothing there, whatever it asked.
@@ -575,6 +595,7 @@ export class RuntimeAgent {
         // The roles' values are known before a command runs, so its output is masked of them before anything reads it.
         if (input.roles && commands.length) await input.roles.prime(this.env, input.baseClaimId, (n) => stableStepId(input.runId, input.attempt, `agent:plan:roles:${n}`));
         for (const [k, command] of commands.entries()) {
+            if (stopped()) break;
             const i = from + k;
             const stepId = stableStepId(input.runId, input.attempt, `agent:plan:${scope}:${i}`);
             // A command holding a role value is not run: the model is told to use the variable, and nothing keeps the value.
@@ -605,11 +626,10 @@ function stringsOf(value: unknown, out: string[] = []): string[] {
 /** Why something the model wrote (a probe with its given requests, a test, an exploration) is not sent: a role value anywhere in it. Undefined when it holds none. */
 const roleValueRefusal = (item: unknown, roles: RunRoles | undefined): string | undefined => (roles ? stringsOf(item).map((t) => roles.refusal(t)).find((r) => r !== undefined) : undefined);
 
-/** The test accounts (login roles) a plan's probes or their given requests name. */
-function sessionRolesNamed(probes: PlannedProbe[], roles: RunRoles | undefined): string[] {
-    const sessions = new Set(roles?.sessionRoleNames());
+/** The roles a plan's probes or their given requests name. */
+function rolesNamed(probes: PlannedProbe[]): string[] {
     const named = probes.flatMap((p) => [(p.probe.spec as { role?: string }).role, ...(p.given ?? []).map((g) => g.role)]);
-    return [...new Set(named.filter((r): r is string => !!r && sessions.has(r)))];
+    return [...new Set(named.filter((r): r is string => !!r))];
 }
 
 /**

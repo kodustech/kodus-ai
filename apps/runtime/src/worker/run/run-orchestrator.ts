@@ -84,7 +84,7 @@ import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, unc
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
-import { attachLoginSessions, precheckLogins } from './login-sessions';
+import { attachLoginSessions, noteDroppedLogins, precheckLogins } from './login-sessions';
 import { learnLogin } from '../agent/login-learner';
 import { workerLoginLoop } from '../agent/login-model-loop';
 import { CanaryLeakError } from '../canary/canary';
@@ -2066,6 +2066,7 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     try {
         const loginDigest = loginDigestOf(req);
         attachLogins(run);
+        const planningFrom = run.roles?.sessionRoleNames().length ? ((await deps.loginScripts?.databaseTime?.()) ?? new Date()) : undefined;
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
@@ -2077,6 +2078,7 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
                 ...[(p as { probe?: { spec?: { role?: string } } }).probe?.spec?.role ?? (p as { spec?: { role?: string } }).spec?.role ?? []].flat(),
                 ...((p as { given?: ReadonlyArray<{ role?: string }> }).given ?? []).flatMap((g) => g.role ?? []),
             ]);
+            if (planningFrom && !providedPlan) await noteDroppedLogins({ roles: run.roles, used, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, since: planningFrom });
             // Learn first, on the BASE claim only, a role whose stored script is missing or stale; a fork's or a bot's Run has no roles at all.
             if (used.length && (deps.loginModel || deps.loginLoop))
                 await learnUsedLogins(run, ready, used, loginDigest);

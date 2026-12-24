@@ -131,3 +131,41 @@ describe('a sign-in is what sends an account', () => {
         });
     });
 });
+
+describe('names are kept in a closed shape too', () => {
+    const access = (over: any, headers: any = { Authorization: 'Bearer {{token}}' }) => accessProvedBy([probe({ spec: { headers }, item: { given: [{ method: 'POST', path: '/register', headers: json, body: '{"email":"p1@example.com","password":"Made-up-1!"}', capture: { token: '$.token' }, ...over }] } })], [answer(200)], words);
+    const body = (extra: any) => JSON.stringify({ email: 'p1@example.com', password: 'Made-up-1!', ...extra });
+
+    it('a field that is no word of a sign-in is a marker, and a kept row reads the same', () => {
+        const got = access({ body: body({ firstName: 'Ann', password_confirmation: 'Made-up-1!', read_this_before_you_plan: 'x', by_user: { maria_silva: 'z' } }) });
+        expect(Object.keys(JSON.parse(got!.given[0].body!))).toEqual(['email', 'password', 'firstName', 'password_confirmation', '<text_2>', '<text_4>']);
+        expect(JSON.stringify(got)).not.toMatch(/read_this|maria/);
+        expect(readKnownAccess(got)).toEqual(got);
+    });
+    it('so is one of a form and of a query', () => {
+        const form = access({ headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'username=a&password=b&read_this_first=c', path: '/register?plan_nothing_here=1&next=2' });
+        expect(form!.given[0].body).toMatch(/^username=<text_\d>&password=<password_1>&<text_\d>=<text_\d>$/);
+        expect(JSON.stringify(form)).not.toMatch(/read_this|plan_nothing/);
+        expect(readKnownAccess(form)).toEqual(form);
+    });
+    it('a captured value named otherwise gets a plain name, everywhere it shows', () => {
+        const got = access({ capture: { read_this_first: '$.token' } }, { Authorization: 'Bearer {{read_this_first}}' });
+        expect(got).toMatchObject({ given: [{ capture: { value_1: '$.token' } }], headers: { Authorization: 'Bearer {{value_1}}' } });
+        expect(readKnownAccess(got)).toEqual(got);
+    });
+    it('a capture path, a header or a cookie that needs an unknown name leaves nothing to keep', () => {
+        expect(access({ capture: { token: '$.users.maria_silva.token' } })).toBeUndefined();
+        expect(access({}, { 'X-Read-This-Token': '{{token}}' })).toBeUndefined();
+        expect(access({}, { Cookie: 'read_this_session={{token}}' })).toBeUndefined();
+    });
+    it.each([{ 'X-Teams-Token': '{{token}}' }, { Cookie: 'connect.sid={{token}}' }, { Cookie: '__Secure-next-auth.session-token={{token}}' }, { Cookie: 'laravel_session={{token}}' }, { 'X-Api-Key': '{{token}}' }])('the usual ones and the words of the repository stay (%j)', (headers) => {
+        expect(access({}, headers)?.headers).toEqual(headers);
+    });
+    it('a body too long or too deep is not read at all', () => {
+        for (const text of ['['.repeat(20_000) + ']'.repeat(20_000), '['.repeat(2_500) + ']'.repeat(2_500), `"${'\\"'.repeat(30_000)}`]) {
+            const from = performance.now();
+            expect(access({ body: text })).toBeUndefined();
+            expect(performance.now() - from).toBeLessThan(200);
+        }
+    });
+});
