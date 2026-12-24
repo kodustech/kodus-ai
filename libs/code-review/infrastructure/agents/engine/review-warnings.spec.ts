@@ -584,7 +584,7 @@ describe('heavy lenses failed (#2364)', () => {
             lensesFailed: ['a', 'b'],
         });
         expect(out[0].detail).toBe(
-            'gpt-x: 2 of 9 specialist lenses failed, 1 of them on part of the PR, so their findings are missing. Failed: a, b.',
+            'gpt-x: 2 of 9 specialist lenses failed on part of the PR, so their findings there are missing. Failed: a, b.',
         );
     });
 
