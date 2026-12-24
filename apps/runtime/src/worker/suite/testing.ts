@@ -545,6 +545,8 @@ export class FakeSuiteCell {
     readonly acquires: AcquireRequest[] = [];
     /** Starts of the command, by claim (a replay of a start does nothing). */
     readonly starts: Array<{ claimId: string; specs: string[]; env: Record<string, string> }> = [];
+    /** When each of `starts` ran, in the same order: until its last spec, its death or its kill. */
+    readonly spans: Array<{ claimId: string; specs: string[]; from: number; until: () => number }> = [];
     /** The most commands that ran at once on one claim: a service never sees two specs together in a baseline. */
     maxConcurrentOnClaim = 0;
     /** The coverage collector's reads: the directory it was asked about. */
@@ -706,6 +708,7 @@ export class FakeSuiteCell {
         const live = [...this.procs].filter(([pid, p]) => pid.startsWith(`${claim.claimId}|`) && p.killedAt === undefined && now < p.startedAt + p.exitAt).length;
         this.maxConcurrentOnClaim = Math.max(this.maxConcurrentOnClaim, live + 1);
         this.procs.set(id, proc);
+        this.spans.push({ claimId: claim.claimId, specs, from: now, until: () => Math.min(proc.killedAt ?? Infinity, now + (proc.diesAt ?? proc.exitAt)) });
         return '';
     }
 }

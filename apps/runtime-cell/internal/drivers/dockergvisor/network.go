@@ -33,11 +33,17 @@ func (d *Driver) PrepareClaim(ctx context.Context, spec driver.ClaimNetworkSpec)
 		return driver.ClaimNetwork{}, ErrWrongOrgHost
 	}
 	name := networkName(spec.ClaimID)
+	if err := d.clearLeftBehind(ctx, name); err != nil {
+		return driver.ClaimNetwork{}, err
+	}
 	labels := toLabels(map[string]string{driver.TagCell: d.cfg.CellID, driver.TagOrg: spec.OrgID, driver.TagClaim: spec.ClaimID})
 	// internal: no route out except through the cell's proxy and resolver,
 	// which join it here.
 	subnet, err := d.place.CreateNetwork(ctx, placement.NetworkSpec{Name: name, Key: spec.ClaimID, Labels: labels, Pool: d.cfg.ClaimSubnets})
 	if err != nil {
+		if ctx.Err() != nil {
+			d.leaveBehind(name, "")
+		}
 		return driver.ClaimNetwork{}, err
 	}
 	d.rememberSubnet(name, subnet)
@@ -59,8 +65,13 @@ func (d *Driver) PrepareClaim(ctx context.Context, spec driver.ClaimNetworkSpec)
 	if err != nil {
 		// A claim the egress cannot join would run with no way out but
 		// also with no resolver: refuse it rather than boot half wired.
-		_ = d.place.DetachEgress(ctx, name, d.cfg.EgressContainer)
-		return driver.ClaimNetwork{}, errors.Join(fmt.Errorf("dockergvisor: attach egress to %s: %w", name, err), d.place.RemoveNetwork(ctx, name))
+		if ctx.Err() != nil {
+			d.leaveBehind(name, "")
+		}
+		cleanup, cancel := cleanupContext(ctx)
+		defer cancel()
+		_ = d.place.DetachEgress(cleanup, name, d.cfg.EgressContainer)
+		return driver.ClaimNetwork{}, errors.Join(fmt.Errorf("dockergvisor: attach egress to %s: %w", name, err), d.place.RemoveNetwork(cleanup, name))
 	}
 	n.EgressAddress = addr
 	return n, nil

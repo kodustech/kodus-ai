@@ -179,8 +179,22 @@ describe('short Cypress CI batches', () => {
         expect(out.firstPass.map((r) => r.spec).sort()).toEqual([...paths].sort());
         expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
         const held = new Set(w.cell.starts.filter((x) => slow.includes(x.claimId)).flatMap((x) => x.specs));
-        const helpers = new Set(w.cell.starts.filter((x) => !slow.includes(x.claimId) && x.specs.some((s) => held.has(s))).map((x) => x.claimId));
-        expect(helpers.size).toBe(3);
+        const helping = w.cell.spans.filter((x) => !slow.includes(x.claimId) && x.specs.some((s) => held.has(s)));
+        expect(new Set(helping.map((x) => x.claimId)).size).toBe(3);
+        // At once, not one after the other: at some moment all three ran.
+        const together = Math.max(...helping.map((at) => new Set(helping.filter((x) => x.from <= at.from && at.from < x.until()).map((x) => x.claimId)).size));
+        expect(together).toBe(3);
+    });
+
+    // Two places for the whole suite: one a gone shard kept would leave a later slow pull with nobody beside it.
+    it('gives back the place of a helper that left', async () => {
+        const w = world({ specs, slowdown: (claim) => (claim === 'claim:suite:sr-1:0' ? 20 : 1) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w, 10_000);
+        const engine = w.engine as unknown as { tailHelper(ctx: { helpers?: Set<number> }, shard: number): boolean };
+        const asked = jest.spyOn(engine, 'tailHelper');
+        await w.engine.run(request(), w.inputs(paths));
+        expect(asked.mock.results.some((r) => r.value === true)).toBe(true);
+        expect([...asked.mock.calls[0][0].helpers!]).toEqual([]);
     });
 
     it('loses no time on a spec that is slow on every host: the first host to run it reports it', async () => {

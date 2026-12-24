@@ -1278,6 +1278,8 @@ export class SuiteEngine {
                     await this.pullLoop(ctx, shard, claim.claimId);
                 } finally {
                     ctx.pulling.delete(shard.shard);
+                    // Its place among the helpers goes to the next shard that runs out of specs.
+                    ctx.helpers?.delete(shard.shard);
                     if (ctx.reserve === shard.shard) delete ctx.reserve;
                 }
             } else {
