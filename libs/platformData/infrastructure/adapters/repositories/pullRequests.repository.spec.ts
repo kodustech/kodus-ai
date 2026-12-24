@@ -888,31 +888,41 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
         });
     });
 
-    describe('file update fields — storage-level patch clamp', () => {
-        function fields(data: Record<string, unknown>) {
-            return (repo as any).fileUpdateFields(data) as Record<
-                string,
-                unknown
-            >;
+    describe('translateFileBulkOp (updateFile) — storage-level patch clamp', () => {
+        function translate(prUuid: string, data: Record<string, unknown>) {
+            return (repo as any).translateFileBulkOp(prUuid, 'org-A', {
+                kind: 'updateFile',
+                fileId: 'file-1',
+                data,
+            }) as {
+                updateOne: {
+                    filter: Record<string, unknown>;
+                    update: { $set: Record<string, unknown> };
+                };
+            };
         }
 
         it('escalates patchTruncated when the storage clamp cuts the patch (a later `false` in the same payload cannot clobber it)', async () => {
             // Overwhelm MAX_PATCH_BYTES_PER_FILE so the storage-level clamp
             // truncates the patch and must mark it truncated. The payload
             // carries an explicit `patchTruncated: false` AFTER `patch` in
-            // insertion order; a generic copy of that field would overwrite
-            // the escalation and the sub-document would claim a capped diff
-            // is complete (#1841).
+            // insertion order; pre-fix the generic `$set[files.$.patchTruncated]`
+            // line would overwrite the escalation and the sub-document would
+            // claim a capped diff is complete (#1841).
             const huge = 'a'.repeat(MAX_PATCH_BYTES_PER_FILE + 10);
-            const written = fields({
+            const doc = translate('pr-uuid-clamp', {
                 status: 'modified',
                 patch: huge,
                 patchTruncated: false,
             });
 
-            expect(written.patchTruncated).toBe(true);
+            const flat = Object.keys(doc.updateOne.update.$set);
+            expect(flat).toContain('files.$.patchTruncated');
+            expect(doc.updateOne.update.$set['files.$.patchTruncated']).toBe(
+                true,
+            );
             // The head of the diff, cut to fit the marker in the per-file cap.
-            expect(written.patch).toBe(
+            expect(doc.updateOne.update.$set['files.$.patch']).toBe(
                 'a'.repeat(
                     MAX_PATCH_BYTES_PER_FILE -
                         Buffer.byteLength(TRUNCATED_DIFF_MARKER, 'utf8'),
@@ -922,7 +932,7 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
 
         it('passes through the payload patchTruncated when the storage clamp does not cut the patch', async () => {
             const small = 'a'.repeat(100);
-            const written = fields({
+            const doc = translate('pr-uuid-noclamp', {
                 status: 'modified',
                 patch: small,
                 patchTruncated: false,
@@ -930,8 +940,10 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
 
             // No clamp fired, so the payload's explicit `false` flows through
             // unchanged — the flag reflects the actual diff completeness.
-            expect(written.patchTruncated).toBe(false);
-            expect(written.patch).toBe(small);
+            expect(doc.updateOne.update.$set['files.$.patchTruncated']).toBe(
+                false,
+            );
+            expect(doc.updateOne.update.$set['files.$.patch']).toBe(small);
         });
     });
 
