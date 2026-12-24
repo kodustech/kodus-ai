@@ -174,8 +174,15 @@ func TestACreateNeverTakesAnothersContainerForALeftover(t *testing.T) {
 		defer docker.mu.Unlock()
 		return docker.containers[machineName(spec)].ID
 	}
+	late := time.After(5 * time.Second)
 	for inDocker() == "" {
-		time.Sleep(time.Millisecond)
+		select {
+		case r := <-got:
+			t.Fatalf("the first create ended before its container was there: %v", r.err)
+		case <-late:
+			t.Fatal("the first create made no container in 5 s")
+		case <-time.After(time.Millisecond):
+		}
 	}
 	first := inDocker()
 	go create()
