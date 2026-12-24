@@ -1378,6 +1378,10 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             expect(text).not.toMatch(/up to \d+ times/);
         }
         expect(system).toContain('no browser in this run');
+        // Nothing answers inside the round, and the first plan the checks take ends it.
+        expect(system).not.toMatch(/Submit early|submit again|Each submission|short tries/);
+        expect(system).toContain('The first plan Kody accepts ends the round');
+        expect(testPlannerSystemPrompt(['src/page.tsx'], 'secret')).toContain('Submit early');
         expect(system).not.toContain('Browser probe item:');
     });
 

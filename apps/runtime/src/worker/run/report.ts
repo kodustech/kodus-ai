@@ -320,13 +320,13 @@ function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportI
     return { state, assertions: Math.min(assertions, 1_000), held: Math.min(held, 1_000), ...(authBlocked ? { authBlocked: Math.min(authBlocked, 1_000) } : {}), mismatches: mismatches.slice(0, 20), described: described.slice(0, 20) };
 }
 
-/** A PR boot the egress proxy stopped (bootFailure.deniedHosts): the hosts the check asks to approve. Never on a regression. */
 /** The names the report's schema takes: one it refuses would lose the whole report. */
 function undeliveredAccountsOf(names: string[] | undefined): Pick<RuntimeRunReport, 'undeliveredAccounts'> {
     const kept = (names ?? []).filter((n) => /^[a-z][a-z0-9_-]{0,31}$/.test(n)).slice(0, 64);
     return kept.length ? { undeliveredAccounts: kept } : {};
 }
 
+/** A PR boot the egress proxy stopped (bootFailure.deniedHosts): the hosts the check asks to approve. Never on a regression. */
 function reportPrEgressDeniedOf(state: RunState, f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'prEgressDenied'> {
     const denied = prEgressDeniedOf(state, f);
     return denied ? { prEgressDenied: denied } : {};

@@ -104,4 +104,25 @@ describe('a sign-in is what sends an account', () => {
         expect(accessProvedBy([probe(), seeded], ok, words)?.given).toEqual(kept);
         expect(accessProvedBy([seeded], ok, words)?.given).toHaveLength(1);
     });
+
+    describe('one request that signs up and answers the session', () => {
+        const one = (id: string, path: string, body: string) => {
+            const p = probe({ item: { given: [{ method: 'POST', path, headers: json, body, capture: { token: '$.token' } }] } });
+            p.probe.id = id;
+            return p;
+        };
+        const seeded = one('seeded', '/sessions', '{"email":"seed@example.com","password":"Seeded-1!"}');
+        const ok = [answer(200, { probeId: 'seeded' }), answer(200, { probeId: 'made' })];
+        const account = '{"email":"a@example.com","password":"Made-up-2!"}';
+        const paths = (order: any[]) => accessProvedBy(order, ok, words)?.given.map((g) => g.path);
+
+        it.each([['/register', account], ['/api/v1/auth/signup', account], ['/auth/sign-up', account], ['/users', account], ['/session', '{"email":"a@example.com","password":"Made-up-2!","password_confirmation":"Made-up-2!"}']])('makes its own account, whichever comes first (%s)', (path, body) => {
+            const made = one('made', path, body);
+            expect(paths([seeded, made])).toEqual([path]);
+            expect(paths([made, seeded])).toEqual([path]);
+        });
+        it.each(['/users/login', '/accounts/sign_in', '/register/login', '/auth/token'])('a sign-in under such a word is not one (%s)', (path) => {
+            expect(paths([seeded, one('made', path, account)])).toEqual(['/sessions']);
+        });
+    });
 });

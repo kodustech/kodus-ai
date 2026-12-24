@@ -733,7 +733,9 @@ export function actionRequiredLine(report: RuntimeRunReport, check: Pick<CheckOu
         const hosts = report.prEgressDenied.hosts.map((h) => code(h)).join(', ');
         return `This check waits for you: the network policy denied this PR's machine ${hosts}, which main booted without, so this is a host to allow, not a regression. Allow it for the environment from the blocker on the ${link('Run page', links.run)}, then ${again}. A fork's code never gets approved hosts: a maintainer reviews a fork by hand.`;
     }
-    return `This check waits for you: Kody could not decide everything this pull request changes. Read what is left on the ${link('Run page', links.run)}, then ${again} once it is fixed.`;
+    const left = `This check waits for you: Kody could not decide everything this pull request changes. Read what is left on the ${link('Run page', links.run)}`;
+    // Another Run would end the same: nothing here can be fixed.
+    return onlyUndeliveredOf(report) ? `${left}.` : `${left}, then ${again} once it is fixed.`;
 }
 
 /** The coverage id of a probe that reached none of the diff's entry points (S-32). */
@@ -1345,6 +1347,10 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     not_reached: (n) => `${n} not reached before the Run stopped`,
 };
 
+/** The withheld accounts, when they are all that keeps a partly tested Run from a verdict. */
+const onlyUndeliveredOf = (report: RuntimeRunReport) =>
+    report.state === 'partly_tested' && report.uncovered.length > 0 && !exercisedShortfallOf(report) && report.uncovered.every((u) => stoppedByUndelivered(u, report.undeliveredAccounts)) ? undeliveredOf(report) : undefined;
+
 function partlyTestedCheckLine(report: RuntimeRunReport): string {
     if (!report.paths.length && !report.uncovered.length) {
         return 'Nothing in this pull request that Kody can call: no route, job or command.';
@@ -1362,6 +1368,8 @@ function partlyTestedCheckLine(report: RuntimeRunReport): string {
     if (!report.uncovered.length && shortfall) return `${shortfall}.`;
     if (shortfall) causes.push(shortfall);
     const head = `${plural(report.uncovered.length, 'path')} without a verdict out of ${report.paths.length + report.uncovered.length}`;
+    const undelivered = onlyUndeliveredOf(report);
+    if (undelivered) return `${head}: ${undelivered.causeText}. ${undelivered.fix}`;
     return causes.length ? `${head}: ${causes.join(', ')}.` : `${head}.`;
 }
 
