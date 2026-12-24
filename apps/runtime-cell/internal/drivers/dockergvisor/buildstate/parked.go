@@ -2,6 +2,7 @@ package buildstate
 
 import (
 	"errors"
+	"fmt"
 	"os"
 )
 
@@ -29,7 +30,9 @@ type parkedWork struct {
 // parkView takes a released view out of the tree and parks its deletion, and
 // the state's next spare, until its machine is gone. Nothing reads the view
 // any more (it is unmounted, and a clone shares no file with the state).
-func (s *Store) parkView(st State) {
+// spareNow: the spare does not wait, and the caller makes it. Decided with the
+// parking, so a machine that goes meanwhile never leaves the state without one.
+func (s *Store) parkView(st State) (spareNow bool) {
 	s.mu.Lock()
 	trash, err := s.trashLocked(st.overlay, "view")
 	if s.live[st.machine] {
@@ -37,7 +40,7 @@ func (s *Store) parkView(st State) {
 		if w.envs == nil {
 			w.envs = map[string]bool{}
 		}
-		if !s.siblings[st.machine] {
+		if spareNow = s.siblings[st.machine]; !spareNow {
 			w.envs[st.env] = true
 		}
 		if err == nil {
@@ -53,6 +56,7 @@ func (s *Store) parkView(st State) {
 		// Not in the trash: removed here.
 		_ = os.RemoveAll(st.overlay)
 	}
+	return spareNow
 }
 
 // MachineMade notes a machine whose end MachineGone will say. Its creation says
@@ -77,12 +81,6 @@ func (s *Store) MachineBuildsSeveral(machine string) {
 	s.mu.Lock()
 	s.siblings[machine] = true
 	s.mu.Unlock()
-}
-
-func (s *Store) buildsSeveral(machine string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.siblings[machine]
 }
 
 // MachineGone lets the work parked under a destroyed machine go: the next
@@ -151,8 +149,12 @@ func (s *Store) dropParkedBelowFloor() error {
 	if s.minFree <= 0 || s.freeBytes == nil || len(s.parkedTrash()) == 0 {
 		return nil
 	}
-	if free, err := s.freeBytes(s.views); err != nil || free >= s.minFree {
-		return nil //nolint:nilerr // a disk that cannot be read is not under the floor: evictCheapest reads it too
+	free, err := s.freeBytes(s.views)
+	if err != nil {
+		return fmt.Errorf("buildstate: free space of the views: %w", err)
+	}
+	if free >= s.minFree {
+		return nil
 	}
 	return s.DropParked()
 }

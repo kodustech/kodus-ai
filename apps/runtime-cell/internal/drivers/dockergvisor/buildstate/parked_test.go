@@ -276,3 +276,38 @@ func TestTheWatchdogTakesTheParkedViews(t *testing.T) {
 		t.Fatalf("the spare no longer waits, or the trash is still marked: %v %v", st.parked, st.removing)
 	}
 }
+
+// Whether a disk is short is not known when it cannot be read: the sweep says
+// so, and the views wait.
+func TestAnUnreadableDiskIsSaidAndDropsNothing(t *testing.T) {
+	st, _, trash := parkedView(t)
+	st.WaitSpares()
+	unreadable := errors.New("statfs: input/output error")
+	st.minFree = 100
+	st.freeBytes = func(string) (int64, error) { return 0, unreadable }
+	if err := st.dropParkedBelowFloor(); !errors.Is(err, unreadable) {
+		t.Fatalf("err %v", err)
+	}
+	if deleted(trash) {
+		t.Fatal("the view went without the disk being short")
+	}
+}
+
+// A machine destroyed as its first build lets the view go: the spare was decided
+// with the parking, so it is made whether the machine is still there or not.
+func TestAMachineThatGoesAsItsBuildEndsLeavesTheSpareToMake(t *testing.T) {
+	st, _, _ := parkedView(t)
+	st.WaitSpares()
+	st.MachineMade("m-two")
+	st.MachineBuildsSeveral("m-two")
+	view, ok := st.Acquire(context.Background(), pr("m-two"))
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	now := st.parkView(view)
+	st.MachineGone("m-two")
+	st.unlock(view.env, false)
+	if !now || st.due[view.env] {
+		t.Fatalf("spare now %v, due later %v: want one of them, decided at the parking", now, st.due[view.env])
+	}
+}

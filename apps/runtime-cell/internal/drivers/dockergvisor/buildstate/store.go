@@ -356,6 +356,7 @@ func (s *Store) stateCount() int {
 
 func (s *Store) Release(st State) {
 	seeds := st.Mode == ModeSeed
+	spareNow := seeds || !s.parkViews
 	if !seeds {
 		// The upper layer goes only once nothing is mounted on it: removing
 		// through a live overlay would delete what the build sees.
@@ -368,7 +369,7 @@ func (s *Store) Release(st State) {
 			return
 		}
 		if s.parkViews {
-			s.parkView(st)
+			spareNow = s.parkView(st)
 		} else {
 			s.removeView(st)
 		}
@@ -379,7 +380,7 @@ func (s *Store) Release(st State) {
 		s.recordRebuild(st.env, s.clock.Now().Sub(st.since))
 	}
 	s.unlock(st.env, seeds)
-	if seeds || !s.parkViews || s.buildsSeveral(st.machine) {
+	if spareNow {
 		// The next build of this environment finds its view made. Where views
 		// are parked, that waits for the view's machine to go, unless the
 		// machine has another build to run (parked.go).
