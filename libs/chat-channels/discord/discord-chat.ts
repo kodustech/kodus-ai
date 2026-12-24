@@ -1,5 +1,7 @@
 import type { ActionEvent, Author, Logger, Message, Thread } from 'chat';
 
+import { Agent } from 'undici';
+
 import type { createLogger } from '@libs/core/log/logger';
 
 import type { ChatIdentity, OutgoingChatMessage } from '../chat-channels.types';
@@ -257,11 +259,17 @@ export async function openDiscordChat(options: DiscordChatOptions) {
 
 /** ESM only, so loaded when used (see `externals` in webpack.config.js). */
 async function loadSdk() {
-    const [chat, discord, state] = await Promise.all([
+    const [{ DefaultRestOptions }, chat, discord, state] = await Promise.all([
+        import('discord.js'),
         import('chat'),
         import('@chat-adapter/discord'),
         import('@chat-adapter/state-pg'),
     ]);
+    // discord.js was made for an undici that speaks HTTP/1.1. The version this
+    // repo pins also speaks HTTP/2, whose headers discord.js cannot read.
+    Object.assign(DefaultRestOptions, {
+        agent: new Agent({ allowH2: false }),
+    });
     return { chat, discord, state };
 }
 

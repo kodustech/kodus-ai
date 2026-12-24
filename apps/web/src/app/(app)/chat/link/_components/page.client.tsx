@@ -63,8 +63,8 @@ export function ChatLinkClient({ token }: { token: string }) {
                 </div>
                 <Code value={approve.data} />
                 <p className="text-text-tertiary text-center text-xs text-pretty">
-                    Never give this code to someone else: whoever uses it acts
-                    in Kodus as you.
+                    If someone else sent you the link, don&apos;t give them this
+                    code: they would act in Kodus as you.
                 </p>
             </Shell>
         );
