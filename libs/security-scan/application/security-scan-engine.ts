@@ -713,6 +713,7 @@ export class SecurityScanEngine {
                     : typical.tokens,
             ),
             inFlight: 0,
+            ended: 0,
         };
         this.trace = emptyTrace(LENS_MAX_STEPS);
         let forecast: PlanForecast | undefined = params.forecast;
@@ -1465,6 +1466,7 @@ export class SecurityScanEngine {
     private gate = {
         ledger: new LensCostLedger(),
         inFlight: 0,
+        ended: 0,
     };
 
     /** At which step this run's lenses ended and its findings appeared. */
@@ -2006,6 +2008,7 @@ export class SecurityScanEngine {
             headroom?.left,
             this.gate.inFlight,
             checks,
+            !this.gate.ended,
         );
     }
 
@@ -2203,6 +2206,7 @@ export class SecurityScanEngine {
                         return out;
                     } finally {
                         this.gate.inFlight -= classes.length;
+                        this.gate.ended++;
                         this.waiting.splice(0).forEach((wake) => wake());
                     }
                 };

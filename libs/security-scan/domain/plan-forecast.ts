@@ -588,10 +588,12 @@ export class LensCostLedger {
         inFlight: number,
         /** Checks the run about to start holds. */
         checks = 1,
+        /** None has ended yet, not even one that told no cost. */
+        first = !this.count,
     ): boolean {
         if (headroom === undefined) return true;
         if (!this.ready) {
-            if (!this.expected || (!inFlight && !this.count)) return true;
+            if (!this.expected || (!inFlight && first)) return true;
             // What lenses really cost, as soon as one says.
             const each = this.max || this.expected;
             return headroom - inFlight * each >= each * checks;
