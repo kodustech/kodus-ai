@@ -1,3 +1,5 @@
+import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
+
 import { GetPRsUseCase } from './get-prs.use-case';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -122,5 +124,24 @@ describe('GetPRsUseCase', () => {
             repository: gitlab,
         });
         expect(integrationService.find).not.toHaveBeenCalled();
+    });
+
+    it('says the state of each pull request and asks only for the one wanted', async () => {
+        codeManagementService.getPullRequests.mockResolvedValue([
+            { ...pr(7, gitlab), state: PullRequestState.OPENED },
+        ]);
+
+        const result = await useCase.execute({
+            teamId,
+            repositoryId: gitlab.id,
+            state: PullRequestState.OPENED,
+        });
+
+        expect(result).toEqual([
+            expect.objectContaining({ pull_number: 7, state: 'open' }),
+        ]);
+        expect(
+            codeManagementService.getPullRequests.mock.calls[0][0].filters,
+        ).toMatchObject({ state: 'open' });
     });
 });

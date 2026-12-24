@@ -5,6 +5,7 @@ import { Request } from 'express';
 
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
+import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
@@ -40,6 +41,7 @@ export class GetPRsUseCase implements IUseCase {
         repositoryId?: string;
         repositoryName?: string;
         repository?: string;
+        state?: PullRequestState;
     }) {
         try {
             const { teamId } = params;
@@ -81,6 +83,7 @@ export class GetPRsUseCase implements IUseCase {
                 number: params.number,
                 title: params.title,
                 url: params.url,
+                state: params.state,
             };
 
             const pullRequests = repository
@@ -281,6 +284,7 @@ export class GetPRsUseCase implements IUseCase {
                 pull_number: pr.number,
                 title: pr?.message || pr?.title,
                 url: pr.prURL,
+                state: pr.state,
             };
         });
 
