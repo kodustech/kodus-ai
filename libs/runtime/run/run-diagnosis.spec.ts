@@ -233,7 +233,7 @@ describe('an account the machines could not receive', () => {
     ])('is the cause, never an account to create (%s)', (_how, uncovered) => {
         const d = partly({ uncovered: [uncovered] });
         expect(d.causeText).toContain('could not reach the test machines');
-        expect(d.fix).toContain('Nothing to change in the pull request');
+        expect(d.fix).toContain('Nothing in the pull request causes it');
         // Said once: the note repeats a cause only when another one leads.
         expect(d.notes.filter((n) => n.code === 'accounts_not_delivered')).toEqual([]);
         const without = partly({ uncovered: [uncovered], undeliveredAccounts: undefined });

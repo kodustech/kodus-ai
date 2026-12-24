@@ -130,6 +130,51 @@ describe('a sign-in is what sends an account', () => {
             expect(paths([seeded, one('made', path, account)])).toEqual(['/sessions']);
         });
     });
+
+    describe('what a request sends once signed in is no account of its own', () => {
+        const bearer = { ...json, Authorization: 'Bearer {{token}}' };
+        const post = (path: string, body: any, over: any = {}) => ({ method: 'POST', path, headers: json, body: JSON.stringify(body), ...over });
+        const seed = { email: 'seed@example.com', password: 'Seeded-1!' };
+        const mine = { email: 'a@example.com', password: 'Made-up-2!' };
+        const token = { capture: { token: '$.token' } };
+        const chain = (id: string, given: any[], headers: any = { Authorization: 'Bearer {{token}}' }) => {
+            const p = probe({ spec: { headers }, item: { given } });
+            p.probe.id = id;
+            return p;
+        };
+        const signUp = chain('made', [post('/register', mine), post('/sessions', mine, token), { method: 'GET', path: '/teams' }]);
+        const paths = (order: any[]) => accessProvedBy(order, order.map((p) => answer(200, { probeId: p.probe.id })), words)?.given.map((g) => g.path);
+
+        it.each([
+            ['an administrator who creates a user', [post('/sessions', seed, token), post('/users', mine, { headers: bearer })]],
+            ['the same in a cookie', [post('/sessions', seed, token), post('/users', mine, { headers: { ...json, Cookie: 'sid={{token}}' } })]],
+            ['a password confirmed again', [post('/sessions', seed, token), post('/session', { password: seed.password }, { headers: bearer })]],
+            ['a user an administrator made, who then signs in', [post('/sessions', seed, { capture: { admin: '$.token' } }), post('/users', mine, { headers: { ...json, Authorization: 'Bearer {{admin}}' } }), post('/sessions', mine, token)]],
+            ['a sign-up beside the session of another account', [post('/sessions', seed, token), post('/register', mine)]],
+        ])('%s never replaces a sign-up, whichever comes first', (_what, given) => {
+            const other = chain('other', given);
+            expect(paths([other, signUp])).toEqual(['/register', '/sessions', '/teams']);
+            expect(paths([signUp, other])).toEqual(['/register', '/sessions', '/teams']);
+            // Alone it is still a way in.
+            expect(paths([other])).toHaveLength(given.length);
+        });
+
+        const seeded = chain('seeded', [post('/sessions', seed, token)]);
+        const visit = { method: 'GET', path: '/session', capture: { visitor: '$.id', csrf: '$.csrf' } };
+        const guest = { headers: { ...json, 'Cookie': 'sid={{visitor}}', 'X-XSRF-TOKEN': '{{csrf}}' } };
+        it.each([
+            ['a session of a guest', [visit, post('/register', mine, { ...guest, ...token })]],
+            ['the anti-forgery token of an earlier answer', [post('/session', seed, { capture: { csrf: '$.csrf' } }), post('/register', mine, { headers: { ...json, 'X-XSRF-TOKEN': '{{csrf}}' }, ...token })]],
+            ['the account it made, which then confirms its password', [post('/register', mine, token), post('/session', { password: mine.password }, { headers: bearer })]],
+        ])('a sign-up sent with %s still makes its own', (_what, given) => {
+            const made = chain('made', given);
+            expect(paths([seeded, made])).toHaveLength(2);
+            expect(paths([made, seeded])).toHaveLength(2);
+        });
+        it('a sign-in sent with a session of a guest is still kept', () => {
+            expect(paths([chain('p', [visit, post('/sessions', seed, { ...guest, ...token })])])).toEqual(['/session', '/sessions']);
+        });
+    });
 });
 
 describe('names are kept in a closed shape too', () => {

@@ -340,9 +340,9 @@ describe("a test account the machines could not receive", () => {
     ])("is not asked for again (%j)", (cause) => {
         const entry = { entryPoint: "POST /api/admin/users", ...cause };
         const held = row(entry, ["admin"]);
-        expect(plainText(held.detail)).toContain("Nothing to change in the pull request");
+        expect(plainText(held.detail)).toContain("Nothing in the pull request causes it");
         expect(held.action).toBeUndefined();
-        expect(plainText(row(entry).detail)).not.toContain("Nothing to change in the pull request");
+        expect(plainText(row(entry).detail)).not.toContain("Nothing in the pull request causes it");
     });
     it("does not hide an account that was sent and refused", () => {
         const refused = { entryPoint: "GET /a", reason: "inconclusive", inconclusiveCause: "not_authenticated", refusedRole: "viewer" };

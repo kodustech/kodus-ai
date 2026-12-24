@@ -2203,7 +2203,7 @@ describe('test accounts the machines could not receive', () => {
         const body = renderReportComment(of({ undeliveredAccounts: ['admin'] }), links);
         for (const text of [reasons, body]) {
             expect(text).toContain('could not reach the test machines');
-            expect(text).toContain('Nothing to change in the pull request');
+            expect(text).toContain('Nothing in the pull request causes it');
             expect(text).not.toMatch(/Add (or check )?(a|the) Header|Fix what it names/);
         }
         for (const { entryPoint } of entries) expect(reasons).toContain(entryPoint);
@@ -2229,6 +2229,25 @@ describe('test accounts the machines could not receive', () => {
             for (const text of texts({ uncovered: mixed })) expect(text).toContain('once it is fixed');
             const few = { summary: { measured: true, exercised: 1, changed: 10, threshold: 0.8 }, files: [] } as never;
             for (const text of texts({ paths: passed, exercised: few })) expect(text).toContain('once it is fixed');
+        });
+        it.each<[string, Partial<RuntimeRunReport>]>([
+            ['an answer that is not what the PR describes', { intent: { state: 'checked', assertions: 1, held: 0, described: [], mismatches: [{ probeId: 'p1', request: 'GET /health', quote: 'answers 200', source: 'description', assertion: 'status is 200', expected: '200', received: '500' }] } }],
+            ['a blocked outbound request', { blockedOutbound: [{ host: 'telemetry.example.test' }] as never }],
+            ['a kept check that did not run', { keptChecks: { notRun: [{ title: 'orders', reason: 'not_sent' }] } as never }],
+            ['an untested dependency change', { dependencyChangeUntested: true as never }],
+            ['a regression not proven', { paths: [{ entryPoint: 'GET /health', verdict: 'finding', intent: 'unintended', base: { status: 200 }, pr: { status: 500 }, proof: {} }] as never }],
+        ])('are not the only one beside %s', (_what, patch) => {
+            const [body, summary] = texts({ paths: passed, ...patch });
+            for (const text of [body, summary]) {
+                expect(text).toContain('once it is fixed');
+                expect(text).not.toContain('Nothing to change in the pull request');
+            }
+        });
+        it('are not the only one beside a host the network policy denied', () => {
+            for (const text of texts({ paths: passed, prEgressDenied: { hosts: ['registry.example.test'] } })) {
+                expect(text).toContain('a host to allow');
+                expect(text).not.toContain('Nothing to change in the pull request');
+            }
         });
     });
 
