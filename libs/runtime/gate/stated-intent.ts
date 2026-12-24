@@ -8,6 +8,7 @@ import {
     intentAssertionText,
     isRouteInvariant,
     KODY_SUMMARY_SOURCE,
+    orderable,
     parseEveryPath,
     type StatedIntent,
 } from '@libs/runtime/contracts/probe-assertions';
@@ -418,7 +419,9 @@ function reorderedAsStated(differing: string[], steps: readonly GateStep[], prRo
         // A held `sorted` leaves no position open only when its field tells every element apart: with a tie, the text does not say which comes first.
         const orderStated = orders.some((o) => {
             if (JSON.stringify(o.array) !== JSON.stringify(at)) return false;
-            const keys = pr.map((e) => JSON.stringify(o.element.reduce<any>((v, seg) => v?.[seg], JSON.parse(e))));
+            const values = pr.map((e) => o.element.reduce<any>((v, seg) => v?.[seg], JSON.parse(e)));
+            // Read as `sorted` reads them: two spellings of one instant are a tie.
+            const keys: Array<number | string | undefined> = orderable(values) ?? values.map((v) => JSON.stringify(v));
             return keys.every((k) => k !== undefined) && new Set(keys).size === keys.length;
         });
         return orderStated || pr.every((_, i) => positionRead(i));

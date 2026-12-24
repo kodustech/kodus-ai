@@ -147,7 +147,7 @@ export class IntentAuthor implements StatedIntentAuthor {
                         const fixed = await Promise.race([ask([...messages, { role: 'user', content: repairMessage }], { signal, deadline: now + timeoutMs }), abortOf(signal)]);
                         usage = { inputTokens: usage.inputTokens + fixed.usage.inputTokens, outputTokens: usage.outputTokens + fixed.usage.outputTokens };
                         turns.push({ ...turnOf(fixed), repair: true });
-                        const merged = withRepairedProbes(res.text, checked, fixed.text);
+                        const merged = withRepairedProbes(res.text, checked, fixed.text, input);
                         const rechecked = checkIntentProbes(merged.text, input);
                         // A probe asked only for a stronger check was already kept: it counts as repaired once nothing is asked of it again.
                         const weak = (c: typeof checked) => (c.repairable ?? []).filter((r) => r.kept).length;

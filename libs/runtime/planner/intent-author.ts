@@ -340,6 +340,18 @@ const hasToken = (text: string, value: string) => {
     return new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(value)}${plural}(?![A-Za-z0-9_])`).test(text);
 };
 
+/** The first `max` characters of a text, never half of a character outside the BMP. */
+const cutCodePoints = (s: string, max: number) => Array.from(s).slice(0, max).join('');
+
+/** A percent-encoded text decoded, or as it is when its encoding is malformed (`/orders/%`). */
+const decoded = (s: string) => {
+    try {
+        return decodeURIComponent(s);
+    } catch {
+        return s;
+    }
+};
+
 /** A request's values by the key that names each: query values, JSON body leaves (by their own key) and path params of a matching entry point. */
 function requestValues(request: { method: string; path: string; body?: unknown }, entryPoints: IntentAuthorInput['entryPoints']): Array<{ key: string; value: string }> {
     const out: Array<{ key: string; value: string }> = [];
@@ -365,7 +377,7 @@ function requestValues(request: { method: string; path: string; body?: unknown }
         const declared = m?.[2].split('/');
         if (!m || m[1] !== request.method || declared!.length !== segments.length) continue;
         if (!declared!.every((d, i) => d.startsWith(':') || d === segments[i])) continue;
-        declared!.forEach((d, i) => d.startsWith(':') && out.push({ key: d.slice(1), value: decodeURIComponent(segments[i]) }));
+        declared!.forEach((d, i) => d.startsWith(':') && out.push({ key: d.slice(1), value: decoded(segments[i]) }));
         break;
     }
     return out;
@@ -377,19 +389,15 @@ function requestValues(request: { method: string; path: string; body?: unknown }
  * (kr-shop #12: `GET /orders/:id` sent as is, 400 on both sides). It is in the text, so `inventedValue` lets it through.
  */
 const PLACEHOLDER = /^(?::[A-Za-z_]\w*|\{\{?[^{}]+\}?\}|<[^<>]+>|[NXYZ])$/;
-const decoded = (s: string) => {
-    try {
-        return decodeURIComponent(s);
-    } catch {
-        return s;
-    }
-};
 const isPlaceholderSegment = (s: string) => PLACEHOLDER.test(decoded(s)) && !/^[A-Z]$/.test(s);
 
 /** The first placeholder a request sends as a value: a path segment, a query value or a leaf of its JSON body. */
 function placeholderOf(request: { method: string; path: string; body?: unknown }, entryPoints: IntentAuthorInput['entryPoints']): string | undefined {
-    const segment = request.path.split('?')[0].split('/').map(decoded).find(isPlaceholderSegment);
-    return segment ?? requestValues(request, entryPoints).find(({ value }) => PLACEHOLDER.test(value))?.value;
+    const [route, query] = request.path.split('?');
+    const segment = route.split('/').map(decoded).find(isPlaceholderSegment);
+    // A lone `N`, `X`… is a placeholder only as a query value (`?limit=N`): in a body or a path it may be the value itself (a product code `X`).
+    const inQuery = [...new URLSearchParams(query ?? '').values()].find((v) => PLACEHOLDER.test(v));
+    return segment ?? inQuery ?? requestValues(request, entryPoints).find(({ value }) => PLACEHOLDER.test(value) && !/^[A-Z]$/.test(value))?.value;
 }
 
 /**
@@ -552,8 +560,8 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         if (placeholder || invented) {
             dropped.push({
                 reason: placeholder
-                    ? `${at}: its request sends ${placeholder.slice(0, 60)}, a placeholder and not a value`
-                    : `${at}: its request sends ${invented!.key}=${invented!.value.slice(0, 60)}, which its source never gives`,
+                    ? `${at}: its request sends ${cutCodePoints(placeholder, 60)}, a placeholder and not a value`
+                    : `${at}: its request sends ${invented!.key}=${cutCodePoints(invented!.value, 60)}, which its source never gives`,
             });
             // The sentence is the PR's own: kept as a rule the gate may only lend, never played (it cannot make the data).
             if (source !== KODY_SUMMARY_SOURCE) {
@@ -609,9 +617,12 @@ export function intentRepairMessage(text: string, checked: CheckedIntentProbes):
  * `intent-<n>` in answer order). A repair that is not the JSON asked for, or
  * gives fewer items, leaves the rest as they were. A repaired probe that cites
  * another quote or source, or asserts only a status its sentence never names,
- * is refused (`refused`, with why) and the refused one stays dropped.
+ * is refused (`refused`, with why) and the refused one stays dropped. A probe
+ * that already played (`kept`) is replaced only by a repair that passes the
+ * checks on its own (`input`): a stronger check that fails them leaves the
+ * first one playing.
  */
-export function withRepairedProbes(text: string, checked: CheckedIntentProbes, repairText: string): { text: string; refused: { reason: string }[] } {
+export function withRepairedProbes(text: string, checked: CheckedIntentProbes, repairText: string, input?: IntentAuthorInput): { text: string; refused: { reason: string }[] } {
     const answer = AnswerSchema.safeParse(jsonOf(text));
     const repair = AnswerSchema.safeParse(jsonOf(repairText));
     if (!answer.success || !repair.success) return { text, refused: [] };
@@ -622,7 +633,9 @@ export function withRepairedProbes(text: string, checked: CheckedIntentProbes, r
         if (repaired === undefined || repaired === null) continue;
         const problem = repairProblem(`probe ${r.index + 1}`, answer.data.probes[r.index], repaired);
         if (problem) refused.push({ reason: problem });
-        else probes[r.index] = repaired;
+        else if (r.kept && input && !checkIntentProbes(JSON.stringify({ probes: [repaired] }), input).probes.length) {
+            refused.push({ reason: `probe ${r.index + 1}: the stronger check failed the checks; the first one plays` });
+        } else probes[r.index] = repaired;
     }
     return { text: JSON.stringify({ ...answer.data, probes }), refused };
 }
