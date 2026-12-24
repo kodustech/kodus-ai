@@ -406,11 +406,17 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
         it('that disappears or stops being a number is still a finding', () => {
             expect(run([{ [F]: '2' }, { [F]: '2' }], [{}, {}])).toMatchObject({ verdict: 'finding', differingFields: [F] });
             expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: 'null' }, { [F]: 'null' }])).toMatchObject({ verdict: 'finding', differingFields: [F] });
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: '-1' }, { [F]: '-1' }])).toMatchObject({ verdict: 'finding', differingFields: [F] });
         });
 
         it('does not count toward the masked ceiling', () => {
-            const many = (v: string) => Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`json.checks[${i}].latencyMs`, v]));
+            const many = (v: string) => Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`json.checks.db${i}.latencyMs`, v]));
             expect(run([many('1'), many('2')], [many('3')])).toMatchObject({ verdict: 'not_reproduced' });
+        });
+
+        it('inside an array is compared with the whole array, as the probe records it', () => {
+            const F2 = 'json.checks';
+            expect(run([{ [F2]: '[{"latencyMs":2}]' }, { [F2]: '[{"latencyMs":2}]' }], [{ [F2]: '[{"latencyMs":5}]' }, { [F2]: '[{"latencyMs":5}]' }])).toMatchObject({ verdict: 'finding', differingFields: [F2] });
         });
 
         it.each(['json.duration', 'json.timeout', 'json.bookingTime', 'json.latencyBudget', 'json.maxResponseTime'])('%s can be data of the app: still a finding', (f) => {
