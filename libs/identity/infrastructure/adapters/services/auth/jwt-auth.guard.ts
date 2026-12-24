@@ -62,6 +62,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         return user;
     }
 
+    // oxlint-disable-next-line no-unused-private-class-members -- referenced by the disabled check in handleRpcRequest
     private verifyRabbitMQMessage(message: any): boolean {
         if (
             message &&

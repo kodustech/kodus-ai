@@ -25,7 +25,7 @@ export class JobStatusService implements IJobStatusService {
         @Inject(INBOX_MESSAGE_REPOSITORY_TOKEN)
         private readonly inboxRepository: IInboxMessageRepository,
         @Inject(OUTBOX_MESSAGE_REPOSITORY_TOKEN)
-        private readonly outboxRepository: IOutboxMessageRepository,
+        _outboxRepository: IOutboxMessageRepository,
     ) {}
 
     async getJobStatus(jobId: string) {

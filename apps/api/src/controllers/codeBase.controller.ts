@@ -17,7 +17,7 @@ function replacer(key: any, value: any) {
 export class CodeBaseController {
     constructor(
         @Inject(REQUEST)
-        private readonly request: Request & {
+        _request: Request & {
             user: { organization: { uuid: string } };
         },
     ) {}

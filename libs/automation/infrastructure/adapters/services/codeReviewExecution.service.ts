@@ -1,4 +1,3 @@
-import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 
 import {
@@ -14,7 +13,6 @@ import { AutomationStatus } from '@libs/automation/domain/automation/enum/automa
 export class CodeReviewExecutionService<
     T,
 > implements ICodeReviewExecutionService<T> {
-    private readonly logger = createLogger(CodeReviewExecutionService.name);
     constructor(
         @Inject(CODE_REVIEW_EXECUTION_REPOSITORY)
         private readonly codeReviewExecutionRepository: ICodeReviewExecutionRepository<T>,

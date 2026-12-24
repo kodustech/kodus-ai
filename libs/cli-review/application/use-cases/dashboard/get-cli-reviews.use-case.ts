@@ -1,5 +1,4 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { createLogger } from '@libs/core/log/logger';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
@@ -27,8 +26,6 @@ export interface GetCliReviewsInput {
 export class GetCliReviewsUseCase
     implements IUseCase<GetCliReviewsInput, PaginatedCliReviews>
 {
-    private readonly logger = createLogger(GetCliReviewsUseCase.name);
-
     constructor(
         @Inject(AUTOMATION_EXECUTION_SERVICE_TOKEN)
         private readonly automationExecutionService: IAutomationExecutionService,

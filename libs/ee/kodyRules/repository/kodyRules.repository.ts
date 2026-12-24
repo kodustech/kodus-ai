@@ -77,15 +77,11 @@ function compilerWriteFilter(
 
 @Injectable()
 export class KodyRulesRepository implements IKodyRulesRepository {
-    private readonly kodyRulesValidationService: KodyRulesValidationService;
-
     constructor(
         @InjectModel(KodyRulesModel.name)
         private readonly kodyRulesModel: Model<KodyRulesModel>,
-        kodyRulesValidationService: KodyRulesValidationService,
-    ) {
-        this.kodyRulesValidationService = kodyRulesValidationService;
-    }
+        _kodyRulesValidationService: KodyRulesValidationService,
+    ) {}
 
     getNativeCollection() {
         return this.kodyRulesModel.db.collection('kodyRules');

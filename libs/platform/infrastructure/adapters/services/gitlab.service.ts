@@ -2391,22 +2391,6 @@ export class GitlabService implements Omit<
         }
     }
 
-    private formatDeploymentTypeFromDeploy(workflows) {
-        return {
-            type: 'deployment',
-            madeBy: 'Kody',
-            value: {
-                workflows: workflows.flatMap((repo) =>
-                    repo.productionWorkflows.map((workflow) => ({
-                        id: workflow.id,
-                        name: workflow.name,
-                        repo: repo.repo,
-                    })),
-                ),
-            },
-        };
-    }
-
     async getMergeRequestFromRepository(
         gitlab: InstanceType<typeof Gitlab>,
         projectId: string,
@@ -3390,13 +3374,6 @@ export class GitlabService implements Omit<
             }
             return null;
         }
-    }
-
-    private shouldIndexRepositories(params: any): boolean {
-        return (
-            params.configKey === IntegrationConfigKey.REPOSITORIES &&
-            params?.configValue?.length > 0
-        );
     }
 
     /**

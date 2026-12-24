@@ -19,7 +19,6 @@ export class PullRequestMessagesEntity implements Entity<IPullRequestMessages> {
         hideComments?: boolean;
         suggestionCopyPrompt?: boolean;
     };
-    private readonly _directoryPath?: string;
 
     constructor(pullRequestMessages: IPullRequestMessages) {
         this._uuid = pullRequestMessages.uuid;

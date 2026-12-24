@@ -1,4 +1,3 @@
-import { createLogger } from '@libs/core/log/logger';
 import {
     ForbiddenException,
     Inject,
@@ -161,8 +160,6 @@ interface FindMemoriesResponse extends BaseResponse {
 
 @Injectable()
 export class KodyRulesTools {
-    private readonly logger = createLogger(KodyRulesTools.name);
-
     /**
      * The repository a rule or memory is written for. A credential signed for
      * some repositories writes only for those: with none named it writes for

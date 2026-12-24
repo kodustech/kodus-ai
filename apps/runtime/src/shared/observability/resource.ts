@@ -2,18 +2,18 @@ import { randomUUID } from 'node:crypto';
 
 import type { Attributes, AttributeValue } from '@opentelemetry/api';
 import { SDK_INFO } from '@opentelemetry/core';
-import type { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import type { TracerProvider } from '@opentelemetry/sdk-trace';
 
 // The OpenTelemetry resource of a Runtime process: who emitted a span or a
-// metric. NodeTracerProvider and MeterProvider, used directly (not NodeSDK),
+// metric. TracerProvider and MeterProvider, used directly (not NodeSDK),
 // default to `unknown_service:node` and read no OTEL_* variable for it, so
 // otel.ts hands them this one. The `Resource` interface is the SDK's own
-// (taken from NodeTracerProvider's config type); building it here keeps
+// (taken from TracerProvider's config type); building it here keeps
 // `@opentelemetry/resources` out of package.json (a lockfile change means a
 // dependency install on every dev container that shares the node_modules
 // volume). Attribute names: OpenTelemetry semantic conventions, service.*.
 
-type Resource = NonNullable<NonNullable<ConstructorParameters<typeof NodeTracerProvider>[0]>['resource']>;
+type Resource = NonNullable<NonNullable<ConstructorParameters<typeof TracerProvider>[0]>['resource']>;
 type Env = Record<string, string | undefined>;
 
 export interface RuntimeProcessIdentity {
