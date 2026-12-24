@@ -24,6 +24,7 @@ export function diagnosisOf(current: RuntimeRunProjection | null | undefined, st
         ...(current?.bootTiming ? { bootTiming: current.bootTiming } : {}),
         ...(current?.buildCache ? { buildCache: current.buildCache } : {}),
         ...(current?.coldBuild ? { coldBuild: current.coldBuild } : {}),
+        ...(current?.undeliveredAccounts ? { undeliveredAccounts: current.undeliveredAccounts } : {}),
         ...(current?.uncovered ? { uncovered: current.uncovered } : {}),
         ...(current?.bootFailure ? { bootFailure: current.bootFailure } : {}),
         ...(current?.timeoutCause ? { timeoutCause: current.timeoutCause } : {}),

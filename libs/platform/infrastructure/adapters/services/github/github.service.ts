@@ -10421,6 +10421,47 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    /** The last commits that changed `path`, newest first, up to `ref`: one call. Null when the commit or the repository cannot be seen (404): that is not a file with no history. */
+    async listFileCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        limit: number;
+    }): Promise<Array<{ sha: string; date?: string; message: string }> | null> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const octokit = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            githubAuthDetail,
+        );
+        const owner = await this.ownerFor(
+            params.repository,
+            githubAuthDetail,
+            octokit,
+        );
+        try {
+            const { data } = await octokit.rest.repos.listCommits({
+                owner,
+                repo: params.repository.name,
+                sha: params.ref,
+                path: params.path,
+                per_page: params.limit,
+            });
+            return data.map((c) => ({
+                sha: c.sha,
+                ...(c.commit?.committer?.date
+                    ? { date: c.commit.committer.date }
+                    : {}),
+                message: c.commit?.message ?? '',
+            }));
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) return null;
+            throw error;
+        }
+    }
+
     /** One file at an exact commit (no fallback to another ref). Null on 404 or a directory. */
     /**
      * The commit a submodule's gitlink pins at `path` in `ref`: the contents

@@ -1,6 +1,7 @@
-import { captureFrom, type Given, givenProbeOf, givenRequestText, type GivenVars, probeWithGiven } from '@libs/runtime/contracts/probe-given';
+import { captureFrom, captureHoldOf, fillHoldOf, type Given, type GivenHeld, givenProbeOf, givenRequestText, type GivenVars, probeWithGiven } from '@libs/runtime/contracts/probe-given';
 import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
+import type { ProbeHold } from '@libs/runtime/protocol';
 
 import { prepareRole, type RunRoles } from './probe-roles';
 import { isSecurityViolation } from './security-violation';
@@ -22,8 +23,8 @@ export const GIVEN_MAX_TRIES = 3;
 export const GIVEN_INTERVAL_MS = 1_000;
 
 export type GivenPlayed =
-    /** Every given request answered 2xx: the probe to send, with the captured values written in. */
-    | { probe: Probe }
+    /** Every given request answered 2xx: the probe to send, with the captured values written in. `hold`: the ones the cell keeps and writes itself, to send with every send of this probe. */
+    | { probe: Probe; hold?: ProbeHold }
     /** One did not, or a value it should have answered is missing: the probe is not sent. `failure` says which and how. */
     | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true }
     /** The link or the machine failed: the round ends as that error, as a failed reset does. */
@@ -41,21 +42,27 @@ export async function playGiven(args: {
     roles?: RunRoles;
 }): Promise<GivenPlayed> {
     const vars: GivenVars = {};
+    const held: GivenHeld = {};
     // The image the machine answered on: the gate checks a round against the Run's pin.
     let imageId = '';
     for (let i = 0; i < args.given.length; i++) {
         const r = args.given[i];
-        const toSend = givenProbeOf(args.probe, args.given, i, vars);
-        if (!toSend) return { failure: `given request ${i + 1} (${givenRequestText(r)}) could not be written: a value it uses was not captured`, imageId };
+        const toSend = givenProbeOf(args.probe, args.given, i, vars, held);
+        if (!toSend) return { failure: `given request ${i + 1} (${givenRequestText(r)}) could not be written: a value it uses was not captured, or reads as a placeholder itself`, imageId };
         let status: number | undefined;
         let body = '';
+        let kept: string[] = [];
+        let answeredBy = '';
+        const capture = captureHoldOf(r);
+        const fill = fillHoldOf(toSend, held);
+        const hold: ProbeHold | undefined = capture || fill ? { ...(capture ? { capture } : {}), ...(fill ? { fill } : {}) } : undefined;
         // The header of its role, read from the machine this request goes to; never sent as `role`. Try GIVEN_MAX_TRIES is no send's: its step id is the read's.
         const prepared = await prepareRole(args.roles, { env: args.env, claimId: args.claimId, probe: toSend, stepId: args.stepIdOf(i, GIVEN_MAX_TRIES) });
         if ('error' in prepared) return { error: prepared.error };
         if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId, ...(prepared.withheld ? { withheld: true as const } : {}) };
         for (let t = 0; t < GIVEN_MAX_TRIES; t++) {
             // Masked the moment it comes back: nothing below reads a role value.
-            const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t));
+            const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t), undefined, hold);
             const out = args.roles ? args.roles.redact(sent) : sent;
             if (isSecurityViolation(out) || isEnvError(out)) return { error: out };
             // No answer from a lost link or a machine that went down: the round is unhealthy, which the gate reads as such, never as a given failure.
@@ -64,14 +71,21 @@ export async function playGiven(args: {
             imageId = out.imageId;
             status = out.http?.status;
             body = out.http?.body ?? '';
+            kept = out.held ?? [];
+            answeredBy = args.stepIdOf(i, t);
             if (status === undefined || !sendAgain(r.method, status)) break;
             if (t < GIVEN_MAX_TRIES - 1) await args.sleep(GIVEN_INTERVAL_MS);
         }
         if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId };
-        const captured = captureFrom(r, body);
+        const captured = captureFrom(r, body, kept);
+        if ('masked' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} with ${captured.masked} masked, and this machine cannot keep it for the next request (it keeps none under 8 characters)`, imageId };
         if ('missing' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} without a value for ${captured.missing} at ${r.capture?.[captured.missing]}`, imageId };
         Object.assign(vars, captured.vars);
+        // A name captured twice is its last value, wherever that one is.
+        for (const name of Object.keys(captured.vars)) delete held[name];
+        for (const name of kept) if (name in (r.capture ?? {})) held[name] = answeredBy;
     }
-    const probe = probeWithGiven(args.probe, vars);
-    return probe ? { probe } : { failure: 'the probe could not be written: a value it uses was not captured', imageId };
+    const probe = probeWithGiven(args.probe, vars, held);
+    const fill = probe ? fillHoldOf(probe, held) : undefined;
+    return probe ? { probe, ...(fill ? { hold: { fill } } : {}) } : { failure: 'the probe could not be written: a value it uses was not captured, or reads as a placeholder itself', imageId };
 }

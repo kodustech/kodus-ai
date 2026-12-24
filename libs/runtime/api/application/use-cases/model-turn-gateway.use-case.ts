@@ -88,6 +88,64 @@ const refusalOf = (plan: CallPlan | undefined): BudgetRefusal =>
         ? { exhausted: plan.exhausted, spent: plan.spent, limit: plan.limit }
         : { exhausted: 'run', spent: 0, limit: 0 };
 
+/** Answers that say the provider refused the request and ran no model: too many requests, or no service. */
+const REFUSED_STATUS = new Set([429, 503]);
+
+/**
+ * Whether every one of `attempts` failed calls was refused by the provider. Read from the statuses of the error's own calls
+ * (a retry error lists them); one with another status, or fewer than the attempts, is not known, and is not refused.
+ */
+function allRefused(error: unknown, attempts: number): boolean {
+    const statuses: number[] = [];
+    const walk = (e: any, depth: number): void => {
+        if (!e || typeof e !== 'object' || depth > 5) return;
+        if (typeof e.statusCode === 'number') statuses.push(e.statusCode);
+        else if (Array.isArray(e.errors)) e.errors.forEach((inner: unknown) => walk(inner, depth + 1));
+        else walk(e.cause, depth + 1);
+    };
+    walk(error, 0);
+    return attempts > 0 && statuses.length === attempts && statuses.every((s) => REFUSED_STATUS.has(s));
+}
+
+/** Every string of a JSON value with its tokens masked. */
+function masked(value: unknown): unknown {
+    if (typeof value === 'string') return redactPatterns(value).text;
+    if (Array.isArray(value)) return value.map(masked);
+    if (value && typeof value === 'object')
+        return Object.fromEntries(
+            Object.entries(value).map(([k, v]) => [k, masked(v)]),
+        );
+    return value;
+}
+
+/**
+ * The answer with the tokens it wrote into a tool call masked, so one written
+ * out in a command costs that command and not the plan: the token still never
+ * leaves here. Text and reasoning are not rewritten (they may be signed): a
+ * token there refuses the turn, and so does a canary anywhere.
+ */
+function withoutCalledTokens<T>(generation: T): T {
+    const content = (generation as { content?: unknown[] })?.content;
+    if (!Array.isArray(content)) return generation;
+    return {
+        ...generation,
+        content: content.map((part) => {
+            const p = part as { type?: string; input?: unknown };
+            if (p?.type !== 'tool-call') return part;
+            // Clean, or not one of ours to read: as it is. A string is JSON, masked value by value (a rule over the
+            // encoded text can eat an escape); one that is not JSON throws, and the turn is refused as before.
+            if (!redactPatterns(JSON.stringify(p.input) ?? '').count) return part;
+            return {
+                ...p,
+                input:
+                    typeof p.input === 'string'
+                        ? JSON.stringify(masked(JSON.parse(p.input)))
+                        : masked(p.input),
+            };
+        }),
+    };
+}
+
 /** Fixed planner model turns only. No tool callback or model credential crosses this boundary. */
 @Injectable()
 export class RuntimeModelTurnGatewayUseCase {
@@ -318,6 +376,7 @@ export class RuntimeModelTurnGatewayUseCase {
                             await this.usage.cancel(held.reservationId);
                             return;
                         }
+                        if (result.outcome === 'failed') failedHolds.push(held.reservationId);
                         const u = result.usage;
                         if (result.outcome === 'completed' && u) {
                             add(measuredInput, u.inputTokens, [
@@ -374,6 +433,8 @@ export class RuntimeModelTurnGatewayUseCase {
                 };
             },
         };
+        // Attempts that failed, still held: released only when the provider refused them all.
+        const failedHolds: string[] = [];
         // The provider answered without asking for an attempt: a raw call may
         // have run unmetered, so the turn's reservation is kept.
         let bypassed = false;
@@ -437,7 +498,7 @@ export class RuntimeModelTurnGatewayUseCase {
                 {
                     v: 1,
                     scope: request.scope,
-                    generation,
+                    generation: withoutCalledTokens(generation),
                     budget: {
                         remainingTokens,
                         usageBasis: complete
@@ -451,7 +512,11 @@ export class RuntimeModelTurnGatewayUseCase {
                 request,
             );
             const encoded = JSON.stringify(response.generation);
-            if (containsCanary(encoded, canaries)) {
+            // The raw answer too: masking a token must never hide a canary written inside it.
+            if (
+                containsCanary(encoded, canaries) ||
+                containsCanary(JSON.stringify(generation), canaries)
+            ) {
                 canaryFound = true;
                 throw new Error('restricted model response');
             }
@@ -470,7 +535,10 @@ export class RuntimeModelTurnGatewayUseCase {
                 await this.usage
                     .cancel(reservation.reservationId)
                     .catch(() => undefined);
-            // Every started raw attempt is already measured or conservatively
+            if (allRefused(e, failedHolds.length))
+                // A release that fails keeps the reservation: the safe side.
+                await Promise.allSettled(failedHolds.map((id) => this.usage.cancel(id)));
+            // Every other started raw attempt is already measured or conservatively
             // retained. Pending receipts never authorize another provider call.
             if (canaryFound)
                 throw new ForbiddenException({

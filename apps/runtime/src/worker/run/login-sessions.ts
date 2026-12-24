@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 
-import { isLoginPathFailure, LOGIN_SESSION_LIMITS, SessionOpenRequestSchema } from '@libs/runtime/contracts/login-session';
+import { isLoginPathFailure, sessionRequestOf } from '@libs/runtime/contracts/login-session';
 import type { EnvironmentRuntime } from '@libs/runtime/environment';
 
 import type { LoginScope, LoginScripts } from './pg-login-scripts';
@@ -17,7 +17,7 @@ export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts;
     a.roles.attachSessions(async (env, claimId, role, stepId) => {
         const script = await a.scripts.get({ ...a.scope, role }, a.recipeDigest);
         if (!script || !env.openSession) return { ok: false, code: 'unavailable' };
-        const request = SessionOpenRequestSchema.safeParse({ role, script, viewport: { width: 1280, height: 800 }, timeoutMs: LOGIN_SESSION_LIMITS.timeoutMs });
+        const request = sessionRequestOf(role, script);
         if (!request.success) return { ok: false, code: 'placeholder_refused' };
         // Every sign-in is its own step: a resumed workflow signs in again (safe: no data changes), and the hub and the cell keep a
         // step id once, so a repeated id would be refused (hub) or acknowledged without running (cell) instead of signing in.

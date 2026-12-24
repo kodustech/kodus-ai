@@ -53,7 +53,7 @@ async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, sn
     const acquire = h.deps.env.acquire.bind(h.deps.env);
     h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => {
         const c = await acquire(...a);
-        return 'claimId' in c ? { ...c, capabilities: { ...c.capabilities, loginSessions: 'v1' as const } } : c;
+        return 'claimId' in c ? { ...c, capabilities: { ...c.capabilities, environmentBindings: 'v1' as const, loginSessions: 'v1' as const } } : c;
     };
     tweak?.(h);
     await h.projection.upsert(req.runId, { runId: req.runId } as never).catch(() => undefined);
@@ -88,12 +88,13 @@ describe('learned login in a Run', () => {
         expect(report).toContain('login of role');
         expect(out.result).toBeDefined();
     });
-    it('a canary in what the cell returns from an exploration stops the learning: nothing is stored as learned', async () => {
+    it.each([['the page Kody opens first', 0, []], ['a page the model asks for', 1, ['Stopped: the login cannot go on.']]])('a canary in %s stops the learning: nothing is stored as learned', async (_where, clean, reads) => {
         const seen: string[] = [];
-        const out = await run(async (_p, handle) => { seen.push(await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })); await handle('save_login', script); }, ['open', 'open', 'open'], (c) => `page ${c}`);
+        let pages = 0;
+        const out = await run(async (_p, handle) => { seen.push(await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })); await handle('save_login', script); }, ['open', 'open', 'open'], (c) => (pages++ < clean ? 'a sign-in page' : `page ${c}`));
         expect(out.store.has('admin')).toBe(false);
         // The model reads a fixed stop, never the canary nor the error: the SDK would hand a thrown error back to the model.
-        expect(seen).toEqual(['Stopped: the login cannot go on.']);
+        expect(seen).toEqual(reads);
         // The Run halts on it as on a canary anywhere else: a security event, no probe after it.
         expect(out.result).toMatchObject({ state: 'halted' });
         expect(await out.h.projection.get(out.req.runId)).toMatchObject({ state: 'halted', securityEvent: { kind: 'canary', where: 'llm_prompt' } });
@@ -151,6 +152,53 @@ describe('learned login in a Run', () => {
         expect(called).toBe(false);
         expect(stopped.store.has('admin')).toBe(false);
     });
+    // Regression: an account whose login failed was learned again after the plan, at minutes a time.
+    it('an account the planner already tried is not learned again after the plan', async () => {
+        let learned = 0;
+        const out = await run(async (_p, handle) => { learned += 1; await handle('save_login', script); await handle('save_login', script); }, ['fail', 'fail'], undefined, {}, false, 'probe', (h) => {
+            const pastPlan = h.deps.pastPlans!.find;
+            h.deps.pastPlans = undefined as never;
+            h.deps.agent.plan = (async (input: any) => {
+                await input.signIn(['admin']);
+                await input.signIn(['admin']);
+                expect(input.roles.sessionFailureOf('admin')).toBeDefined();
+                return ((await pastPlan({} as never)) as any).plan;
+            }) as never;
+        });
+        expect(learned).toBe(1);
+        expect(out.store.has('admin')).toBe(false);
+        expect(JSON.stringify([out.result, await out.h.projection.get(out.req.runId)])).toContain('login of role');
+    });
+    it('a Run resumed after its plan asks for the same steps, though only the first process saw the planner sign in', async () => {
+        const recorded = new Map<string, unknown>();
+        let asked: string[] = [];
+        let planned = 0;
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            const reused = h.deps.pastPlans!.find;
+            delete (h.deps as { pastPlans?: unknown }).pastPlans;
+            h.deps.agent.plan = (async (input: any) => {
+                planned++;
+                await input.signIn(['admin']);
+                return ((await reused({} as never)) as any).plan;
+            }) as never;
+            const step = h.deps.step;
+            h.deps.step = (async (name: string, fn: () => Promise<unknown>) => {
+                asked.push(name);
+                if (recorded.has(name)) return structuredClone(recorded.get(name));
+                const done = await step(name as never, fn as never);
+                recorded.set(name, structuredClone(done));
+                return done;
+            }) as never;
+        });
+        const first = asked;
+        expect(planned).toBe(1);
+        expect(out.store.get('admin')).toEqual(script);
+        asked = [];
+        // Another process: nothing but the recorded steps is left of the first one.
+        await runRuntimeRun(out.req, out.h.deps);
+        expect(planned).toBe(1);
+        expect(asked).toEqual(first);
+    });
     it('a base cell that does not name loginSessions learns nothing: no exploration, no model turn, nothing marked', async () => {
         let called = false;
         const out = await run(async () => void (called = true), ['open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
@@ -164,6 +212,21 @@ describe('learned login in a Run', () => {
         expect(out.exploreClaims).toEqual([]);
         expect(out.store.has('admin')).toBe(false);
         expect(out.marked).toEqual([]);
+    });
+    it.each(['base', 'pr'] as const)('an account the %s machine cannot receive is withheld on both sides: no sign-in, nothing marked, the Run ends and says so', async (side) => {
+        const out = await run(async () => undefined, ['open', 'open', 'open'], undefined, {}, true, 'probe', (h) => {
+            const acquire = h.deps.env.acquire.bind(h.deps.env);
+            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => {
+                const c = await acquire(...a);
+                return 'claimId' in c && (a[0] as { ref: { side: string } }).ref.side === side ? { ...c, capabilities: { browserExplore: 'v1' as const } } : c;
+            };
+        });
+        expect(out.sides).toEqual([]);
+        expect(out.marked).toEqual([]);
+        expect(out.result).not.toHaveProperty('error');
+        const current = await out.h.projection.get(out.req.runId);
+        expect(current).toMatchObject({ undeliveredAccounts: ['admin'] });
+        expect(JSON.stringify(current)).toContain('could not reach the test machines');
     });
     it.each([['a fork', { fork: true }], ['a bot author', { authorIsBot: true }]])('%s: no session open on either side, even with a login configured and a script stored', async (_n, pr) => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, pr, true);

@@ -385,6 +385,19 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         return answer === undefined ? 'unsupported_platform' : answer;
     }
 
+    async listFileCommits(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; limit: number },
+    ): Promise<Array<{ sha: string; date?: string; message: string }> | null | 'unsupported_platform'> {
+        const answer = await this.codeManagement.listFileCommits({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
+            path: input.path,
+            ref: input.sha,
+            limit: input.limit,
+        });
+        return answer === undefined ? 'unsupported_platform' : answer;
+    }
+
     async readSubmoduleAtCommit(input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string }): Promise<{ sha: string } | null | 'unsupported_platform'> {
         const answer = await this.codeManagement.getSubmoduleAtRef({
             organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },

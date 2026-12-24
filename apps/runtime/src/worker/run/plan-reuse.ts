@@ -46,11 +46,15 @@ export interface PlanReuseInput {
     plannerVersion: string;
     /** The recipe the Run booted with (its content): its roles and notes reach the planner. */
     recipe?: string;
+    /** What the PR's author wrote: an edited title or description is another question to the planner. */
+    pullRequest?: { title?: string; description?: string };
     /**
      * The environment's test accounts as the planner is told them: header roles (name, service, header, scheme) and email &
      * password logins (name, kind 'session'). An account added since a plan was made changes the question; never a value.
      */
     accounts?: { roles: Array<[string, string, string, string?]>; logins: string[] };
+    /** The app holds a secret (Claim.holdsAppSecret): the plan was made with no browser and no command, so it only stands while that holds. */
+    holdsAppSecret?: boolean;
 }
 
 /** The key of a plan's input: two Runs with the same key ask the planner the same question. */
@@ -61,6 +65,8 @@ export function planReuseKey(input: PlanReuseInput): string {
     if (input.recipe !== undefined) parts.push(sha256Hex(input.recipe));
     // Appended only when the environment has an account, so a key made without one keeps its stored value.
     if (input.accounts && (input.accounts.roles.length || input.accounts.logins.length)) parts.push({ accounts: input.accounts });
+    if (input.pullRequest) parts.push({ pullRequest: sha256Hex(JSON.stringify([input.pullRequest.title ?? '', input.pullRequest.description ?? ''])) });
+    if (input.holdsAppSecret) parts.push({ holdsAppSecret: true });
     return sha256Hex(insertionOrderJson(parts));
 }
 

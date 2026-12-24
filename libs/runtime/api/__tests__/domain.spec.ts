@@ -164,7 +164,7 @@ describe('Budget', () => {
     it('gives a setup its own ceiling, above a Run ceiling, and no per-PR limit', () => {
         // A Run's 200k cut the recipe author off mid-read (demo-calcom, 11/11): a setup reads far more of a repository.
         const cfg = loadRuntimeApiConfig({});
-        expect(cfg.llmBudget.perRun).toBe(200_000);
+        expect(cfg.llmBudget.perRun).toBe(400_000);
         const setup = setupBudgetLimits(withOrgBudget(cfg.llmBudget, 3_000_000));
         expect(setup).toMatchObject({ perRun: 1_600_000, perPullRequest: Number.MAX_SAFE_INTEGER, perOrgPerDay: 3_000_000 });
         expect(decideBudget({ run: 210_000, pullRequest: 0, orgToday: 0 }, setup)).toEqual({ allowed: true, remaining: 1_390_000 });

@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 
-import { LoginScriptSchema, SESSION_FAILURE_CODES, type LoginScript, type SessionFailureCode } from '@libs/runtime/contracts/login-session';
+import { LearnedLoginSchema, SESSION_FAILURE_CODES, type LearnedLogin, type SessionFailureCode } from '@libs/runtime/contracts/login-session';
 
 /**
  * A sign-in that began at $4 leaves a failure note written after it (by a newer attempt). Compared in milliseconds: $4 comes
@@ -15,7 +15,7 @@ const KEEPS_NOTE = "($4::timestamptz IS NOT NULL AND failure_code IS NOT NULL AN
  */
 export interface LoginScripts {
     /** The learned script of the role for this recipe digest. Absent: missing, failed, stale or from another digest. */
-    get(scope: LoginScope, recipeDigest: string): Promise<LoginScript | undefined>;
+    get(scope: LoginScope, recipeDigest: string): Promise<LearnedLogin | undefined>;
     /**
      * The database's clock. `since` below is read from here: `verified_at` is written with the database's `now()`, so a worker
      * whose own clock drifts must not decide which of two scripts is the newer. Absent (a store with no database): the caller
@@ -26,7 +26,7 @@ export interface LoginScripts {
      * `since`: when this learning began (databaseTime). A script verified by another Run after that moment is newer than this
      * one and stays (the later verified script wins, never the later writer).
      */
-    saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript, since?: Date): Promise<void>;
+    saveLearned(scope: LoginScope, recipeDigest: string, script: LearnedLogin, since?: Date): Promise<void>;
     /** The cell could not read the account's credential (an account saved before its email moved to the vault): the script is fine, the account must be saved again. The screen shows it; the script stays in use. */
     markUnavailable(scope: LoginScope, recipeDigest: string): Promise<void>;
     /**
@@ -46,13 +46,13 @@ export interface LoginScope {
 export class PgLoginScripts implements LoginScripts {
     constructor(private readonly pool: Pick<Pool, 'query'>) {}
 
-    async get(scope: LoginScope, recipeDigest: string): Promise<LoginScript | undefined> {
+    async get(scope: LoginScope, recipeDigest: string): Promise<LearnedLogin | undefined> {
         const r = await this.pool.query(
             `SELECT script FROM runtime.runtime_login_scripts
              WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND recipe_digest = $4 AND state = 'learned'`,
             [scope.organizationId, scope.environmentId, scope.role, recipeDigest],
         );
-        const parsed = LoginScriptSchema.safeParse(r.rows[0]?.script);
+        const parsed = LearnedLoginSchema.safeParse(r.rows[0]?.script);
         return parsed.success ? parsed.data : undefined;
     }
 
@@ -61,7 +61,7 @@ export class PgLoginScripts implements LoginScripts {
         return r.rows[0].now as Date;
     }
 
-    async saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript, since?: Date): Promise<void> {
+    async saveLearned(scope: LoginScope, recipeDigest: string, script: LearnedLogin, since?: Date): Promise<void> {
         await this.pool.query(
             `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, script, state, verified_at, updated_at)
              VALUES ($1, $2, $3, $4, $5::jsonb, 'learned', now(), now())

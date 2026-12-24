@@ -1733,6 +1733,17 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         // pool. NULL: a claim recorded before this column, or one that asked no size (a sandbox).
         sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS machine_size text;`,
     },
+    {
+        version: 90,
+        name: 'how a Run signed in to the application',
+        // Requests with {{name}} in place of every captured value, never the value (libs/runtime/planner/known-access.ts).
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_known_access (
+            organization_id text NOT NULL,
+            environment_id text NOT NULL,
+            access jsonb NOT NULL,
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id, environment_id));`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */
@@ -1878,6 +1889,7 @@ export async function applyRetention(pool: Pick<Pool, 'query'>, days = 30, batch
         ['runtime_kept_check_results', older('recorded_at'), KEPT_CHECK_RESULTS_RETENTION_DAYS],
         // A script nobody replayed or relearned for a year belongs to an environment that is gone or no longer logs in.
         ['runtime_login_scripts', older('updated_at'), 365],
+        ['runtime_known_access', older('updated_at'), 365],
         // A claim that ended (released or terminated; an open one never has released_at), past the report's year.
         // created_at bounds it on runtime_claims_created_brin: a claim never ends before it is made.
         ['runtime_claims', `released_at IS NOT NULL AND ${older('released_at')} AND ${older('created_at')}`, CLAIM_RETENTION_DAYS],

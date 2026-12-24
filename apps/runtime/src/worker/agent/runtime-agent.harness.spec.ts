@@ -5,6 +5,7 @@ import { stableStepId } from '../run/step-id';
 import { CanaryGuardedRunPlanClient, HttpRunPlanClient, type RunPlanCall, type RunPlanClient } from './http-run-plan';
 import { LlmBudgetExceededError, type LlmGateway } from './llm-gateway';
 import { changedPathsOf, noPlanReason, RuntimeAgent, spentTokensOf } from './runtime-agent';
+import { runRolesOf } from '../run/probe-roles';
 
 // The worker's side of the test planner on the harness (ADR-069): it drives
 // the product's rounds inside the one agent:plan step, runs the commands the
@@ -473,5 +474,69 @@ describe('a planner steered by an unreviewed pull request (a fork or a bot)', ()
         const plan = await new RuntimeAgent(llm, e).plan({ ...input, unreviewed: true } as any);
         expect(e.execs).toEqual([]);
         expect(plan.explored).toBe(0);
+    });
+});
+
+describe('a base machine whose app holds a secret (its cell refuses commands and browsers)', () => {
+    const secret = { ...input, holdsAppSecret: true, baseCapabilities: { browserExplore: 'v1' } } as any;
+
+    it('offers no command and no browser, and says so to a live planner', async () => {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        const e = env();
+        e.exploreBrowser = jest.fn();
+        let live: any;
+        const client = { live: true, plan: async (call: RunPlanCall) => ((live = call.live), p.client.plan(call)) } as RunPlanClient;
+        await new RuntimeAgent(noLlm, e, client).plan(secret);
+        expect(p.calls[0].body.execLeft).toBe(0);
+        expect(p.calls[0].body).not.toHaveProperty('browserExploration');
+        expect(live.holdsAppSecret).toBe(true);
+        expect(await live.exec(['env'])).toEqual([]);
+        expect(e.execs).toEqual([]);
+    });
+
+    it('runs nothing a planner asks for anyway, and keeps no repository test', async () => {
+        const asked = planner([{ status: 'explore', commands: ['env'], usage, steps: 1 }]);
+        const e = env();
+        const none = await new RuntimeAgent(noLlm, e, asked.client).plan(secret);
+        expect(e.execs).toEqual([]);
+        expect(none.rejected.map((r) => r.reason).join()).toContain('holds a secret');
+        const tests = [{ id: 't', path: 'a.spec.ts', command: 'jest a.spec.ts', entryPoint: 'GET /a' }];
+        const planned = () => planner([{ status: 'planned', plan: { probes: [], tests, claims: [], cannotProve: ['GET /a: x'] }, rejected: [], usage, steps: 1 } as any]).client;
+        const mapped = { entryPoints: [{ id: 'GET /a', kind: 'http_route', match: { file: 'a.ts' } }] };
+        expect((await new RuntimeAgent(noLlm, env(), planned()).plan({ ...secret, ...mapped })).tests).toEqual([]);
+        expect((await new RuntimeAgent(noLlm, env(), planned()).plan({ ...input, ...mapped } as any)).tests).toHaveLength(1);
+    });
+});
+
+describe('test accounts in a live rehearsal', () => {
+    const accountProbe = { entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 1000 } }, given: [{ method: 'GET', path: '/team', role: 'member' }] } as any;
+    const rolesWithMember = () => runRolesOf(undefined, undefined, undefined, { member: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } } as any)!;
+    async function rehearsed(signIn: (roles: string[]) => Promise<void>, roles = rolesWithMember()) {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        let answers: any;
+        let thrown: unknown;
+        const client = { live: true, plan: async (call: RunPlanCall) => {
+            answers = await (call.live as any).rehearse([accountProbe]).catch((e: unknown) => void (thrown = e));
+            return p.client.plan(call);
+        } } as RunPlanClient;
+        const plan = new RuntimeAgent(noLlm, env(), client).plan({ ...input, roles, signIn } as any);
+        return { plan, answers: () => answers, thrown: () => thrown };
+    }
+
+    // Regression: the plan named an account whose login was only tried after planning, so every probe of the Run was withheld.
+    it('tries the account before the probes are played, and says to get in another way when it cannot sign in', async () => {
+        const roles = rolesWithMember();
+        const signIn = jest.fn(async (names: string[]) => names.forEach((n) => roles.withholdSession(n, { code: 'not_signed_in' })));
+        const r = await rehearsed(signIn, roles);
+        await r.plan;
+        expect(signIn).toHaveBeenCalledWith(['member']);
+        expect(r.answers()[0].doubts[0]).toMatch(/login of role "member" failed \(not_signed_in\).*Do not name this role again/);
+    });
+
+    it('a leak while signing in ends the plan with that error, whatever the model answers after it', async () => {
+        const leak = new Error('leak');
+        const r = await rehearsed(async () => { throw leak; });
+        await expect(r.plan).rejects.toBe(leak);
+        expect(r.thrown()).toBeInstanceOf(Error);
     });
 });

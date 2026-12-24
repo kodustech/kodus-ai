@@ -2,6 +2,7 @@ import { decideProbe, GateDecision, GateStep, StabilityPolicy, type StatedIntent
 import { EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { ProbeOutcome } from '@libs/runtime/environment';
 import { type Probe, WARMUP_PROBE_SUFFIX } from '@libs/runtime/probe';
+import type { ProbeHold } from '@libs/runtime/protocol';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 import type { Given } from '@libs/runtime/contracts/probe-given';
 import { laneOf, type ReplayLane, type ReplayLanes, replayLanesOf } from '@libs/runtime/run/replay-lanes';
@@ -286,6 +287,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     // The data the probe needs, made on this side's fresh machine (contracts/probe-given.ts). A given
     // request that does not answer 2xx ends the round without the probe: the gate reads why.
     let sent = toPlay;
+    let hold: ProbeHold | undefined;
     if (args.given?.length) {
         const g = await playGiven({ env, claimId: claims[side], probe: toPlay, given: args.given, stepIdOf: (i, t) => stableStepId(args.run.runId, args.run.attempt, `${name}:given:${i}:${t}`), sleep, ...(args.roles ? { roles: args.roles } : {}) });
         if ('error' in g) {
@@ -298,6 +300,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
             return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId, ...(g.withheld ? { withheld: true } : {}) } }), leaked: false };
         }
         sent = g.probe;
+        hold = g.hold;
     }
     // The probe's own role: its header read from this side's machine, the copy sent without `role`. The recorded round keeps the planned probe.
     const roleRead = await prepareRole(args.roles, { env, claimId: claims[side], probe: sent, stepId: stableStepId(args.run.runId, args.run.attempt, `${name}:role`) });
@@ -321,7 +324,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     if (warmupOf(sent, 0)) {
         for (let i = 0; i < WARMUP_MAX_TRIES; i++) {
             const request = warmupOf(sent, i)!;
-            const warm = masked(await env.probe(claims[side], request, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
+            const warm = masked(await env.probe(claims[side], request, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`), undefined, hold));
             if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
             // Sticky until a warm-up answers: a later lost link without services does not clear an exit already seen.
             const sawExit = isEnvError(warm) && 'services' in warm && !!target && !!warm.services?.some((x) => x.name === target) && request.spec.kind === 'http' && sent.spec.kind === 'http' && request.spec.method !== sent.spec.method;
@@ -334,7 +337,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     const at = { runId: args.run.runId, side, stepId };
     const capture = browser ? [...BROWSER_ROUND_CAPTURE] : [...ROUND_CAPTURE];
     // Masked the moment it comes back, before the security check, the canary check or the evidence read it.
-    const raw = masked(await env.probe(claims[side], sent, stepId, evidenceRequestOf(args.evidence, at, capture, probe.spec.timeoutMs, knownBaseline, probe.evidence)));
+    const raw = masked(await env.probe(claims[side], sent, stepId, evidenceRequestOf(args.evidence, at, capture, probe.spec.timeoutMs, knownBaseline, probe.evidence), hold));
     if (isSecurityViolation(raw)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: raw.signature };
     // The checkpoint keeps only the redacted result; the value never reaches a GateStep.
     let leaked = !!args.canaries?.length && containsCanary(JSON.stringify(raw), args.canaries);

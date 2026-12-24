@@ -207,6 +207,13 @@ describe('includes (kr-shop #13: a quoted error message)', () => {
         expect(evaluateIntentAssertion(a, json({ error: 'nope' }, 400)).held).toBe(false);
         expect(IntentAssertionSchema.safeParse({ kind: 'includes', path: '$', value: '' }).success).toBe(false);
     });
+
+    it('on $ the whole name of a field counts, at any depth, and a part of one does not', () => {
+        const a = IntentAssertionSchema.parse({ kind: 'includes', path: '$', value: 'totalPrice' });
+        expect(evaluateIntentAssertion(a, json({ totalPrice: 10 })).held).toBe(true);
+        expect(evaluateIntentAssertion(a, json({ items: [{ totalPrice: 10 }] })).held).toBe(true);
+        expect(evaluateIntentAssertion(a, json({ totalPriceOld: 10 })).held).toBe(false);
+    });
 });
 
 describe('includes over the name of a field (kr-shop #26: "`{ name, price }`")', () => {
