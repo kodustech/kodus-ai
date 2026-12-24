@@ -90,6 +90,7 @@ export async function LlmTokensTab({
     // searchParams, teamId, cookies and the date range are mutually independent
     // — fetch them in one parallel wave instead of four serial round-trips.
     // Only the license check depends on teamId, so it awaits after.
+    const configStatus = getLLMConfigStatus().catch(() => null);
     const [params, teamId, cookieStore, selectedDateRange] = await Promise.all([
         searchParams,
         getGlobalSelectedTeamId(),
@@ -99,7 +100,7 @@ export async function LlmTokensTab({
 
     const [subscription, llmConfigStatus] = await Promise.all([
         validateOrganizationLicense({ teamId }).catch(() => null),
-        getLLMConfigStatus().catch(() => null),
+        configStatus,
     ]);
 
     // Which usage bucket the screen queries. The backend records env/managed
@@ -167,14 +168,16 @@ export async function LlmTokensTab({
     // to a single developer). Cache-shared with the view fetch when no
     // developer is selected (identical key), so it's usually free.
     const developerListFilters = { ...filters, developer: undefined };
-    const fetches = Promise.all([
-        getTokenUsageOverview(filters),
+    const developerUsage =
         filterType === "by-developer"
             ? getTokenUsageByDeveloper(filters)
-            : Promise.resolve(null),
-        filterType === "by-developer"
+            : Promise.resolve(null);
+    const fetches = Promise.all([
+        getTokenUsageOverview(filters),
+        developerUsage,
+        filterType === "by-developer" && filters.developer !== undefined
             ? getTokenUsageByDeveloper(developerListFilters).catch(() => null)
-            : Promise.resolve(null),
+            : developerUsage,
         filterType === "by-review"
             ? getTokenUsageByReview(filters)
             : Promise.resolve(null),
@@ -289,8 +292,14 @@ export async function LlmTokensTab({
         data = mockData;
     }
 
+    // The period's models, not only the current view's: By PR, By review and
+    // By developer rows carry only PR-linked spans, while the cards, "Where
+    // tokens go" and the per-model table count every span of the period.
     const uniqueModels: string[] = Array.from(
-        new Set(data.map((d) => d.model)),
+        new Set([
+            ...(summary?.byModel ?? []).map((m) => m.model),
+            ...data.map((d) => d.model),
+        ]),
     );
 
     let pricing = {};

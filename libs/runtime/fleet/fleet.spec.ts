@@ -27,7 +27,7 @@ describe('host pools', () => {
     it('a perRun agent37 pool parses with the defaults: 4 vCPU / 16 GB, a 100 GB disk, us, 2 h dead-man, deleted 1 h after it sleeps', () => {
         const pool = parseHostPool(perRunPool);
         expect(pool.lifecycle).toBe('perRun');
-        expect(pool.hostClass.provider === 'agent37' && pool.hostClass.agent37).toEqual({ size: '4x16', diskGb: 100, region: 'us', ttlSeconds: 7200, deleteAfterSleepSeconds: 3600 });
+        expect(pool.hostClass.provider === 'agent37' && pool.hostClass.agent37).toEqual({ size: '4x16', type: 'vm', diskGb: 100, region: 'us', ttlSeconds: 7200, deleteAfterSleepSeconds: 3600 });
         expect(pool.perRun).toEqual({ registrationTimeoutSeconds: 600, maxRunMinutes: 120 });
     });
 

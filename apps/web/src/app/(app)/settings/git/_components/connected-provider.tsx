@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
@@ -17,7 +17,6 @@ import { toast } from "@components/ui/toaster/use-toast";
 import { updateConnection } from "@services/codeManagement/fetch";
 import type { RepositorySelection } from "@services/codeManagement/repositorySelection";
 import type { WebhookCreationFailure } from "@services/codeManagement/webhookCreationFailures";
-import type { getIntegrationConfig } from "@services/integrations/integrationConfig/fetch";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { getConnections } from "@services/setup/fetch";
@@ -32,34 +31,25 @@ import {
     UsersIcon,
 } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
-import { AuthMode, type AwaitedReturnType } from "src/core/types";
+import { type AwaitedReturnType } from "src/core/types";
 import { cn } from "src/core/utils/components";
 
-import {
-    connectionLabel,
-    getCodeManagementPlatform,
-    type CodeManagementPlatformKey,
-} from "../_constants";
+import { connectionLabel, getCodeManagementPlatform } from "../_constants";
 import { ConnectionAccessModal } from "./_modals/connection-access-modal";
 import { RenameConnectionModal } from "./_modals/rename-connection-modal";
 import { ResetIntegrationModal } from "./_modals/reset-integration-modal";
 import { UpdateTokenIntegrationModal } from "./_modals/update-token-integration-modal";
+import { credentialUpdateOf } from "./credential-update";
+import { unpackRepositories } from "./repository-index";
 import { ReviewAllRepositoriesCard } from "./review-all-repositories-card";
 import { GitRepositoriesTable } from "./table";
-
-// Platforms this card can rotate a token for. GitHub is OAuth-app driven on
-// connect so there is no PAT to rotate; Azure Repos and Bitbucket are out too,
-// because the modal's upsert carries only a token and a host while Azure
-// validates an org name, Bitbucket Cloud authenticates with an email and
-// Bitbucket Data Center with BASIC auth - it would blank those or fail.
-const UPDATE_TOKEN_PLATFORMS = new Set(["gitlab", "forgejo"]);
 
 export const GitConnectedProvider = ({
     connection,
     connections,
     showConnectionActions = false,
     repositoryCount,
-    repositories,
+    repositoryIndex,
     webhookFailures,
     webhookFailuresUnavailable,
     initialRepositorySelection,
@@ -75,7 +65,7 @@ export const GitConnectedProvider = ({
     /** Number of repositories currently configured under this connection. */
     repositoryCount?: number;
     /** Repositories rendered inside this connection card so removal stays in sync with mode changes. */
-    repositories?: AwaitedReturnType<typeof getIntegrationConfig>;
+    repositoryIndex?: string;
     webhookFailures?: Record<string, WebhookCreationFailure>;
     webhookFailuresUnavailable?: boolean;
     /** Per-connection "review every repository" state; shown inline when provided. */
@@ -84,7 +74,7 @@ export const GitConnectedProvider = ({
     repositorySelectionUnavailable?: boolean;
     /** The sync adds every repository, so adding by hand is hidden. */
     reviewsAllRepositories?: boolean;
-    /** Optional custom content rendered inside the card when `repositories` is not supplied. */
+    /** Optional custom content rendered inside the card when `repositoryIndex` is not supplied. */
     children?: ReactNode;
 }) => {
     const router = useRouter();
@@ -116,20 +106,15 @@ export const GitConnectedProvider = ({
             ? !repositorySelectionUnavailable && selectionMode === "all"
             : reviewsAllRepositories;
 
-    const platformKey = connection.platformName.toLowerCase();
     const platform = getCodeManagementPlatform(connection.platformName);
     const platformDisplayName =
         platform?.platformName ?? connection.platformName;
     const label = connectionLabel(connection, connections);
 
-    // A GitLab connection made through OAuth stays OAuth: the modal saves a
-    // token, so offering it there would swap the authentication mode.
-    const connectedWithOAuth =
-        (connection.config as { authMode?: string } | undefined)?.authMode ===
-        AuthMode.OAUTH;
-
-    const canUpdateToken =
-        UPDATE_TOKEN_PLATFORMS.has(platformKey) && !connectedWithOAuth;
+    // Null for a connection with no credential of the customer's to update:
+    // a GitHub App, or an OAuth connection the modal would turn into a token.
+    const credentialUpdate = credentialUpdateOf(connection);
+    const canUpdateToken = credentialUpdate !== null;
 
     const hasConnectionMenuActions =
         showConnectionActions && Boolean(connection.connectionId);
@@ -143,6 +128,11 @@ export const GitConnectedProvider = ({
         ? `/settings/git/repositories?connectionId=${encodeURIComponent(connection.connectionId)}`
         : "/settings/git/repositories";
 
+    const repositories = useMemo(
+        () =>
+            repositoryIndex ? unpackRepositories(repositoryIndex) : undefined,
+        [repositoryIndex],
+    );
     const effectiveRepositoryCount =
         repositoryCount ?? repositories?.length ?? undefined;
     const repositoryCountLabel =
@@ -303,7 +293,7 @@ export const GitConnectedProvider = ({
                                 </>
                             )}
 
-                            {canUpdateToken && (
+                            {credentialUpdate && (
                                 <DropdownMenuItem
                                     leftIcon={<KeyRoundIcon />}
                                     disabled={!canDelete}
@@ -312,7 +302,7 @@ export const GitConnectedProvider = ({
                                             <UpdateTokenIntegrationModal
                                                 host={connection.config?.host}
                                                 platformKey={
-                                                    platformKey as CodeManagementPlatformKey
+                                                    credentialUpdate.platformKey
                                                 }
                                                 platformName={
                                                     platformDisplayName
@@ -321,10 +311,16 @@ export const GitConnectedProvider = ({
                                                 connectionId={
                                                     connection.connectionId
                                                 }
+                                                dataCenter={
+                                                    credentialUpdate.dataCenter
+                                                }
+                                                authMode={
+                                                    credentialUpdate.authMode
+                                                }
                                             />
                                         ));
                                     }}>
-                                    Update token
+                                    Update credential
                                 </DropdownMenuItem>
                             )}
 

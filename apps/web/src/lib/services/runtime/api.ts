@@ -592,30 +592,23 @@ export const createRuntimeEnvironment = (
 /** Saves the environment recipe YAML directly in Kodus DB and triggers a rebuild unless rebuild is false. */
 export const updateEnvironmentRecipe = ({
     environmentId,
-    content,
-    files,
-    rebuild,
+    ...payload
 }: {
     environmentId: string;
-    content: string;
+    content?: string;
     files?: Array<{ path: string; content: string }>;
+    gitSource?: { repositoryId: string; branch?: string; path: string; buildFiles?: string[] };
+    followDefaultBranch?: boolean;
+    validateOnly?: boolean;
     rebuild?: boolean;
 }) =>
     runtimeFetch<{
         environmentId: string;
-        recipe: {
-            content: string;
-            files?: Array<{ path: string; content: string }>;
-            updatedAt: string;
-        };
+        recipe: NonNullable<RuntimeEnvironment["recipe"]>;
         setupRequested: boolean;
     }>(RUNTIME_PATHS.ENVIRONMENT_RECIPE(environmentId), {
         method: "PUT",
-        body: JSON.stringify({
-            content,
-            ...(files?.length ? { files } : {}),
-            ...(rebuild !== undefined ? { rebuild } : {}),
-        }),
+        body: JSON.stringify(payload),
     });
 
 /** Opens the PR that adds the recipe Kodus inferred, once it booted on two clean machines. */
@@ -684,7 +677,7 @@ export const resumeRuntime = (scope: RuntimeStopScope) =>
         body: JSON.stringify({ scope }),
     });
 
-/** Only the fields sent change; `poolSize: null` is the plan's default, `machineSize: null` the cell's. */
+/** Only the fields sent change; `poolSize: null` is the plan's default, `machineSize: null` the cell's. A new machine size starts the setup on it. */
 export const updateEnvironmentSettings = ({
     environmentId,
     ...body
@@ -696,12 +689,19 @@ export const updateEnvironmentSettings = ({
     poolSize?: number | null;
     poolPolicy?: PoolPolicy | null;
     previewSecrets?: "none" | "run";
-    /** Run the e2e suite on every push as a CI check; null follows the deployment's default. */
+    /** Run the e2e suite on selected PR events as a CI check; null follows the deployment's default. */
     suiteCi?: boolean | null;
+    suiteCiPolicy?: import("@libs/runtime/contracts/suite-ci-events").SuiteCiPolicy | null;
+    suiteCiEvents?: import("@libs/runtime/contracts/suite-ci-events").SuiteCiEvent[] | null;
     /** Run only the specs the change reaches (false: the whole suite on every pull request). */
     suiteSelection?: boolean;
+    /** Which pull requests of the repository need this environment; null: every pull request. */
+    scope?: { paths: string[]; ignore?: string[]; diffMentions?: string[] } | null;
 }) =>
-    runtimeFetch<unknown>(RUNTIME_PATHS.ENVIRONMENT_SETTINGS(environmentId), {
+    runtimeFetch<{
+        /** What a new machine size did about the setup: started on it, one already running, the first setup takes it, or it did not start. */
+        machineSizeSetup?: "started" | "in_flight" | "next_setup" | "not_started";
+    }>(RUNTIME_PATHS.ENVIRONMENT_SETTINGS(environmentId), {
         method: "PATCH",
         body: JSON.stringify(body),
     });

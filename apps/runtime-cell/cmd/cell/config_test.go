@@ -430,3 +430,23 @@ func TestToolLayersAreOffByDefaultNeedTheSandboxImageAndTakeNestedLimits(t *test
 		t.Fatal("fake took -gvisor-toollayer")
 	}
 }
+
+// The host cache of hub archives is on by default, 0 turns it off, and a
+// negative or absurd cap refuses to start.
+func TestHubSourceCacheCapIsValidated(t *testing.T) {
+	if s, err := parse(t); err != nil || s.HubSourceCacheMB != defaultHubSourceCacheMB {
+		t.Fatalf("default: %d %v", s.HubSourceCacheMB, err)
+	}
+	if s, err := parse(t, "-hub-source-cache-mb", "0"); err != nil || s.HubSourceCacheMB != 0 {
+		t.Fatalf("off: %d %v", s.HubSourceCacheMB, err)
+	}
+	for _, v := range []string{"-1", strconv.Itoa(maxHubSourceCacheMB + 1)} {
+		if _, err := parse(t, "-hub-source-cache-mb", v); err == nil {
+			t.Fatalf("%s accepted", v)
+		}
+	}
+	// The cache is the cell's own: beside the claims' directories, never in one.
+	if dir, claims := sourceCacheDir("/var/lib/kodus-cell"), "/var/lib/kodus-cell/claims"; strings.HasPrefix(dir, claims) {
+		t.Fatalf("cache dir %s under %s", dir, claims)
+	}
+}

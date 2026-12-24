@@ -132,6 +132,12 @@ export function isUnskippable(spec: string, entries: readonly string[] | undefin
 
 const noun = (n: number) => `${n} spec${n === 1 ? '' : 's'}`;
 
+export function coverageMapIssue(map: CoverageMapInput, suiteDigest: string): 'map_digest' | 'map_stale' | undefined {
+    if (map.suiteDigest !== suiteDigest) return 'map_digest';
+    if (map.commitsBehindMain > MAP_MAX_COMMITS_BEHIND || map.ageMs > MAP_MAX_AGE_MS) return 'map_stale';
+    return undefined;
+}
+
 export function select(i: SelectInput): Selection {
     const all = [...i.allSpecs];
     if (i.forceFull === 'ready_for_review') return full(all, 'ready_for_review', 'the pull request is ready for review');
@@ -173,8 +179,9 @@ export function select(i: SelectInput): Selection {
     // 5: the map.
     const map = i.map;
     if (!map) return full(all, 'map_missing', 'no coverage map for this environment yet');
-    if (map.suiteDigest !== i.suiteDigest) return full(all, 'map_digest', 'the suite changed since the coverage map was recorded');
-    if (map.commitsBehindMain > MAP_MAX_COMMITS_BEHIND || map.ageMs > MAP_MAX_AGE_MS) {
+    const issue = coverageMapIssue(map, i.suiteDigest);
+    if (issue === 'map_digest') return full(all, 'map_digest', 'the suite changed since the coverage map was recorded');
+    if (issue === 'map_stale') {
         return full(all, 'map_stale', `the coverage map is stale (${map.commitsBehindMain} main commits, ${Math.floor(map.ageMs / 86_400_000)} days old)`);
     }
 

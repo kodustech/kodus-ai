@@ -1,6 +1,7 @@
-import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
+import { ClaimBindingSchema, MAX_ENVIRONMENT_ACCOUNTS } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 import { BrowserExploreRequestSchema, BrowserExploreResultSchema } from '@libs/runtime/contracts/browser-exploration';
+import { SessionOpenRequestSchema, SessionOpenResultSchema } from '@libs/runtime/contracts/login-session';
 
 import {
     BLOCKER_KINDS,
@@ -144,6 +145,58 @@ export const ClaimRunIdentitySchema = z.strictObject({
 export type ClaimRunIdentity = z.infer<typeof ClaimRunIdentitySchema>;
 
 /**
+ * How a repository reaches the cell when no download token does (claim.acquire repoSource and repos[].repoSource):
+ * `hub`, the tarball the worker staged, over /cells/source (feature hubSource); `link`, the forge's own short-lived
+ * signed archive URL (feature linkSource), downloaded by the cell straight from the forge with no credential of ours.
+ */
+export const REPO_SOURCE_KINDS = ['hub', 'link'] as const;
+export type RepoSourceKind = (typeof REPO_SOURCE_KINDS)[number];
+
+/**
+ * The only host a `link` source may name: GitHub's archive host. GitHub's
+ * GET /repos/{o}/{r}/tarball/{ref} answers 302 to it, and for a private
+ * repository the URL carries a token that expires after five minutes
+ * (docs.github.com/en/rest/repos/contents#download-a-repository-archive-tar).
+ * A self-hosted forge (GHES included) is never a link: cells must not reach
+ * private hosts, which allowlist the hub's fixed address only.
+ */
+export const SOURCE_LINK_HOST = 'codeload.github.com';
+
+/**
+ * A `link` source URL: https, SOURCE_LINK_HOST, no port or user info, GitHub's tarball path pinned to a full commit,
+ * and at most GitHub's `token` query. Checked by the product before it answers, by the hub, and by the cell's decoder.
+ */
+export const SOURCE_LINK_URL_PATTERN = /^https:\/\/codeload\.github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/legacy\.tar\.gz\/[0-9a-f]{40}(\?token=[A-Za-z0-9_-]{1,512})?$/;
+
+/** The commit a `link` source URL is pinned to (the last path segment), or undefined when the URL is not a link source. */
+export function sourceLinkCommit(url: string): string | undefined {
+    if (!SOURCE_LINK_URL_PATTERN.test(url)) return undefined;
+    return /\/legacy\.tar\.gz\/([0-9a-f]{40})(?:\?|$)/.exec(url)?.[1];
+}
+
+/** Most git submodules one claim fetches (recipe `submodules`, RECIPE_MAX_SUBMODULES). */
+export const MAX_CLAIM_SUBMODULES = 16;
+
+/**
+ * One git submodule of the claim's repository (claim.acquire submodules, feature submodules): the repository its
+ * .gitmodules URL names, at the commit the claim's commit pins, fetched with a download token for that repository only
+ * into `path` (relative to the repository's root, empty or absent in its checkout).
+ */
+export const ClaimSubmoduleSchema = z.strictObject({
+    // Segments with no slash, backslash or NUL; never `.` or `..` (the cell checks the path against the checkout again).
+    path: z
+        .string()
+        .min(1)
+        .max(512)
+        .regex(/^[^/\\\x00]+(\/[^/\\\x00]+)*$/)
+        .refine((p) => !p.split('/').some((s) => s === '.' || s === '..'), { message: 'a submodule path stays inside the repository' }),
+    repo: RepoRefSchema,
+    sha: z.string().regex(/^[0-9a-f]{40}$/),
+    repoToken: z.string().min(1).max(8_192),
+});
+export type ClaimSubmodule = z.infer<typeof ClaimSubmoduleSchema>;
+
+/**
  * One other repository of a multi-repository claim (claim.acquire repos):
  * fetched like `repo`, at its own commit, with a download token for that
  * repository only, into the workspace directory named by its alias.
@@ -152,7 +205,28 @@ export const ClaimRepoSchema = z.strictObject({
     alias: z.string().regex(REPOSITORY_ALIAS_PATTERN),
     repo: RepoRefSchema,
     sha: z.string().regex(/^[0-9a-f]{40}$/),
-    repoToken: z.string().min(1).max(8_192),
+    // Exactly one of repoToken (the cell downloads from the forge) and
+    // repoSource 'hub' (the cell downloads the tarball the hub holds,
+    // feature hubSource: an org's personal token never leaves the product).
+    repoToken: z.string().min(1).max(8_192).optional(),
+    // 'link' (feature linkSource): the forge's signed archive URL in repoSourceUrl.
+    repoSource: z.enum(REPO_SOURCE_KINDS).optional(),
+    // With repoSource 'hub' only: the staged tarball's SHA-256 (hex) and size in
+    // bytes; the cell refuses a download that does not match before extracting.
+    repoSourceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    repoSourceSize: z.number().int().min(1).max(2 * 1_024 * 1_024 * 1_024).optional(),
+    // With repoSource 'link' only: the signed URL (SOURCE_LINK_URL_PATTERN), pinned to `sha`. A secret for its
+    // few minutes: never logged, stored or put in a message.
+    repoSourceUrl: z.string().max(2_048).regex(SOURCE_LINK_URL_PATTERN).optional(),
+}).refine((r) => (r.repoToken === undefined) !== (r.repoSource === undefined), {
+    message: 'a repository has a download token or the hub source, exactly one',
+    path: ['repoToken'],
+}).refine((r) => (r.repoSource === 'hub') === (r.repoSourceSha256 !== undefined && r.repoSourceSize !== undefined), {
+    message: 'the hub source comes with its SHA-256 and size, and only with it',
+    path: ['repoSourceSha256'],
+}).refine((r) => (r.repoSource === 'link') === (r.repoSourceUrl !== undefined) && (r.repoSourceUrl === undefined || sourceLinkCommit(r.repoSourceUrl) === r.sha), {
+    message: 'the link source comes with its URL, pinned to the commit, and only with it',
+    path: ['repoSourceUrl'],
 });
 export type ClaimRepo = z.infer<typeof ClaimRepoSchema>;
 
@@ -477,6 +551,30 @@ export const CELL_FEATURES = [
     // the probe never runs: the hub sends a form grant only to a cell that names this (evidenceRequestFor) and leaves
     // it out otherwise; a PUT grant goes either way. At the end, like the features before it.
     'uploadForm',
+    // claim.acquire repoSource 'hub' (and repos[].repoSource): the cell downloads the commit's tarball from the hub
+    // (/cells/source on its mTLS identity) and gets no download token. The hub sends it only to a cell that names this
+    // and refuses the claim otherwise (source_unavailable). At the end, like the features before it.
+    'hubSource',
+    // claim.acquire repoSource 'link' (and repos[].repoSource) with repoSourceUrl: the cell downloads the commit's
+    // archive from the forge's own short-lived signed URL (SOURCE_LINK_HOST only, no Authorization, no redirect),
+    // so the bytes never cross the hub. The hub sends it only to a cell that names this and refuses the claim
+    // otherwise (source_unavailable). At the end, like the features before it.
+    'linkSource',
+    // image.bake_failed detail (cell to hub): the bake's error text, redacted with the setup claim's known values and the
+    // token patterns, then clipped (MAX_BAKE_FAILURE_DETAIL), so the cause outlives the host the fleet deletes after a
+    // failed bake. Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses the field. At the
+    // end, like the features before it.
+    'bakeFailureDetail',
+    // claim.acquire submodules (recipe `submodules`): the git submodules the recipe lists, each at the commit the claim's
+    // commit pins, with a download token for its own repository; the cell fetches each into its path after the
+    // repository. The hub sends the field only to a cell that names this and refuses the claim otherwise, so it never
+    // boots with an empty submodule directory. At the end, like the features before it.
+    'submodules',
+    // session.open and step.result session (docs/runtime/environment-login.md "Learned login"): the cell signs a runtime
+    // claim in as a test account's role with a learned script, swapping its placeholders inside the cell, and keeps the
+    // session for that role's probes and explorations. The hub sends the frame, a login binding, a browser probe's or an
+    // exploration's role, and a placeholder only to a cell that names it. At the end, like the features before it.
+    'loginSessions',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -492,6 +590,9 @@ export const HELLO_FEATURES_OLDER_HUB_MAX = 32;
 /** Why a bake that was accepted ended with no image (image.bake_failed): the 90 min bake ceiling, the driver's cleanup that is still pending, any other error. */
 export const BAKE_FAILURE_REASONS = ['timeout', 'cleanup_pending', 'error'] as const;
 export type BakeFailureReason = (typeof BAKE_FAILURE_REASONS)[number];
+
+/** The most characters of a failed bake's error text (image.bake_failed detail, feature bakeFailureDetail; the cell.seal nack message). */
+export const MAX_BAKE_FAILURE_DETAIL = 512;
 
 /**
  * claim.exercised (feature exercisedLines): which of the PR's changed lines
@@ -553,7 +654,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail', 'loginSessions'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -1070,7 +1171,18 @@ export const MessageBodySchemas = {
         consumer: z.enum(CLAIM_CONSUMERS),
         repo: RepoRefSchema,
         // Download token for this repo only, 1 h, contents:read (ADR-002, ADR-052).
-        repoToken: z.string().min(1).max(8_192),
+        // Exactly one of repoToken and repoSource.
+        repoToken: z.string().min(1).max(8_192).optional(),
+        // Feature hubSource: the cell downloads the commit's tarball from the
+        // hub (/cells/source on its mTLS identity) instead of the forge, for an
+        // org whose only credential is a personal token the product keeps.
+        // 'link' (feature linkSource): the forge's own short-lived signed archive URL, repoSourceUrl.
+        repoSource: z.enum(REPO_SOURCE_KINDS).optional(),
+        // With repoSource 'hub' only: the staged tarball's SHA-256 (hex) and size in bytes, checked by the cell.
+        repoSourceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+        repoSourceSize: z.number().int().min(1).max(2 * 1_024 * 1_024 * 1_024).optional(),
+        // With repoSource 'link' only: the signed URL (SOURCE_LINK_URL_PATTERN), pinned to `sha`; never logged or stored.
+        repoSourceUrl: z.string().max(2_048).regex(SOURCE_LINK_URL_PATTERN).optional(),
         expose: ExposeListSchema,
         hardExpiresAt: z.iso.datetime(),
         // The lease the hub keeps for this claim (LEASE_TTL_MINUTES of its
@@ -1123,6 +1235,9 @@ export const MessageBodySchemas = {
         // workspace), the claim's own repository being `repo`. Absent for an
         // environment of one repository.
         repos: z.array(ClaimRepoSchema).min(1).max(MAX_WORKSPACE_REPOSITORIES - 1).optional(),
+        // The git submodules of the claim's own repository the recipe lists (feature submodules), fetched into their
+        // paths after it. Absent: none.
+        submodules: z.array(ClaimSubmoduleSchema).min(1).max(MAX_CLAIM_SUBMODULES).optional(),
         // The org's secrets by reference (feature secrets): the cell gives
         // each a placeholder in the machines' env, the injector swaps it for
         // the value on the secret's hosts. Never the PR side of a fork.
@@ -1145,6 +1260,9 @@ export const MessageBodySchemas = {
     }).refine((b) => !!b.bindingToken === !!b.environmentBindings?.length && (!b.environmentBindings || b.consumer !== 'setup'), {
         message: 'environment bindings require claim authority on an execution claim',
         path: ['environmentBindings'],
+    }).refine((b) => (b.environmentBindings ?? []).filter((e) => e.consumer === 'login').length <= MAX_ENVIRONMENT_ACCOUNTS, {
+        message: `a claim carries at most ${MAX_ENVIRONMENT_ACCOUNTS} login bindings`,
+        path: ['environmentBindings'],
     }).refine((b) => b.secretsToken === undefined || (b.secrets?.length ?? 0) > 0, {
         message: 'a secrets token goes with secrets',
         path: ['secretsToken'],
@@ -1160,6 +1278,15 @@ export const MessageBodySchemas = {
     }).refine((b) => claimReposError(b.repos) === undefined, {
         message: 'each repository of a claim has its own alias',
         path: ['repos'],
+    }).refine((b) => (b.repoToken === undefined) !== (b.repoSource === undefined), {
+        message: 'a claim has a download token or the hub source, exactly one',
+        path: ['repoToken'],
+    }).refine((b) => (b.repoSource === 'hub') === (b.repoSourceSha256 !== undefined && b.repoSourceSize !== undefined), {
+        message: 'the hub source comes with its SHA-256 and size, and only with it',
+        path: ['repoSourceSha256'],
+    }).refine((b) => (b.repoSource === 'link') === (b.repoSourceUrl !== undefined) && (b.repoSourceUrl === undefined || sourceLinkCommit(b.repoSourceUrl) === b.sha), {
+        message: 'the link source comes with its URL, pinned to the commit, and only with it',
+        path: ['repoSourceUrl'],
     }),
     // A code sandbox (feature sandbox): the claim's network and one tool
     // container with an empty /workspace, under the claim's lease and
@@ -1270,6 +1397,8 @@ export const MessageBodySchemas = {
     'claim.release': z.strictObject({}),
     // evidence: only to a cell whose hello names the feature of each capture (evidenceRequestFor).
     'browser.explore': z.strictObject({ stepId: z.uuid(), request: BrowserExploreRequestSchema }),
+    // feature loginSessions: sign the runtime claim in as a role; answered by step.result session (never the session).
+    'session.open': z.strictObject({ stepId: z.uuid(), request: SessionOpenRequestSchema }),
     'probe.run': z.strictObject({ stepId: z.uuid(), probe: ProbeSchema, evidence: EvidenceRequestSchema.optional() }),
     'exec': z.strictObject({
         suiteBindings: z.literal(true).optional(),
@@ -1353,6 +1482,8 @@ export const MessageBodySchemas = {
         // feature serviceStates: the services that exited, on a probe that got no HTTP answer.
         services: z.array(ExitedServiceSchema).max(32).optional(),
         browserExploration: BrowserExploreResultSchema.optional(),
+        // feature loginSessions: session.open's outcome (observer, nothing else).
+        session: SessionOpenResultSchema.optional(),
         // feature browserRefusal: why a browser probe round could not play, on a result with no probe (observer, nothing else).
         browserRefusal: BrowserRefusalSchema.optional(),
         // A sandbox.op's result, as the guest agent gave it (executor vm, nothing else).
@@ -1372,6 +1503,7 @@ export const MessageBodySchemas = {
         if (b.snapshot && (b.exec || b.probe || b.browserExploration || b.sandbox || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'a snapshot result is an exclusive vm result', path: ['snapshot'] });
         if (b.exercised && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'an exercised result is an exclusive vm result', path: ['exercised'] });
         if (b.browserExploration && (b.exec || b.probe || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'browser exploration is an exclusive observer result', path: ['browserExploration'] });
+        if (b.session && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a session result is an exclusive observer result', path: ['session'] });
         if (b.browserRefusal && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a browser refusal is an exclusive observer result', path: ['browserRefusal'] });
         // A probe result comes from the observer, an exec result from the VM,
         // never both: a result that says otherwise is refused, not guessed.
@@ -1407,6 +1539,7 @@ export const MessageBodySchemas = {
     // Cell to hub, unsolicited (feature bakeOutcome, only to a hub that accepts it): a bake the cell accepted (image.bake
     // acked) ended without an image. The key is the image.bake's own; `reason` is a short word (BAKE_FAILURE_REASONS).
     // The hub logs it and the cell then refuses cell.seal with bake_failed_<reason>, so a template is never saved on it.
+    // `detail` (feature bakeFailureDetail) is the bake's error text, redacted and clipped by the cell.
     'image.bake_failed': z.strictObject({
         orgId: id,
         environmentId: id,
@@ -1414,6 +1547,7 @@ export const MessageBodySchemas = {
         sha: z.string().regex(/^[0-9a-f]{40}$/),
         refsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
         reason: z.enum(BAKE_FAILURE_REASONS),
+        detail: z.string().min(1).max(MAX_BAKE_FAILURE_DETAIL).optional(),
     }),
     // Cell to hub, on the claim that built the PR side (feature imageStore, only to a hub that accepts it): the images it
     // pushed to the PR's repository by fingerprint and digest, with what the push cost, or `failed` with a short code.

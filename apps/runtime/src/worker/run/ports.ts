@@ -1,3 +1,5 @@
+import type { WorkerModelTurnClient } from '../agent/http-model-turn';
+import type { LoginScripts } from './pg-login-scripts';
 import type { KeptCheckOutcome } from '@libs/runtime/contracts/kept-check';
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
 import type { Claim, EnvironmentRuntime } from '@libs/runtime/environment';
@@ -68,6 +70,12 @@ export interface RunClaims {
      * org's claim only; undefined when the hub has recorded no round of it yet (a first acquire).
      */
     hardExpiryOf?(organizationId: string, claimId: string): Promise<string | undefined>;
+    /**
+     * The cell base each of these cells runs, by cell id: the base the fleet made the cell's host (a host of the org) from
+     * (runtime_hosts.cell_base). A cell that is no fleet host of the org, or whose host recorded none, is absent. By cell, not
+     * by claim: a PR claim the cell answered as blocked names its cell and is not held.
+     */
+    cellBasesOf?(organizationId: string, cellIds: string[]): Promise<Record<string, string>>;
 }
 
 /**
@@ -78,6 +86,16 @@ export interface RunClaims {
  */
 export interface CellDataPurger {
     purge(organizationId: string): Promise<{ cellsPending: number; cellsPurged: number }>;
+}
+
+/**
+ * The stream leg of the purge: the Run streams the hub keeps as files (RUNTIME_STREAM_DIR) for the organization. The
+ * worker has no access to that directory, so it asks the hub. Resolves to how many files went, or null when the hub
+ * has no such route (an older hub during a deploy): the purge then goes on as it did before the route existed.
+ * Any other failure rejects, so the purge is retried with every row still in place.
+ */
+export interface RunStreamPurger {
+    purge(organizationId: string): Promise<number | null>;
 }
 
 /** Ends a claim through the hub (no Run context needed: the reaper uses it too). */
@@ -249,4 +267,10 @@ export interface RunDeps {
     templates?: { hasReady(organizationId: string, environmentId: string): Promise<boolean> };
     /** Where each Run's kept-check outcomes go (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
+    /** The learned logins per role (runtime_login_scripts); absent: no login is learned or replayed. */
+    loginScripts?: LoginScripts;
+    /** The product model-turn gateway the login learner talks to (task runtime.plan); absent: no login is learned. */
+    loginModel?: WorkerModelTurnClient;
+    /** A test seam: replaces the gateway loop of the learner (never set in production). */
+    loginLoop?: (a: { role: string; runId: string; attempt: number; runToken: string; signal?: AbortSignal }) => import('../agent/login-learner').LoginModelLoop;
 }

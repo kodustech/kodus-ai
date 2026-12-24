@@ -333,8 +333,8 @@ export class CreateOrUpdateKodyRulesUseCase {
      * toggled child — demanding write access on the parent would mean a
      * repo admin cannot opt their own repo out of an inherited global
      * rule ("Error disabling inheritance" 403). When the ONLY change vs
-     * the stored rule is inheritance.exclude/include, authorize against
-     * the toggled ids instead.
+     * the stored rule is inheritance.exclude/include, and the stored rule
+     * is global, authorize against the toggled ids instead.
      */
     private async resolveAuthorizationRepoIds(
         kodyRule: CreateKodyRuleDto,
@@ -360,8 +360,27 @@ export class CreateOrUpdateKodyRulesUseCase {
             existing,
             kodyRule,
         );
+        if (toggledIds) {
+            // Only a global rule is inherited by repositories. A rule kept
+            // in a repository is inherited by that repository's own
+            // directories, so its toggle is that repository's to make.
+            return this.isGlobalScope(existing.repositoryId)
+                ? toggledIds
+                : [existing.repositoryId];
+        }
 
-        return toggledIds ?? ruleScope;
+        // An update writes over the stored rule, so the caller needs the
+        // scope the rule is in as well as the one the request names.
+        return [
+            ...new Set([
+                existing.repositoryId || 'global',
+                ...(ruleScope ?? []),
+            ]),
+        ];
+    }
+
+    private isGlobalScope(repositoryId?: string): boolean {
+        return !repositoryId || repositoryId === 'global';
     }
 
     /**
@@ -836,11 +855,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         },
                     ];
 
-                    // native carrier for the reference-detection chain.
+                    // Reference detection is rule upkeep: the ruleGeneration task.
                     const [byokConfig, subscriptionStatus] = await Promise.all([
                         this.permissionValidationService.resolveTaskSlot(
                             detectionOrgData,
-                            LLM_TASK.codeReview,
+                            LLM_TASK.ruleGeneration,
                         ),
                         this.permissionValidationService.getSubscriptionStatus(
                             detectionOrgData,

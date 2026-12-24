@@ -1,17 +1,31 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 
-import { decodeStreamOffset, encodeStreamOffset, InvalidStreamOffsetError, type RunStreamEvent, type RunStreamPage, type RunStreamStore, streamKeyOf } from '../run-stream';
+import { decodeStreamOffset, encodeStreamOffset, InvalidStreamOffsetError, isStreamKeyPart, type RunStreamEvent, type RunStreamFiles, type RunStreamPage, type RunStreamStore, streamKeyOf } from '../run-stream';
 
 /** How much of the file one read takes at most; a page stops at the last whole line in it. */
 const READ_CHUNK_BYTES = 1 << 20;
+
+/**
+ * The organization's own directory goes once this store left it empty. One that still holds something (another
+ * writer's file, or an append that raced in) stays, and so does one that is already gone; any other error is raised.
+ */
+async function removeIfEmpty(dir: string): Promise<void> {
+    try {
+        await fs.rmdir(dir);
+    } catch (e) {
+        const code = (e as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOTEMPTY' || code === 'EEXIST' || code === 'ENOENT') return;
+        throw e;
+    }
+}
 
 /**
  * Filesystem object store (a volume locally and in self-hosted); S3 is the
  * same contract. The offset is the byte position after the last line served,
  * so a read starts there instead of loading the whole stream again.
  */
-export class FileRunStreamStore implements RunStreamStore {
+export class FileRunStreamStore implements RunStreamStore, RunStreamFiles {
     private readonly chains = new Map<string, Promise<void>>();
 
     constructor(private readonly root: string) {}
@@ -42,6 +56,26 @@ export class FileRunStreamStore implements RunStreamStore {
             if (this.chains.get(file) === settled) this.chains.delete(file);
         });
         return next;
+    }
+
+    /**
+     * The organization purge: every stream of one organization goes, and only its own (the directory is named by the
+     * whole id). Appends already queued for it end first, so none writes into a directory being removed. An id that
+     * cannot name a stream has none.
+     */
+    async deleteOrganization(orgId: string): Promise<number> {
+        if (!isStreamKeyPart(orgId)) return 0;
+        const { dir } = this.files(orgId, 'any');
+        await Promise.all([...this.chains].filter(([file]) => path.dirname(file) === dir).map(([, queued]) => queued));
+        let count = 0;
+        try {
+            count = (await fs.readdir(dir)).length;
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e;
+        }
+        await fs.rm(dir, { recursive: true, force: true });
+        await removeIfEmpty(path.dirname(dir));
+        return count;
     }
 
     async read(orgId: string, runId: string, offset?: string, maxEvents = 500): Promise<RunStreamPage | null> {

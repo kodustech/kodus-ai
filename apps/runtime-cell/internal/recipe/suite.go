@@ -21,8 +21,13 @@ const (
 	maxSuiteIgnore       = 32
 	maxSuiteUnskippable  = 32
 	maxSuiteFullRunFiles = 10000
-	maxSuiteShards       = 16
+	maxSuiteShards       = 24
 	maxSuiteTimeout      = 2 * time.Hour
+	// suite.batch (libs/runtime/protocol/recipe.ts SUITE_LIMITS batchSpecs,
+	// batchTargetMinSeconds, batchTargetMaxSeconds).
+	maxSuiteBatchSpecs  = 50
+	minSuiteBatchTarget = 30 * time.Second
+	maxSuiteBatchTarget = 30 * time.Minute
 	// suite.pr_selection (libs/runtime/protocol/recipe.ts SUITE_LIMITS, SUITE_TAG_PATTERN).
 	maxSuiteHeaderLines = 200
 )
@@ -79,7 +84,7 @@ func checkSuite(r *Recipe) error {
 		return nil
 	}
 	n := &r.Suite
-	f, err := fields(n, "runner", "command", "cwd", "specs", "shards", "service", "image", "timeout", "env", "results", "baseline", "ignore", "retries", "gate", "unskippable", "full_run_files", "pr_selection")
+	f, err := fields(n, "runner", "command", "cwd", "specs", "shards", "service", "image", "timeout", "env", "results", "baseline", "ignore", "retries", "gate", "ci_result", "unskippable", "full_run_files", "pr_selection", "fail_fast", "batch")
 	if err != nil {
 		return fmt.Errorf("suite: %w", err)
 	}
@@ -89,7 +94,7 @@ func checkSuite(r *Recipe) error {
 		}
 	}
 	var s suiteBlock
-	for _, k := range []string{"runner", "command", "cwd", "specs", "service", "image", "gate"} {
+	for _, k := range []string{"runner", "command", "cwd", "specs", "service", "image", "gate", "ci_result"} {
 		if f[k] == nil {
 			continue
 		}
@@ -111,6 +116,10 @@ func checkSuite(r *Recipe) error {
 			s.Service = v
 		case "image":
 			s.Image = v
+		case "ci_result":
+			if v != "tests" && v != "classified" {
+				return fmt.Errorf("suite.ci_result: expected tests or classified")
+			}
 		case "gate":
 			s.Gate = v
 		}
@@ -124,10 +133,18 @@ func checkSuite(r *Recipe) error {
 			return fmt.Errorf("suite.shards: use 1 to %d", maxSuiteShards)
 		}
 	}
-	if f["baseline"] != nil {
+	for _, k := range []string{"baseline", "fail_fast"} {
+		if f[k] == nil {
+			continue
+		}
 		var v bool
-		if f["baseline"].Decode(&v) != nil {
-			return errors.New("suite.baseline: must be true or false")
+		if f[k].Kind != yaml.ScalarNode || f[k].Decode(&v) != nil {
+			return fmt.Errorf("suite.%s: must be true or false", k)
+		}
+	}
+	if f["batch"] != nil {
+		if err := checkSuiteBatch(f["batch"]); err != nil {
+			return err
 		}
 	}
 	if s.Gate != "" && s.Gate != "default" && s.Gate != "strict" {
@@ -209,6 +226,28 @@ func checkSuite(r *Recipe) error {
 	return s.validate()
 }
 
+// checkSuiteBatch holds suite.batch to the worker's rules. The cell never
+// acts on it: the worker sizes the runner commands from it (e2e-suites.md 6.2).
+func checkSuiteBatch(n *yaml.Node) error {
+	f, err := fields(n, "specs", "target")
+	if err != nil {
+		return fmt.Errorf("suite.batch: %w", err)
+	}
+	if v := f["specs"]; v != nil {
+		var specs int
+		if v.Kind != yaml.ScalarNode || v.Decode(&specs) != nil || specs < 1 || specs > maxSuiteBatchSpecs {
+			return fmt.Errorf("suite.batch.specs: use 1 to %d", maxSuiteBatchSpecs)
+		}
+	}
+	if v := f["target"]; v != nil {
+		var d Duration
+		if v.Decode(&d) != nil || time.Duration(d) < minSuiteBatchTarget || time.Duration(d) > maxSuiteBatchTarget {
+			return errors.New("suite.batch.target: use a duration from 30s to 30m")
+		}
+	}
+	return nil
+}
+
 // checkPrSelection holds suite.pr_selection to the worker's rules. The cell
 // never acts on it: the product selects a pull request's specs from it.
 func checkPrSelection(n *yaml.Node) error {
@@ -238,7 +277,7 @@ func checkPrSelection(n *yaml.Node) error {
 		}
 	}
 	if v := f["areas"]; v != nil {
-		af, err := fields(v, "file", "tag", "when")
+		af, err := fields(v, "file", "tag", "when", "root")
 		if err != nil {
 			return fmt.Errorf("suite.pr_selection.areas: %w", err)
 		}
@@ -248,6 +287,14 @@ func checkPrSelection(n *yaml.Node) error {
 		}
 		if err := insideRepo("suite.pr_selection.areas.file", file.Value); err != nil {
 			return err
+		}
+		if root := af["root"]; root != nil {
+			if root.Kind != yaml.ScalarNode || root.Tag != "!!str" || root.Value == "" || len(root.Value) > 512 {
+				return errors.New("suite.pr_selection.areas.root: a path of at most 512 characters")
+			}
+			if err := insideRepo("suite.pr_selection.areas.root", root.Value); err != nil {
+				return err
+			}
 		}
 		if err := scalarMatching("suite.pr_selection.areas.tag", af["tag"], suiteTag); err != nil {
 			return err

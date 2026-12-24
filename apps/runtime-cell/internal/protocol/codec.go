@@ -191,6 +191,8 @@ func refine(body any) error {
 	switch b := body.(type) {
 	case *BrowserExploreBody:
 		return refineBrowserExploreRequest(b.Request)
+	case *SessionOpenBody:
+		return refineSessionOpen(b)
 	case *ProbeRunBody:
 		if b.Probe.Spec.SQL != nil {
 			return CheckReadOnlySQL(b.Probe.Spec.SQL.Query)
@@ -198,6 +200,18 @@ func refine(body any) error {
 	case *ClaimAcquireBody:
 		if (b.BindingToken != nil) != (len(b.EnvironmentBindings) > 0) || (len(b.EnvironmentBindings) > 0 && b.Consumer == ConsumerSetup) {
 			return fmt.Errorf("environmentBindings: invalid claim authority")
+		}
+		logins := 0
+		for _, eb := range b.EnvironmentBindings {
+			if err := refineLoginBinding(eb); err != nil {
+				return err
+			}
+			if eb.Consumer == ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin {
+				logins++
+			}
+		}
+		if logins > MaxLoginBindings {
+			return fmt.Errorf("environmentBindings: a claim carries at most %d login bindings", MaxLoginBindings)
 		}
 		if b.DiagnosticHold != nil && *b.DiagnosticHold && b.Consumer != ConsumerSetup {
 			return fmt.Errorf("diagnosticHold: only a setup claim may ask for a diagnostic hold")
@@ -207,6 +221,15 @@ func refine(body any) error {
 		}
 		if b.SkipBake != nil && *b.SkipBake && (b.Consumer == ConsumerSetup || b.Side != SideBase) {
 			return fmt.Errorf("skipBake: only a base claim that is not a setup may skip the bake")
+		}
+		if (b.RepoToken == nil) == (b.RepoSource == nil) {
+			return fmt.Errorf("repoToken: a claim has a download token or the hub source, exactly one")
+		}
+		if !hubDigestMatches(b.RepoSource, b.RepoSourceSha256, b.RepoSourceSize) {
+			return fmt.Errorf("repoSourceSha256: the hub source comes with its SHA-256 and size, and only with it")
+		}
+		if !linkURLMatches(b.RepoSource, b.RepoSourceURL, b.Sha) {
+			return fmt.Errorf("repoSourceUrl: the link source comes with its URL, pinned to the commit, and only with it")
 		}
 		if err := refineRepos(b.Repos); err != nil {
 			return err
@@ -251,12 +274,58 @@ func refine(body any) error {
 func refineRepos(repos []ClaimAcquireBodyReposItem) error {
 	seen := map[string]bool{}
 	for _, r := range repos {
+		// A repository has a download token or the hub source, exactly one (ClaimRepoSchema).
+		if (r.RepoToken == nil) == (r.RepoSource == nil) {
+			return fmt.Errorf("repos: %s has a download token or the hub source, exactly one", r.Alias)
+		}
+		if !hubDigestMatches(r.RepoSource, r.RepoSourceSha256, r.RepoSourceSize) {
+			return fmt.Errorf("repos: %s: the hub source comes with its SHA-256 and size, and only with it", r.Alias)
+		}
+		if !linkURLMatches(r.RepoSource, r.RepoSourceURL, r.Sha) {
+			return fmt.Errorf("repos: %s: the link source comes with its URL, pinned to the commit, and only with it", r.Alias)
+		}
 		if seen[r.Alias] {
 			return fmt.Errorf("repos: alias %s twice", r.Alias)
 		}
 		seen[r.Alias] = true
 	}
 	return nil
+}
+
+// hubDigestMatches: a hub source comes with its SHA-256 and size, and a
+// token's download with neither (the repoSourceSha256 refine in messages.ts).
+func hubDigestMatches(source *ClaimAcquireBodyRepoSource, sha256 *string, size *int64) bool {
+	return (source != nil && *source == ClaimAcquireBodyRepoSourceHub) == (sha256 != nil && size != nil)
+}
+
+// linkURLMatches: a link source comes with its URL, whose tarball path ends
+// in the claim's commit, and no other source does (the repoSourceUrl refine
+// in messages.ts; the schema's pattern already pinned the host and shape).
+func linkURLMatches(source *ClaimAcquireBodyRepoSource, url *string, sha string) bool {
+	link := source != nil && *source == ClaimAcquireBodyRepoSourceLink
+	if link != (url != nil) {
+		return false
+	}
+	return url == nil || SourceLinkCommit(*url) == sha
+}
+
+// SourceLinkCommit is the commit a link source URL's tarball path names
+// (sourceLinkCommit in messages.ts), "" when it names none.
+func SourceLinkCommit(raw string) string {
+	path := raw
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	const marker = "/legacy.tar.gz/"
+	i := strings.LastIndex(path, marker)
+	if i < 0 {
+		return ""
+	}
+	sha := path[i+len(marker):]
+	if len(sha) != 40 || strings.Trim(sha, "0123456789abcdef") != "" {
+		return ""
+	}
+	return sha
 }
 
 // refineSecrets: each secret once, its id the lower case of its name
@@ -329,6 +398,12 @@ func refineSandboxToolLayers(b *SandboxAcquireBody) error {
 // checkStepResult: a probe result comes from the observer, an exec result
 // from the VM, never both.
 func checkStepResult(b *StepResultBody) error {
+	if b.Session != nil {
+		if b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Sandbox != nil || b.Snapshot != nil || b.Exercised != nil || b.Executor != ExecutorObserver {
+			return fmt.Errorf("session: a session result is an exclusive observer result")
+		}
+		return refineSessionResult(*b.Session)
+	}
 	if b.Exercised != nil && (b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Sandbox != nil || b.Snapshot != nil || b.Executor != ExecutorVM) {
 		return fmt.Errorf("exercised: an exercised result is an exclusive vm result")
 	}

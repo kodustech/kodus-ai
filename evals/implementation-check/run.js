@@ -40,14 +40,76 @@ const floor = (TARGETS.models[MODEL] || {}).floor ?? null;
 const observed = (TARGETS.models[MODEL] || {}).observed ?? null;
 
 // Both sets are every case today; `full` is where cases from other sources go.
-const cases = require('./cases.json').slice(0, args.limit ? Number(args.limit) : undefined);
+const dataset = require('./build-cases').build(true);
+// A large unrelated generated hunk well outside the anchor's 40-line margin.
+for (const edit of ['fixed', 'declined']) {
+    const base = dataset.find(c => c.id === 'merged-ts-' + edit);
+    const file = base.changedFiles[0];
+    dataset.push({
+        ...base,
+        id: 'oversized-ts-' + edit,
+        checks: edit === 'fixed'
+            ? 'credit a visible fix after narrowing an oversized patch'
+            : 'withhold a negative verdict when the patch was narrowed',
+        snapshots: undefined,
+        diffSource: undefined,
+        changedFiles: [{
+            ...file,
+            patch: file.patch + '\n@@ -50000,0 +50001,1 @@\n+' + 'abc123,'.repeat(500000),
+        }],
+    });
+}
+const cases = dataset.slice(0, args.limit ? Number(args.limit) : undefined);
 
 const APPLIED = new Set(['implemented', 'partially_implemented']);
 const applied = (status) => APPLIED.has(status);
 
-// The PR store the check writes to: what it persisted, per suggestion.
-function recordingStore() {
+// The PR store the check writes to: what it persisted, per suggestion. The
+// check writes through `updateSuggestionsOfPullRequest` (one update of the PR
+// document) and falls back to `updateSuggestion`; both are recorded, and the
+// batch one answers with the suggestions as stored after it, as Mongo does.
+function recordingStore(suggestions) {
     const writes = new Map();
+    const stored = new Map(suggestions.map((s) => [s.id, JSON.parse(JSON.stringify(s))]));
+    const locationsOf = (id) => stored.get(id)?.implementationCheck?.implementedLocations ?? [];
+    const setPath = (target, key, value) => {
+        const parts = key.split('.');
+        let at = target;
+        for (const part of parts.slice(0, -1)) at = at[part] = at[part] && typeof at[part] === 'object' ? at[part] : {};
+        at[parts[parts.length - 1]] = value;
+    };
+    const unsetPath = (target, key) => {
+        const parts = key.split('.');
+        const parent = parts.slice(0, -1).reduce((at, part) => at?.[part], target);
+        if (parent && typeof parent === 'object') delete parent[parts[parts.length - 1]];
+    };
+    const record = (id, data) => writes.set(id, { ...(writes.get(id) || {}), ...data });
+    const applyWrite = (write) => {
+        const suggestion = stored.get(write.id);
+        if (!suggestion) return;
+        const fieldsApply = write.locationsSize === undefined || locationsOf(write.id).length === write.locationsSize;
+        if (fieldsApply) {
+            for (const [key, value] of Object.entries(write.addToSet || {})) {
+                const current = key.split('.').reduce((at, part) => at?.[part], suggestion) ?? [];
+                setPath(suggestion, key, [...new Set([...current, ...value])]);
+            }
+            for (const [key, value] of Object.entries(write.set || {})) setPath(suggestion, key, JSON.parse(JSON.stringify(value)));
+            for (const key of write.unset || []) unsetPath(suggestion, key);
+            if (write.set || write.unset) {
+                const entry = { ...(writes.get(write.id) || {}), ...JSON.parse(JSON.stringify(write.set || {})) };
+                for (const key of write.unset || []) {
+                    delete entry[key];
+                    unsetPath(entry, key);
+                }
+                writes.set(write.id, entry);
+            }
+        }
+        if (write.raise && !write.raise.notIn.includes(suggestion.implementationStatus)) {
+            suggestion.implementationStatus = write.raise.status;
+            suggestion.updatedAt = write.raise.updatedAt;
+            record(write.id, { implementationStatus: write.raise.status, updatedAt: write.raise.updatedAt });
+        }
+    };
     const store = new Proxy(
         {},
         {
@@ -55,8 +117,15 @@ function recordingStore() {
                 if (name === 'then') return undefined;
                 if (name === 'updateSuggestion') {
                     return async (id, data) => {
-                        writes.set(id, { ...(writes.get(id) || {}), ...data });
+                        record(id, data);
+                        for (const [key, value] of Object.entries(data)) if (stored.has(id)) setPath(stored.get(id), key, value);
                         return null;
+                    };
+                }
+                if (name === 'updateSuggestionsOfPullRequest') {
+                    return async (batch) => {
+                        for (const write of batch) applyWrite(write);
+                        return { files: [{ suggestions: [...stored.values()].map((s) => JSON.parse(JSON.stringify(s))) }] };
                     };
                 }
                 return async () => null;
@@ -76,14 +145,30 @@ function services(route) {
 
 // One run of one case: what the store holds for each suggestion afterwards.
 async function runCase(testCase, makeService) {
-    const { store, writes } = recordingStore();
-    const service = makeService(store);
     const suggestions = JSON.parse(JSON.stringify(testCase.suggestions));
+    const { store, writes } = recordingStore(suggestions);
+    const service = makeService(store);
+    let changedFiles = testCase.changedFiles;
+    let diffSource;
+    if (testCase.snapshots) {
+        const { PullRequestHandlerService } = require('../../libs/code-review/infrastructure/adapters/services/pullRequestManager.service.ts');
+        const { implementationFiles } = require('../../libs/code-review/workflow/implementation-files.ts');
+        const manager = new PullRequestHandlerService({
+            getFileContentAtRef: async ({ path, ref }) =>
+                path === changedFiles[0].filename ? testCase.snapshots[ref] : undefined,
+        }, null);
+        const result = await implementationFiles({
+            manager, payload: { organizationAndTeamData: EVAL_ORG, repository: { id: '1', name: 'fixture' } },
+            fromSha: 'reviewed', toSha: 'head', suggestionsToCheck: suggestions,
+            changedFiles: [], diffSource: 'full', removedFiles: [],
+        });
+        if (result.readAtCommits !== 1 || !result.filesToCheck[0]?.patch) throw new Error('missing two-commit diff');
+        changedFiles = result.filesToCheck;
+        diffSource = result.diffSource;
+    }
     await service.checkImplementedSuggestions({
-        organizationAndTeamData: EVAL_ORG,
-        prNumber: 1,
-        changedFiles: testCase.changedFiles,
-        savedSuggestions: suggestions,
+        organizationAndTeamData: EVAL_ORG, prNumber: 1,
+        changedFiles, savedSuggestions: suggestions, diffSource,
     });
     // A suggestion the check leaves alone keeps its status, and that status is
     // the verdict the Cockpit reads; only a check that records an unmeasured
@@ -93,8 +178,9 @@ async function runCase(testCase, makeService) {
         // A grouped suggestion's record is written field by field.
         const outcome = written.implementationCheck?.outcome ?? written['implementationCheck.outcome'];
         const unmeasured = outcome === 'unmeasured';
+        const reason = written.implementationCheck?.reason ?? written['implementationCheck.reason'];
         const stored = written.implementationStatus !== undefined ? written.implementationStatus : s.implementationStatus;
-        return { id: s.id, stored, unmeasured, expected: testCase.expected[s.id] };
+        return { id: s.id, stored, unmeasured, reason, expected: testCase.expected[s.id] };
     });
 }
 
@@ -129,7 +215,7 @@ function caseResult(testCase, runs) {
         truthApplied: truthApplied.length,
         truthAppliedFound: truthApplied.filter((v) => applied(v.stored)).length,
         unmeasuredVerdicts: verdicts.length - measured.length,
-        stored: verdicts.map((v) => `${v.id.replace(/^sugg-/, '')}=${v.unmeasured ? 'unmeasured' : String(v.stored)}`).join(' '),
+        stored: verdicts.map((v) => `${v.id.replace(/^sugg-/, '')}=${v.unmeasured ? 'unmeasured:' + v.reason : String(v.stored)}`).join(' '),
         ...(measured.length ? {} : { unmeasured: true }),
     };
 }
@@ -193,6 +279,25 @@ async function main() {
     if (problems.length) {
         console.error(`not measured: the result breaks the shared shape — ${problems.join('; ')}`);
         return 2;
+    }
+    // Even one failed paired case invalidates the comparison, independently
+    // of the aggregate infrastructure budget.
+    if (args.gate && runs.some(r => {
+        if (!r.id.startsWith('oversized-ts-')) return false;
+        const v = r.verdicts?.[0];
+        return r.error || !v || (v.unmeasured && v.reason !== 'diff_too_large');
+    })) {
+        console.error('not measured: oversized-patch case unavailable');
+        return 2;
+    }
+    // The overall floor tolerates a missed case. The paired regression must
+    // still prove that narrowing found the fix and withheld the negative.
+    if (args.gate && runs.some(r =>
+        (r.id === 'oversized-ts-fixed' && !applied(r.verdicts?.[0]?.stored)) ||
+        (r.id === 'oversized-ts-declined' && r.verdicts?.[0]?.reason !== 'diff_too_large')
+    )) {
+        console.error('oversized-patch regression: expected a visible fix and an undecided negative');
+        return 1;
     }
     if (args.gate && floor === null) {
         console.error(`not measured: no floor for ${MODEL} in evals/implementation-check/targets.json`);

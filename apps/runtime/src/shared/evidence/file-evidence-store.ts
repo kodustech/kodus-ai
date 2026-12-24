@@ -32,6 +32,11 @@ export interface EvidenceStore {
      * organization; never a prefix that is not canonical (`canonicalEvidencePrefix`), so no empty or wide one.
      */
     deletePrefix(prefix: string): Promise<number>;
+    /**
+     * Every staged source tarball of the organization (`${prefix}sources/<org>/`, source-objects.ts), shared by its
+     * claims and never deleted on a release: only the S3 store holds them. Returns the objects deleted.
+     */
+    deleteSources?(organizationId: string): Promise<number>;
 }
 
 /** A cell's upload of one key that passed the store's type and size check. */

@@ -227,9 +227,93 @@ describe('warm hosts: the reconcile pass', () => {
         await reconcileOnce(w.rd);
         await reconcileOnce(w.rd);
         expect(warmStarts(w)).toEqual([]);
-        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 0, maxActiveHosts: 1 }));
+        // The Run's host got its machine (it counts in the account now), and the account has room again.
+        const [mine] = runStarts(w);
+        Object.assign(w.store.hosts.get(mine.hostId)!, { state: 'ready', providerId: 'p-run' });
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 1, maxActiveHosts: 2 }));
         await reconcileOnce(w.rd);
         expect(warmStarts(w)).toHaveLength(1);
+    });
+
+    it('gives an idle warm host back when a Run of another environment waits for room, and keeps it while nothing waits', async () => {
+        const w = world();
+        const idle = readyWarm(w, 'org-a', 'env-2');
+        const quotas = jest.spyOn(w.provider, 'quotas');
+        const answer = (room: { canStart: boolean; activeHosts: number; maxActiveHosts: number | null }) => ({ ...room, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
+        // The account holds one host, and the warm host is it.
+        quotas.mockResolvedValue(answer({ canStart: false, activeHosts: 1, maxActiveHosts: 1 }));
+        await reconcileOnce(w.rd);
+        expect(w.store.hosts.get(idle.hostId)!.state).toBe('ready');
+        run(w, 'r-1', 'org-a', 'env-1');
+        await reconcileOnce(w.rd);
+        expect(w.store.hosts.get(idle.hostId)!.state).toBe('terminating');
+        expect(runStarts(w)).toEqual([]);
+        // Its teardown frees the slot: the Run gets its host on a later pass, and no warm host is made while it waited.
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 0, maxActiveHosts: 1 }));
+        await reconcileOnce(w.rd);
+        expect(runStarts(w).map((s) => s.boundKey)).toEqual(['run:org-a/r-1']);
+    });
+
+    it("gives an idle warm host back when a Run's own host has no machine because the account is full (QA 2026-12-13)", async () => {
+        const w = world();
+        const quotas = jest.spyOn(w.provider, 'quotas');
+        const answer = (room: { canStart: boolean; activeHosts: number; maxActiveHosts: number | null }) => ({ ...room, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
+        // The pass had room, so the Run's host was started; its create then met a full account (the warm host, made meanwhile).
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 0, maxActiveHosts: 1 }));
+        run(w, 'r-1', 'org-a', 'env-1');
+        await reconcileOnce(w.rd);
+        const [host] = runStarts(w);
+        expect(w.store.hosts.get(host.hostId)!.state).toBe('requested');
+        const idle = readyWarm(w, 'org-a', 'env-2');
+        quotas.mockResolvedValue(answer({ canStart: false, activeHosts: 1, maxActiveHosts: 1 }));
+        await reconcileOnce(w.rd);
+        expect(w.store.hosts.get(idle.hostId)!.state).toBe('terminating');
+        // No warm host is made while it waits: its slot is the Run's.
+        expect(warmStarts(w)).toEqual([]);
+    });
+
+    it('keeps the slot of a Run host with no machine yet from warm hosts while the account still has room', async () => {
+        const w = world();
+        const quotas = jest.spyOn(w.provider, 'quotas');
+        const answer = (room: { canStart: boolean; activeHosts: number; maxActiveHosts: number | null }) => ({ ...room, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 0, maxActiveHosts: 1 }));
+        run(w, 'r-1', 'org-a', 'env-1');
+        await reconcileOnce(w.rd);
+        // The Run's host waits for its template, no machine: the one slot left is kept for it, not spent on a warm host.
+        await reconcileOnce(w.rd);
+        await reconcileOnce(w.rd);
+        expect(warmStarts(w)).toEqual([]);
+    });
+
+    it("gives an idle warm host back when the room left is smaller than the Runs' hosts still without a machine", async () => {
+        const w = world();
+        const quotas = jest.spyOn(w.provider, 'quotas');
+        const answer = (room: { canStart: boolean; activeHosts: number; maxActiveHosts: number | null }) => ({ ...room, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 0, maxActiveHosts: 2 }));
+        run(w, 'r-1', 'org-a', 'env-1');
+        run(w, 'r-2', 'org-b', 'env-1');
+        await reconcileOnce(w.rd);
+        expect(runStarts(w)).toHaveLength(2);
+        // Two Runs' hosts have no machine; the warm host takes one of the two slots, so one slot is left for two.
+        const idle = readyWarm(w, 'org-a', 'env-2');
+        quotas.mockResolvedValue(answer({ canStart: true, activeHosts: 1, maxActiveHosts: 2 }));
+        await reconcileOnce(w.rd);
+        expect(w.store.hosts.get(idle.hostId)!.state).toBe('terminating');
+        expect(warmStarts(w)).toEqual([]);
+    });
+
+    it('gives back no more warm hosts than there is demand waiting, and never one a Run took or one still booting', async () => {
+        const w = world({ perEnvironment: 3, idleMinutes: 30 });
+        const a = readyWarm(w, 'org-a', 'env-2');
+        const b = readyWarm(w, 'org-a', 'env-2');
+        const booting = readyWarm(w, 'org-a', 'env-2');
+        w.store.hosts.get(booting.hostId)!.state = 'provisioning';
+        jest.spyOn(w.provider, 'quotas').mockResolvedValue({ canStart: false, activeHosts: 3, maxActiveHosts: 3, classAvailable: true, startsRemaining: { minute: 12, hour: 60, day: 200 } });
+        run(w, 'r-1', 'org-a', 'env-1');
+        await reconcileOnce(w.rd);
+        const states = [a, b, booting].map((h) => w.store.hosts.get(h.hostId)!.state);
+        expect(states.filter((x) => x === 'terminating')).toHaveLength(1);
+        expect(states[2]).toBe('provisioning');
     });
 
     it('makes none while the pool breaker is open (a warm host is a host like any other)', async () => {
@@ -317,6 +401,20 @@ describe('warm hosts: the host workflow', () => {
         const at = h.clock.t;
         expect(await runPerRunHost(h.input, h.deps)).toEqual({ outcome: 'expired' });
         expect(h.clock.t - at).toBeLessThan(10 * 60_000);
+    });
+
+    it('ends, and is destroyed, when the reconcile pass gives it back for demand waiting for room', async () => {
+        const h = host({ perEnvironment: 1, idleMinutes: 30 });
+        const at = h.clock.t;
+        const sleep = h.deps.sleep;
+        h.deps.sleep = async (ms) => {
+            await sleep(ms);
+            if (h.store.connected.has(h.hostId) && h.clock.t - at >= 5 * 60_000) await h.store.expireWarmHost(h.hostId, h.boundKey);
+        };
+        expect(await runPerRunHost(h.input, h.deps)).toEqual({ outcome: 'expired' });
+        expect(h.clock.t - at).toBeLessThan(10 * 60_000);
+        expect([...h.provider.hosts.values()][0].state).toBe('gone');
+        expect(h.store.hosts.get(h.hostId)!.state).toBe('terminated');
     });
 
     it('is taken back when the pool no longer asks for warm hosts', async () => {

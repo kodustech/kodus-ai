@@ -8,6 +8,10 @@
  * `quote-not-found`, and the guide section that holds a real quote is handed
  * to the convention verifier.
  *
+ * A spec linked by path pattern (`openspec/changes/**`) is the exception: its
+ * file belongs to the pull request, so its quote is checked against what
+ * readFile showed the agent in this review, not against the target branch.
+ *
  * An ast-grep match is its own proof: a finding that cites an ast-grep rule and
  * whose file the run's ast-grep calls actually matched skips both this gate and
  * the model verify. A finding that cites ast-grep without such a match is not
@@ -21,6 +25,10 @@ import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/i
 import type { RemoteCommands } from '@libs/code-review/infrastructure/adapters/services/collectCrossFileContexts.service';
 import type { FinderSuggestion } from '@libs/code-review/infrastructure/agents/core/finder.agent';
 import type { BaseBranchReader } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
+import {
+    matchingSpecPattern,
+    specBelongsToPullRequest,
+} from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
 import { isIdeRuleSource } from '@libs/common/utils/kody-rules/file-patterns';
 import { parseKnowledgeSourcePath } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
@@ -183,6 +191,101 @@ export function recordAstGrepOutputs(
     );
 }
 
+/** Name of the tool whose successful outputs make a spec quotable. */
+export const READ_FILE_TOOL_NAME = 'readFile' as const;
+
+/** One line of readFile's output: `<line number>: <text>`. */
+const READ_FILE_LINE = /^(\d+): ?(.*)$/;
+
+/**
+ * What readFile showed the agent during one review, per file of the reviewed
+ * repository, as numbered lines. A spec is quoted from this text, never from
+ * the file read again: a quote outside the lines the agent saw is not proof
+ * it read the rule.
+ */
+export class ReadFileOutputLog {
+    private readonly files = new Map<string, Map<number, string>>();
+
+    record(path: string, output: string): void {
+        const file = stripLeading(path);
+        if (!file || !output) return;
+        const lines = new Map<number, string>();
+        // A file with CRLF endings keeps its `\r` through readFile.
+        for (const line of output.split(/\r?\n/)) {
+            const m = READ_FILE_LINE.exec(line);
+            if (m) lines.set(Number(m[1]), m[2]);
+        }
+        if (!lines.size) return;
+        const seen = this.files.get(file) ?? new Map<number, string>();
+        for (const [n, text] of lines) seen.set(n, text);
+        this.files.set(file, seen);
+    }
+
+    /** The text seen of `path`, one entry per run of consecutive lines, in
+     *  file order. Empty when the agent never read it. */
+    textsOf(path: string): string[] {
+        const seen = this.files.get(stripLeading(path));
+        if (!seen) return [];
+        const numbers = [...seen.keys()].sort((a, b) => a - b);
+        const blocks: string[][] = [];
+        let previous = Number.NaN;
+        for (const n of numbers) {
+            if (n !== previous + 1) blocks.push([]);
+            blocks[blocks.length - 1].push(seen.get(n)!);
+            previous = n;
+        }
+        return blocks.map((block) => block.join('\n'));
+    }
+}
+
+/** The same registry, with readFile (when present) recording what each
+ *  successful read of the reviewed repository showed into `log`. A read of a
+ *  linked repository (`repo`), an error and an outline record nothing. Every
+ *  other tool is untouched. */
+export function recordReadFileOutputs(
+    registry: ToolRegistry,
+    log: ReadFileOutputLog,
+): ToolRegistry {
+    if (!registry.get(READ_FILE_TOOL_NAME)) return registry;
+    return new InMemoryToolRegistry(
+        registry.list().map((tool): AgentTool =>
+            tool.name !== READ_FILE_TOOL_NAME
+                ? tool
+                : {
+                      ...tool,
+                      execute: async (input, ctx) => {
+                          const result = await tool.execute(input, ctx);
+                          const args = (input ?? {}) as Record<string, unknown>;
+                          const path =
+                              args.path ?? args.filePath ?? args.file ?? '';
+                          if (
+                              !result.isError &&
+                              !result.meta?.outlineFirst &&
+                              !args.repo &&
+                              typeof path === 'string'
+                          ) {
+                              log.record(path, result.output);
+                          }
+                          return result;
+                      },
+                  },
+        ),
+    );
+}
+
+/** A spec quotable in this review (#2921): the patterns linked to the agent,
+ *  what readFile showed it, and the pull request a spec must belong to. */
+export interface SpecCitationSources {
+    patterns: readonly string[];
+    reads: Pick<ReadFileOutputLog, 'textsOf'>;
+    pullRequest: {
+        /** Every file the pull request changes, ignored ones included. */
+        files: readonly string[];
+        /** Its title and description. */
+        text: string;
+    };
+}
+
 /** One match line of the astGrep tool output: `file:line:column [rule] ...`. */
 const AST_GREP_MATCH_LINE = /^(.+):(\d+):\d+ \[([^\]]+)\]/;
 
@@ -287,7 +390,9 @@ export function isLinkedGuide(
  * re-pointed at the file that holds it. Other skills and repository files
  * never count, except `instructionFiles`: the coding-agent instruction files
  * (CLAUDE.md, AGENTS.md, ...) the review loaded from the target branch for
- * this PR, which the agent read as they are here.
+ * this PR, which the agent read as they are here, and `specs`: a document
+ * under a spec pattern linked to the agent, when it belongs to this pull
+ * request and the quote is in what readFile showed the agent of it.
  */
 export async function checkConventionQuotes(
     candidates: readonly FinderSuggestion[],
@@ -296,6 +401,7 @@ export async function checkConventionQuotes(
     listGuideDir?: GuideDirLister,
     teamInstructions?: string,
     instructionFiles: ReadonlyArray<{ path: string; content: string }> = [],
+    specs?: SpecCitationSources,
 ): Promise<ConventionCheckResult> {
     const passed: ConventionCheckPassed[] = [];
     const rejected: ConventionCheckRejected[] = [];
@@ -388,7 +494,25 @@ export async function checkConventionQuotes(
             return true;
         };
         if (!isLinkedGuide(file, guideFiles)) {
+            const pattern = specs
+                ? matchingSpecPattern(file, specs.patterns)
+                : undefined;
             const instruction = instructionByPath.get(file);
+            if (specs && pattern) {
+                const spec = specSection(file, pattern, quote, specs);
+                if ('sectionText' in spec) {
+                    passed.push({ finding, sectionText: spec.sectionText });
+                    continue;
+                }
+                // A coding-agent instruction file the review loaded stays
+                // quotable as one, whatever spec pattern its path matches.
+                if (!instruction) {
+                    if (!passFromInstructions()) {
+                        reject(finding, spec.rejected);
+                    }
+                    continue;
+                }
+            }
             const instructionSection = instruction
                 ? findQuoteSection(instruction.content, quote)
                 : null;
@@ -453,6 +577,33 @@ export async function checkConventionQuotes(
         reject(finding, `quote not found in ${file} on the target branch`);
     }
     return { passed, rejected };
+}
+
+/** The section of a spec that holds `quote`, or why the spec is not a
+ *  source: it must belong to this pull request, have been read in this
+ *  review, and hold the quote in the lines the agent was shown. */
+function specSection(
+    file: string,
+    pattern: string,
+    quote: string,
+    specs: SpecCitationSources,
+): { sectionText: string } | { rejected: string } {
+    if (!specBelongsToPullRequest(file, pattern, specs.pullRequest)) {
+        return {
+            rejected: `${file} matches a linked spec but is not part of this pull request`,
+        };
+    }
+    const seen = specs.reads.textsOf(file);
+    if (!seen.length) {
+        return {
+            rejected: `${file} matches a linked spec but was not read in this run`,
+        };
+    }
+    for (const text of seen) {
+        const sectionText = findQuoteSection(text, quote);
+        if (sectionText != null) return { sectionText };
+    }
+    return { rejected: `quote not found in what was read of ${file}` };
 }
 
 /** A convention finding whose source names a tool (a CLI such as `jscpd`)

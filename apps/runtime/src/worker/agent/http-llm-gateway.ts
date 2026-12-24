@@ -3,7 +3,7 @@ import { RuntimeMetrics } from '@libs/runtime/telemetry';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { PlanBudgetExceededError, quotaRefusal } from './http-run-plan';
 import { LlmGateway, LlmRequest, LlmResponse, LlmUnavailableError } from './llm-gateway';
-import { failureName, postToProduct, unwrapProductBody } from './product-call';
+import { answerFailure, failureName, postToProduct, unwrapProductBody } from './product-call';
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{
     status: number;
@@ -61,7 +61,13 @@ export class HttpLlmGateway implements LlmGateway {
                     messages: req.messages,
                     ...((req.maxOutputTokens ?? this.opts.maxOutputTokens) ? { maxOutputTokens: req.maxOutputTokens ?? this.opts.maxOutputTokens } : {}),
                 },
-                { timeoutMs: this.opts.timeoutMs ?? 300_000, connectRetryDelaysMs: this.opts.connectRetryDelaysMs, sleep: this.opts.sleep },
+                {
+                    timeoutMs: this.opts.timeoutMs ?? 300_000,
+                    connectRetryDelaysMs: this.opts.connectRetryDelaysMs,
+                    sleep: this.opts.sleep,
+                    ...(req.deadline !== undefined ? { deadline: req.deadline } : {}),
+                    ...(req.signal ? { signal: req.signal } : {}),
+                },
             );
         } catch (e) {
             throw new LlmUnavailableError(`LLM gateway unreachable (${failureName(e)})`);
@@ -76,7 +82,7 @@ export class HttpLlmGateway implements LlmGateway {
             throw new PlanBudgetExceededError(typeof from?.scope === 'string' ? from.scope : typeof body?.scope === 'string' ? body.scope : 'run', num(from?.spent), num(from?.limit));
         }
         if (res.status === 429 && body?.code === 'llm_quota_exhausted') throw quotaRefusal(body);
-        if (!res.ok) throw new LlmUnavailableError(`LLM gateway answered ${res.status}`);
+        if (!res.ok) throw new LlmUnavailableError(answerFailure('the LLM gateway', res.status, body));
         const out = unwrapProductBody(body) as any;
         if (typeof out?.text !== 'string') throw new LlmUnavailableError('LLM gateway answered without text');
 

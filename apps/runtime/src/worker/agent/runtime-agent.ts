@@ -3,7 +3,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 import { CanaryLeakError, containsCanary } from '../canary/canary';
 import type { AgentClaim } from '@libs/runtime/gate';
 import type { EntryPoint } from '@libs/runtime/entry-points';
-import { EnvError, EnvironmentRuntime, isEnvError, StepResult } from '@libs/runtime/environment';
+import { type Claim, EnvError, EnvironmentRuntime, isEnvError, StepResult } from '@libs/runtime/environment';
 import {
     cannotProveOf,
     checkPlanSubmission,
@@ -12,7 +12,7 @@ import {
     type PlanObservation,
     RUN_PLAN_LIMITS,
     type RunPlanRequest,
-    type UnreachableTarget,
+    type UnreachableTarget, type DeclinedCause,
     unmappedFilesOf,
 } from '@libs/runtime/contracts/run-plan';
 import type { ExploredCommand } from '@libs/runtime/run';
@@ -44,6 +44,8 @@ export interface AgentPlan {
     cannotProve: string[];
     /** Where the code under test is served on a port no target covers: shape-checked here, checked against the booted services by the Run (run-plan.ts validUnreachableTargets). */
     unreachable?: UnreachableTarget[];
+    /** The planner's closed cause per cannotProve entry (run-plan.ts declinedCausesOf); only no_request_reaches can relax a check. */
+    declinedCauses?: DeclinedCause[];
     /** The planner's one sentence of what the PR changes (run-plan.ts changeIntentOf); the report carries it. */
     changeIntent?: string;
     explored: number;
@@ -85,7 +87,7 @@ export interface AgentInput {
     baseClaimId: string;
     /** Checked before browser observations are retained, even when evidence is disabled. */
     canaries?: Canary[];
-    baseCapabilities?: { browserExplore: 'v1' };
+    baseCapabilities?: Claim['capabilities'];
     /** The exposed services a probe can target (the environment's expose list). */
     targets?: { service: string; port: number; kind: string }[];
     /**
@@ -211,7 +213,7 @@ export class RuntimeAgent {
      * the next round. The plan received is checked again here.
      */
     private async planOnHarness(input: AgentInput, planner: RunPlanClient, asked: { rounds: number }): Promise<AgentPlan> {
-        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints), roles: Object.keys(input.roles?.roles ?? {}), ...(input.targets ? { httpTargets: input.targets.filter((t) => t.kind === 'http') } : {}) };
+        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints), roles: [...Object.keys(input.roles?.roles ?? {}), ...(input.roles?.sessionRoleNames() ?? [])], ...(input.targets ? { httpTargets: input.targets.filter((t) => t.kind === 'http') } : {}) };
         const observations: Observation[] = [];
         const browserObservations: NonNullable<RunPlanRequest['browserObservations']> = [];
         const browserSummaries: NonNullable<AgentPlan['browserExploration']> = [];
@@ -226,7 +228,7 @@ export class RuntimeAgent {
             diff: input.diffSummary.slice(0, RUN_PLAN_LIMITS.diffChars),
             targets: (input.targets ?? []).slice(0, 32),
             // The credentials the routes need: the name, the header and the variable's NAME, never a value.
-            ...(input.roles ? { roles: Object.entries(input.roles.roles).map(([name, r]) => ({ name, header: r.header, ...(r.scheme ? { scheme: r.scheme } : {}), env: r.env })) } : {}),
+            ...(input.roles ? { roles: [...Object.entries(input.roles.roles).map(([name, r]) => ({ name, header: r.header, ...(r.scheme ? { scheme: r.scheme } : {}), env: r.env })), ...input.roles.sessionRoleNames().map((name) => ({ name, kind: 'session' as const }))] } : {}),
             ...(input.roles?.loginForPlanner() ? { browserLogin: input.roles.loginForPlanner() } : {}),
         };
         const empty = (reason: string): AgentPlan => ({
@@ -273,6 +275,7 @@ export class RuntimeAgent {
                     rejected,
                     cannotProve: checked.cannotProve,
                     ...(checked.unreachable.length ? { unreachable: checked.unreachable } : {}),
+                    ...(checked.declinedCauses.length ? { declinedCauses: checked.declinedCauses } : {}),
                     ...(checked.changeIntent ? { changeIntent: checked.changeIntent } : first?.changeIntent ? { changeIntent: first.changeIntent } : {}),
                     explored: observations.length,
                     ...(browserSummaries.length ? { browserExploration: browserSummaries } : {}),

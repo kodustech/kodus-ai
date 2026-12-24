@@ -178,4 +178,59 @@ run('TokenUsageRepository.getRuntimeUsage (integration, real Mongo)', () => {
         });
         expect(rows.map((r) => r.runId)).toEqual(['run-2']);
     });
+
+    it('preserves Runtime dimensions and the recorded debit on a pre-receipt gateway call', async () => {
+        const model =
+            'fireworks/accounts/fireworks/models/deepseek-v4-pro-0813';
+        const doc = span({
+            'route': 'runtime',
+            'runId': 'legacy-runtime',
+            'type': 'byok',
+            'gen_ai.run.name': 'runtime.plan.model-turn',
+            'gen_ai.response.model': 'kodus:' + model,
+            'gen_ai.usage.input_tokens': 1000000,
+        });
+        const { insertedId } = await conn
+            .collection('observability_telemetry')
+            .insertOne(doc);
+        await conn.collection('kodus_credit_charges').insertOne({
+            spanId: String(insertedId),
+            organizationId: ORG,
+            pricingAsOf: '2026-09-09',
+            amountUsd: 1.23,
+            status: 'debited',
+        });
+        const rows = await repo.getRuntimeUsage({
+            ...window,
+            runIds: ['legacy-runtime'],
+        });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toEqual({
+            runId: 'legacy-runtime',
+            runName: 'runtime.plan.model-turn',
+            isByok: true,
+            model,
+            input: 1_000_000,
+            output: 100,
+            total: 1_000_100,
+            cacheRead: 0,
+            cacheWrite: 0,
+            outputReasoning: 0,
+            kodusCacheSavings: 0,
+            kodusRates: [
+                {
+                    inputPerMillion: 1.32,
+                    outputPerMillion: 3.96,
+                    cacheReadPerMillion: 0.044,
+                },
+            ],
+            kodusCost: {
+                input: 1.32,
+                output: 0.000396,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 1.23,
+            },
+        });
+    });
 });

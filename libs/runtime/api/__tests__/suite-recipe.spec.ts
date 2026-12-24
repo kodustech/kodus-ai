@@ -26,7 +26,7 @@ const setupOf = (origin: 'authored' | 'inferred' | 'repository' | 'submitted' | 
         },
     }) as never;
 
-describe('the shard ceiling of a suite (the customer commits it, an environment recipe never sets it)', () => {
+describe('the shard ceiling of a suite (committed or submitted by the customer)', () => {
     it('is the recipe shards when the customer committed the recipe in the repository', async () => {
         const suite = await suiteOfRecipeAt(committedRecipe, REPO, SHA);
         expect(suite).toMatchObject({ source: 'repository', shards: 3 });
@@ -35,7 +35,7 @@ describe('the shard ceiling of a suite (the customer commits it, an environment 
     it('uses the submitted suite booted at the requested commit when the committed recipe has no suite', async () => {
         const git = { readFileAtCommit: async () => RECIPE.split('suite:')[0] };
         expect(await suiteOfRecipeAt(git, REPO, SHA, setupOf('submitted'))).toMatchObject({
-            source: 'environment', specs: 'cypress/e2e/**/*.cy.ts', shards: SUITE_LIMITS.shards,
+            source: 'environment', specs: 'cypress/e2e/**/*.cy.ts', shards: 3,
         });
         expect(await suiteOfRecipeAt(git, REPO, 'b'.repeat(40), setupOf('submitted'))).toBeUndefined();
     });
@@ -64,6 +64,7 @@ describe('the shard ceiling of a suite (the customer commits it, an environment 
 
     it.each([
         ['a committed recipe', committedRecipe, undefined, 'repository'],
+        ['a submitted recipe', noCommittedRecipe, 'submitted', 'environment'],
         ['an authored recipe', noCommittedRecipe, 'authored', 'environment'],
         ['an inferred recipe', noCommittedRecipe, 'inferred', 'environment'],
     ] as const)(

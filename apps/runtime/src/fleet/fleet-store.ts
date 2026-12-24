@@ -7,6 +7,7 @@ import { PR_IMAGE_PUSH_HOLD_MS } from '@libs/runtime/fleet/image-store';
 import { HostPoolSchema, type HostPool } from '@libs/runtime/fleet/pool';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { TERMINAL_STATES } from '@libs/runtime/run/run-state';
+import { DIAGNOSIS_HOST_FAILURES } from '@libs/runtime/run/host-failure-words';
 
 // What runtime-fleet reads and writes in the Runtime database
 // (docs/runtime/host-providers.md §5.2): pools (status only; the spec is
@@ -20,8 +21,8 @@ export type HostState = (typeof HOST_STATES)[number];
 export const HOST_REASONS = ['demand', 'created', 'running', 'registered', 'served', 'expired', 'abandoned', 'failed', 'destroyed', 'orphan', 'bound'] as const;
 export type HostReason = (typeof HOST_REASONS)[number];
 
-/** Why a host could not serve its Run: what the Run's blocker names (host_unavailable). */
-export const HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop'] as const;
+/** Why a host could not serve its Run: what the Run's blocker names (host_unavailable). One list with the words users read. */
+export const HOST_FAILURES = DIAGNOSIS_HOST_FAILURES;
 export type HostFailure = (typeof HOST_FAILURES)[number];
 
 export interface StoredPool {
@@ -59,6 +60,8 @@ export interface HostRow {
     state: HostState;
     boundKey: string | null;
     organizationId: string | null;
+    /** The cell base the provider made the machine from (the pool's, read by its per-run workflow); absent: not recorded or none. */
+    cellBase?: string | null;
 }
 
 /** What went wrong on a host, read before it is destroyed: the claims that ran on it and why its logs are worth keeping. */
@@ -101,8 +104,8 @@ export interface FleetStore {
     /** Inserts the host row before any provider call; a second insert of the same host is a no-op. */
     insertHost(h: Omit<HostRow, 'state' | 'providerId'> & { usdPerHour?: number }): Promise<void>;
     host(hostId: string): Promise<HostRow | null>;
-    /** Moves a host and records the event; never moves a terminated one. */
-    moveHost(hostId: string, to: HostState, reason: HostReason, patch?: { providerId?: string; lastError?: string }): Promise<void>;
+    /** Moves a host and records the event; never moves a terminated one. `cellBase`: the base the machine was made from (written with `created`). */
+    moveHost(hostId: string, to: HostState, reason: HostReason, patch?: { providerId?: string; lastError?: string; cellBase?: string }): Promise<void>;
     liveHosts(poolId?: string): Promise<HostRow[]>;
     /** The cell a fleet host registered and whether it is connected now. */
     hostCell(hostId: string): Promise<{ cellId: string; connected: boolean } | null>;
@@ -196,6 +199,12 @@ export class PgFleetStore implements FleetStore {
         );
     }
 
+    /** When the newest demand still without a host was made; null: every demand has one. The fleet reads it to run a pass at once (FleetReconciler). */
+    async newestOpenDemand(): Promise<string | null> {
+        const r = await this.db.query(`SELECT max(since)::text AS at FROM runtime.runtime_pool_demand WHERE host_id IS NULL AND failed_at IS NULL AND expires_at > now()`);
+        return (r.rows[0]?.at as string | null | undefined) ?? null;
+    }
+
     async openDemand(poolId: string) {
         const r = await this.db.query(
             `SELECT pool_id, bound_key, organization_id, environment_id, run_id, host_id FROM runtime.runtime_pool_demand
@@ -261,15 +270,15 @@ export class PgFleetStore implements FleetStore {
         return x ? rowOf(x) : null;
     }
 
-    async moveHost(hostId: string, to: HostState, reason: HostReason, patch: { providerId?: string; lastError?: string } = {}) {
+    async moveHost(hostId: string, to: HostState, reason: HostReason, patch: { providerId?: string; lastError?: string; cellBase?: string } = {}) {
         const r = await this.db.query(
             `WITH prev AS (SELECT host_id, pool_id, state FROM runtime.runtime_hosts WHERE host_id = $1 FOR UPDATE)
-             UPDATE runtime.runtime_hosts h SET state = $2, provider_id = COALESCE($3, h.provider_id), last_error = COALESCE($4, h.last_error), updated_at = now(),
+             UPDATE runtime.runtime_hosts h SET state = $2, provider_id = COALESCE($3, h.provider_id), last_error = COALESCE($4, h.last_error), cell_base = COALESCE($5, h.cell_base), updated_at = now(),
                ready_at = CASE WHEN $2 = 'ready' THEN COALESCE(h.ready_at, now()) ELSE h.ready_at END,
                terminated_at = CASE WHEN $2 = 'terminated' THEN now() ELSE h.terminated_at END
               FROM prev WHERE h.host_id = prev.host_id AND prev.state <> 'terminated' AND prev.state IS DISTINCT FROM $2
              RETURNING prev.pool_id, prev.state AS from_state`,
-            [hostId, to, patch.providerId ?? null, patch.lastError ?? null],
+            [hostId, to, patch.providerId ?? null, patch.lastError ?? null, patch.cellBase ?? null],
         );
         const moved = r.rows[0];
         if (moved) await this.event(hostId, moved.pool_id, moved.from_state, to, reason, patch.lastError);
@@ -401,4 +410,5 @@ const rowOf = (x: any): HostRow => ({
     state: x.state,
     boundKey: x.bound_key ?? null,
     organizationId: x.organization_id ?? null,
+    cellBase: x.cell_base ?? null,
 });

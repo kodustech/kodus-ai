@@ -23,6 +23,21 @@ function world(o: { suiteCi?: boolean; env?: object | null; all?: object[] } = {
     return { trigger, asked, requester };
 }
 
+it('only accepts current approvals when configured, including during recovery, and leaves manual requests alone', async () => {
+    const approved = event({ event: 'approved' });
+    expect(await world().trigger.onPullRequest(approved)).toMatchObject({ reason: 'event' });
+    const w = world({ env: { ...environment, suiteCi: true, suiteCiEvents: ['approved'] } });
+    for (const name of ['opened', 'synchronize', 'ready_for_review', 'reopened']) {
+        expect(await w.trigger.onPullRequest(event({ event: name }))).toMatchObject({ reason: 'event' });
+    }
+    await w.trigger.onPullRequest(event(), undefined, { environmentId: 'env-1', headSha: SHA });
+    await w.trigger.onPullRequest({ ...approved, headSha: undefined });
+    expect(w.asked).toHaveLength(0);
+    await w.trigger.onPullRequest(approved);
+    await w.trigger.onPullRequest(event({ event: 'comment', flows: true, commentId: '22' }));
+    expect(w.asked).toEqual([expect.objectContaining({ eventHead: SHA }), expect.objectContaining({ askedBy: '22' })]);
+});
+
 describe('the suite config of the product', () => {
     it('is off unless API_RUNTIME_SUITE_CI is true', () => {
         expect(loadRuntimeApiConfig({} as NodeJS.ProcessEnv).suiteCi).toBe(false);
@@ -32,6 +47,22 @@ describe('the suite config of the product', () => {
 });
 
 describe('the CI trigger', () => {
+    it('rechecks the explicit switch and environment before recovery and pins the expected head', async () => {
+        const recovery = { environmentId: 'env-1', headSha: SHA };
+        for (const env of [environment, { ...environment, suiteCi: false }, { ...environment, suiteCi: true, environmentId: 'other' }]) {
+            const w = world({ env });
+            await w.trigger.onPullRequest(event(), undefined, recovery);
+            expect(w.asked).toHaveLength(0);
+        }
+        const w = world({ env: { ...environment, suiteCi: true } });
+        await w.trigger.onPullRequest(event(), undefined, recovery);
+        expect(w.asked).toMatchObject([{ expectedHead: SHA, prNumber: 42 }]);
+        for (const mismatch of [{ teamId: 'another-team' }, { repository: { id: REPO, name: 'other/shop' } }]) {
+            expect(await w.trigger.onPullRequest(event(mismatch), undefined, recovery)).toEqual({ status: 'skipped', reason: 'disabled' });
+        }
+        expect(w.asked).toHaveLength(1);
+    });
+
     it.each(['opened', 'reopened', 'ready_for_review', 'synchronize'])('asks for the suite of the repository environment on %s', async (name) => {
         const w = world();
         expect(await w.trigger.onPullRequest(event({ event: name }))).toMatchObject({ status: 'requested' });
@@ -76,15 +107,30 @@ describe('the CI trigger', () => {
         expect(w.asked).toEqual([{ environment: { ...environment, environmentId: 'env-2' }, prNumber: 42, askedBy: 'c-9' }]);
     });
 
-    it('runs the oldest environment of the repository whose switch is on, not whichever row the lookup returns first', async () => {
+    it("runs every environment of the repository whose switch is on, oldest first, never one that is off or another repository's", async () => {
+        // Several environments of one repository (environment-scope.ts): each has its own suite and check; the requester
+        // drops the ones whose scope the PR does not touch.
         const env = (id: string, createdAt: string, suiteCi: boolean | null, repositoryId = REPO) => ({ ...environment, environmentId: id, createdAt, suiteCi, repositoryId });
         const all = [env('off', '2026-12-08T00:00:00.000Z', null), env('newer-on', '2026-12-07T00:00:00.000Z', true), env('on', '2026-12-06T00:00:00.000Z', true), env('other-repo', '2026-12-01T00:00:00.000Z', true, 'other')];
         const w = world({ suiteCi: false, all });
         expect(await w.trigger.onPullRequest(event())).toMatchObject({ status: 'requested' });
-        expect(w.asked).toEqual([{ environment: all[2], prNumber: 42 }]);
+        expect(w.asked).toEqual([
+            { environment: all[2], prNumber: 42 },
+            { environment: all[1], prNumber: 42 },
+        ]);
         const none = world({ suiteCi: false, all: [env('off', '2026-12-08T00:00:00.000Z', null), env('off-2', '2026-12-09T00:00:00.000Z', false)] });
         expect(await none.trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'disabled' });
         expect(await world({ all: [env('other-repo', '2026-12-01T00:00:00.000Z', true, 'other')] }).trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'no_environment' });
+    });
+
+    it('one environment that fails to ask never keeps the next one of the repository from its suite', async () => {
+        const env = (id: string, createdAt: string) => ({ ...environment, environmentId: id, createdAt, suiteCi: true });
+        const all = [env('first', '2026-12-06T00:00:00.000Z'), env('second', '2026-12-07T00:00:00.000Z')];
+        const w = world({ all });
+        w.requester.requestCi.mockRejectedValueOnce(new Error('git down'));
+        expect(await w.trigger.onPullRequest(event())).toMatchObject({ status: 'requested' });
+        expect(w.requester.requestCi.mock.calls.map(([i]) => (i as { environment: { environmentId: string } }).environment.environmentId)).toEqual(['first', 'second']);
+        expect(w.asked).toHaveLength(1);
     });
 
     it('never throws: a suite that cannot be asked for is logged, and the Run trigger goes on', async () => {

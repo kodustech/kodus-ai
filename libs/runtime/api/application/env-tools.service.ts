@@ -75,6 +75,7 @@ import { recipeAuthoringGuide } from './recipe-author/recipe-authoring-guide';
 import { withoutSuiteBlock } from './recipe-author/recipe-author.agent';
 import { directoryExistsCheck, fileExists, READ_LIMITS, RepoPathError } from './recipe-author/repo-reader';
 import { sealForRuntime } from './secret-sealer';
+import { SubmoduleUnavailableError } from './submodule-tokens';
 import { ApplyBlockerFixUseCase, KODY_FIX_ORIGIN, KODY_FIX_PREFIX } from './use-cases/apply-blocker-fix.use-case';
 import { blockerGroups, EnvironmentViewBuilder, memoryFor, type RuntimeBlockerGroupView } from './use-cases/environments.use-cases';
 
@@ -333,10 +334,12 @@ export class RuntimeEnvToolsService {
             if (head.status !== 'ok') throw new ServiceUnavailableException(`Kodus cannot read the default branch of ${which}.`);
             return head.sha;
         };
-        const tokenOf = async (repo: { repositoryId: string; repositoryName: string }, which: string) => {
+        const tokenOf = async (repo: { repositoryId: string; repositoryName: string }, which: string, sha?: string) => {
             try {
-                return await this.repoTokens.issue({ ...orgTeam, ...repo });
-            } catch {
+                // The primary's commit: its token carries the submodules the environment's recipe lists (submodule-tokens.ts).
+                return await this.repoTokens.issue({ ...orgTeam, ...repo, ...(sha ? { checkout: { commits: [sha], environmentId: env.environmentId } } : {}) });
+            } catch (e) {
+                if (e instanceof SubmoduleUnavailableError) throw e;
                 throw new ServiceUnavailableException(`Kodus could not issue the download token for ${which}.`);
             }
         };
@@ -344,7 +347,7 @@ export class RuntimeEnvToolsService {
         const sha = named.commits.get(primaryAlias) ?? (await headOf(repo, 'this repository'));
         const sessionId = randomUUID();
         const binding = envSessionTokenBinding(sessionId);
-        const sealedRepoToken = sealForRuntime(this.config, await tokenOf(repo, 'this repository'), binding);
+        const sealedRepoToken = sealForRuntime(this.config, await tokenOf(repo, 'this repository', sha), binding);
         const workspace: EnvSessionWorkspaceRepository[] = [];
         if (multi) {
             for (const m of all) {
@@ -684,13 +687,16 @@ export class RuntimeEnvToolsService {
 
     /**
      * env_recipe_submit: keeps the recipe a developer's agent wrote for the environment and asks for a setup that boots it
-     * from zero. It boots while the default branch has no recipe (a committed one always wins), like a recipe Kody writes,
+     * from zero. The product setup requester uses the saved bundle until it is changed or removed,
      * and the Runtime page offers the PR that commits it once it booted twice. Never repaired by Kody: the agent reads
      * env_status and env_blockers and sends another.
      */
     async submitRecipe(p: EnvKeyPrincipal, input: EnvTarget & { recipe?: unknown; files?: unknown }): Promise<EnvRecipeSubmitResult> {
         this.require(p, TEAM_CLI_KEY_CAPABILITIES.ENV_FIX);
         const target = await this.recipeTarget(p, input);
+        if ('env' in target && (target.env.submittedRecipe?.followDefaultBranch || target.env.submittedRecipe?.gitSource)) {
+            throw new BadRequestException({ code: 'recipe_refused', message: target.env.submittedRecipe?.gitSource ? 'Edit the YAML in the configured Git repository.' : 'This environment follows the default branch. Edit .kodus/workspace.yaml there.' });
+        }
         const checked = this.recipeProblems(input);
         if (checked.errors.length || !checked.recipe) {
             throw new BadRequestException({ code: 'recipe_refused', message: `Kodus refused the recipe: ${checked.errors.join('; ')}` });

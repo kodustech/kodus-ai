@@ -81,10 +81,10 @@ type Agent struct {
 	// sealKeep writes the bakes' images to the state directory before a
 	// template's seal (host_seal.go).
 	sealKeep sealKeep
-	// bakeFailedWhy is the reason word of the last bake that ended with no
-	// image (image_policy.go runBake); a bake that makes one clears it. The seal
-	// refuses while it is set.
-	bakeFailedWhy atomic.Pointer[string]
+	// bakeFailedWhy is the reason word and the redacted error text of the last
+	// bake that ended with no image (image_policy.go runBake); a bake that makes
+	// one clears it. The seal refuses while it is set.
+	bakeFailedWhy atomic.Pointer[bakeFailure]
 	// evidence captures what a step leaves: logs, egress, the cast.
 	evidence *evidence.Collector
 	coverage *coverage.Counter
@@ -342,7 +342,7 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 	features := protocol.Features()
 	kept := features[:0]
 	for _, feature := range features {
-		if feature == protocol.FeatureBrowserExplore && a.cfg.BrowserExplore == nil {
+		if (feature == protocol.FeatureBrowserExplore || feature == protocol.FeatureLoginSessions) && a.cfg.BrowserExplore == nil {
 			continue
 		}
 		// Named only by a -dev cell: its absence is what says a cell is safe for customer code.
@@ -415,7 +415,7 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 			continue
 		}
 		// Only a cell that bakes has a bake to report as failed, and a seal to count the kept images for.
-		if feature == protocol.FeatureBakeOutcome && !a.cfg.Parts.Bakes() {
+		if (feature == protocol.FeatureBakeOutcome || feature == protocol.FeatureBakeFailureDetail) && !a.cfg.Parts.Bakes() {
 			continue
 		}
 		// Only a driver that runs the project's own containers can target one.
@@ -423,6 +423,9 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 			continue
 		}
 		if feature == protocol.FeatureVaultRelay && !a.cfg.VaultRelay {
+			continue
+		}
+		if feature == protocol.FeatureHubSource && a.cfg.HubSource == nil {
 			continue
 		}
 		if feature == protocol.FeatureExecService && !caps.ExecService {

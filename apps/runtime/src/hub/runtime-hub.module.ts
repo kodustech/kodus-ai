@@ -4,14 +4,14 @@ import { Pool } from 'pg';
 import { FileRunStreamStore } from '@libs/runtime/run/adapters/file-run-stream.store';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
-import { loadRuntimeConfig, RUNTIME_CONFIG, RUNTIME_PG_POOL, RuntimeConfig } from '../shared/config';
+import { loadHubConfig, RUNTIME_CONFIG, RUNTIME_PG_POOL, RuntimeConfig } from '../shared/config';
 import { pgTransaction } from '../shared/persistence/cell-directory';
 import { PgHostPoolReader } from '../shared/persistence/host-pools';
 import { PgAdmissionStore } from '../shared/admission/pg-admission-store';
 import { PgPhysicalAdmissionDirectory } from '../shared/admission/physical-admission-directory';
 import { FleetAuthGuard, WorkerAuthGuard } from '../shared/identity/internal-auth.guard';
 import { configureDegrade } from '../shared/observability/degrade';
-import { RuntimeLogger } from '../shared/observability/logger';
+import { placementLog, RuntimeLogger } from '../shared/observability/logger';
 import { PgRunStreamStore } from '@libs/runtime/run/adapters/pg-run-stream.store';
 import { ensureDatabase, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
 import { createCa } from './ca/x509';
@@ -54,7 +54,7 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
 @Module({
     controllers: [PublicCellController, InternalController, FleetInternalController],
     providers: [
-        { provide: RUNTIME_CONFIG, useFactory: () => loadRuntimeConfig() },
+        { provide: RUNTIME_CONFIG, useFactory: () => loadHubConfig() },
         { provide: HUB_LOGGER, useFactory: () => new RuntimeLogger('runtime-hub') },
         {
             provide: RUNTIME_PG_POOL,
@@ -89,7 +89,9 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
             provide: CellHub,
             inject: [RUNTIME_CONFIG, RUNTIME_PG_POOL, HUB_LOGGER, PRODUCT_SECRETS_POOL, CLAIM_SECRET_TOKENS],
             useFactory: async (c: RuntimeConfig, pool: Pool, logger: RuntimeLogger, secretsPool: Pool | null, claimTokens: ClaimSecretTokensAtStart) => {
-                const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : new FileRunStreamStore(c.streamDir);
+                // The directory is this process's: the purge removes an organization's stream files through it, with either store.
+                const streamFiles = new FileRunStreamStore(c.streamDir);
+                const streams = c.streamStore === 'postgres' ? new PgRunStreamStore(pool) : streamFiles;
                 const metrics = new RuntimeMetrics();
                 const secretTokens = claimTokens?.tokens;
                 // Survived failures are counted and logged (degrade.ts); production refuses to start without this.
@@ -100,8 +102,11 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
                     ca: hubCa(c),
                     allowInsecureCells: c.allowInsecureCells,
                     logger: logger.child('CellHub'),
+                    streamFiles,
                     machineMinutes: { store: new PgMachineMinuteStore(pool), limitMinutes: c.machineMinutesPerOrgDay },
                     sandboxMemoryMb: c.sandboxMemoryMb,
+                    // The same store the source relay reads: without it the hub refuses a staged source before recording or sending.
+                    ...(c.sourceStore ? { sourceStore: c.sourceStore } : {}),
                     imageStore: { book: new PgImageStoreBook(pool), pools: new PgPoolImageStores(pool), providerFor: imageStoreProviders(c.imageStoreSigningKey), waitMs: c.prImageWaitMs },
                     ...(c.previewTunnelUrl ? { preview: { tunnelUrl: c.previewTunnelUrl, tickets: new PgPreviewStore(pool) } } : {}),
                     ...(secretsPool ? { secrets: new PgOrgSecretRefs(secretsPool) } : {}),
@@ -109,7 +114,7 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
                     ...(secretTokens ? { secretTokens } : {}),
                     ...(c.durableAdmission ? { admission: {
                         ownership: new PgAdmissionStore(pool),
-                        directory: new PgPhysicalAdmissionDirectory(pool, { sharedClaimCap: c.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool) }),
+                        directory: new PgPhysicalAdmissionDirectory(pool, { sharedClaimCap: c.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool), log: placementLog('runtime-hub') }),
                     } } : {}),
                 });
                 if (c.allowInsecureCells) logger.write('warn', 'RUNTIME_DEV_ALLOW_INSECURE_CELLS=1: cells with isolation none are accepted. Never in production.');

@@ -50,7 +50,8 @@ import { validate } from 'class-validator';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
+import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -88,6 +89,21 @@ import {
     CliValidateKeyResponseDto,
     TrialCliReviewResponseDto,
 } from '../../dtos/cli-review.response.dto';
+import { environment } from '@libs/ee/configs/environment';
+
+/**
+ * A 429 whose numbers reach the client: the global ExceptionsFilter keeps
+ * only `message`, `error_key`, `code` and `details` from an error body.
+ */
+function rateLimited(
+    message: string,
+    details: Record<string, unknown>,
+): HttpException {
+    return new HttpException(
+        { message, details },
+        HttpStatus.TOO_MANY_REQUESTS,
+    );
+}
 
 /**
  * Controller for CLI code review endpoints
@@ -282,15 +298,13 @@ export class CliReviewController {
             await this.authenticatedRateLimiter.checkRateLimit(auth.teamId);
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
+            throw rateLimited(
+                'Rate limit exceeded for this team. Please try again later.',
                 {
-                    message:
-                        'Rate limit exceeded for this team. Please try again later.',
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                     limit: 1000,
                 },
-                HttpStatus.TOO_MANY_REQUESTS,
             );
         }
 
@@ -399,13 +413,11 @@ export class CliReviewController {
                 email: payload.email,
             });
             if (
-                !user ||
-                user.role !== payload.role ||
-                user.status !== payload.status ||
-                user.status === STATUS.REMOVED
+                !sessionMatchesUser(payload, user, this.jwtConfig.secret) ||
+                !statusCanUseApp(user.status)
             ) {
                 throw new UnauthorizedException(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
             const team = queryTeamId
@@ -562,11 +574,11 @@ export class CliReviewController {
             }
 
             if (
-                user.status !== payload.status ||
-                user.status === STATUS.REMOVED
+                !sessionMatchesUser(payload, user, this.jwtConfig.secret) ||
+                !statusCanUseApp(user.status)
             ) {
                 throw new UnauthorizedException(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
 
@@ -650,15 +662,13 @@ export class CliReviewController {
             );
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
+            throw rateLimited(
+                'Rate limit exceeded for this team. Please try again later.',
                 {
-                    message:
-                        'Rate limit exceeded for this team. Please try again later.',
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                     limit: 1000,
                 },
-                HttpStatus.TOO_MANY_REQUESTS,
             );
         }
 
@@ -735,7 +745,9 @@ export class CliReviewController {
     private parseAsyncHeader(value?: string): boolean {
         if (!value) return false;
         const normalized = value.trim().toLowerCase();
-        return normalized === '1' || normalized === 'true' || normalized === 'yes';
+        return (
+            normalized === '1' || normalized === 'true' || normalized === 'yes'
+        );
     }
 
     /**
@@ -822,14 +834,12 @@ export class CliReviewController {
             await this.authenticatedRateLimiter.checkRateLimit(auth.teamId);
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
+            throw rateLimited(
+                'Rate limit exceeded for this team. Please try again later.',
                 {
-                    message:
-                        'Rate limit exceeded for this team. Please try again later.',
                     remaining: rateLimitResult.remaining,
                     resetAt: rateLimitResult.resetAt?.toISOString(),
                 },
-                HttpStatus.TOO_MANY_REQUESTS,
             );
         }
 
@@ -862,6 +872,19 @@ export class CliReviewController {
     }
 
     /**
+     * A review for someone with no account runs on the install's own model
+     * key and compute. The hosted product offers it as a trial; an install
+     * someone runs for their own team reviews for its members only.
+     */
+    private assertReviewsWithoutAccount(): void {
+        if (!environment.API_CLOUD_MODE) {
+            throw new ForbiddenException(
+                'Reviews without an account are not available on this install. Sign in or use a team key.',
+            );
+        }
+    }
+
+    /**
      * Trial status endpoint — returns current rate limit info without incrementing
      */
     @Get('trial/status')
@@ -882,6 +905,12 @@ export class CliReviewController {
                 linesLimit: { type: 'number' },
                 resetsAt: { type: 'string' },
                 isLimited: { type: 'boolean' },
+                limitReason: {
+                    type: 'string',
+                    enum: ['quota', 'capacity'],
+                    description:
+                        'Set when isLimited: the fingerprint used its reviews (quota), or anonymous reviews are full for everyone (capacity).',
+                },
             },
         },
     })
@@ -909,6 +938,10 @@ export class CliReviewController {
                 status.resetAt?.toISOString() ??
                 new Date(Date.now() + 60 * 60 * 1000).toISOString(),
             isLimited: !status.allowed,
+            // Left out when the limiter did not say why: never guessed.
+            ...(status.allowed || !status.reason
+                ? {}
+                : { limitReason: status.reason }),
         };
     }
 
@@ -932,6 +965,8 @@ export class CliReviewController {
         type: CliReviewRateLimitErrorDto,
     })
     async trialReview(@Body() body: TrialCliReviewRequestDto) {
+        this.assertReviewsWithoutAccount();
+
         if (!body.fingerprint) {
             throw new HttpException(
                 'Device fingerprint is required for trial reviews',
@@ -945,15 +980,14 @@ export class CliReviewController {
         );
 
         if (!rateLimitResult.allowed) {
-            throw new HttpException(
-                {
-                    message: 'Rate limit exceeded. Please try again later.',
-                    remaining: rateLimitResult.remaining,
-                    resetAt: rateLimitResult.resetAt?.toISOString(),
-                    limit: 2,
-                },
-                HttpStatus.TOO_MANY_REQUESTS,
-            );
+            throw rateLimited('Rate limit exceeded. Please try again later.', {
+                remaining: rateLimitResult.remaining,
+                resetAt: rateLimitResult.resetAt?.toISOString(),
+                limit: 2,
+                ...(rateLimitResult.reason
+                    ? { reason: rateLimitResult.reason }
+                    : {}),
+            });
         }
 
         // Execute review with trial defaults (no auth required).
@@ -983,6 +1017,15 @@ export class CliReviewController {
             },
         });
 
+        // A diff with no file to review ran nothing and cost nothing: its
+        // slot of the shared ceiling goes back, so such requests cannot fill
+        // the ceiling for everyone else.
+        if (result?.filesAnalyzed === 0) {
+            this.trialRateLimiter.releaseGlobalSlot(
+                rateLimitResult.ceilingWindow,
+            );
+        }
+
         // Add rate limit info to response
         return {
             ...result,
@@ -1005,15 +1048,15 @@ export class CliReviewController {
      * Repos that return 404/403 surface as 403 { code: 'requires_auth' } so
      * the frontend can redirect to signup.
      *
-     * NOTE on DoS protection. The fingerprint check here is a soft
-     * per-browser dedup, not the abuse defense. An attacker can rotate
-     * the fingerprint trivially. The real per-IP rate limit lives in
-     * the AWS WAF rule attached to the ALB in front of this service
-     * (rate-based, scoped to `/cli/public/*`) where the source IP is
-     * trusted and not spoofable. We deliberately don't read req.ip
-     * here because without a tightly scoped `trust proxy` config it's
-     * either useless (ALB IP for everyone) or spoofable
-     * (X-Forwarded-For). See the deployment runbook for the WAF rule.
+     * NOTE on abuse protection. The fingerprint check here is a soft
+     * per-browser dedup: a caller can rotate the fingerprint. The bound that
+     * does not depend on it is the hourly ceiling per API process in
+     * TrialRateLimiterService (taken here, given back when the PR cannot be
+     * fetched). The WAF in front of the ALB adds a per-IP rule for this route
+     * and POST /cli/trial/review (RateLimitAnonymousReviews in kodus-infra). We deliberately don't
+     * read req.ip here because without a tightly scoped `trust proxy`
+     * config it's either useless (ALB IP for everyone) or spoofable
+     * (X-Forwarded-For).
      */
     @Post('public/review-pr')
     @ApiOperation({
@@ -1053,6 +1096,8 @@ export class CliReviewController {
         @Body() body: PublicPrReviewRequestDto,
         @Res({ passthrough: true }) res?: any,
     ) {
+        this.assertReviewsWithoutAccount();
+
         if (!body.fingerprint) {
             throw new BadRequestException(
                 'Device fingerprint is required for public reviews',
@@ -1066,15 +1111,14 @@ export class CliReviewController {
 
         if (result.ok === false) {
             if (result.code === 'rate_limited') {
-                throw new HttpException(
-                    {
-                        message: result.message,
-                        remaining: result.rateLimit?.remaining,
-                        resetAt: result.rateLimit?.resetAt,
-                        limit: result.rateLimit?.limit,
-                    },
-                    result.statusCode,
-                );
+                throw rateLimited(result.message, {
+                    remaining: result.rateLimit?.remaining,
+                    resetAt: result.rateLimit?.resetAt,
+                    limit: result.rateLimit?.limit,
+                    ...(result.rateLimit?.reason
+                        ? { reason: result.rateLimit.reason }
+                        : {}),
+                });
             }
             throw new HttpException(
                 { code: result.code, message: result.message },
@@ -1145,9 +1189,7 @@ export class CliReviewController {
             slug,
         });
         if (!review) {
-            throw new NotFoundException(
-                `Featured review "${slug}" not found`,
-            );
+            throw new NotFoundException(`Featured review "${slug}" not found`);
         }
         return review;
     }

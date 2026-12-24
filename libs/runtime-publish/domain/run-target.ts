@@ -29,6 +29,17 @@ export interface RunTarget {
     workspace?: RunTargetWorkspaceRef[];
     /** The pull request comes from a fork: its PR side has no preview unless the org allows fork previews. Absent: not known (older targets). */
     fork?: boolean;
+    /**
+     * The comment and check slot of an environment that shares its primary repository with others (a monorepo's apps,
+     * one product in two shapes): each publishes under its own name. Absent: the slot the environment always had.
+     */
+    publishEnvironment?: PublishEnvironmentRef;
+}
+
+/** Which environment's comment and check a Run publishes under: a digest of its id (never the raw id) and its name. */
+export interface PublishEnvironmentRef {
+    key: string;
+    name: string;
 }
 
 /** One repository of a Run's workspace as its target records it: no token, no name a later read could move. */
@@ -48,7 +59,7 @@ export interface RunTargetWorkspaceRef {
  * again, the PR trigger, the dev e2e standing in for it). Never from a
  * message the Runtime sent back.
  */
-export function runTargetOf(request: RuntimeRunRequested, platform: PlatformType): RunTarget {
+export function runTargetOf(request: RuntimeRunRequested, platform: PlatformType, publishEnvironment?: PublishEnvironmentRef): RunTarget {
     return {
         runId: request.runId,
         attempt: request.attempt,
@@ -62,6 +73,7 @@ export function runTargetOf(request: RuntimeRunRequested, platform: PlatformType
         headSha: request.pullRequest.headSha,
         ...(request.workspace ? { workspace: request.workspace.map(workspaceRefOf) } : {}),
         fork: request.pullRequest.fork,
+        ...(publishEnvironment ? { publishEnvironment } : {}),
     };
 }
 

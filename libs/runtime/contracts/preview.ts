@@ -104,13 +104,23 @@ export const PreviewDomainSchema = z
 export const previewHost = (label: string, domain: string) => `${label}.${domain}`;
 
 /**
+ * A request's Host header lower-cased and without its port, or null when it
+ * holds anything but printable ASCII: lower-casing folds some other characters
+ * into ASCII ones (the Kelvin sign into "k"), so they are refused first.
+ */
+export function previewHostOf(hostHeader: string | undefined): string | null {
+    if (!hostHeader || !/^[\x21-\x7e]+$/.test(hostHeader)) return null;
+    return hostHeader.toLowerCase().replace(/:\d{1,5}$/, '');
+}
+
+/**
  * The preview host label of a request's Host, or null: exactly one label
  * matching the scheme directly under the domain, no port beyond the edge's
  * own, nothing else. A wrong host and an unknown one get the same 404.
  */
 export function previewLabelOf(hostHeader: string | undefined, domain: string): string | null {
-    if (!hostHeader) return null;
-    const host = hostHeader.toLowerCase().replace(/:\d{1,5}$/, '');
+    const host = previewHostOf(hostHeader);
+    if (!host) return null;
     const suffix = `.${domain}`;
     if (!host.endsWith(suffix)) return null;
     const label = host.slice(0, -suffix.length);

@@ -1,3 +1,5 @@
+import { failureCauseLine } from '@libs/runtime/run/failure-cause';
+
 /**
  * How much of a blocker's message is kept: the cell's reason is at most 4096 bytes (CLAIM_FAILED_REASON_MAX), and a
  * failed build's step and its last lines are most of it, so 2000 characters keep what a developer needs to fix it.
@@ -29,18 +31,7 @@ export function blockerMessage(text: string, max = BLOCKER_MESSAGE_MAX): string 
     return headText + sep + chars.slice(chars.length - (max - head - sep.length)).join('');
 }
 
-/** Docker's and the shell's generic failure lines: they say a step failed, not why. */
-const GENERIC_FAILURE = /^(error|ERROR): (process "|failed to solve)|did not complete successfully/;
-
-/** A download the build could not make: the network error code names the host on the same line (kr-n8n, kr-novu, kr-nocodb). */
-const NETWORK_FAILURE = /\b(ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH)\b/;
-
-/** The first line in a failure that names its cause: an error code (ERR_PNPM_…, E404), an `Error: …` line, or a network error. */
+/** The first line in a failure that names its cause: one rule with the environment page (libs/runtime/run/failure-cause.ts). */
 export function causeLine(text: string): string | undefined {
-    for (const raw of text.split('\n')) {
-        const line = raw.replace(/^#\d+\s+[\d.]+\s+/, '').trim();
-        if (!line || GENERIC_FAILURE.test(line)) continue;
-        if (/\bERR_[A-Z0-9_]{3,}\b/.test(line) || /^(npm ERR!|error|Error|ERROR|fatal|FATAL)[: !]/.test(line) || NETWORK_FAILURE.test(line)) return line;
-    }
-    return undefined;
+    return failureCauseLine(text);
 }

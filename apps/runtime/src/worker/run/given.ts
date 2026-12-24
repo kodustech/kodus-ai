@@ -25,7 +25,7 @@ export type GivenPlayed =
     /** Every given request answered 2xx: the probe to send, with the captured values written in. */
     | { probe: Probe }
     /** One did not, or a value it should have answered is missing: the probe is not sent. `failure` says which and how. */
-    | { failure: string; imageId: string }
+    | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true }
     /** The link or the machine failed: the round ends as that error, as a failed reset does. */
     | { error: EnvError };
 
@@ -52,7 +52,7 @@ export async function playGiven(args: {
         // The header of its role, read from the machine this request goes to; never sent as `role`. Try GIVEN_MAX_TRIES is no send's: its step id is the read's.
         const prepared = await prepareRole(args.roles, { env: args.env, claimId: args.claimId, probe: toSend, stepId: args.stepIdOf(i, GIVEN_MAX_TRIES) });
         if ('error' in prepared) return { error: prepared.error };
-        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId };
+        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId, ...(prepared.withheld ? { withheld: true as const } : {}) };
         for (let t = 0; t < GIVEN_MAX_TRIES; t++) {
             // Masked the moment it comes back: nothing below reads a role value.
             const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t));

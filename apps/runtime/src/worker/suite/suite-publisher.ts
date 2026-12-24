@@ -1,6 +1,7 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { type RuntimeSuitePublishRequested, suitePublishKey } from '@libs/runtime/run';
 import { buildSuiteReport, type SuiteReport, suiteConclusionOf } from '@libs/runtime/suite';
+import { fullyQuarantined } from '@libs/runtime/suite/quarantine';
 
 import type { PgSuiteRuns } from './pg-suite-runs';
 import type { SuiteServiceResult } from './suite-service';
@@ -30,7 +31,7 @@ export class SuitePublisher {
     ) {}
 
     async started(cmd: RuntimeSuiteRequested): Promise<void> {
-        if (cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
+        if (cmd.benchmark || cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
         await this.requester.request({
             ...this.envelope(cmd, 'running'),
             check: { status: 'in_progress' },
@@ -50,8 +51,43 @@ export class SuitePublisher {
         });
     }
 
+    /** Fail the CI check before diagnosis, using the same idempotency key as the final fallback. */
+    async testsFailed(
+        cmd: RuntimeSuiteRequested,
+        planned: readonly string[],
+        quarantined: ReadonlyMap<
+            string,
+            ReadonlyArray<{ title: string; signature: string }>
+        >,
+        cwd?: string,
+    ): Promise<boolean> {
+        if (cmd.benchmark || cmd.mode !== 'ci' || !planned.length) return false;
+        const run = await this.runs.get(cmd.organizationId, cmd.suiteRunId);
+        if (!run || run.mode !== 'ci' || run.state !== 'running') return false;
+        const results = (await this.runs.results(cmd.organizationId, cmd.suiteRunId)).filter(r => r.phase === 'shard');
+        const pending = new Set(planned);
+        if (pending.size !== planned.length || results.length !== planned.length) return false;
+        let failed = false;
+        for (const r of results) {
+            if (!pending.delete(r.spec) || !['passed', 'failed', 'skipped'].includes(r.status) || !r.tests.length) return false;
+            const hasFailure = r.tests.some(t => typeof t === 'object' && t !== null && 'status' in t && t.status === 'failed');
+            if (hasFailure !== (r.status === 'failed')) return false;
+            failed ||= hasFailure && !fullyQuarantined(r.tests, quarantined.get(r.spec));
+        }
+        if (!failed) return false;
+        const report = buildSuiteReport({
+            run: { mode: 'ci', state: 'failed', mainSha: run.mainSha, ...(run.prSha ? { prSha: run.prSha } : {}), requestedAt: run.requestedAt.toISOString() },
+            results,
+            gate: 'strict',
+            ...(cwd ? { cwd } : {}),
+            selection: run.selection ?? { mode: 'full', total: planned.length },
+        });
+        await this.requester.request({ ...this.envelope(cmd, 'final'), check: { status: 'completed', conclusion: 'failure' }, report: { ...report, ...sourceOf(cmd) } });
+        return true;
+    }
+
     async finished(cmd: RuntimeSuiteRequested, result: SuiteServiceResult, suite: { cwd?: string; gate?: 'default' | 'strict' }): Promise<void> {
-        if (cmd.mode === 'baseline' || cmd.mode === 'shadow' || result.status === 'off') return;
+        if (cmd.benchmark || cmd.mode === 'baseline' || cmd.mode === 'shadow' || result.status === 'off') return;
         const built = await this.reportOf(cmd, result, suite);
         if (!built) return;
         const report = { ...built, ...sourceOf(cmd) };
@@ -60,7 +96,7 @@ export class SuitePublisher {
 
     /** The check of a suite that was cancelled before it had a stored run to report from (a cancel between the opening of the check and the engine): closed cancelled, with no results. */
     async cancelled(cmd: RuntimeSuiteRequested): Promise<void> {
-        if (cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
+        if (cmd.benchmark || cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
         await this.requester.request({
             ...this.envelope(cmd, 'final'),
             check: { status: 'completed', conclusion: suiteConclusionOf('cancelled') },

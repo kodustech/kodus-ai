@@ -26,8 +26,8 @@ import (
 // (removed when the build ends, and with the claim's builds directory), is rewritten when the claim's grant is
 // renewed, and is never logged or written into the build context or the image.
 //
-// Only the default branch's seeding setup's builder gets it (builderGrantOf). The builder runs RUN steps with no
-// process sandbox, so a token in its config is the code's: a pull request's build, a PR side's setup or a bake's
+// Only the default branch's seeding setup's builder gets it (builderGrantOf). Treat a builder credential as exposed
+// to build code regardless of the process sandbox: a pull request's build, a PR side's setup or a bake's
 // build gets no docker config and no route to the store, and reads the cache only through the cell's own transfer,
 // which the builder never sees: the cell pulls main's export with the claim's grant (cache_grant_pull.go), or from
 // -gvisor-build-cache-remote when it is set (cache_remote.go), and hands the builder a local, read-only import.
@@ -133,6 +133,10 @@ func (d *Driver) attachRemoteCache(ctx context.Context, ref driver.MachineRef, s
 	host, cref, insecure, err := cacheRefOf(creds.Current(), repo.Name, service)
 	if err != nil {
 		log.Warn("build.cache.grant.skipped", "err", err)
+		return stop
+	}
+	// A store the host cannot reach is not handed to the builder: its export would retry for minutes, then fail.
+	if !d.storeReachable(ctx, host, insecure) {
 		return stop
 	}
 	d.transfers.mu.Lock()

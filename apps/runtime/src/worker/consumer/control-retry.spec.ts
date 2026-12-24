@@ -33,6 +33,12 @@ async function controlSubscriber(consumer: RuntimeCommandConsumer, channel: any)
     const options = Reflect.getMetadata(RABBIT_HANDLER, RuntimeCommandConsumer.prototype.onControl);
     const connection = {
         setupQueue: async () => 'fixture',
+        consumeWithRecovery: (AmqpConnection.prototype as any)
+            .consumeWithRecovery,
+        recoveringConsumers: new Map(),
+        _consumers: new Map(),
+        manualConsumerOperations: new Map(),
+        outstandingMessageProcessing: new Set(),
         wrapConsumer: (fn: unknown) => fn,
         deserializeMessage: (AmqpConnection.prototype as any).deserializeMessage,
         registerConsumerForQueue: jest.fn(),

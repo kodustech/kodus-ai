@@ -15,9 +15,9 @@ const ASKED_RUN_TRIGGERS = ['comment', 'run_again'] as const;
 
 /** What a refusal at the daily count says, wherever the Run was asked from. */
 export const askedRunsReachedDetail = (limit: number = COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY) =>
-    `This pull request already had ${limit} Runs asked by hand (@kody runtime, Run again or Run on this PR) in the last 24 hours; ask again later.`;
+    `This pull request already had ${limit} Runs asked by hand (@kody proof, Run again or Run on this PR) in the last 24 hours; ask again later.`;
 /** The line on the PR: the same refusal, without the number (the deployment sets it). */
-export const ASKED_RUNS_REACHED_REPLY = 'This pull request already had the most Runs asked by hand (@kody runtime, Run again or Run on this PR) allowed in 24 hours; ask again later.';
+export const ASKED_RUNS_REACHED_REPLY = 'This pull request already had the most Runs asked by hand (@kody proof, Run again or Run on this PR) allowed in 24 hours; ask again later.';
 
 /** Whether the pull request already had the day's Runs asked by hand in this environment. */
 export async function askedRunsReached(

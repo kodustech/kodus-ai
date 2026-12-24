@@ -15,9 +15,11 @@ import {
     Inject,
     Injectable,
     NotFoundException,
+    Optional,
     ServiceUnavailableException,
 } from '@nestjs/common';
-import type { EnvironmentConfiguration, VariableFields } from '@libs/runtime/contracts/views/environment-configuration';
+import type { SessionFailureCode } from '@libs/runtime/contracts/login-session';
+import type { AccountLoginState, EnvironmentConfiguration, VariableFields } from '@libs/runtime/contracts/views/environment-configuration';
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import {
@@ -26,6 +28,7 @@ import {
     ConfigurationConflict,
     ENVIRONMENT_CONFIGURATION_STORE,
     invalid,
+    emailCredentialOf,
     MissingConfigurationEnvironment,
     validateDestinations,
     variableFields,
@@ -36,6 +39,7 @@ import {
     type EnvironmentConfigurationStore,
     type VariableRecord,
 } from '../../domain/environment-configuration';
+import { RUNTIME_LOGIN_SCRIPTS_READER, type LoginScriptsReader } from '../../domain/ports';
 import {
     RUNTIME_ENVIRONMENT_SETUP_READER,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
@@ -70,6 +74,7 @@ export class EnvironmentConfigurationUseCase {
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups: RuntimeEnvironmentSetupReader,
         @Inject(RUNTIME_SECRET_STORE) private readonly shared: RuntimeSecretStore,
         @Inject(RUNTIME_SECRET_VAULT) private readonly vault: RuntimeSecretVaultPort,
+        @Optional() @Inject(RUNTIME_LOGIN_SCRIPTS_READER) private readonly logins?: LoginScriptsReader,
     ) {}
     /**
      * A rotated or deleted credential leaves OpenBao: a claim pinned to it reads nothing from then on. Best effort: the
@@ -101,10 +106,20 @@ export class EnvironmentConfigurationUseCase {
     async view(caller: Caller): Promise<EnvironmentConfiguration> {
         const { organizationId, environmentId } = caller;
         const environment = await this.authorize(caller, Action.Read);
-        const [bindings, setup, shared] = await Promise.all([
+        const [bindings, setup, shared, loginStates] = await Promise.all([
             this.store.list(caller),
             this.setups.get(organizationId, environmentId),
             caller.credentials ? this.shared.list(organizationId) : [],
+            // A read the product cannot make shows 'unavailable' (not 'not learned', which is a read answer), never an error on the configuration screen.
+            this.logins?.states(organizationId, environmentId).catch((error: unknown) => {
+                this.logger.warn({
+                    message: 'Runtime login states not read',
+                    context: EnvironmentConfigurationUseCase.name,
+                    error: error instanceof Error ? error : undefined,
+                    metadata: { organizationId, environmentId },
+                });
+                return undefined;
+            }) ?? Promise.resolve(undefined),
         ]);
         const recipe = setup?.recipe?.content ? setup.recipe : (setup?.serving?.recipe ?? setup?.recipe);
         const parsed = parseRecipe(
@@ -122,7 +137,23 @@ export class EnvironmentConfigurationUseCase {
         }
         return {
             variables: bindings.variables.map(metadata),
-            accounts: bindings.accounts.map(metadata),
+            accounts: bindings.accounts.map((a) => {
+                if (a.method !== 'email_password') return metadata(a);
+                if (!loginStates) return { ...metadata(a), login: { state: 'unavailable' } satisfies AccountLoginState };
+                // A state recorded before the account's last save (an edit, or a deleted account recreated under the same role) says
+                // nothing about the account as it is now: the next Run that uses the role tells. A time that cannot be read says
+                // neither: the state is unknown, not "not learned".
+                const recorded = loginStates[a.role];
+                const checked = recorded ? Date.parse(recorded.checkedAt) : NaN;
+                const saved = a.updatedAt ? Date.parse(a.updatedAt) : undefined;
+                if (recorded && (!Number.isFinite(checked) || (saved !== undefined && !Number.isFinite(saved))))
+                    return { ...metadata(a), login: { state: 'unavailable' } satisfies AccountLoginState };
+                const s = recorded && (saved === undefined || saved <= checked) ? recorded : undefined;
+                const login: AccountLoginState = s
+                    ? { state: s.state, ...(s.at ? { at: s.at } : {}), ...(s.code ? { code: s.code as SessionFailureCode } : {}), ...(s.step !== undefined ? { step: s.step } : {}) }
+                    : { state: 'not_learned' };
+                return { ...metadata(a), login };
+            }),
             shared: shared.map(({ name, hosts }) => ({ name, hosts })),
             inheritedVariables,
             inheritedRoles: parsed.ok ? (parsed.recipe.roles ?? {}) : {},
@@ -157,7 +188,13 @@ export class EnvironmentConfigurationUseCase {
         const env = await this.authorize(caller, Action.Update);
         // The credential this change supersedes or removes: destroyed once the change is committed (never before, so a
         // change that rolls back still points at a credential that exists).
-        let retired: { ref: string; version: number } | undefined;
+        const retired: { ref: string; version: number }[] = [];
+        // What this change wrote in the vault: removed again when the change fails, so no entry outlives a rollback.
+        const written: { ref: string; version: number }[] = [];
+        const emailOf = (account: { id: string; version: number; emailSecretRef?: string | null }) => {
+            const entry = emailCredentialOf(caller.organizationId, caller.environmentId, account);
+            return { ref: entry.secretRef, version: entry.secretVersion };
+        };
         try {
             const result = await this.store.change(caller, async (tx) => {
                 const current = id ? tx.bindings[collection].find((row) => row.id === id) : undefined;
@@ -180,7 +217,9 @@ export class EnvironmentConfigurationUseCase {
                     if (collection === 'variables' && tx.bindings.accounts.some((a) => a.variableId === id))
                         throw new ConfigurationConflict('An account still uses this secret');
                     await tx.remove(collection, bindingId);
-                    if (current?.secretRef && current.secretVersion) retired = { ref: current.secretRef, version: current.secretVersion };
+                    if (current?.secretRef && current.secretVersion) retired.push({ ref: current.secretRef, version: current.secretVersion });
+                    if (collection === 'accounts' && current && 'method' in current && current.method === 'email_password')
+                        retired.push(emailOf(current));
                 } else {
                     const input = action === 'rotate' ? { ...current } : { ...current, ...body };
                     const fields = collection === 'variables' ? variableFields(input) : accountFields(input);
@@ -211,6 +250,17 @@ export class EnvironmentConfigurationUseCase {
                               ? (current?.secretVersion ?? null)
                               : null,
                     };
+                    // The email's vault entry: kept when the email did not change (a Run pinned to it still reads it), else a random
+                    // entry per write, so a retry after a failed change, or a concurrent change, never meets a name already taken. An
+                    // account saved before the column existed has no entry and gets one.
+                    const emailOwner =
+                        collection === 'accounts' && 'method' in fields && fields.method === 'email_password' && fields.email ? fields.email : undefined;
+                    const keptEmailRef =
+                        emailOwner && current && 'method' in current && current.method === 'email_password' && current.email === emailOwner
+                            ? (current.emailSecretRef ?? undefined)
+                            : undefined;
+                    const emailSecretRef = keptEmailRef ?? (emailOwner ? randomUUID() : null);
+                    if (collection === 'accounts') (row as AccountRecord).emailSecretRef = emailSecretRef;
                     const bindings = { ...tx.bindings };
                     if (collection === 'variables')
                         bindings.variables = [...bindings.variables.filter((r) => r.id !== id), row as VariableRecord];
@@ -218,6 +268,14 @@ export class EnvironmentConfigurationUseCase {
                     validateDestinations(bindings, tx.sharedNames);
                     variables = bindings.variables;
                     await tx.save(collection, row);
+                    if (emailOwner && !keptEmailRef) {
+                        // The email sits in the vault beside the password: the cell reads it there, so it never travels in a Run.
+                        if (!this.vault.writeEnvironment) throw new RuntimeSecretVaultUnavailableError();
+                        const entry = { secretRef: emailSecretRef!, secretVersion: 1 };
+                        await this.vault.writeEnvironment(caller.organizationId, caller.environmentId, entry.secretRef, entry.secretVersion, emailOwner);
+                        written.push({ ref: entry.secretRef, version: entry.secretVersion });
+                        if (current && 'method' in current && current.method === 'email_password') retired.push(emailOf(current));
+                    }
                     if (write) {
                         if (!value || value.length < 8 || value.includes('\t'))
                             return invalid('Use at least eight printable characters for test credentials');
@@ -229,7 +287,8 @@ export class EnvironmentConfigurationUseCase {
                             row.secretVersion!,
                             value!,
                         );
-                        if (current?.secretRef && current.secretVersion) retired = { ref: current.secretRef, version: current.secretVersion };
+                        written.push({ ref: row.secretRef!, version: row.secretVersion! });
+                        if (current?.secretRef && current.secretVersion) retired.push({ ref: current.secretRef, version: current.secretVersion });
                     }
                 }
                 const after = bakeBindings(variables, '');
@@ -250,9 +309,11 @@ export class EnvironmentConfigurationUseCase {
                 await tx.audit(bindingId, nextVersion, action, caller.actor);
                 return { id: bindingId, version: nextVersion };
             });
-            if (retired) await this.retire(caller, retired);
+            for (const credential of retired) await this.retire(caller, credential);
             return result;
         } catch (e) {
+            // The change did not commit: what it wrote in the vault points at nothing.
+            for (const credential of written) await this.retire(caller, credential);
             if (e instanceof InvalidRuntimeSecretError) throw new BadRequestException(e.message);
             if (e instanceof ConfigurationConflict) throw new ConflictException(e.message);
             if (e instanceof MissingConfigurationEnvironment) throw new NotFoundException('Environment not found');

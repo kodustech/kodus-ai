@@ -1,6 +1,6 @@
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
 import { notReadyWaited } from '@libs/runtime/blockers/catalog';
-import { type BakeOutcome, type BakeRequest, type Blocked, type Claim, buildCacheLogFields, cacheNotSaved, CACHE_NOT_GRANTED_DETAIL, CACHE_NOT_SAVED_DETAIL, EnvironmentRuntime, isBlocked, isCapacityWait, isEnvError, POOL_SIZE_UNSUPPORTED } from '@libs/runtime/environment';
+import { type BakeOutcome, type BakeRequest, type Blocked, type Claim, buildCacheLogFields, cacheNotSaved, cacheStoreSkipped, CACHE_NOT_GRANTED_DETAIL, CACHE_NOT_SAVED_DETAIL, CACHE_STORE_SKIPPED_DETAIL, EnvironmentRuntime, isBlocked, isCapacityWait, isEnvError, POOL_SIZE_UNSUPPORTED } from '@libs/runtime/environment';
 import { LATEST_IMAGE } from '@libs/runtime/gate';
 import { blockerAliasOf, type EnvironmentSetupBlocker, type EnvironmentSetupRecord, type EnvironmentSetupStep, type RecipeSummary, setupRefsDigest, withSetupBoot } from '@libs/runtime/run';
 import { isExpiredTokenDownload, setupRepoTokensRunOut } from '@libs/runtime/run/setup-repo-tokens';
@@ -61,7 +61,7 @@ interface BootAttempt {
  * shows the wait in the claim's progress (phase capacity), which the
  * setup's live view reads.
  */
-export async function acquireForSetup(deps: SetupDeps, env: EnvironmentRuntime, req: Parameters<EnvironmentRuntime['acquire']>[0], signal?: AbortSignal, noCapacityWait = false) {
+export async function acquireForSetup(deps: SetupDeps, env: EnvironmentRuntime, req: Parameters<EnvironmentRuntime['acquire']>[0], signal?: AbortSignal, noCapacityWait = false): Promise<SetupAcquired> {
     if (noCapacityWait) return env.acquire(req);
     const r = await acquireWaitingForRoom(env, req, {
         until: deps.now().getTime() + (deps.opts.capacityWaitMs ?? SETUP_CAPACITY_WAIT_MS),
@@ -69,9 +69,14 @@ export async function acquireForSetup(deps: SetupDeps, env: EnvironmentRuntime, 
         ...(deps.opts.sleep ? { sleep: deps.opts.sleep } : {}),
         signal,
     });
-    if (r.rounds > 1) setupLogger.log({ msg: 'setup.capacity_waited', environmentId: req.environmentId, waitedMs: r.waitedMs, rounds: r.rounds });
-    return r.claim;
+    if (r.rounds <= 1) return r.claim;
+    setupLogger.log({ msg: 'setup.capacity_waited', environmentId: req.environmentId, waitedMs: r.waitedMs, rounds: r.rounds });
+    // Journaled with the claim (the boot step's output), so a replay reads the same wait; an older checkpoint has none.
+    return r.waitedMs > 0 ? { ...r.claim, capacityWaitMs: r.waitedMs } : r.claim;
 }
+
+/** A setup's acquire answer, with how long it waited for a machine before it (absent: no wait). */
+export type SetupAcquired = (Claim | Blocked) & { capacityWaitMs?: number };
 
 /**
  * One boot of the recipe in hand, its ready check, the bake and the
@@ -186,6 +191,8 @@ async function acquireBoot(run: SetupRun, b: BootAttempt, again: boolean): Promi
         }, run.cancellationSignal?.(), execution.noCapacityWait),
     ).finally(() => watch.stop());
     if (execution.noCapacityWait && isCapacityWait(claim)) throw new AdmissionCapacityLostError();
+    // The wait for a machine is not boot time: kept apart on the step, so Boot and the Runs' boot wait (setupBootMsOf) leave it out.
+    if (claim.capacityWaitMs) b.step.capacityWaitMs = claim.capacityWaitMs;
     // The boot's last progress stays on the record (journaled: a replay reads the same). Progress is best
     // effort (the hub's own answers null when unreachable): one that throws is no progress, not a failed boot.
     const progress = await step(b.named(again ? 'boot:refetch:progress' : 'boot:progress'), async () => (await env.progress?.({ organizationId: cmd.organizationId, idempotencyKey: bootKey }).catch(() => null)) ?? null);
@@ -200,11 +207,14 @@ async function acquireBoot(run: SetupRun, b: BootAttempt, again: boolean): Promi
  * The cell's download refused with tokens that had expired by then (the wait for room, the hub's queue):
  * new ones and one more boot on its own claim, never a second time, and never under a diagnostic hold
  * (its machines are kept to be looked at). A 401 of tokens still in their life (revoked, an
- * installation removed) stays the platform failure it reads as.
+ * installation removed) stays the platform failure it reads as. A source ticket the product answered
+ * expired while the worker staged it (source_expired) is the same case.
  */
 async function bootAgainAfterExpiredDownload(run: SetupRun, b: BootAttempt, acquired: Claim | Blocked): Promise<Claim | Blocked> {
     const { cmd, rec, journal } = run;
-    if (!isBlocked(acquired) || !run.tokens.needsFresh || cmd.diagnosticHold || acquired.blockers[0]?.signature !== 'repo_fetch') return acquired;
+    const refused = isBlocked(acquired) ? acquired.blockers[0]?.signature : undefined;
+    // repo_fetch: the cell's download got a 401; source_expired: the worker's staging of a source ticket got the product's 410.
+    if (!isBlocked(acquired) || !run.tokens.needsFresh || cmd.diagnosticHold || (refused !== 'repo_fetch' && refused !== 'source_expired')) return acquired;
     const refusedAt = await journal.clock();
     if (!isExpiredTokenDownload(acquired.blockers[0], run.tokens.issuedAt, refusedAt)) return acquired;
     const tokensIssuedAt = run.tokens.issuedAt;
@@ -217,7 +227,7 @@ async function bootAgainAfterExpiredDownload(run: SetupRun, b: BootAttempt, acqu
     useTokens(run, fresh, refusedAt);
     b.env = envFor(run);
     await journal.finish(b.step, 'failed', 'the repository download was refused: its token had expired; booting again with new tokens');
-    rec.boots = withSetupBoot(rec.boots, b.step, 'failed', 'repo_fetch');
+    rec.boots = withSetupBoot(rec.boots, b.step, 'failed', refused);
     delete rec.progress;
     b.step = await journal.start('boot');
     b.key = `${b.key}:refetch`;
@@ -227,7 +237,7 @@ async function bootAgainAfterExpiredDownload(run: SetupRun, b: BootAttempt, acqu
 /** A boot the cell blocked: its cell, its failure bundle and any held machines on the record, and the setup blocked on it. */
 async function recordBlockedBoot(run: SetupRun, b: BootAttempt, claim: Blocked): Promise<void> {
     const { rec, journal } = run;
-    const first = claim.blockers[0];
+    const first = capacityTimedOut(claim, b.step.capacityWaitMs) ?? claim.blockers[0];
     // A boot that failed after its build left that cell its state: the next setup goes there.
     if (claim.cellId) rec.buildCellId = claim.cellId;
     if (first?.bundle) rec.failureBundle = first.bundle;
@@ -243,6 +253,18 @@ async function recordBlockedBoot(run: SetupRun, b: BootAttempt, claim: Blocked):
     rec.boots = withSetupBoot(rec.boots, b.step, 'failed', first?.signature ?? 'setup:could_not_boot');
 }
 
+/**
+ * A boot that waited for a machine the whole wait and never got one: nothing booted, so it is no boot failure and its
+ * words are about the wait, not the hub's last refusal alone (QA: "a host of pool … is starting for this Run", said of a setup, read as the
+ * cause of a failed boot). Same kind and signature, so the card stays the capacity one.
+ */
+export function capacityTimedOut(claim: Blocked, waitedMs: number | undefined): Blocked['blockers'][number] | undefined {
+    if (!isCapacityWait(claim)) return undefined;
+    const first = claim.blockers[0];
+    const waited = waitedMs && waitedMs > 0 ? `${Math.max(1, Math.round(waitedMs / 60_000))} min, the setup's whole wait for one` : "the setup's whole wait for one";
+    return { ...first, message: `no machine was free for ${waited}; nothing booted and the repository is not the cause (last answer: ${first.message})` };
+}
+
 /** A boot that came up: where, with what exposed and how long it took. */
 async function recordBootedClaim(run: SetupRun, b: BootAttempt, claim: Claim): Promise<void> {
     const { rec } = run;
@@ -256,9 +278,19 @@ async function recordBootedClaim(run: SetupRun, b: BootAttempt, claim: Claim): P
     // A claim the hub granted no build cache (no image store on the pool, or its grant failed) had nothing to export to: the
     // step says so, apart from an export that ran and did not land.
     const granted = claim.cacheGranted === true;
-    if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), cacheGranted: granted, ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
-    const why = granted ? '' : `: ${CACHE_NOT_GRANTED_DETAIL}`;
-    await run.journal.done(b.step, `cell ${claim.cellId}${unsaved ? `; ${CACHE_NOT_SAVED_DETAIL}${why}` : ''}`);
+    // No grant, but the build seeded the environment's BuildKit state: that state is the cache a PR build reads (on agent37
+    // it travels in the template), so the step says where the cache is (QA, 2026-12-10). The worker cannot tell a pool with
+    // no store from a store whose grant failed (review of #2981), so the warning stays and the step names both.
+    const keptInState = unsaved && !granted && (claim.timing?.buildSteps?.buildCache ?? []).some((e) => e?.input === 'state_seed');
+    if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), cacheGranted: granted, keptInState, ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
+    // Granted, and no build used the store: the cell skipped a store it could not reach (said once here, not per service).
+    const storeSkipped = unsaved && granted && cacheStoreSkipped(claim.timing?.buildSteps?.buildCache);
+    const note = keptInState
+        ? `; the build cache is kept in the environment's build state only: ${CACHE_NOT_GRANTED_DETAIL}`
+        : unsaved
+          ? `; ${CACHE_NOT_SAVED_DETAIL}${granted ? (storeSkipped ? `: ${CACHE_STORE_SKIPPED_DETAIL}` : '') : `: ${CACHE_NOT_GRANTED_DETAIL}`}`
+          : '';
+    await run.journal.done(b.step, `cell ${claim.cellId}${note}`);
     rec.boots = withSetupBoot(rec.boots, b.step, 'ready');
 }
 

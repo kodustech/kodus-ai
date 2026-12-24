@@ -132,7 +132,7 @@ export class PublishSuiteCheckUseCase {
         const platformType = await this.codeManagement.getTypeIntegration(organizationAndTeamData);
         if (!platformType) return this.refuse('no_integration', msg);
         if (platformType !== stored.platform) return this.refuse('platform_mismatch', msg);
-        return { scope, organizationAndTeamData, repository, platformType, ...(stored.workspace?.length ? { workspace: stored.workspace } : {}) };
+        return { scope, organizationAndTeamData, repository, platformType, ...(stored.workspace?.length ? { workspace: stored.workspace } : {}), ...(stored.publishEnvironment ? { publishEnvironment: stored.publishEnvironment } : {}) };
     }
 
     /** The suite check of one head under its own slot: a check of an older suite run never moves one a newer run published. */
@@ -143,7 +143,7 @@ export class PublishSuiteCheckUseCase {
             await this.publications.complete(msg.key, { status: 'skipped', reason: 'superseded_by_final' });
             return { outcome: 'skipped', key: msg.key, reason: 'superseded_by_final' };
         }
-        const ref: PullRequestCheckRef = { organizationId: target.scope.organizationId, repositoryId: target.scope.repositoryId, headSha: target.scope.headSha, checkName: suiteCheckNameOf(publishEnvironmentOf({ repositoryId: target.scope.repositoryId, workspace: target.workspace })) };
+        const ref: PullRequestCheckRef = { organizationId: target.scope.organizationId, repositoryId: target.scope.repositoryId, headSha: target.scope.headSha, checkName: suiteCheckNameOf(publishEnvironmentOf({ repositoryId: target.scope.repositoryId, workspace: target.workspace, publishEnvironment: target.publishEnvironment })) };
         const owner = `${msg.key}#${randomUUID()}`;
         const slot = await this.slots.acquire(ref, owner);
         if (!slot) throw new PublicationBusyError(msg.key);
@@ -174,7 +174,7 @@ export class PublishSuiteCheckUseCase {
         // Defence in depth: only a neutral (the time-gate case) is kept against the report; a stored success never stands when the report does not say passed.
         const concluded = stored === 'success' && rendered.conclusion !== undefined && rendered.conclusion !== 'success' ? rendered.conclusion : (stored ?? rendered.conclusion);
         const conclusion = completed && concluded ? WIRE_CONCLUSION[concluded] : undefined;
-        const checkName = suiteCheckNameOf(publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace }));
+        const checkName = suiteCheckNameOf(publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace, publishEnvironment: target.publishEnvironment }));
         const repo = { owner: repository.owner, name: repository.name };
         if (!CHECKS_PLATFORMS.has(platformType)) {
             await this.publications.complete(msg.key, { status: 'skipped', reason: 'checks_unavailable' });

@@ -9,6 +9,7 @@ import type { EvidenceSide, EvidenceUploadType, UploadGrant } from '@libs/runtim
 
 import { canonicalEvidenceKey, canonicalEvidencePrefix, type EvidenceObject, type EvidenceStore, type TakenUpload } from './file-evidence-store';
 import { S3ObjectClient } from './s3-object-client';
+import { sourcesPrefixOf } from './source-objects';
 
 // The evidence object store in an S3-compatible bucket (RUNTIME_EVIDENCE_STORE=s3,
 // §8): no evidence on any process's disk, so every worker replica reads and
@@ -70,6 +71,19 @@ export class S3EvidenceStore implements EvidenceStore, EvidencePresigner {
                 token = page.next;
             } while (token);
         }
+        return removed;
+    }
+
+    async deleteSources(organizationId: string): Promise<number> {
+        const prefix = sourcesPrefixOf(this.cfg, organizationId);
+        let removed = 0;
+        let token: string | undefined;
+        do {
+            const page = await this.s3.list(prefix, token);
+            await this.s3.deleteMany(page.keys);
+            removed += page.keys.length;
+            token = page.next;
+        } while (token);
         return removed;
     }
 

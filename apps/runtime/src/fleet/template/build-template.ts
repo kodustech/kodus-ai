@@ -8,7 +8,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { KeptBuildHostKey, KeptBuildHostStore } from './kept-build-hosts';
 import { KeptResumeError, type SealCounts } from './setup-host';
 import { templateNameOf } from './template-name';
-import { PROVIDER_BLOCKED_FAILURE, type TemplateStore } from './template-store';
+import { IMAGE_BAKE_FAILURE, isPlatformBakeFailure, PLATFORM_BAKE_RETRY_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, SETUP_REFUSED_FAILURE, type TemplateStore } from './template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
 // The environment template on the image provider (docs/runtime/host-providers.md §8.2): a
@@ -41,7 +41,7 @@ export interface SetupHostPort {
      */
     boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef; onWaitingForRoom?: () => Promise<void> }): Promise<{ providerId: string; source: TemplateSource }>;
     /** Waits for the environment's setup on that host; what it baked, and on which ref. */
-    waitForBake(req: { hostId: string; organizationId: string; environmentId: string; /** Set for an adopted host: the environment's own setup it ran, whose record is read (8.2.4). */ setupKey?: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
+    waitForBake(req: { hostId: string; organizationId: string; environmentId: string; /** Set for an adopted host: the environment's own setup it ran, whose record is read (8.2.4). */ setupKey?: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string; /** The blocked setup's blocker, `<signature>: <message>`. */ cause?: string }>;
     /** Stops the cell and removes its identity, the token file and /tmp, so the saved disk holds none. */
     seal(hostId: string): Promise<SealCounts | void>;
     destroy(hostId: string): Promise<void>;
@@ -96,7 +96,7 @@ export interface BuildTemplateRequest {
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
 export type BuildTemplateResult =
     | { ok: true; name: string; reused: boolean; source?: TemplateSource; /** true: the template is ready but its build cache was not saved, so a PR build starts cold. */ cacheNotSaved?: true }
-    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'template_empty' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'superseded'; cause?: string; source?: TemplateSource };
+    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'template_empty' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'provider_transient' | 'superseded' | 'setup_refused' | typeof IMAGE_BAKE_FAILURE; cause?: string; source?: TemplateSource };
 
 /** Why a step threw, safe to log and store: a provider's code, or one of this module's own error words; never a free message. */
 function causeOf(e: unknown): string {
@@ -111,13 +111,16 @@ function causeOf(e: unknown): string {
  */
 const isAccountRefusal = (e: unknown): boolean => e instanceof ProviderError && e.kind === 'unauthorized';
 
+/** The provider asked to try again (`try_again`, a host mesh not ready): nothing the environment did, so the store backs it off minutes. */
+const isProviderTransient = (e: unknown): boolean => e instanceof ProviderError && e.kind === 'transient';
+
 /** Ends the stored failure of a build that started from the previous template: the next attempt starts from the cell base. */
 export const TEMPLATE_SOURCED_FAILURE = '@template';
 /** A provider's saved-image `reason` for a save it cancelled while keeping the machine: the one failure the build asks again for. */
 export const SAVE_CANCELLED = 'cancelled';
 
 export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: BuildTemplateDeps): Promise<BuildTemplateResult> {
-    // Customer data at rest in the provider needs legal sign-off: until then the pool's admission list is the gate.
+    // A pool that names orgs (admission.allowOrgs) builds templates only for them; without it, every org the product admits.
     if (req.pool.admission && !req.pool.admission.allowOrgs.includes(req.organizationId)) return { ok: false, reason: 'org_not_admitted' };
     const images = d.provider.images;
     if (!images) return { ok: false, reason: 'no_images' };
@@ -164,8 +167,13 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         : null;
     let source: TemplateSource | undefined = adopted?.source;
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
-        const stop = await d.store.fail(key, `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`, hostId);
-        if (stop) d.log?.('template.retries_stopped', { environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, cellBase: d.cellBase, consecutiveFailures: stop.stopped, reason, ...(cause ? { cause } : {}), resume: 'new_cell_base_new_fingerprint_or_explicit_retry' });
+        const failure = `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`;
+        const stop = await d.store.fail(key, failure, hostId);
+        // A stopped failed image bake is Kodus's, so it is an alarm (it resumes by itself). A stopped setup failure is the
+        // environment's: its page says so and its admin retries; paging the team for every customer setup would bury the alarm.
+        const platform = isPlatformBakeFailure(failure);
+        if (stop)
+            d.log?.('template.retries_stopped', { environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, cellBase: d.cellBase, consecutiveFailures: stop.stopped, reason, ...(cause ? { cause } : {}), resume: platform ? `after_${PLATFORM_BAKE_RETRY_HOURS}h_new_cell_base_new_fingerprint_or_explicit_retry` : 'new_cell_base_new_fingerprint_or_explicit_retry', ...(platform ? { alarm: true } : {}) });
         return { ok: false as const, reason, ...(cause ? { cause } : {}), ...(source ? { source } : {}) };
     };
     const REAPED = { reaped: true } as const;
@@ -205,7 +213,8 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
             await d.store.fail(key, `${WATCHDOG_FAILURE_PREFIX}kept_resume_failed:${e.why}`, hostId);
             d.log?.('template.kept_resume_failed', { environmentId: req.environmentId, poolId: req.poolId, why: e.why });
             result = { ok: false, reason: 'build_error', cause: 'kept_resume_failed', source: 'kept' };
-        } else result = isAccountRefusal(e) ? await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
+        } else if (isAccountRefusal(e)) result = await fail(PROVIDER_BLOCKED_FAILURE, (e as ProviderError).code);
+        else result = isProviderTransient(e) ? await fail(PROVIDER_TRANSIENT_FAILURE, (e as ProviderError).code) : await fail('build_error', causeOf(e));
     } finally {
         // A good build's host is kept stopped when the pool asks for it; any other host (a failed build, a full pool, a stop that failed) is destroyed.
         const retained = keeping && sealed && result?.ok === true && !!providerId && (await keepHost(providerId));
@@ -267,7 +276,9 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         // The watchdog ended this build (dev 2026-11-28: the pool moved to a new cell base) or another build took the row: stop
         // waiting now, write nothing and save nothing (the row and the snapshot name are the next build's), and free the environment.
         if ('reaped' in bake) return SUPERSEDED;
-        if (bake.ok === false) return await fail('bake_failed');
+        // The blocked setup's cause goes into the row (the environment screen shows it). A setup the product refused before any boot
+        // (SETUP_REFUSED_SIGNATURES) stops at once on every pool: another host, pool or try gets the same answer.
+        if (bake.ok === false) return await fail(bake.reason === SETUP_REFUSED_FAILURE ? SETUP_REFUSED_FAILURE : 'bake_failed', bake.cause ?? (bake.reason !== 'bake_failed' ? bake.reason : undefined));
         if (bake.ref !== 'default_branch') return await fail('not_default_branch');
         if (bake.fingerprint !== (req.inputKey ?? req.fingerprint)) return await fail('fingerprint_mismatch');
         if (!(await d.store.stillBuilding(key, hostId))) return SUPERSEDED;
@@ -276,10 +287,14 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
             counts = await hosts.seal(hostId);
         } catch (e) {
             // The cell's bake ended with no image (cell.seal nack bake_failed_<reason>): nothing is saved or promoted, and the row says why.
+            // The cell's error text (relayed by the hub, redacted) goes into the cause: the host is deleted next, and its log with it.
+            // The setup was ready and its bake accepted, so this is Kodus's failure, not the environment's (IMAGE_BAKE_FAILURE): a Run
+            // never tells the user to fix the setup for it, the build is tried again by itself, and the log is an alarm.
             const why = e instanceof Error ? /^bake_failed_([a-z_]{1,40})$/.exec(e.message)?.[1] : undefined;
             if (why) {
-                d.log?.('template.bake_failed', { environmentId: req.environmentId, poolId: req.poolId, reason: why });
-                return await fail('bake_failed', why);
+                const detail = typeof (e as { detail?: unknown }).detail === 'string' ? (e as { detail: string }).detail : undefined;
+                d.log?.('template.bake_failed', { environmentId: req.environmentId, poolId: req.poolId, reason: why, ...(detail ? { detail } : {}), alarm: true });
+                return await fail(IMAGE_BAKE_FAILURE, detail ? `${why}: ${detail}` : why);
             }
             throw e;
         }

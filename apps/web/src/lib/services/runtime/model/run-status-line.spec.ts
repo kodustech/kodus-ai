@@ -21,6 +21,35 @@ describe("runStatusLine", () => {
             "✓ No regressions · c76abde vs main",
         );
     });
+    it("says which limit holds a queued Run", () => {
+        expect(
+            runStatusLine(
+                run("queued", {
+                    queueWait: { limit: "organization", running: 2, max: 2 },
+                }),
+                0,
+            ),
+        ).toBe(
+            "Queued · Waiting for a slot: your organization already has 2 Runs in progress (limit 2) · c76abde vs main",
+        );
+        expect(
+            runStatusLine(
+                run("queued", { queueWait: { limit: "global", max: 128 } }),
+                0,
+            ),
+        ).toBe(
+            "Queued · Waiting for a slot: Kodus is running as many Runs as it allows at once (limit 128) · c76abde vs main",
+        );
+    });
+    it("says no limit once the Run left the queue, or when none was recorded", () => {
+        const wait = { limit: "organization", running: 2, max: 2 };
+        expect(runStatusLine(run("booting", { queueWait: wait }), 0)).toBe(
+            "Booting · c76abde vs main",
+        );
+        expect(runStatusLine(run("queued", { queueWait: null }), 0)).toBe(
+            "Queued · c76abde vs main",
+        );
+    });
     it("gives the reason of a state with no verdict", () => {
         expect(
             runStatusLine(
@@ -58,6 +87,18 @@ describe("publicationWarnings", () => {
             "Check not posted: the GitHub token can't write commit statuses.",
         );
         expect(w.fix).toContain("Commit statuses");
+    });
+    it("warns about a comment the token could not write, and says which permission it needs", () => {
+        const [w] = publicationWarnings(
+            publication(
+                view("published"),
+                view("skipped", "comment_permission_missing"),
+            ),
+        );
+        expect(w.title).toBe(
+            "Comment not posted: the GitHub token can't write comments on this repository.",
+        );
+        expect(w.fix).toContain("Pull requests: Read and write");
     });
     it("warns about a failed comment", () => {
         expect(

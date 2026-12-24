@@ -42,6 +42,8 @@ export interface RecipeAuthorReceipts {
     settled(key: string, owner: string): Promise<void>;
     /** The attempt's answer, once; later calls get it as `done`. */
     complete(key: string, owner: string, outcome: RecipeAuthorOutcome): Promise<void>;
+    /** The answered attempts whose key starts with `prefix` and that did not expire. */
+    answered(prefix: string, now: Date, limit: number): Promise<Array<{ key: string; outcome: RecipeAuthorOutcome }>>;
     /** Gives the attempt back with no answer (the call spent nothing): the next call decides again. */
     release(key: string, owner: string): Promise<void>;
 }

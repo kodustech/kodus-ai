@@ -41,8 +41,12 @@ func (a *Agent) cellSeal() error {
 	}
 	// A bake the hub asked and the cell accepted ended with no image: a template saved now would hold none (the setup
 	// stays active at the hub). The seal is refused with the reason, so the fleet fails the build and promotes nothing.
-	if reason := a.bakeFailure(); reason != "" {
-		return nack("bake_failed_"+reason, "a bake this cell accepted ended without an image (%s): a template saved now would hold none", reason)
+	if f := a.lastBakeFailure(); f != nil {
+		// The message is the bake's redacted error text when there is one: the hub hands it to the fleet as the template's cause.
+		if f.detail != "" {
+			return nack("bake_failed_"+f.reason, "%s", f.detail)
+		}
+		return nack("bake_failed_"+f.reason, "a bake this cell accepted ended without an image (%s): a template saved now would hold none", f.reason)
 	}
 	k := a.cfg.Parts.BakeKeeper
 	if k != nil && !a.sealKeep.ready(a, k) {

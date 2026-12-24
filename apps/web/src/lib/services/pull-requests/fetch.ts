@@ -172,6 +172,26 @@ export const PULL_REQUEST_API = {
             searchParams.append("repositoryName", params.repositoryName);
         return pathToApiUrl(`/pull-requests/files?${searchParams.toString()}`);
     },
+    GET_DECISION: (params: {
+        repositoryId: string;
+        prNumber: number;
+        teamId: string;
+        repositoryName?: string;
+        /** One run's decision instead of the latest one. */
+        executionId?: string;
+    }) => {
+        const searchParams = new URLSearchParams();
+        searchParams.append("repositoryId", params.repositoryId);
+        searchParams.append("prNumber", params.prNumber.toString());
+        searchParams.append("teamId", params.teamId);
+        if (params.repositoryName)
+            searchParams.append("repositoryName", params.repositoryName);
+        if (params.executionId)
+            searchParams.append("executionId", params.executionId);
+        return pathToApiUrl(
+            `/pull-requests/decision?${searchParams.toString()}`,
+        );
+    },
 } as const;
 
 /**

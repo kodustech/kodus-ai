@@ -1,3 +1,4 @@
+import { MAX_ENVIRONMENT_ACCOUNTS } from '@libs/runtime/contracts/environment-bindings';
 import { openSecret, sealingKeyFrom } from '@libs/runtime/run/sealed-secret';
 import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
 import {
@@ -79,6 +80,12 @@ it('rejects duplicate aliases, roles, shared names and orphaned references', () 
     expect(() => validateDestinations({ ...bindings, variables: [variable('ADMIN_AUTH', 'e2e')] }, [])).toThrow();
     expect(() => validateDestinations({ ...bindings, accounts: [account, account] }, [])).toThrow();
     expect(() => validateDestinations({ variables: [], accounts: [{ ...account, variableId: ref }] }, [])).toThrow();
+});
+
+it('refuses more accounts than a claim can mask (8), and takes exactly 8', () => {
+    const roles = (n: number) => Array.from({ length: n }, (_, i) => ({ ...account, role: `role${i}`, tokenEnv: `TOKEN_${i}` }));
+    expect(() => validateDestinations({ variables: [], accounts: roles(MAX_ENVIRONMENT_ACCOUNTS) }, [])).not.toThrow();
+    expect(() => validateDestinations({ variables: [], accounts: roles(MAX_ENVIRONMENT_ACCOUNTS + 1) }, [])).toThrow(/8 accounts/);
 });
 
 it('keeps the previous suite override while a scope change is rebuilding or blocked', async () => {

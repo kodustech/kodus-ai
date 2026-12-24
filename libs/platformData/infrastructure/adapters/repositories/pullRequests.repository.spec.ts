@@ -539,7 +539,80 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
     });
 
     describe('findPullRequestsWithDeliveredSuggestions', () => {
-        it('projects the read fields before unwinding files/suggestions', async () => {
+        const STAGES_AFTER_MATCH = [
+            // The read fields only, before unwinding files and suggestions.
+            {
+                $project: {
+                    'number': 1,
+                    'organizationId': 1,
+                    'status': 1,
+                    'provider': 1,
+                    'url': 1,
+                    'repository.id': 1,
+                    'repository.name': 1,
+                    'files.suggestions.id': 1,
+                    'files.suggestions.deliveryStatus': 1,
+                    'files.suggestions.comment': 1,
+                    'files.suggestions.implementationStatus': 1,
+                    'approvalReasonDeliveryFailure': 1,
+                },
+            },
+            { $unwind: '$files' },
+            { $unwind: '$files.suggestions' },
+            {
+                $match: {
+                    'files.suggestions.deliveryStatus': {
+                        $in: [true, 'sent', 'implemented'],
+                    },
+                    'files.suggestions.comment.id': {
+                        $exists: true,
+                        $ne: null,
+                    },
+                },
+            },
+            {
+                $group: {
+                    _id: '$_id',
+                    number: { $first: '$number' },
+                    organizationId: { $first: '$organizationId' },
+                    status: { $first: '$status' },
+                    repositoryId: { $first: '$repository.id' },
+                    repositoryName: { $first: '$repository.name' },
+                    provider: { $first: '$provider' },
+                    url: { $first: '$url' },
+                    approvalReasonDeliveryFailure: {
+                        $first: '$approvalReasonDeliveryFailure',
+                    },
+                    suggestions: {
+                        $push: {
+                            id: '$files.suggestions.id',
+                            deliveryStatus: '$files.suggestions.deliveryStatus',
+                            comment: '$files.suggestions.comment',
+                            implementationStatus:
+                                '$files.suggestions.implementationStatus',
+                        },
+                    },
+                },
+            },
+            {
+                $project: {
+                    _id: 1,
+                    number: 1,
+                    organizationId: 1,
+                    status: 1,
+                    repository: {
+                        id: '$repositoryId',
+                        name: '$repositoryName',
+                    },
+                    provider: 1,
+                    url: 1,
+                    suggestions: 1,
+                    approvalReasonDeliveryFailure: 1,
+                },
+            },
+        ];
+
+        it('reads by PR numbers with the whole pipeline, bounded in time', async () => {
             const option = jest.fn().mockReturnValue({ exec });
             aggregate.mockReturnValue({ option });
             exec.mockResolvedValue([]);
@@ -550,34 +623,65 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
                 'open',
             );
 
-            const pipeline = aggregate.mock.calls[0][0];
-            expect(Object.keys(pipeline[0])).toEqual(['$match']);
-            expect(pipeline[1].$project).toEqual({
-                'number': 1,
-                'organizationId': 1,
-                'status': 1,
-                'provider': 1,
-                'url': 1,
-                'repository.id': 1,
-                'repository.name': 1,
-                'files.suggestions.id': 1,
-                'files.suggestions.deliveryStatus': 1,
-                'files.suggestions.comment': 1,
-                'approvalReasonDeliveryFailure': 1,
-            });
-            expect(
-                pipeline.find((step) => step.$group).$group
-                    .approvalReasonDeliveryFailure,
-            ).toEqual({ $first: '$approvalReasonDeliveryFailure' });
-            expect(pipeline.at(-1).$project.approvalReasonDeliveryFailure).toBe(
-                1,
-            );
-            expect(pipeline.find((step) => step.$group).$group.url).toEqual({
-                $first: '$url',
-            });
-            expect(pipeline.at(-1).$project.url).toBe(1);
-            expect(pipeline[2]).toEqual({ $unwind: '$files' });
+            expect(aggregate).toHaveBeenCalledTimes(1);
+            expect(aggregate.mock.calls[0][0]).toEqual([
+                {
+                    $match: {
+                        organizationId: 'org-A',
+                        number: { $in: [1, 2] },
+                        status: 'open',
+                    },
+                },
+                ...STAGES_AFTER_MATCH,
+            ]);
+            expect(option).toHaveBeenCalledTimes(1);
             expect(option).toHaveBeenCalledWith({ maxTimeMS: 50_000 });
+        });
+
+        it('reads each repository for its own numbers, in every requested state', async () => {
+            const option = jest.fn().mockReturnValue({ exec });
+            aggregate.mockReturnValue({ option });
+            exec.mockResolvedValue([]);
+
+            await repo.findPullRequestsWithDeliveredSuggestions(
+                'org-A',
+                [1, 2],
+                ['open', 'closed'],
+                [
+                    { repositoryId: 'repo-a', number: 1 },
+                    { repositoryId: 'repo-a', number: 2 },
+                    { repositoryId: 'repo-b', number: 1 },
+                ],
+            );
+
+            expect(aggregate.mock.calls.map(([pipeline]) => pipeline)).toEqual([
+                [
+                    {
+                        $match: {
+                            'organizationId': 'org-A',
+                            'number': { $in: [1, 2] },
+                            'repository.id': 'repo-a',
+                            'status': { $in: ['open', 'closed'] },
+                        },
+                    },
+                    ...STAGES_AFTER_MATCH,
+                ],
+                [
+                    {
+                        $match: {
+                            'organizationId': 'org-A',
+                            'number': { $in: [1] },
+                            'repository.id': 'repo-b',
+                            'status': { $in: ['open', 'closed'] },
+                        },
+                    },
+                    ...STAGES_AFTER_MATCH,
+                ],
+            ]);
+            expect(option.mock.calls).toEqual([
+                [{ maxTimeMS: 50_000 }],
+                [{ maxTimeMS: 50_000 }],
+            ]);
         });
     });
 
@@ -1318,6 +1422,325 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
             expect(repo.newSuggestionId()).toMatch(
                 /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
             );
+        });
+    });
+
+    // Each write of a suggestion rewrites the whole PR document, so one that
+    // changes nothing must not be sent.
+    describe('updateSuggestion without a change', () => {
+        let findOne: jest.Mock;
+        let lean: jest.Mock;
+        beforeEach(() => {
+            lean = jest.fn().mockReturnValue({
+                exec: async () => ({
+                    _id: 'pr-1',
+                    files: [{ suggestions: [{ id: 's-1' }] }],
+                }),
+            });
+            findOne = jest.fn().mockReturnValue({ lean });
+            model.findOne = findOne;
+        });
+
+        it('reads instead of writing when the only addition is empty', async () => {
+            const found = await repo.updateSuggestion('s-1', {}, ORG, {
+                addToSet: { 'implementationCheck.implementedLocations': [] },
+                projection: ['files.suggestions.id'],
+            });
+
+            expect(findOneAndUpdate).not.toHaveBeenCalled();
+            expect(findOne).toHaveBeenCalledTimes(1);
+            expect(findOne).toHaveBeenCalledWith(
+                {
+                    'files.suggestions': { $elemMatch: { id: 's-1' } },
+                    'organizationId': ORG.organizationId,
+                },
+                { 'files.suggestions.id': 1 },
+            );
+            expect(lean).toHaveBeenCalledTimes(1);
+            expect(found?.uuid).toBe('pr-1');
+            expect(found?.files).toEqual([{ suggestions: [{ id: 's-1' }] }]);
+        });
+
+        it('drops an empty addition from a write that changes something', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { 'implementationCheck.checkedAt': 'now' } as any,
+                ORG,
+                {
+                    addToSet: {
+                        'implementationCheck.implementedLocations': [],
+                    },
+                },
+            );
+
+            expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+            const [, update] = findOneAndUpdate.mock.calls[0];
+            expect(update.$addToSet).toBeUndefined();
+            expect(update.$set).toEqual({
+                'files.$[file].suggestions.$[suggestion].implementationCheck.checkedAt':
+                    'now',
+            });
+        });
+    });
+
+    describe('updateSuggestionsOfPullRequest', () => {
+        const PR_ID = '64b7f0c2a1b2c3d4e5f60718';
+
+        it('changes K suggestions with one update', async () => {
+            const writes = Array.from({ length: 3 }, (_, i) => ({
+                id: `s-${i}`,
+                set: { implementationCheck: { outcome: 'decided' } },
+            }));
+
+            await repo.updateSuggestionsOfPullRequest(writes, ORG, {
+                pullRequestId: PR_ID,
+            });
+
+            expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+            const [filter, update, options] = findOneAndUpdate.mock.calls[0];
+            expect(filter).toEqual({
+                '_id': PR_ID,
+                'files.suggestions.id': { $in: ['s-0', 's-1', 's-2'] },
+                'organizationId': ORG.organizationId,
+            });
+            expect(update.$set).toEqual({
+                'files.$[file].suggestions.$[s0].implementationCheck': {
+                    outcome: 'decided',
+                },
+                'files.$[file].suggestions.$[s1].implementationCheck': {
+                    outcome: 'decided',
+                },
+                'files.$[file].suggestions.$[s2].implementationCheck': {
+                    outcome: 'decided',
+                },
+            });
+            expect(options.arrayFilters).toEqual([
+                { 'file.suggestions.id': { $in: ['s-0', 's-1', 's-2'] } },
+                { 's0.id': 's-0' },
+                { 's1.id': 's-1' },
+                { 's2.id': 's-2' },
+            ]);
+            expect(options.projection).toEqual({ _id: 1 });
+            // The caller reads what a raise wrote from the document returned.
+            expect(options.returnDocument).toBe('after');
+        });
+
+        it('guards a raise on its own identifier, apart from the record', async () => {
+            await repo.updateSuggestionsOfPullRequest(
+                [
+                    {
+                        id: 's-1',
+                        set: { 'implementationCheck.outcome': 'decided' },
+                        unset: ['implementationCheck.reason'],
+                        raise: {
+                            status: 'implemented' as any,
+                            notIn: ['implemented' as any],
+                            updatedAt: 't',
+                        },
+                    },
+                ],
+                ORG,
+                { pullRequestId: PR_ID },
+            );
+
+            const [, update, options] = findOneAndUpdate.mock.calls[0];
+            expect(update.$set).toEqual({
+                'files.$[file].suggestions.$[s0].implementationCheck.outcome':
+                    'decided',
+                'files.$[file].suggestions.$[r0].implementationStatus':
+                    'implemented',
+                'files.$[file].suggestions.$[r0].updatedAt': 't',
+            });
+            expect(update.$unset).toEqual({
+                'files.$[file].suggestions.$[s0].implementationCheck.reason':
+                    '',
+            });
+            expect(options.arrayFilters).toContainEqual({
+                'r0.id': 's-1',
+                'r0.implementationStatus': { $nin: ['implemented'] },
+            });
+        });
+
+        it('reads instead of writing when every addition is empty', async () => {
+            const lean = jest.fn().mockReturnValue({
+                exec: async () => ({
+                    _id: PR_ID,
+                    files: [{ suggestions: [{ id: 's-1' }] }],
+                }),
+            });
+            const findOne = jest.fn().mockReturnValue({ lean });
+            model.findOne = findOne;
+
+            const found = await repo.updateSuggestionsOfPullRequest(
+                [
+                    {
+                        id: 's-1',
+                        addToSet: {
+                            'implementationCheck.implementedLocations': [],
+                        },
+                    },
+                ],
+                ORG,
+                {
+                    pullRequestId: PR_ID,
+                    projection: ['files.suggestions.id'],
+                },
+            );
+
+            expect(findOneAndUpdate).not.toHaveBeenCalled();
+            expect(findOne).toHaveBeenCalledTimes(1);
+            expect(findOne).toHaveBeenCalledWith(
+                {
+                    '_id': PR_ID,
+                    'files.suggestions.id': { $in: ['s-1'] },
+                    'organizationId': ORG.organizationId,
+                },
+                { 'files.suggestions.id': 1 },
+            );
+            expect(lean).toHaveBeenCalledTimes(1);
+            expect(found?.uuid).toBe(PR_ID);
+            expect(found?.files).toEqual([{ suggestions: [{ id: 's-1' }] }]);
+        });
+
+        it('writes a record only while its stored locations are the ones it was decided from', async () => {
+            await repo.updateSuggestionsOfPullRequest(
+                [
+                    {
+                        id: 's-1',
+                        locationsSize: 2,
+                        set: { 'implementationCheck.outcome': 'decided' },
+                    },
+                    {
+                        id: 's-2',
+                        locationsSize: 0,
+                        set: { 'implementationCheck.outcome': 'decided' },
+                    },
+                    {
+                        id: 's-3',
+                        set: { 'implementationCheck.outcome': 'decided' },
+                    },
+                ],
+                ORG,
+                { pullRequestId: PR_ID },
+            );
+
+            const [, , options] = findOneAndUpdate.mock.calls[0];
+            expect(options.arrayFilters).toEqual([
+                { 'file.suggestions.id': { $in: ['s-1', 's-2', 's-3'] } },
+                {
+                    's0.id': 's-1',
+                    's0.implementationCheck.implementedLocations': {
+                        $size: 2,
+                    },
+                },
+                {
+                    's1.id': 's-2',
+                    '$or': [
+                        {
+                            's1.implementationCheck.implementedLocations': {
+                                $size: 0,
+                            },
+                        },
+                        {
+                            's1.implementationCheck.implementedLocations': {
+                                $exists: false,
+                            },
+                        },
+                    ],
+                },
+                { 's2.id': 's-3' },
+            ]);
+        });
+    });
+
+    describe('updateSuggestion guarded on the state it was decided from', () => {
+        const PR_ID = '64b7f0c2a1b2c3d4e5f60718';
+        const LOCS = 'implementationCheck.implementedLocations';
+
+        it('matches the suggestion only while it stores as many locations, with the status guard', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { 'implementationCheck.outcome': 'decided' } as any,
+                ORG,
+                {
+                    pullRequestId: PR_ID,
+                    implementationStatusNotIn: ['implemented' as any],
+                    implementedLocationsSize: 2,
+                },
+            );
+
+            const [filter, , options] = findOneAndUpdate.mock.calls[0];
+            expect(filter).toEqual({
+                '_id': PR_ID,
+                'organizationId': ORG.organizationId,
+                'files.suggestions': {
+                    $elemMatch: {
+                        id: 's-1',
+                        implementationStatus: { $nin: ['implemented'] },
+                        [LOCS]: { $size: 2 },
+                    },
+                },
+            });
+            expect(options.arrayFilters).toEqual([
+                {
+                    'file.suggestions': {
+                        $elemMatch: {
+                            id: 's-1',
+                            implementationStatus: { $nin: ['implemented'] },
+                            [LOCS]: { $size: 2 },
+                        },
+                    },
+                },
+                {
+                    'suggestion.id': 's-1',
+                    'suggestion.implementationStatus': {
+                        $nin: ['implemented'],
+                    },
+                    [`suggestion.${LOCS}`]: { $size: 2 },
+                },
+            ]);
+        });
+
+        it('matches none stored for a size of 0', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { 'implementationCheck.outcome': 'decided' } as any,
+                ORG,
+                { pullRequestId: PR_ID, implementedLocationsSize: 0 },
+            );
+
+            const [filter, , options] = findOneAndUpdate.mock.calls[0];
+            const noneStored = (prefix: string) => ({
+                $or: [
+                    { [`${prefix}${LOCS}`]: { $size: 0 } },
+                    { [`${prefix}${LOCS}`]: { $exists: false } },
+                ],
+            });
+            expect(filter['files.suggestions']).toEqual({
+                $elemMatch: { id: 's-1', ...noneStored('') },
+            });
+            expect(options.arrayFilters[1]).toEqual({
+                'suggestion.id': 's-1',
+                ...noneStored('suggestion.'),
+            });
+        });
+
+        it('replaces a record only while it is still null', async () => {
+            await repo.updateSuggestion(
+                's-1',
+                { implementationCheck: { outcome: 'unmeasured' } } as any,
+                ORG,
+                { pullRequestId: PR_ID, implementationCheckIsNull: true },
+            );
+
+            const [filter, , options] = findOneAndUpdate.mock.calls[0];
+            expect(filter['files.suggestions']).toEqual({
+                $elemMatch: { id: 's-1', implementationCheck: null },
+            });
+            expect(options.arrayFilters[1]).toEqual({
+                'suggestion.id': 's-1',
+                'suggestion.implementationCheck': null,
+            });
         });
     });
 });

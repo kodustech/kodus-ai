@@ -74,10 +74,16 @@ systemctl list-jobs >/dev/null || die "hostinit does not answer on $SOCK"
 log "3/8 the entrypoint: no desktop, hostinit, dockerd"
 install -m 0755 -o root -g root "$PKG/entrypoint.sh" /usr/local/bin/agent37-entrypoint.sh
 
+# Record the VM prerequisites for rootless BuildKit without changing sysctls.
+log "builder kernel=$(uname -r) user.max_user_namespaces=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo unavailable) kernel.unprivileged_userns_clone=$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo absent)"
 log "4/8 the builder image (rootless BuildKit with the two patches of apps/runtime-cell/builder-image)"
 docker build -q -t "$BUILDER" "$PKG/builder-image" >/dev/null || die "the builder image did not build"
 log "   the browser runner image (apps/runtime-cell/browser-runner: Playwright and agent-browser on Chromium)"
 docker build -q -t "$BROWSER" "$PKG/browser-runner" >/dev/null || die "the browser runner image did not build"
+# The two builds leave ~7.5 GB of build cache in the host daemon, which the cell never builds with: every host made
+# from the base, and from each template of it, carried it, and a template with an environment's full build state then
+# had no room left for a PR build (disk_capacity, 2026-12-09). The images stay.
+docker builder prune -af >/dev/null || die "the host build cache was not pruned"
 
 log "5/8 the cell, by the installer: a fleet host, nothing enrolled, nothing started"
 args=(install --fleet-bootstrap "$BOOTSTRAP" --cell-bin-dir "$PKG/bin" --builder-trust --reinstall-runsc --workdir "$WORKDIR")
@@ -106,9 +112,12 @@ CPUS_MAX=${CPUS_MAX:-8}
 # The build-state eviction floor (default 20 GiB, ~29% of the work dir) evicted the warm state a fresh host was booted
 # with; 8 GiB stays above the cell's own disk floor (-disk-min-free-gb 5).
 BUILD_STATE_MIN_FREE_GB=${BUILD_STATE_MIN_FREE_GB:-8}
-# BuildKit's GC keeps 20 GB of a state by default (-gvisor-build-state-keep): a monorepo's state with its node_modules
-# layer reached 22 GB, above it, so the GC may drop layers a pull request then builds again. The work dir is about 83 GB.
-BUILD_STATE_KEEP=${BUILD_STATE_KEEP:-40GB}
+# The most BuildKit's GC keeps of a state (-gvisor-build-state-keep, its maxUsedSpace; default 20 GB): a monorepo's state
+# with its node_modules layer reached 22 GB, so 20 GB would drop layers a pull request then builds again. The cap has to
+# fit the 100 GB disk beside the bake image in Docker, its tarball, the registry seed, the exported cache and a build's
+# own writes: with the state at 31 GB a setup ended with 15 GB free on the dev stack (2026-12-19), so 40 GB would run
+# it under the 10 GB disk margin. Until the cell wrote maxUsedSpace this bound was a floor and the state had no cap.
+BUILD_STATE_KEEP=${BUILD_STATE_KEEP:-25GB}
 # -browser-explore: the planner gets browser_explore on the base side (the cell reports browserExplore v1). Without it a
 # PR that changes a single-page app's screen has no way to read the page before it writes a probe, and is declined.
 # -preview: the cell dials the preview edge when the hub asks; without it a preview URL never reaches the claim.

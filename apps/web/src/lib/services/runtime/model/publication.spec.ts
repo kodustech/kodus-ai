@@ -14,7 +14,7 @@ describe("publicationLine", () => {
     it("a queued Run's comment says the Run waits for a slot", () => {
         expect(
             publicationLine("comment", { status: "pending", showing: "queued" }).detail,
-        ).toBe("The PR comment still shows progress (queued, waiting for a machine slot).");
+        ).toBe("The PR comment still shows progress (queued behind this organization's other Runs or waiting for capacity).");
     });
 
     it("a pending comment says what the PR still shows, or that Kodus retries", () => {

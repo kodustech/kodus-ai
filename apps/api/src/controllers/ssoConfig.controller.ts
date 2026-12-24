@@ -140,6 +140,34 @@ export class SSOConfigController {
         });
     }
 
+    @Post('domain-verification/check')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Create,
+            resource: ResourceType.OrganizationSettings,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Check SSO domain verification in DNS',
+        description:
+            'Looks up the TXT record that proves the organization controls the domain, and records the domain as verified when it matches.',
+    })
+    @ApiOkResponse({ type: ApiObjectResponseDto })
+    async checkDomainVerification(@Body() body: { domain: string }) {
+        const organizationId = this.request?.user?.organization?.uuid;
+
+        if (!organizationId) {
+            throw new Error('Organization not found');
+        }
+
+        return this.ssoDomainVerificationService.checkDomainVerification({
+            organizationId,
+            domain: body?.domain,
+            requestedBy: this.request?.user?.email,
+        });
+    }
+
     @Post('domain-verification/confirm')
     @UseGuards(PolicyGuard)
     @CheckPolicies(

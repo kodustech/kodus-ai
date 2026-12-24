@@ -129,10 +129,42 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             }
             wants.push({ demand, replaces });
         }
+        // A Run's two sides are one VM each and start together (gang): a side whose other side also waits for a host starts only
+        // when the room holds both, so two Runs never each hold one VM while their other sides wait for room only they could free.
+        const wanted = new Set(wants.map((w) => w.demand.boundKey));
+        const pairDecided = new Map<string, boolean>();
+        // Slots kept for the second side of a pair whose first side started this pass: the fair order may put another demand
+        // between the two sides, and that one must not take the slot the pair was started on.
+        let keptForPairs = 0;
         for (const { demand, replaces } of await fairOrder(p, open, wants, room, d)) {
+            const other = otherSideOf(demand.boundKey);
+            // The account can never hold what this demand needs awake at once (a Run's two VMs, or one): failed now, said, never
+            // left to wait out its room window while the other side holds a VM.
+            const needs = other ? 2 : 1;
+            if (status.maxHosts !== undefined && status.maxHosts !== null && status.maxHosts < needs) {
+                await d.store.failDemand(p.poolId, demand.boundKey, 'account_too_small');
+                d.log('fleet.demand.account_too_small', { poolId: p.poolId, boundKey: demand.boundKey, maxHosts: status.maxHosts, needs });
+                continue;
+            }
+            let free = left - keptForPairs;
+            if (other && wanted.has(other)) {
+                let go = pairDecided.get(demand.boundKey);
+                if (go === undefined) {
+                    go = free >= 2;
+                    pairDecided.set(other, go);
+                    if (go) keptForPairs++;
+                } else if (go) {
+                    keptForPairs--;
+                    free++;
+                }
+                if (!go) {
+                    waiting++;
+                    continue;
+                }
+            }
             // The account holds no more hosts this pass: the demand waits, open, for a host to end.
             // A suite's shard also leaves the slots kept for Runs' hosts that have no machine yet.
-            if (left <= 0 || (demand.boundKey.startsWith('suite:') && left - reserved <= 0)) {
+            if (free <= 0 || (demand.boundKey.startsWith('suite:') && free - reserved <= 0)) {
                 waiting++;
                 continue;
             }
@@ -147,12 +179,19 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             left--;
         }
         if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
-        // Runs first: warm hosts are made only on a pass that made none for a Run, left none waiting, and has room left.
-        // A full account (an environment template build, another installation) would refuse every warm create, every pass.
-        if (warmEnabled(p, d)) await topUpWarm(p, warm, made === 0 && waiting === 0 && left > 0, out, d);
+        // A Run's host that has no machine yet holds no slot of the account: those past the room left wait for room too (its
+        // workflow's create is refused, QA 2026-12-13: a warm host held the slot while two Runs' hosts waited 14 minutes and timed out).
+        const starved = waiting + Math.max(0, reserved - Math.max(0, left));
+        // A warm host is a guess about the next Run; demand that waits for room is a real one. Every ready warm host this demand
+        // could use was bound above, so a warm host still idle serves none of it and only holds the room it waits for.
+        if (starved > 0 && warm.length) await reclaimWarm(p, warm, starved, d);
+        // Runs first: warm hosts are made only on a pass that made none for a Run, left none waiting, and has room left past the
+        // slots kept for Runs' hosts with no machine yet. A full account would refuse every warm create, every pass.
+        const idlePass = made === 0 && starved === 0 && left - reserved > 0;
+        if (warmEnabled(p, d)) await topUpWarm(p, warm, idlePass, out, d);
         // Spares the same way: a create they spend is never one a waiting Run needed. Made in the background; their rows count them.
         const provider = d.providerFor(p.pool.provider);
-        if (d.spares && p.pool.perRun.spares && provider && made === 0 && waiting === 0 && left > 0) {
+        if (d.spares && p.pool.perRun.spares && provider && idlePass) {
             await refillSpares(p.poolId, p.pool, provider, d.spares).catch((e) => d.log('fleet.spare.refill_failed', { poolId: p.poolId, error: (e as Error).name }));
         }
     }
@@ -161,6 +200,12 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
     if (opts.orphans && d.spares) await sweepSpares(pools, d.providerFor, d.spares).catch((e) => d.log('fleet.spare.sweep_failed', { error: (e as Error).name }));
     if (opts.orphans) out.destroyed = await destroyOrphans(pools, d);
     return out;
+}
+
+/** The other side's key of a Run side's demand (`run:<org>/<run>/base` and `/pr`); null for any other key (a cold base is alone). */
+export function otherSideOf(boundKey: string): string | null {
+    const m = /^(run:.+)\/(base|pr)$/.exec(boundKey);
+    return m ? `${m[1]}/${m[2] === 'base' ? 'pr' : 'base'}` : null;
 }
 
 /** The class of a demand: a Run's side (0), an environment setup's host or any other non-suite key (1), a suite's shard (2). */
@@ -326,6 +371,23 @@ async function takeWarm(p: StoredPool, demand: Demand, warm: WarmRow[], d: Recon
     warm.splice(i, 1);
     d.log('fleet.warm.bound', { poolId: p.poolId, hostId: host.hostId });
     return true;
+}
+
+/**
+ * Gives back idle warm hosts while demand waits for room (dev QA 2026-12-11: one warm host held the account's only slot for its
+ * whole idle window while two Runs timed out waiting for a machine). Only a ready host still on its warm key: the same
+ * compare-and-set as its own idle expiry (store.expireWarmHost), so a host a Run took in between is never touched, and its
+ * workflow tears it down on its next read. A warm host still booting is left alone: it holds no claim to give back yet.
+ */
+async function reclaimWarm(p: StoredPool, warm: WarmRow[], waiting: number, d: ReconcileDeps): Promise<void> {
+    const freed = new Set<WarmRow>();
+    for (const w of warm) {
+        if (freed.size >= waiting) break;
+        if (w.state !== 'ready' || !(await d.store.expireWarmHost(w.hostId, w.boundKey))) continue;
+        freed.add(w);
+        d.log('fleet.warm.reclaimed', { poolId: p.poolId, hostId: w.hostId, waiting });
+    }
+    if (freed.size) warm.splice(0, warm.length, ...warm.filter((w) => !freed.has(w)));
 }
 
 /**

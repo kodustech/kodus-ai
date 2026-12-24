@@ -23,11 +23,21 @@ export interface ProofFlow {
 }
 export type SpecState = 'active' | 'quarantined';
 export interface ProofSpec extends SpecIdentity {
+    legacySpecQuarantine?: boolean;
+    tests?: Array<{
+        title: string;
+        state: SpecState;
+        signature: string | null;
+        policy: 'automatic' | 'always' | 'never';
+        reason: string | null;
+        version: number;
+        greenStreak: number;
+    }>;
     state: SpecState;
     reason: string | null;
     version: number;
     greenStreak: number;
-    recoveryTarget: 3;
+    recoveryTarget: number;
     verificationSha: string | null;
     changedAt: string | null;
     lastObservedAt: string | null;
@@ -35,6 +45,7 @@ export interface ProofSpec extends SpecIdentity {
     flows: Array<Pick<ProofFlow, 'flowId' | 'name'>>;
 }
 export interface SpecEvent {
+    title?: string | null;
     eventKey: string;
     actor: string;
     reason: string | null;

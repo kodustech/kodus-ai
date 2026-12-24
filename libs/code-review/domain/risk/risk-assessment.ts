@@ -40,6 +40,22 @@ export type RiskAssessmentResult =
           };
       };
 
+export const RISK_NO_ACCESS_REASON =
+    'Risk assessment is unavailable for this organization.';
+
+/**
+ * For the final comment: risk is on in the settings, possibly through the
+ * config file, and nothing else on the PR says it did not run.
+ */
+export function riskNoAccessLine(
+    risk: RiskAssessmentResult | undefined,
+): string | undefined {
+    return risk?.status === 'unavailable' &&
+        risk.reason === RISK_NO_ACCESS_REASON
+        ? '> Risk assessment did not run: it is not available for this organization.'
+        : undefined;
+}
+
 /** Missing, failed or disabled assessment never confirms a risk condition. */
 export function hasConfirmedRisk(
     risk: RiskAssessmentResult | undefined,

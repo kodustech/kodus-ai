@@ -73,6 +73,18 @@ export type Verdict = (typeof VERDICTS)[number];
 export const VISUAL_CHANGE_ONLY_REASON = 'Visual change only. Is this appearance change intended?';
 
 /**
+ * A success the PR's text states only by its status (gate stated-intent.ts `unprovenSuccess`): the body that changed
+ * with it is not proven. The probe's inconclusive reason (UNPROVEN_SUCCESS_REASONS).
+ */
+export const STATUS_ONLY_SUCCESS_REASON =
+    "the status changed to the one the pull request's text states, but nothing checked the new response body, so this answer is not proven; an assertion on the response body would prove it";
+/** The same success where main did not answer 2xx and the text's assertions read only part of the new body: the rest is not proven. */
+export const PARTIAL_BODY_SUCCESS_REASON =
+    "the status changed to the one the pull request's text states, but only part of the new response body was checked, so this answer is not proven; an assertion on the rest of the response body would prove it";
+/** Every reason of a success whose body is not proven: such an intent probe holds its entry point back (run-state.ts). */
+export const UNPROVEN_SUCCESS_REASONS: readonly string[] = [STATUS_ONLY_SUCCESS_REASON, PARTIAL_BODY_SUCCESS_REASON];
+
+/**
  * `new_endpoint_error`: a route the diff adds, absent on main, answers 5xx on
  * the PR. A finding on the new code (it fails the check), not a difference
  * from main's behavior.
@@ -406,5 +418,9 @@ export const DEGRADE_FEATURES = [
     'spare_host_adopt',
     'spare_host_poll',
     'spare_host_cleanup',
+    'source_token_refresh',
+    'run_repo_tokens',
+    'planner_source_refusal_body',
+    'model_turn_refusal_body',
 ] as const;
 export type DegradeFeature = (typeof DEGRADE_FEATURES)[number];

@@ -39,6 +39,13 @@ const run: SuiteRunRecord = {
         for (const t of ['runtime_suite_results', 'runtime_suite_shards', 'runtime_suite_runs']) await pool.query(`DELETE FROM runtime.${t}`);
     });
 
+    it('keeps the tested merge and original PR head distinct across persistence', async () => {
+        const mergeSha = 'c'.repeat(40);
+        await store.create({ ...run, mergeSha, manualCi: true, selection: { mode: 'full', reason: 'shadow', total: 4 } });
+        expect((await store.get('org-a', run.suiteRunId))?.selection).toEqual({ mode: 'full', reason: 'shadow', total: 4 });
+        expect(await store.get('org-a', run.suiteRunId)).toMatchObject({ mergeSha, manualCi: true, prSha: run.prSha, selection: { mode: 'full', total: 4 } });
+    });
+
     it('a request delivered twice creates one run: the second finds it', async () => {
         expect(await store.create(run)).toEqual({ created: true });
         expect(await store.create(run)).toEqual({ created: false });
@@ -207,6 +214,18 @@ const run: SuiteRunRecord = {
         await store.create(run);
         await store.create({ ...run, suiteRunId: 'r-shadow', mode: 'shadow', prSha: 'd'.repeat(40), requestedAt: new Date('2026-11-23T13:00:00.000Z') });
         expect((await store.latestForPr('org-a', 'env-1', 7))!.suiteRunId).toBe(run.suiteRunId);
+        expect((await store.livePullRequestRuns('org-a', 'repo-1', 7)).map((r) => r.suiteRunId)).toEqual([run.suiteRunId]);
+    });
+
+    it('a benchmark keeps its settings apart from the selection, never feeds the re-push rule and a new push or a closed PR does not cancel it', async () => {
+        await store.create(run);
+        const benchmark = { maxShards: 4, reuseRunner: true };
+        await store.create({ ...run, suiteRunId: 'r-bench', manualCi: true, benchmark, prSha: 'd'.repeat(40), requestedAt: new Date('2026-11-23T13:00:00.000Z'), selection: { mode: 'full', reason: 'shadow', total: 4 } });
+        expect(await store.get('org-a', 'r-bench')).toMatchObject({ manualCi: true, benchmark, selection: { mode: 'full', reason: 'shadow', total: 4 } });
+        expect((await store.get('org-a', 'r-bench'))?.selection).not.toHaveProperty('benchmark');
+        expect((await store.get('org-a', run.suiteRunId))).not.toHaveProperty('benchmark');
+        expect((await store.latestForPr('org-a', 'env-1', 7))!.suiteRunId).toBe(run.suiteRunId);
+        expect((await store.livePullRequestRuns('org-a', 'repo-1', 7, 'e'.repeat(40))).map((r) => r.suiteRunId)).toEqual([run.suiteRunId]);
         expect((await store.livePullRequestRuns('org-a', 'repo-1', 7)).map((r) => r.suiteRunId)).toEqual([run.suiteRunId]);
     });
 

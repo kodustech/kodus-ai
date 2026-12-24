@@ -30,7 +30,7 @@ AI-powered code review platform. Monorepo with 4 NestJS/Next.js apps and 20 shar
 
 ## Getting Started
 
-- Node.js 24.23.0 required (`.nvmrc` at root). Run `nvm use` if you get version errors
+- Node.js 24.24.0 required (`.nvmrc` at root). Run `nvm use` if you get version errors
 - `pnpm run setup` - First-time project setup
 
 ## Commands
@@ -64,6 +64,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - Idempotency via inbox pattern with claim/release mechanism
 - Retry with exponential backoff + dead letter queues (max 5 retries)
 - Permission system: RBAC with `@CheckPolicies()` decorator + `PolicyGuard`
+- The cloud WAF answers 403 before the API to any body that looks like a SQL injection, except on the free-text write routes listed in kodus-infra `stacks/aws/waf/main.tf`. A new route whose body carries user-written text (instructions, prompts, code, YAML, shell commands) needs an entry there, with and without the `/api/proxy/api` prefix
 
 ## Key Concepts
 

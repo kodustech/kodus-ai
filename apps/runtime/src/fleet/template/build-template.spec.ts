@@ -7,6 +7,7 @@ import { InMemoryTemplateStore } from '../testing';
 import type { SealCounts } from './setup-host';
 import { buildEnvironmentTemplate, type SetupHostPort } from './build-template';
 import { templateNameOf } from './template-name';
+import { BakeFailedError } from '../hub-fleet-client';
 
 const FP = 'a'.repeat(64);
 const pool = parseHostPool({
@@ -27,7 +28,7 @@ class FakeSetupHosts implements SetupHostPort {
     readonly events: string[] = [];
     /** What each setup host was created from, in order. */
     readonly from: string[] = [];
-    bake: { ok: true; baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
+    bake: { ok: true; baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string; cause?: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
     constructor(private readonly provider: FakeHostProvider) {}
     /** Room waits the provider's account makes the boot go through before it creates the host. */
     roomWaits = 0;
@@ -160,7 +161,7 @@ describe('the environment template step (agent37 profile, docs/runtime/host-prov
         expect(w.hosts.booted).toHaveLength(1);
     });
 
-    it("refuses an org the pool does not admit before any host: customer data at rest in agent37 waits for legal", async () => {
+    it("refuses an org a pool restricted to named orgs (admission.allowOrgs) does not admit, before any host", async () => {
         const w = world();
         expect(await buildEnvironmentTemplate({ ...w.req, organizationId: 'org-acme' }, w.deps)).toEqual({ ok: false, reason: 'org_not_admitted' });
         expect(w.hosts.booted).toEqual([]);
@@ -264,6 +265,32 @@ describe('the environment template step (agent37 profile, docs/runtime/host-prov
         for (const id of w.hosts.booted) expect(id).toMatch(/^tpl-[a-z0-9-]{1,60}$/);
     });
 
+    it("stores the blocked setup's cause on the failed row, not only bake_failed, and destroys the setup host", async () => {
+        const w = world();
+        w.hosts.bake = { ok: false, reason: 'bake_failed', cause: 'boot:compose_up: Error: Cannot find module x' };
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(r).toEqual({ ok: false, reason: 'bake_failed', cause: 'boot:compose_up: Error: Cannot find module x', source: 'base' });
+        expect(w.store.rows[0]).toMatchObject({ state: 'failed', failure: 'bake_failed:boot:compose_up: Error: Cannot find module x' });
+        expect(w.hosts.destroyed).toHaveLength(1);
+    });
+    it("names the setup host's own reason when the setup said none (a bake that timed out, ran elsewhere)", async () => {
+        const w = world();
+        w.hosts.bake = { ok: false, reason: 'bake_timeout' };
+        expect(await buildEnvironmentTemplate(w.req, w.deps)).toMatchObject({ reason: 'bake_failed', cause: 'bake_timeout' });
+    });
+    it('stops at once a setup the product refused (no download token): no other try, and the row is what the screen reads', async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        w.hosts.bake = { ok: false, reason: 'setup_refused', cause: 'setup:token_unavailable: The repository download token could not be issued.' };
+        const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
+        expect(r).toMatchObject({ ok: false, reason: 'setup_refused', cause: 'setup:token_unavailable: The repository download token could not be issued.' });
+        expect(w.store.rows[0]).toMatchObject({ state: 'failed', failures: 1, failure: 'retries_stopped:1:setup_refused:setup:token_unavailable: The repository download token could not be issued.' });
+        expect(logs.find(([m]) => m === 'template.retries_stopped')?.[1]).toMatchObject({ consecutiveFailures: 1, reason: 'setup_refused', resume: 'new_cell_base_new_fingerprint_or_explicit_retry' });
+        // The environment's own stop is on its page, not a page to the team.
+        expect(logs.find(([m]) => m === 'template.retries_stopped')?.[1]).not.toHaveProperty('alarm');
+        expect(await w.store.holds({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-other-pool', fingerprint: 'e'.repeat(64), cellBase: 'another-base' }, new Date())).toBe(true);
+    });
+
     it('records why the provider failed (its code, never its message) on the failed template, and still destroys the setup host', async () => {
         const w = world();
         w.hosts.boot = async (req: { hostId: string; base: string; from?: string }) => {
@@ -288,6 +315,19 @@ describe('the environment template step (agent37 profile, docs/runtime/host-prov
             expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', `${reason}:${code}`]]);
             expect(w.hosts.destroyed).toEqual(w.hosts.booted);
         }
+    });
+
+    // dev 2026-12-11: a rebuild for a new cell base asked before the base's snapshot was ready and agent37 answered try_again.
+    it('records try_again as provider_transient and cleans up the host', async () => {
+        const w = world();
+        w.hosts.boot = async (req: { hostId: string; base: string; from?: string }) => {
+            w.hosts.booted.push(req.hostId);
+            throw new ProviderError('transient', 'try_again');
+        };
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(r).toEqual({ ok: false, reason: 'provider_transient', cause: 'try_again' });
+        expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', 'provider_transient:try_again']]);
+        expect(w.hosts.destroyed).toEqual(w.hosts.booted);
     });
 
     it('records the template failed, not building, when the seal throws, and still destroys the setup host', async () => {
@@ -355,7 +395,7 @@ describe('a template whose bake left no image is never promoted', () => {
         expect(await buildEnvironmentTemplate(w.req, w.deps)).toMatchObject({ ok: true });
     });
 
-    it('ends the build bake_failed with the cell\'s reason when it refuses the seal for a bake that ended with no image, and saves nothing', async () => {
+    it('ends the build image_bake_failed (the platform\'s, not the setup\'s) with the cell\'s reason when it refuses the seal for a bake that ended with no image, saves nothing and raises an alarm', async () => {
         const w = world();
         const logs: Array<[string, Record<string, unknown>]> = [];
         w.hosts.bake = baked;
@@ -363,11 +403,25 @@ describe('a template whose bake left no image is never promoted', () => {
             throw new Error('bake_failed_timeout');
         };
         const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
-        expect(r).toEqual({ ok: false, reason: 'bake_failed', cause: 'timeout', source: 'base' });
-        expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', 'bake_failed:timeout']]);
+        expect(r).toEqual({ ok: false, reason: 'image_bake_failed', cause: 'timeout', source: 'base' });
+        expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', 'image_bake_failed:timeout']]);
         expect(w.provider.savedImages.size).toBe(0);
         expect(w.hosts.destroyed).toEqual(w.hosts.booted);
-        expect(logs).toEqual([['template.bake_failed', expect.objectContaining({ environmentId: 'env-shop', reason: 'timeout' })]]);
+        expect(logs).toEqual([['template.bake_failed', expect.objectContaining({ environmentId: 'env-shop', reason: 'timeout', alarm: true })]]);
+    });
+
+    // prod, 2026-12-16: the row and template.built said only "bake_failed:error" and the host was deleted with the cell's log.
+    it("keeps the cell's error text of the failed bake in the cause and the row", async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        w.hosts.bake = baked;
+        w.hosts.seal = async () => {
+            throw new BakeFailedError('bake_failed_error', 'build service api: RUN npm ci: exit status 1');
+        };
+        const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
+        expect(r).toEqual({ ok: false, reason: 'image_bake_failed', cause: 'error: build service api: RUN npm ci: exit status 1', source: 'base' });
+        expect(w.store.rows.map((x) => [x.state, x.failure])).toEqual([['failed', 'image_bake_failed:error: build service api: RUN npm ci: exit status 1']]);
+        expect(logs).toEqual([['template.bake_failed', expect.objectContaining({ reason: 'error', detail: 'build service api: RUN npm ci: exit status 1', alarm: true })]]);
     });
 });
 

@@ -288,3 +288,30 @@ describe('exec.service', () => {
         await expect(c.exec('c1', { ...body, service: '../etc' })).rejects.toBeDefined();
     });
 });
+
+// claim.acquire submodules (recipe `submodules`) reach only a cell whose hello names submodules: any other is refused before
+// anything is recorded or sent, so no setup bakes an image with their directories empty. Their tokens never reach a log line.
+describe('claim.acquire submodules', () => {
+    const submodules = [{ path: 'legacy/app/packages/commons', repo: { provider: 'github' as const, fullName: 'acme/commons', apiBase: 'https://api.github.com' }, sha: MEMBER_SHA, repoToken: 'ghs_submodule_token_commons' }];
+
+    it('a cell without submodules gets submodules_unsupported naming the path; nothing is recorded or sent', async () => {
+        const ctx = setup();
+        const c = await ctx.connect(FEATURES);
+        const { claim, req } = await ctx.acquire(c, 'setup:sub-old', { repos: undefined, submodules });
+        expect(req).toBeUndefined();
+        expect(claim).toEqual({ status: 'blocked', blockers: [{ kind: 'platform', signature: 'submodules_unsupported', message: expect.stringContaining('legacy/app/packages/commons') }] });
+        expect(await ctx.store.claim(claimIdFor('org-a', 'setup:sub-old'))).toBeNull();
+        expect(JSON.stringify(ctx.logs)).not.toContain('ghs_submodule_token');
+    });
+
+    it('a cell that names submodules gets each with its commit and token, and a failure never hands the token back', async () => {
+        const ctx = setup();
+        const c = await ctx.connect([...FEATURES, 'submodules']);
+        const { claim, req } = await ctx.acquire(c, 'setup:sub-new', { repos: undefined, submodules });
+        expect(req.body).toMatchObject({ repoToken: 'ghs_primary_token_app', submodules });
+        expect(claim).toMatchObject({ claimId: req.claimId });
+        const failed = await ctx.acquire(c, 'setup:sub-leak', { repos: undefined, submodules }, 'submodule legacy/app/packages/commons: fetch with ghs_submodule_token_commons answered 404');
+        expect(failed.claim.blockers[0].message).not.toContain('ghs_submodule_token_commons');
+        expect(JSON.stringify(ctx.logs)).not.toContain('ghs_submodule_token');
+    });
+});

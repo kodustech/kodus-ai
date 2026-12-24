@@ -39,6 +39,16 @@ describe('HttpLlmGateway', () => {
         expect(JSON.parse(f.calls[0].init.body).maxOutputTokens).toBe(16_000);
     });
 
+    it("a turn's abort signal reaches the request: a stop ends a send under way", async () => {
+        const controller = new AbortController();
+        const f = fakeFetch(200, { text: '{}', usage: { inputTokens: 1, outputTokens: 1 } });
+        await new HttpLlmGateway('http://api.test/', { secrets, fetch: f.fn }).complete({ ...req, task: 'runtime.intent_author', signal: controller.signal, deadline: Date.now() + 60_000 });
+        const sent: AbortSignal = f.calls[0].init.signal;
+        expect(sent.aborted).toBe(false);
+        controller.abort();
+        expect(sent.aborted).toBe(true);
+    });
+
     it('maps 429 llm_budget_exceeded to LlmBudgetExceededError', async () => {
         const f = fakeFetch(429, { code: 'llm_budget_exceeded', scope: 'run' });
         await expect(new HttpLlmGateway('http://api.test', { secrets, fetch: f.fn }).complete(req)).rejects.toBeInstanceOf(LlmBudgetExceededError);
@@ -58,6 +68,13 @@ describe('HttpLlmGateway', () => {
         expect(err).toBeInstanceOf(LlmUnavailableError);
         expect(err.message).toContain(String(status));
         expect(err.message).not.toContain(TOKEN);
+    });
+
+    it('names a 403 the product did not write as a refusal in front of the API, and keeps the product\'s own wording', async () => {
+        const waf = fakeFetch(403, undefined);
+        await expect(new HttpLlmGateway('http://api.test', { secrets, fetch: waf.fn }).complete(req)).rejects.toThrow("the LLM gateway was refused before it reached the product (HTTP 403 with no answer of the product's: a load balancer, proxy or firewall in front of the API refused the request)");
+        const product = fakeFetch(500, { statusCode: 500, message: 'Internal server error' });
+        await expect(new HttpLlmGateway('http://api.test', { secrets, fetch: product.fn }).complete(req)).rejects.toThrow(/^the LLM gateway answered 500$/);
     });
 
     it('maps a network failure to LlmUnavailableError without the token', async () => {

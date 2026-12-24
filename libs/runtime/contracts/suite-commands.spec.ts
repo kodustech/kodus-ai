@@ -8,6 +8,20 @@ const actor = { userId: 'user-1' };
 const pr = { suiteRunId: '0b5c2f6e-6f1d-4c53-9a43-1d1f5f3a9c11', organizationId: 'org-a', environmentId: 'env-1', repositoryId: 'repo-1', mode: 'ci' as const, prNumber: 7, prSha: A, mergeBase: B, mainSha: B, requestedAt, key: 'suite:0b5c2f6e' };
 
 describe('the suite commands', () => {
+    it('preserves manual CI origin only on CI requests', () => {
+        const manual = { ...pr, manualCi: true };
+        expect(RuntimeSuiteRequestedSchema.parse(manual)).toEqual(manual);
+        expect(RuntimeSuiteRequestedSchema.safeParse({ ...manual, mode: 'shadow' }).success).toBe(false);
+    });
+
+    it('takes a benchmark only on a manual CI request with no publish target', () => {
+        const bench = { ...pr, manualCi: true, benchmark: { maxShards: 4, reuseRunner: true } };
+        expect(RuntimeSuiteRequestedSchema.parse(bench)).toEqual(bench);
+        for (const bad of [{ ...bench, manualCi: undefined }, { ...bench, targetId: 'run-1' }, { ...bench, mode: 'run', parentRunAttempt: 1 }, { ...bench, benchmark: { maxShards: 0, reuseRunner: true } }, { ...bench, benchmark: { maxShards: 25, reuseRunner: true } }, { ...bench, benchmark: { maxShards: 2, reuseRunner: true, publish: true } }]) {
+            expect(RuntimeSuiteRequestedSchema.safeParse(bad).success).toBe(false);
+        }
+    });
+
     it('a PR suite request round-trips through the outbox with its own name and the Run lane', () => {
         const msg = runtimeCommandOutboxMessage(RuntimeCommandName.SuiteRequested, pr, 'm-1');
         const body = msg.payload as { eventName?: string; payload?: Record<string, unknown> } & Record<string, unknown>;

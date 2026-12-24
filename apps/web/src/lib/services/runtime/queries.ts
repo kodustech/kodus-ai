@@ -86,7 +86,6 @@ import { isTerminalRunState } from "./labels";
 import { withRepositoriesAnswer } from "./model/environment-repositories";
 import { withIntentResult } from "./model/findings";
 import { PREVIEW_POLL_MS, previewStep } from "./model/preview";
-import { isEnvironmentBusy } from "./model/environment";
 import {
     changedEnvironmentIds,
     environmentsRefetchInterval,
@@ -105,6 +104,8 @@ import {
 
 export const runtimeKeys = {
     all: ["runtime"] as const,
+    /** The plan's included compute; read again after a checkout. */
+    billing: () => ["runtime", "billing"] as const,
     orgEgress: () => ["runtime", "egress"] as const,
     runsAll: () => ["runtime", "runs"] as const,
     runs: (filter: {
@@ -656,7 +657,11 @@ const useEnvironmentSetupWatch = (
     opts: { complete: boolean; progress?: boolean },
 ) => {
     const queryClient = useQueryClient();
-    const busy = (shown ?? []).some((e) => isEnvironmentBusy(e));
+    // The raw state, as environmentsRefetchInterval reads it: a setup past the API's in-flight time is no longer busy
+    // for the button, but its record can still end (its workflow or the worker's sweep), so it is still watched.
+    const busy = (shown ?? []).some(
+        (e) => e.state === "setup_requested" || e.state === "setting_up",
+    );
     const statuses = useQuery({
         queryKey: runtimeKeys.environmentStatuses(),
         queryFn: listRuntimeEnvironmentStatuses,
@@ -978,7 +983,7 @@ export const useRuntimeSpeed = (windowDays: SpeedWindowDays, enabled = true) =>
 export const useRuntimeBillingSummary = () => {
     const { teamId } = useSelectedTeamId();
     return useQuery({
-        queryKey: [...runtimeKeys.all, "billing", teamId],
+        queryKey: [...runtimeKeys.billing(), teamId],
         queryFn: getRuntimeBillingSummary,
         retry: false,
         staleTime: 30_000,
@@ -1020,10 +1025,16 @@ export const useUpdateEnvironmentSettings = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: updateEnvironmentSettings,
-        onSuccess: (_res, variables) =>
+        onSuccess: (res, variables) => {
             queryClient.invalidateQueries({
                 queryKey: runtimeKeys.environment(variables.environmentId),
-            }),
+            });
+            // A new machine size started a setup: the list shows it setting up, as after the setup action.
+            if (res?.machineSizeSetup === "started")
+                queryClient.invalidateQueries({
+                    queryKey: runtimeKeys.environments(),
+                });
+        },
     });
 };
 
@@ -1059,6 +1070,7 @@ export const useUpdateEnvironmentRecipe = () => {
     return useMutation({
         mutationFn: updateEnvironmentRecipe,
         onSuccess: (_data, vars) => {
+            if (vars.validateOnly) return;
             queryClient.invalidateQueries({
                 queryKey: runtimeKeys.environments(),
             });

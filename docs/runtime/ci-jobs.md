@@ -241,7 +241,7 @@ A job gets a **claim** (consumer `ci`, side `pr` or `base`), not a host. A `perR
 - **Lifecycle.** The same `fleet.perRun` workflow, `snapshots: false`, destroyed when the run's last claim ends; the dead-man TTL and
   `maxRunMinutes` 120 stand. A `tests` job keeps its shard hosts as today, and its extra hosts 62 and 63 (fresh and main) are the
   generalization point: main-side jobs of the classifier (7.3) use the template host.
-- **agent37 admission.** Only Kodus's own org is admitted on agent37 until legal accepts customer data at rest (decided; host-providers 14.2).
+- **agent37 admission.** Orgs are admitted by the product's release track and plan; a pool may restrict itself with `admission.allowOrgs` (host-providers 14.2).
   CI writes more at rest than a suite (logs, artifacts, caches, per-push) so the same gate covers it (section 16, D1).
 
 ### 4.3 Run mode and CI mode with several jobs
@@ -581,7 +581,7 @@ egress-allowlist (decided 13/11, not re-read). A conflict with a table not read 
 |---|---|---|---|
 | C1 | e2e-suites 2: "one engine, two entry points (Run mode, CI mode)"; CI mode = PR side only, a GitHub check, no Kody verdict | CI mode becomes the general path and the suite one job of it; the suite's `suite_ci` column and `API_RUNTIME_SUITE_CI` become the "ci on" switch | Extends, does not reverse: Run mode is untouched, the suite engine is the same, `suiteRunId` idempotency stops a double run (4.3). Needs the owner to confirm that "CI mode" is the name of the general thing |
 | C2 | e2e-suites 3 and S-52: the recipe (and the suite block) is read from the default branch; a PR's edit never applies to that PR | Jobs' commands come from the PR head (6.2, 11.2) | Narrowing: policy fields stay from main (clamp); only commands come from the PR. The suite block stays decided. **Owner decision D2** |
-| C3 | host-providers 14.2, 8.2: agent37 admits only Kodus's org; the template step refuses other orgs | CI writes more customer data at rest (logs, artifacts, PR caches) per push | Not reversed. The same `allowOrgs` gate; legal's list grows by logs, artifacts and caches. First parity run is Kodus's own repository |
+| C3 | host-providers 14.2, 8.2: agent37 admission | CI writes more customer data at rest (logs, artifacts, PR caches) per push | Resolved: no per-org list in the pool; the product's release track and plan admit an org. First parity run is Kodus's own repository |
 | C4 | host-providers "a perRun host serves one bound key"; the `suite:` key | New `ci:<org>/<run>/<n>` key and several claims per host | Held: one key, one org, one CI run per host; the packing never crosses them (4.2) |
 | C5 | build-cache 3 and 4: "Nothing else pushes" (only the default branch's setup) | PR-scope tool caches are written by PR claims | Same precedent as shared-image-store 7 (a PR writes its own repository that main never reads); S-52 holds because nothing main reads is writable by a PR. Needs `scope` values in the store's grants (`pr-deps`) |
 | C6 | e2e-suites 5 and 12: suite timers 60 min total, host `maxRunMinutes` 120, 3 to 6 hosts per suite | A CI run is wider and may be longer | Per-job 60, per-run 120 stand; the width is bounded by `RUNTIME_CI_MAX_HOSTS` (new, default 8). A job over 60 min is not supported (section 5) |
@@ -616,7 +616,7 @@ Events and metrics, closed labels: `runtime.ci.run{mode,outcome}`, `runtime.ci.j
 
 | # | Decision | Recommendation |
 |---|---|---|
-| D1 | Customer orgs on agent37 for CI (legal, data at rest) | Wait for legal; build and prove on Kodus's own org; the AWS `perRun` adapter if a customer is first (the e2e D7 answer, unchanged) |
+| D1 | Customer orgs on agent37 for CI | Decided: admitted by the product's release track and plan (the e2e D7 answer) |
 | D2 | Which definition runs: PR head with clamped policy (6.2) or the default branch only | PR head for commands, clamp for policy. A repository that wants the strict form sets `ci.trust: main` and then the default branch's file runs |
 | D3 | Claim consumer: add `ci`, or reuse `suite` for everything | Add `ci`; keep `suite` for the Run stage and tests-engine claims until a later rename. Two consumers cost one migration of labels; one consumer hides a meaning |
 | D4 | File name and place: `.kodus/ci.yaml` worker-only (3.1 C) | Yes |

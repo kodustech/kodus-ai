@@ -381,6 +381,7 @@ export async function runtimeEnvFixture(
         resolveGitIdentity: unexpectedPortCall,
         userCanWrite: unexpectedPortCall,
         isOrganizationMember: unexpectedPortCall,
+        isCommandByIdentity: unexpectedPortCall,
     };
     const tokens = {
         issue: async (repo: unknown) => {

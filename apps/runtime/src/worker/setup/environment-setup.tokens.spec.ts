@@ -62,7 +62,7 @@ const ready = (n: number): Claim =>
  * refused with 401 for the tokens `refused` names. Records every boot's
  * token and claim key, every step and every token request.
  */
-function harness(opts: { startsAfterMs: number; bootMs?: number; refused: string[]; tokens?: SetupRepoTokensClient | null }) {
+function harness(opts: { startsAfterMs: number; bootMs?: number; refused: string[]; tokens?: SetupRepoTokensClient | null; refusedWith?: Blocked }) {
     let now = Date.parse(REQUESTED_AT) + opts.startsAfterMs;
     const boots: Array<{ token: string; key: string }> = [];
     const steps: string[] = [];
@@ -72,7 +72,7 @@ function harness(opts: { startsAfterMs: number; bootMs?: number; refused: string
         acquire: async (req: AcquireRequest) => {
             now += opts.bootMs ?? 0;
             boots.push({ token, key: req.idempotencyKey });
-            return opts.refused.includes(token) ? DOWNLOAD_401 : ready(++n);
+            return opts.refused.includes(token) ? (opts.refusedWith ?? DOWNLOAD_401) : ready(++n);
         },
         probe: async () => ({ http: { status: 200 }, vmHealth: 'ok' }) as any,
         exec: async () => ({}) as any,
@@ -173,6 +173,20 @@ describe('a download refused with tokens that had expired', () => {
         expect(rec.blockers).toEqual([expect.objectContaining({ kind: 'platform', signature: 'repo_fetch' })]);
         expect(h.asked).toEqual([]);
         expect(h.boots).toHaveLength(1);
+    });
+
+    it('a source ticket the product answered expired (source_expired) asks new tokens and boots again, whatever the tokens\' age', async () => {
+        const expired: Blocked = { status: 'blocked', blockers: [{ kind: 'platform', signature: 'source_expired', message: 'the source of primary could not be prepared: the source ticket expired before it was redeemed; the claim was not started' }] };
+        const h = harness({ startsAfterMs: 5 * MIN, refused: [COMMAND_TOKEN], refusedWith: expired });
+        const rec = await h.run();
+
+        expect(rec.state).toBe('active');
+        expect(h.asked.map((a) => a.attempt)).toEqual(['boot']);
+        expect(h.boots.map((b) => b.token)).toEqual([COMMAND_TOKEN, FRESH_TOKEN]);
+        expect(rec.boots?.map((b) => [b.outcome, b.signature])).toEqual([
+            ['failed', 'source_expired'],
+            ['ready', undefined],
+        ]);
     });
 
     it('a diagnostic hold keeps the refused boot to be looked at', async () => {

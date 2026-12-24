@@ -45,6 +45,12 @@ export const SHARD_START_KEY = ':shard-start';
  * the shard's host, or the pull of the shared PR image, and the app's boot). Like the start, a shard pays it once.
  */
 export const SHARD_CLAIM_KEY = ':shard-claim';
+/**
+ * The row that holds an environment's measured start of a later pull: from a shard taking its second or later pull to that pull's
+ * first results, less what they reported. The app is up by then, so it is the runner's own start; `pullSize` splits a share only
+ * when it is cheap.
+ */
+export const PULL_START_KEY = ':pull-start';
 
 const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
@@ -112,9 +118,11 @@ export interface ShardCountInput {
 /**
  * The fewest shards whose wall time meets the target: N = clamp(ceil(total / (target - fixed)), 1, suite.shards, headroom), never
  * more than the specs, where fixed is a shard's claim and runner start. A fixed cost that leaves less than `MIN_SPEC_BUDGET_MS` of
- * the target takes every host it may: no count meets the target, and fewer shards only make the run slower (dev 2026-12-09: a
- * plan that weighed the 8 min PR build as cost first ran 7 shards, a 13.4 min first pass where 20 shards took 8 min), but never
- * more than total / longest spec: no shard ends before its longest spec, so more shards than that cost more and end no sooner.
+ * the target cannot meet it with any count, and each host past that repeats the whole fixed cost for a smaller cut of the specs:
+ * each shard then gets half the target of specs (never less than the longest spec), so the run ends within half a target of its
+ * fixed cost. Prod 2026-12-18, 29 specs of 14.2 min behind a 14 min PR build: 6 shards took 24.4 min and 129 host minutes (the
+ * slowest of 6 builds came 5 min after the first), 3 shards 20.9 min and 61. Spreading wider (dev 2026-12-09: 20 shards ended an
+ * 8 min build's suite 5.4 min sooner than 7) buys minutes with a whole build per host.
  */
 export function shardCount(i: ShardCountInput): number {
     const ceiling = Math.max(1, Math.min(i.maxShards, i.headroom, Math.max(1, i.specCount)));
@@ -124,7 +132,10 @@ export function shardCount(i: ShardCountInput): number {
     const longest = Math.max(0, i.longestMs ?? 0);
     // The run's wall is at least the fixed cost and its longest spec: past total / longest shards, another host only pays the
     // fixed cost again (dev 2026-12-09: 26 specs of 19.7 min, the longest 2.8, a 10.7 min fixed cost; 20 shards planned where 8 end as soon).
-    if (room < MIN_SPEC_BUDGET_MS) return longest > 0 ? Math.max(1, Math.min(Math.ceil(i.totalMs / longest), ceiling)) : ceiling;
+    if (room < MIN_SPEC_BUDGET_MS) {
+        const perShard = Math.max(longest, Math.floor((i.targetShardMs ?? TARGET_SHARD_MS) / 2));
+        return Math.max(1, Math.min(Math.ceil(i.totalMs / perShard), ceiling));
+    }
     return Math.max(1, Math.min(Math.ceil(i.totalMs / Math.max(room, longest)), ceiling));
 }
 

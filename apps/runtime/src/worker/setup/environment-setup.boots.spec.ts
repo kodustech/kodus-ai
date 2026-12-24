@@ -1,8 +1,11 @@
 import type { RuntimeEnvironmentSetupRequested } from '@libs/runtime/api/domain/runtime-commands';
-import type { BuildCacheReport, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
+import { CACHE_STORE_SKIPPED_DETAIL, type BuildCacheReport, type Claim, type EnvironmentRuntime } from '@libs/runtime/environment';
 
 import { testSetupService } from '../../testing/setup-service';
+import { setupBootMsOf } from '@libs/runtime/run';
+
 import { capacityBlocked } from '../env/hub-environment-runtime';
+import { setupLogger } from './setup-scope';
 import { InMemoryEnvironmentSetupStore } from './testing';
 
 // A setup keeps its boot's claim.ready.timing and adds the boot to the
@@ -91,6 +94,46 @@ describe('setup boots', () => {
         expect(rec.boots).toHaveLength(1);
     });
 
+    // QA: a setup that waited 27 min for a machine showed "Boot 27 min 22 s", and the Runs' boot wait grew from it.
+    it('keeps the wait for a machine apart on the boot step: the boot itself is what is left', async () => {
+        let refusals = 3;
+        let clock = Date.parse('2026-11-06T12:00:00.000Z');
+        const booting = env(ready());
+        const real = booting.acquire.bind(booting);
+        booting.acquire = async (req) => {
+            if (refusals-- > 0) return capacityBlocked({ refused: 'no_capacity', pool: 'pool-a', hostStarting: true });
+            clock += 90_000; // the boot itself, once a machine took it
+            return real(req);
+        };
+        const rec = await testSetupService({ envForSetup: () => booting }, new InMemoryEnvironmentSetupStore(), {
+            capacityWaitMs: 30 * 60_000,
+            now: () => new Date(clock),
+            sleep: async (ms) => void (clock += ms),
+        }).run(cmd('k1'));
+        expect(rec.state).toBe('active');
+        const boot = rec.steps.find((s) => s.name === 'boot')!;
+        expect(boot.capacityWaitMs).toBeGreaterThan(0);
+        expect(boot.durationMs).toBe(boot.capacityWaitMs! + 90_000);
+        expect(setupBootMsOf(rec.steps)).toBe(90_000);
+    });
+
+    // QA: setups that never got a machine read "Boot failed: a host of pool … is starting for this Run".
+    it('a boot that waited the whole wait for a machine says so, never a boot failure of a Run', async () => {
+        let clock = Date.parse('2026-11-06T12:00:00.000Z');
+        const rec = await testSetupService({ envForSetup: () => env(async () => capacityBlocked({ refused: 'no_capacity', pool: 'pool-a', hostStarting: true })) }, new InMemoryEnvironmentSetupStore(), {
+            capacityWaitMs: 30 * 60_000,
+            now: () => new Date(clock),
+            sleep: async (ms) => void (clock += ms),
+        }).run(cmd('k1'));
+        expect(rec.state).toBe('blocked');
+        expect(rec.boots ?? []).toEqual([]);
+        const [blocker] = rec.blockers;
+        expect(blocker).toMatchObject({ kind: 'resources', signature: 'no_capacity' });
+        expect(blocker.message).toMatch(/^no machine was free for (29|30) min, the setup's whole wait for one; nothing booted/);
+        expect(blocker.message).not.toMatch(/\bRun\b/);
+        expect(rec.steps.find((s) => s.name === 'boot')!.capacityWaitMs).toBeGreaterThanOrEqual(29 * 60_000);
+    });
+
     it('a cell that sends no timing leaves bootTiming absent', async () => {
         const rec = await testSetupService({ envForSetup: () => env(ready()) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
         expect(rec).not.toHaveProperty('bootTiming');
@@ -126,13 +169,33 @@ describe('setup boots', () => {
         // and the step says so, apart from an export that ran with a grant and did not land.
         it('names a missing grant as the reason when the claim was granted no build cache, and only then', async () => {
             const off = withCache([{ service: 'a', input: 'state_seed', imported: 'off', exported: 'off' }]);
+            // The worker cannot tell a pool with no store from a store whose grant failed (review of #2981): the step names
+            // both, and the warning a broken store raises stays.
+            const warn = jest.spyOn(setupLogger, 'warn').mockImplementation(() => undefined);
             const ungranted = await testSetupService({ envForSetup: () => env(ready(off)) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
             expect(ungranted.state).toBe('active');
-            expect(bootDetail(ungranted)).toBe('cell cell-1; the build cache was not saved: the claim was granted no build cache (no image store on its pool, or the grant failed)');
+            expect(bootDetail(ungranted)).toBe(
+                "cell cell-1; the build cache is kept in the environment's build state only: the claim was granted no build cache (no image store on its pool, or the grant failed)",
+            );
+            expect(warn).toHaveBeenCalledWith(expect.objectContaining({ msg: 'setup.build_cache_not_saved', cacheGranted: false, keptInState: true }));
+            warn.mockRestore();
 
             const failed = withCache([{ service: 'a', input: 'state_seed', imported: 'hit', exported: 'failed' }]);
             const granted = await testSetupService({ envForSetup: () => env(ready(failed, { cacheGranted: true })) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
             expect(bootDetail(granted)).toBe('cell cell-1; the build cache was not saved');
+        });
+
+        // dev 2026-12-16: a store the host could not reach cost each build minutes of export retries. The cell now skips it
+        // after a 3 s connect; the boot step says why once, as Kodus's side.
+        it('says once that the image store could not be reached when a granted claim used no store in any build', async () => {
+            const skipped = withCache([
+                { service: 'api', input: 'state_seed', imported: 'off', exported: 'off' },
+                { service: 'web', input: 'state_seed', imported: 'off', exported: 'off' },
+            ]);
+            const rec = await testSetupService({ envForSetup: () => env(ready(skipped, { cacheGranted: true })) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
+            expect(rec.state).toBe('active');
+            expect(bootDetail(rec)).toBe(`cell cell-1; the build cache was not saved: ${CACHE_STORE_SKIPPED_DETAIL}`);
+            expect(bootDetail(rec).split('image store').length - 1).toBe(1);
         });
 
         it('a service that failed to export among services that landed is still not saved', async () => {

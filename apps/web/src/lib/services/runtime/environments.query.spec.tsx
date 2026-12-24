@@ -90,6 +90,19 @@ describe("the environment list while a setup runs", () => {
         expect(list).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps reading a setup still running past the in-flight time, once a minute, until it ends", async () => {
+        // Past SETUP_IN_FLIGHT_MAX_MS the button offers a new setup, but the record can still end (its workflow, or the
+        // worker's sweep ends it blocked): the list must learn it without a reload.
+        const old = new Date(Date.now() - (3 * 60 + 1) * 60_000).toISOString();
+        const stale = { ...busy, setup: { ...busy.setup, requestedAt: old, updatedAt: old } };
+        list.mockResolvedValue([stale]);
+        status.mockResolvedValue([statusOf(stale)]);
+        renderHook(() => useRuntimeEnvironments(), { wrapper });
+        await advance(0);
+        await advance(5 * 60_000);
+        expect(status.mock.calls.length).toBeGreaterThanOrEqual(5);
+    });
+
     it("never polls when no setup is requested or running", async () => {
         list.mockResolvedValue([idle]);
         renderHook(() => useRuntimeEnvironments(), { wrapper });

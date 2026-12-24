@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 
 import * as yaml from 'js-yaml';
 
-import { type HostClass, poolSpecHash } from '@libs/runtime/fleet/pool';
+import { type HostClass, poolSpecHash, presetOfPoolClass } from '@libs/runtime/fleet/pool';
 
 import { recommendedHosts } from './egress-hosts';
 import { resolvePoolDocuments } from './pool-apply';
@@ -79,9 +81,12 @@ describe('resolving pool files', () => {
         expect(errors.join('\n')).not.toContain('sk_should-never-be-here');
     });
 
-    it('a agent37 pool names the orgs it admits (customer data at rest in agent37 waits for legal) and the cell base its hosts start from', () => {
+    it('a agent37 pool needs no org list: which orgs run is decided by their setup in the product (track and plan), not by the pool', () => {
         const noAdmission = resolvePoolDocuments(docs(agent37Class, perRunPool({ admission: undefined })), { allowFake: false });
-        expect(noAdmission.ok === false && noAdmission.errors.join()).toMatch(/admission\.allowOrgs/);
+        expect(noAdmission.ok).toBe(true);
+    });
+
+    it('a agent37 class names the cell base its hosts start from', () => {
         const noBase = resolvePoolDocuments(docs({ ...agent37Class, agent37: { size: '4x16' } }, perRunPool()), { allowFake: false });
         expect(noBase.ok === false && noBase.errors.join()).toMatch(/base/);
     });
@@ -102,6 +107,19 @@ describe('resolving pool files', () => {
     });
 });
 
+/** dev-up.sh `render_pools` on an already rendered template (its `render` is a copy here): the real script, not a copy of it. */
+function renderPools(text: string): string {
+    const dir = fs.mkdtempSync(`${os.tmpdir()}/pools-`);
+    try {
+        fs.writeFileSync(`${dir}/in.yaml`, text);
+        const script = `${__dirname}/../../../../scripts/runtime/dev-up.sh`;
+        execFileSync('bash', ['-c', 'die(){ echo "$*" >&2; exit 1; }; render(){ cp "$1" "$2"; }; eval "$(sed -n \'/^render_pools() {/,/^}/p\' "$0")"; render_pools "$1" "$2"', script, `${dir}/in.yaml`, `${dir}/out.yaml`]);
+        return fs.readFileSync(`${dir}/out.yaml`, 'utf8');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
 describe('the dev-agent37 pool templates', () => {
     // scripts/runtime/dev-agent37/*.yaml.tmpl: the pilot pool is the dev pool with another class base and name, so Runs
     // of the pilot org land on cells that were not built with -dev (docs/runtime/pilot-runbook.md "Pilot cells (no -dev)").
@@ -109,6 +127,8 @@ describe('the dev-agent37 pool templates', () => {
         let text = fs.readFileSync(`${__dirname}/../../../../scripts/runtime/dev-agent37/${name}`, 'utf8');
         for (const [k, v] of Object.entries(vars)) text = text.split(`@@${k}@@`).join(v);
         expect(text).not.toMatch(/@@[A-Z_]+@@/);
+        // The dev pool file as dev-up.sh writes it: its own render_pools appends the other shapes' classes.
+        if (name === 'agent37-dev.yaml.tmpl') text = renderPools(text);
         const r = resolvePoolDocuments(yaml.loadAll(text).map((doc, i) => ({ source: `${name}#${i + 1}`, doc })), { allowFake: false });
         if (r.ok === false) throw new Error(r.errors.join('\n'));
         return r.pools;
@@ -126,6 +146,26 @@ describe('the dev-agent37 pool templates', () => {
         expect(dev.poolId).toBe('agent37-dev');
         expect(dev.pool.hostClass).toMatchObject({ provider: 'agent37', agent37: { size: '4x32', diskGb: 100, ttlSeconds: 7200, base: 'kodus-cell-dev' } });
         expect(dev.pool).toMatchObject({ provider: 'agent37', lifecycle: 'perRun', labels: { backend: 'docker-gvisor', isolation: 'sandboxed-container' }, admission: { allowOrgs: [org] } });
+    });
+    // An 8x32 host has a large environment's memory and more cores; an xlarge one was sold 64 GB and never lands on it.
+    it('a pool of 8 vCPU / 32 GB hosts serves the large environments', () => {
+        expect(presetOfPoolClass({ provider: 'agent37', agent37: { size: '8x32' } })).toBe('large');
+    });
+    // The environment's size IS the VM: the dev stack has one perRun pool per agent37 shape, each on its own class with the
+    // same base, fence and limits, so placement finds the pool of every preset.
+    it('the dev stack has one perRun pool per machine size shape, same base, fence and limits', () => {
+        const pools = render('agent37-dev.yaml.tmpl', devVars);
+        expect(pools.map((p) => [p.poolId, (p.pool.hostClass as Extract<HostClass, { provider: 'agent37' }>).agent37.size, presetOfPoolClass(p.pool.hostClass)])).toEqual([
+            ['agent37-dev', '4x32', 'large'],
+            ['agent37-dev-s', '4x8', 'small'],
+            ['agent37-dev-m', '4x16', 'medium'],
+            ['agent37-dev-xl', '8x64', 'xlarge'],
+        ]);
+        for (const p of pools) {
+            expect(allowOf(p)).toEqual(allowOf(pools[0]));
+            expect(p.pool).toMatchObject({ lifecycle: 'perRun', admission: { allowOrgs: [org] }, perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120 }, hostClass: { agent37: { base: 'kodus-cell-dev', diskGb: 100 } } });
+            expect(p.pool.perRun.warm).toBeUndefined();
+        }
     });
     // The class's network.allow (agent37's fence outside the VM): it parses, names what a Run and a template build reach
     // (the hub, Docker Hub and its blob hosts, npm, the repository download, the mirror's upstreams, the egress resolver),

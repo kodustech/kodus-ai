@@ -1,5 +1,5 @@
 import pLimit from 'p-limit';
-import { Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { LLM } from '@libs/llm/llm';
 import { timeSync } from '@libs/core/infrastructure/activity/time-sync';
 import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
@@ -18,6 +18,7 @@ import { runAgentWithTrace } from '@libs/code-review/infrastructure/agents/colla
 import {
     judgeKodyRulesSharded,
     ruleAppliesToFile,
+    ruleIsJudgedOnFile,
     SHARD_CONCURRENCY_DEFAULT,
     FILE_CONTENT_MAX_LINES,
     FILE_CONTENT_BUDGET_CHARS,
@@ -36,6 +37,10 @@ import {
     type RuleReferenceIndex,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-references';
 import { ExternalReferenceLoaderService } from '@libs/kodyRules/infrastructure/adapters/services/externalReferenceLoader.service';
+import {
+    IKodyRulesService,
+    KODY_RULES_SERVICE_TOKEN,
+} from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
 import { buildDetectorCandidates } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-detector.compiler';
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { checkClaims } from '@libs/code-review/infrastructure/agents/collaborators/claim-checker';
@@ -44,7 +49,10 @@ import {
     kodyRuleEvidenceVerifier,
     ruleForCandidate,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
-import { buildRepoLookup } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
+import {
+    buildRepoLookup,
+    type RepoLookupCause,
+} from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import {
     needOf,
     retrieveForShard,
@@ -55,6 +63,8 @@ import {
     buildKodyRulesPartialWarning,
     buildPathMismatchWarning,
     buildRuleContextUnavailableWarning,
+    buildRuleJudgedOnDiffWarning,
+    RULE_CONTEXT_CAUSE_WORDS,
     type ReviewWarning,
 } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
@@ -64,9 +74,23 @@ import {
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import {
     IKodyRule,
+    KodyRuleActivity,
     KodyRulesScope,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+
+/**
+ * Why a finding was held back without its evidence ever being checked. The
+ * rule still fired: what the finding was worth is unknown, not nothing.
+ */
+const UNCHECKED_WITHHOLD_REASONS: ReadonlySet<string> = new Set([
+    'sandbox_unavailable',
+    'evidence_deadline',
+    'evidence_error',
+]);
+
+/** Files whose searched names the done log lists; the count covers all. */
+const MAX_FILES_IN_SYMBOLS_LOG = 20;
 
 /**
  * Agent that validates code changes against Kody Rules (team-defined rules).
@@ -94,6 +118,14 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         // without it — absent = external refs simply aren't inlined.
         @Optional()
         private readonly externalReferenceLoaderService?: ExternalReferenceLoaderService,
+        // Stamps which rules were evaluated and fired; the unused auto-pause
+        // reads them. Absent in evals, which build the provider by hand.
+        @Optional()
+        @Inject(KODY_RULES_SERVICE_TOKEN)
+        private readonly ruleActivityRecorder?: Pick<
+            IKodyRulesService,
+            'recordRuleActivity'
+        >,
     ) {
         super(
             permissionValidationService,
@@ -101,6 +133,35 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             documentationSearchService,
             byokErrorCounter,
         );
+    }
+
+    // Fire-and-forget: a failed stamp must never fail or slow the review.
+    private recordRuleActivity(
+        input: ReviewAgentInput,
+        activity: KodyRuleActivity,
+    ): void {
+        const organizationId = input.organizationAndTeamData?.organizationId;
+        if (
+            !this.ruleActivityRecorder ||
+            !organizationId ||
+            !activity.evaluated.length
+        )
+            return;
+        this.ruleActivityRecorder
+            .recordRuleActivity(organizationId, activity, new Date())
+            .catch((error) =>
+                this.shardLogger.warn({
+                    message: `[kody-rules] could not record rule activity for PR#${input.prNumber}`,
+                    context: this.getIdentity().name,
+                    error,
+                    metadata: {
+                        organizationId,
+                        prNumber: input.prNumber,
+                        evaluated: activity.evaluated.length,
+                        fired: activity.fired.length,
+                    },
+                }),
+            );
     }
 
     protected getIdentity(): ReviewAgentIdentity {
@@ -271,6 +332,14 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         const contextWarnings: ReviewWarning[] = [];
         let judgeModelName = 'unknown';
         let evidenceSkippedTotal = 0;
+        // Files whose symbol-references rules were judged on the diff because
+        // the hunk names nothing to search for (#2947): not a failure, counted
+        // so the case stays visible in the run's log.
+        let symbolReferencesUnsearched = 0;
+        // The names each file searched, so a rule's miss can be traced to what
+        // its lookup was asked; bounded, the names are identifiers only.
+        const symbolsSearched: Record<string, string[]> = {};
+        let symbolReferencesOverCap = 0;
         if (judgeRules.length > 0) {
             const { byokConfig, main } = await resolveReviewAgentModel(
                 input,
@@ -322,6 +391,8 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             let evidenceChecks = 0;
             let evidenceFailures = 0;
             let evidenceSkipped = 0;
+            // Rules with a finding withheld unchecked (see the reasons above).
+            const firedUnchecked = new Set<string>();
             const runJudge: RunJudge = async (shard) => {
                 const { system, user, filename, cachePrefixes, onAnswered } =
                     shard;
@@ -450,6 +521,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                         });
                                     }
                                 }
+                                if (
+                                    rule?.uuid &&
+                                    UNCHECKED_WITHHOLD_REASONS.has(reason)
+                                )
+                                    firedUnchecked.add(rule.uuid);
                                 this.shardLogger.log({
                                     message:
                                         'Kody Rule candidate withheld without verified evidence',
@@ -620,11 +696,27 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             // skipped only where it was never judged at all.
             const metSomewhere = new Set<string>();
             const unmetSomewhere = new Map<string, Partial<IKodyRule>>();
+            // Why each unmet rule went unmet, by rule uuid (#2947).
+            const unmetCauses = new Map<string, Set<RepoLookupCause>>();
+            // Per rule uuid: the files it applied to, the files it was not
+            // evaluated on, and the files it was judged on the diff alone
+            // because the change named nothing to search for (#2947).
+            const appliedFiles = new Map<string, string[]>();
+            const unmetFiles = new Map<string, string[]>();
+            const diffOnlyFiles = new Map<string, string[]>();
+            const addFile = (
+                map: Map<string, string[]>,
+                uuid: string,
+                filename: string,
+            ) => map.set(uuid, [...(map.get(uuid) ?? []), filename]);
 
             const contextRules = rulesForJudge.filter(
                 (r) =>
                     r.scope !== KodyRulesScope.PULL_REQUEST &&
                     needOf(r) !== 'diff-only',
+            );
+            const contextRuleByUuid = new Map(
+                contextRules.map((r) => [r.uuid, r]),
             );
 
             // A PR-scope rule that declares a need is served by NOTHING: the
@@ -657,8 +749,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             for (const file of contextRules.length
                 ? (input.changedFiles ?? [])
                 : []) {
+                // The judge's own test, so a file the rule is never judged on
+                // (another language, no detector hit) is neither searched
+                // nor counted.
                 const applicable = contextRules.filter((r) =>
-                    ruleAppliesToFile(file.filename, r.path),
+                    ruleIsJudgedOnFile(file.filename, r, detectorHits),
                 );
                 if (applicable.length === 0) continue;
 
@@ -678,6 +773,22 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 if (retrieved.slices.length) {
                     contextSlices.set(file.filename, retrieved.slices);
                 }
+                if (retrieved.noSymbolToSearch) symbolReferencesUnsearched++;
+                if (retrieved.symbolsSearched?.length) {
+                    if (
+                        Object.keys(symbolsSearched).length <
+                        MAX_FILES_IN_SYMBOLS_LOG
+                    ) {
+                        symbolsSearched[file.filename] =
+                            retrieved.symbolsSearched;
+                    }
+                    if (
+                        (retrieved.symbolsNamed ?? 0) >
+                        retrieved.symbolsSearched.length
+                    ) {
+                        symbolReferencesOverCap++;
+                    }
+                }
                 const unmetUuids = new Set(
                     retrieved.unmet
                         .map((r) => r.uuid)
@@ -688,22 +799,90 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 }
                 for (const rule of applicable) {
                     if (!rule.uuid) continue;
+                    addFile(appliedFiles, rule.uuid, file.filename);
                     if (unmetUuids.has(rule.uuid)) {
                         unmetSomewhere.set(rule.uuid, rule);
+                        addFile(unmetFiles, rule.uuid, file.filename);
+                        const causes =
+                            unmetCauses.get(rule.uuid) ??
+                            new Set<RepoLookupCause>();
+                        causes.add(
+                            retrieved.unmetCauses?.[needOf(rule)] ??
+                                'lookup_failed',
+                        );
+                        unmetCauses.set(rule.uuid, causes);
                     } else {
                         metSomewhere.add(rule.uuid);
+                        if (
+                            retrieved.noSymbolToSearch &&
+                            needOf(rule) === 'symbol-references'
+                        ) {
+                            addFile(diffOnlyFiles, rule.uuid, file.filename);
+                        }
                     }
                 }
             }
 
+            const titleOf = (rule: Partial<IKodyRule>) =>
+                rule.title || rule.uuid || 'untitled rule';
+            // Not evaluated anywhere, and not evaluated on some files though
+            // judged on others: both are named, or a rule skipped on 8 of 10
+            // files reads as a clean pass on all 10 (#2947).
             const skippedRules = [...unmetSomewhere.entries()]
                 .filter(([uuid]) => !metSomewhere.has(uuid))
                 .map(([, rule]) => rule);
+            const partlySkippedRules = [...unmetSomewhere.entries()]
+                .filter(([uuid]) => metSomewhere.has(uuid))
+                .map(([, rule]) => rule);
 
-            if (skippedRules.length > 0) {
-                const skippedTitles = skippedRules.map(
-                    (rule) => rule.title || rule.uuid || 'untitled rule',
+            if (skippedRules.length + partlySkippedRules.length > 0) {
+                const notEvaluated = [...skippedRules, ...partlySkippedRules];
+                const skippedTitles = notEvaluated.map(titleOf);
+                // The notice keys counts by title: two skipped rules sharing
+                // one would share a count, so such a title is named without.
+                const sharedTitles = new Set(
+                    skippedTitles.filter(
+                        (title, i) => skippedTitles.indexOf(title) !== i,
+                    ),
                 );
+                // One notice per cause, so each says whose move it is (#2947).
+                const byCause = groupSkippedByCause(
+                    notEvaluated,
+                    (rule) => unmetCauses.get(rule.uuid ?? '') ?? new Set(),
+                );
+                const skipWarnings = [...byCause.entries()].map(
+                    ([cause, rules]) =>
+                        buildRuleContextUnavailableWarning({
+                            skippedRuleTitles: rules.map(titleOf),
+                            cause,
+                            partialRules: Object.fromEntries(
+                                rules
+                                    .filter(
+                                        (r) =>
+                                            metSomewhere.has(r.uuid ?? '') &&
+                                            !sharedTitles.has(titleOf(r)),
+                                    )
+                                    .map((r) => [
+                                        titleOf(r),
+                                        {
+                                            files:
+                                                unmetFiles.get(r.uuid ?? '') ??
+                                                [],
+                                            of: (
+                                                appliedFiles.get(
+                                                    r.uuid ?? '',
+                                                ) ?? []
+                                            ).length,
+                                        },
+                                    ]),
+                            ),
+                            modelName: main.modelName,
+                            agentName: this.getIdentity().name,
+                        }),
+                );
+                const causesInWords = [...byCause.keys()]
+                    .map((cause) => RULE_CONTEXT_CAUSE_WORDS[cause])
+                    .join('; ');
 
                 // Every rule this review had was skipped, so there is nothing
                 // left to judge. Reporting that as a completed review would
@@ -718,36 +897,51 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                     // this review is partial and the message alone would never
                     // reach the PR (Verifier round 2, gap 2).
                     throw new AgentDegradedError(
-                        `Kody Rules could not be evaluated: all ${skippedRules.length} rule(s) need repository context this review could not retrieve (${lookup.unavailableReason || 'context unavailable'}), so none was applied to this PR. Skipped: ${skippedTitles.join(', ')}.`,
-                        [
-                            buildRuleContextUnavailableWarning({
-                                skippedRuleTitles: skippedTitles,
-                                modelName: main.modelName,
-                                agentName: this.getIdentity().name,
-                            }),
-                        ],
+                        `Kody Rules could not be evaluated: all ${skippedRules.length} rule(s) need repository context this review could not retrieve (${causesInWords}), so none was applied to this PR. Skipped: ${skippedTitles.join(', ')}.`,
+                        skipWarnings,
                     );
                 }
 
-                contextWarnings.push(
-                    buildRuleContextUnavailableWarning({
-                        skippedRuleTitles: skippedTitles,
-                        modelName: main.modelName,
-                        agentName: this.getIdentity().name,
-                    }),
-                );
+                contextWarnings.push(...skipWarnings);
                 this.shardLogger.warn({
-                    message: `[kody-rules] ${skippedRules.length} rule(s) were NOT judged for PR#${input.prNumber}: the repository context they declared they need could not be retrieved. Skipped: ${skippedTitles.join(', ')}.`,
+                    message: `[kody-rules] ${notEvaluated.length} rule(s) were NOT judged on every file for PR#${input.prNumber} (${partlySkippedRules.length} of them judged on some files): the repository context they declared they need could not be retrieved (${causesInWords}). Skipped: ${skippedTitles.join(', ')}.`,
                     context: this.getIdentity().name,
                     metadata: {
                         organizationAndTeamData: input.organizationAndTeamData,
                         prNumber: input.prNumber,
                         skippedRuleUuids: skippedRules.map((r) => r.uuid),
+                        partlySkippedRuleUuids: partlySkippedRules.map(
+                            (r) => r.uuid,
+                        ),
                         skippedRuleTitles: skippedTitles,
+                        causes: Object.fromEntries(
+                            [...byCause.entries()].map(([cause, rules]) => [
+                                cause,
+                                rules.map((r) => r.uuid),
+                            ]),
+                        ),
                         lookupAvailable: lookup.available,
                         unavailableReason: lookup.unavailableReason,
                     },
                 });
+            }
+
+            if (diffOnlyFiles.size) {
+                contextWarnings.push(
+                    buildRuleJudgedOnDiffWarning({
+                        rules: [...diffOnlyFiles.entries()].map(
+                            ([uuid, files]) => ({
+                                title: titleOf(
+                                    contextRuleByUuid.get(uuid) ?? {},
+                                ),
+                                files,
+                                of: (appliedFiles.get(uuid) ?? []).length,
+                            }),
+                        ),
+                        modelName: main.modelName,
+                        agentName: this.getIdentity().name,
+                    }),
+                );
             }
 
             // Open the Langfuse root observation the sharded judge runs under.
@@ -791,18 +985,22 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         unmetRules,
                         fileContents,
                         references,
-                        // Issue #1313 Fase 1b: this override bypasses
-                        // super.execute (see class docstring) and never went
-                        // through base-code-review-agent.provider.ts, so
-                        // without this line kody-rules stays permanently
-                        // blind to its own prior-round decisions.
-                        previousDecisions: input.previousDecisions,
                     }),
             );
             judgeViolations = result.violations;
             shardsRun = result.shardsRun;
             shardsErrored = result.shardsErrored;
             evidenceSkippedTotal = evidenceSkipped;
+            const evaluated = result.evaluatedRuleUuids ?? [];
+            this.recordRuleActivity(input, {
+                evaluated,
+                fired: [
+                    ...new Set([
+                        ...(result.firedRuleUuids ?? []),
+                        ...evaluated.filter((uuid) => firedUnchecked.has(uuid)),
+                    ]),
+                ],
+            });
             if (result.providerRefusal) {
                 this.shardLogger.warn({
                     message: `[kody-rules] the model provider refused PR#${input.prNumber} (${result.providerRefusal}); the remaining shards were skipped instead of called`,
@@ -1021,6 +1219,10 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 lookupRead: ls.read,
                 lookupExists: ls.exists,
                 lookupFailures: ls.failures,
+                symbolReferencesUnsearched,
+                ...(Object.keys(symbolsSearched).length
+                    ? { symbolsSearched, symbolReferencesOverCap }
+                    : {}),
             },
         });
 
@@ -1404,6 +1606,35 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
     private matchesPathPattern(filePath: string, pattern: string): boolean {
         return fileMatchesRulePath(filePath, pattern);
     }
+}
+
+/**
+ * Most actionable first: a skipped rule whose files failed for different
+ * causes is reported under the one the team can do something about.
+ */
+const CAUSE_PRIORITY: RepoLookupCause[] = [
+    'repository_access',
+    'git_host_blocked',
+    'sandbox_unavailable',
+    'lookup_failed',
+];
+
+/** Skipped rules grouped by the one cause each is reported under. */
+function groupSkippedByCause<R>(
+    rules: R[],
+    causesOf: (rule: R) => Set<RepoLookupCause>,
+): Map<RepoLookupCause, R[]> {
+    const grouped = new Map<RepoLookupCause, R[]>();
+    for (const cause of CAUSE_PRIORITY) {
+        const matching = rules.filter((rule) => {
+            const causes = causesOf(rule);
+            const first =
+                CAUSE_PRIORITY.find((c) => causes.has(c)) ?? 'lookup_failed';
+            return first === cause;
+        });
+        if (matching.length) grouped.set(cause, matching);
+    }
+    return grouped;
 }
 
 /** Input sizes for a slow-sync log: what the synchronous rule passes walk. */

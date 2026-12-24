@@ -29,13 +29,17 @@ export const LLM_TASK = {
     /** The Kody-Rules review agent (categoryLabel 'kody_rules') — enforcing the
      *  org's authored rules on a PR. A distinct workload from the defect-finding
      *  agents (bug/perf/security/generalist) that stay under `codeReview`, so it
-     *  can run on a different (often cheaper) model. Inherits `codeReview` when
-     *  unset (see TASK_ROUTING_FALLBACK). */
+     *  can run on a different (often cheaper) model. Inherits the org default
+     *  when unset, like every other task. */
     kodyRulesReview: 'kodyRulesReview',
-    /** Generating/learning Kody Rules (from PR history, feedback, initial scan).
-     *  Generative work, unlike per-PR detection. Inherits `codeReview` when unset. */
+    /** Kody Rules work other than enforcing rules on a PR: learning rules from
+     *  PR history and feedback, and the upkeep of a rule (reference detection,
+     *  detector compilation, atoms, memory resolution, library
+     *  recommendations), whether it runs when the rule is created, synced or
+     *  remembered, or while a review prepares its rules. Inherits the org
+     *  default when unset, like every other task. */
     ruleGeneration: 'ruleGeneration',
-    /** The business-rules validation agent. Inherits `codeReview` when unset. */
+    /** The business-rules validation agent. Inherits the org default when unset. */
     businessValidation: 'businessValidation',
     prSummary: 'prSummary',
     conversation: 'conversation',

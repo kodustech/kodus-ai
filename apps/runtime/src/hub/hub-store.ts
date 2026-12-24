@@ -6,6 +6,7 @@ import { type FleetRedeemResult, FleetTokenLedger } from '@libs/runtime/contract
 import { KODUS_STATIC_POOL_ID, orgDefaultPoolId } from '@libs/runtime/fleet/pool';
 import { ORG_EGRESS_SCOPE } from '@libs/runtime/contracts/egress';
 import { assertClaimTransition, LIVE_CLAIM_STATES, REBINDABLE_CLAIM_STATES, type ClaimState } from '@libs/runtime/contracts/enums';
+import { isMachineSizePreset, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import type { Consumer } from '@libs/runtime/environment';
 import { type ClaimStart, knownCellFeatures, type SharedImage } from '@libs/runtime/protocol';
 import { SANDBOX_ENVIRONMENT_ID } from '@libs/runtime/protocol/sandbox';
@@ -14,6 +15,7 @@ import { reserveCellRow } from '../shared/persistence/cell-directory';
 import { PgCommandStore } from '../shared/persistence/pg-command-store';
 import { PgFleetTokenStore } from './enrollment/pg-fleet-token.store';
 import type { CellCapabilities } from './cell-capabilities';
+import type { ClaimSourceObject } from './claims/claim.service';
 
 // What the hub keeps in the Runtime Postgres: which replica
 // holds each cell, the claims, the stepId → cell, claim, org index and the
@@ -143,6 +145,8 @@ export interface ClaimMetering {
     /** The vCPUs of the claim's machine size (migration 23); absent on a claim that asks none (the cell's default size). */
     cpus?: number | null;
     workloadMemoryMb?: number;
+    /** The size the environment chose, whatever host served it: what the claim is billed at (migration 89). Absent: the claim asked none. */
+    machineSize?: MachineSizePreset;
 }
 
 export interface StepRow {
@@ -233,6 +237,16 @@ export interface ClaimRepository {
     markClaimSecrets(claimId: string): Promise<void>;
     /** Whether the cell holds a live claim the hub minted an OpenBao token for: the vault relay's admission. */
     cellHoldsSecretClaim(cellId: string): Promise<boolean>;
+    /**
+     * The source objects of a claim's repositories (repoSource 'hub'), by `primary` or member alias, each with the
+     * digest the worker staged it with; replaces any earlier round's.
+     */
+    markClaimSourceKeys(claimId: string, keys: Record<string, ClaimSourceObject>): Promise<void>;
+    /**
+     * The object key of one repository of a claim the cell holds live, or null (not its claim, not live, no such
+     * repository): the source relay's admission, on any replica.
+     */
+    claimSourceKey(cellId: string, claimId: string, repo: string): Promise<string | null>;
 }
 
 /**
@@ -429,8 +443,8 @@ type Queryable = Pick<Pool, 'query'>;
 /** A session with no cell row (the plaintext test mode) is pooled by its owner ($4 owner, $5 org of upsertSession). */
 const SESSION_POOL_BY_OWNER = `CASE WHEN $4 = 'customer' AND $5::text IS NOT NULL THEN 'org:' || $5::text || '/default' ELSE '${KODUS_STATIC_POOL_ID}' END`;
 
-/** The five metering columns of a claim row, null when the round recorded none. */
-const meteringValues = (m: ClaimMetering | null | undefined) => [m?.driver ?? null, m?.bootMb ?? null, m?.readyMb ?? null, m?.allocatableMb ?? null, m?.cpus ?? null, m?.workloadMemoryMb ?? null];
+/** The metering columns of a claim row, null when the round recorded none. */
+const meteringValues = (m: ClaimMetering | null | undefined) => [m?.driver ?? null, m?.bootMb ?? null, m?.readyMb ?? null, m?.allocatableMb ?? null, m?.cpus ?? null, m?.workloadMemoryMb ?? null, m?.machineSize ?? null];
 
 export class PgHubStore implements HubStore {
     constructor(private readonly pool: Queryable & Partial<Pick<Pool, 'connect'>>) {}
@@ -527,8 +541,8 @@ export class PgHubStore implements HubStore {
     async insertClaim(c: ClaimRow & { leaseExpiresAt: string }) {
         const r = await this.pool.query(
             `INSERT INTO runtime.runtime_claims (claim_id, cell_id, org_id, environment_id, run_id, side, state, lease_expires_at, hard_expires_at, consumer, reason, state_changed_at,
-                                                 driver, memory_mb_boot, memory_mb_ready, memory_allocatable_mb, cpus, workload_memory_mb, admitted_at, fork_pull_request)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'acquired', now(), $11, $12, $13, $14, $15, $16, now(), $17) ON CONFLICT (claim_id) DO NOTHING`,
+                                                 driver, memory_mb_boot, memory_mb_ready, memory_allocatable_mb, cpus, workload_memory_mb, machine_size, admitted_at, fork_pull_request)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'acquired', now(), $11, $12, $13, $14, $15, $16, $17, now(), $18) ON CONFLICT (claim_id) DO NOTHING`,
             [
                 c.claimId,
                 c.cellId,
@@ -572,6 +586,7 @@ export class PgHubStore implements HubStore {
                       readyMb: x.memory_mb_ready ?? null,
                       allocatableMb: x.memory_allocatable_mb ?? null,
                       ...(x.workload_memory_mb != null ? { workloadMemoryMb: x.workload_memory_mb } : {}),
+                      ...(isMachineSizePreset(x.machine_size) ? { machineSize: x.machine_size } : {}),
                       ...(x.cpus != null ? { cpus: x.cpus } : {}),
                   }
                 : null,
@@ -611,7 +626,7 @@ export class PgHubStore implements HubStore {
             `UPDATE runtime.runtime_claims
                 SET cell_id = $2, state = 'pending', lease_expires_at = $3, hard_expires_at = $4, released_at = NULL,
                     reason = 'reacquired', reason_detail = NULL, state_changed_at = now(),
-                    driver = $6, memory_mb_boot = $7, memory_mb_ready = $8, memory_allocatable_mb = $9, cpus = $10, workload_memory_mb = $11, admitted_at = now(), ready_at = NULL, start_source = NULL,
+                    driver = $6, memory_mb_boot = $7, memory_mb_ready = $8, memory_allocatable_mb = $9, cpus = $10, workload_memory_mb = $11, machine_size = $12, admitted_at = now(), ready_at = NULL, start_source = NULL,
                     memory_peak_mb = NULL, memory_ready_peak_mb = NULL, memory_oom_kills = NULL
               WHERE claim_id = $1 AND state = ANY($5::text[])`,
             [claimId, n.cellId, n.leaseExpiresAt, n.hardExpiresAt, [...REBINDABLE_CLAIM_STATES], ...meteringValues(n.metering)],
@@ -653,6 +668,18 @@ export class PgHubStore implements HubStore {
             [cellId, [...LIVE_CLAIM_STATES]],
         );
         return (r.rowCount ?? 0) > 0;
+    }
+    async markClaimSourceKeys(claimId: string, keys: Record<string, ClaimSourceObject>) {
+        await this.pool.query(`UPDATE runtime.runtime_claims SET source_keys = $2::jsonb WHERE claim_id = $1`, [claimId, JSON.stringify(keys)]);
+    }
+    async claimSourceKey(cellId: string, claimId: string, repo: string) {
+        const r = await this.pool.query(
+            `SELECT source_keys -> $3 ->> 'key' AS key FROM runtime.runtime_claims
+              WHERE claim_id = $1 AND cell_id = $2 AND released_at IS NULL AND state = ANY($4::text[]) AND source_keys ? $3`,
+            [claimId, cellId, repo, [...LIVE_CLAIM_STATES]],
+        );
+        const key = r.rows[0]?.key;
+        return typeof key === 'string' && key.length ? key : null;
     }
     async approvedHosts(orgId: string, environmentId: string) {
         return (await this.approvedEgress(orgId, environmentId)).allow;

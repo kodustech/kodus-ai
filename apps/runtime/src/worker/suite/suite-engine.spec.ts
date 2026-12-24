@@ -2,9 +2,13 @@ import { cleanMainExecution } from './pg-suite-main-results';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
-import { acquireSuiteClaim, missingTestRerun, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { acquireSuiteClaim, indexRerun, missingTestRerun as missingFromIndex, testRerun as fromIndex, type SuiteConfig, SuiteEngine } from './suite-engine';
 import { SHARD_CLAIM_KEY, SHARD_START_KEY } from '@libs/runtime/suite';
 import { CellUnavailableError } from '../../shared/errors';
+
+type RerunTests = Parameters<typeof indexRerun>[0];
+const missingTestRerun = (title: string, tests: RerunTests) => missingFromIndex(title, indexRerun(tests).hook);
+const testRerun = (title: string, tests: RerunTests, signature?: string) => fromIndex(title, indexRerun(tests), signature);
 
 // docs/runtime/e2e-suites.md sections 2.2, 6, 9.2 and 14: the first pass of a suite run. The shards, the results as
 // they stream in, a shard that passes its timeout, a runner that crashes.
@@ -48,6 +52,15 @@ function world(spec: FakeSuiteWorld, cfg: Partial<SuiteConfig> = {}) {
 const statusOf = (o: { firstPass: Array<{ spec: string; status: string }> }) => Object.fromEntries(o.firstPass.map((s) => [s.spec, s.status]));
 
 describe('the first pass of a suite run', () => {
+    it('checks out the merge on every PR shard and keeps the head for publishing and cancellation', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } });
+        const mergeSha = 'c'.repeat(40);
+        await w.engine.run(request({ mergeSha }), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(w.cell.acquires.length).toBeGreaterThan(0);
+        expect(w.cell.acquires.every((a) => a.ref.sha === mergeSha)).toBe(true);
+        expect(await w.runs.get(ORG, 'sr-1')).toMatchObject({ prSha: 'b'.repeat(40), mergeSha });
+    });
+
     it('moves the run from requested to running when its first shard has a host, before any result is recorded', async () => {
         const w = world({ specs: { 'a.cy.ts': { ms: MIN } } });
         const seen: string[] = [];
@@ -175,8 +188,11 @@ describe('the first pass of a suite run', () => {
         expect(out.state).toBe('neutral');
     });
 
-    it('a run with a deadline (the Run\'s 45 minutes) never goes past it: the shard is stopped there, the rest is not_run and nothing re-runs after it', async () => {
-        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: 90 * MIN } } }, { maxShards: 1 });
+    it("a run with a deadline (the Run's 45 minutes) never goes past it: the shard is stopped there, the rest is not_run and nothing re-runs after it", async () => {
+        const w = world(
+            { specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: 90 * MIN } } },
+            { maxShards: 1 },
+        );
         const started = w.clock.now();
         const out = await w.engine.run(request(), { ...w.inputs(['a.cy.ts', 'b.cy.ts']), deadlineAt: started + 10 * MIN });
         expect(statusOf(out)).toEqual({ 'a.cy.ts': 'passed', 'b.cy.ts': 'not_run' });
@@ -227,8 +243,11 @@ describe('the first pass of a suite run', () => {
         expect(plan.flatMap((s) => s.specs).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `${n}.cy.ts`));
     });
 
-    it('says why no host came: the blocker on shard 0 and the diagnosis, with the fleet\'s own failure reason', async () => {
-        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } }, { maxShards: 1 });
+    it("says why no host came: the blocker on shard 0 and the diagnosis, with the fleet's own failure reason", async () => {
+        const w = world(
+            { specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } },
+            { maxShards: 1 },
+        );
         w.demand.failed.add(0);
         w.demand.failed.add(62);
         const lines: Array<Record<string, unknown>> = [];
@@ -291,6 +310,14 @@ describe('the first pass of a suite run', () => {
         expect(w.cell.acquires.filter((a) => a.shard === 0).every((a) => a.suiteRunId === 'sr-1')).toBe(true);
         expect(w.cell.released.length).toBeGreaterThan(0);
         expect(out.firstPass.some((s) => s.shard === 0)).toBe(true);
+    });
+
+    it('a shard whose source could not be staged (source_unavailable) asks again once under a new key', async () => {
+        const specs = Object.fromEntries(['a', 'b', 'c'].map((n) => [`${n}.cy.ts`, { ms: 4 * MIN }]));
+        const w = world({ specs, bootFailed: (r) => (r.shard === 0 && r.idempotencyKey === 'suite:sr-1:0' ? 'source_unavailable' : undefined) }, { maxShards: 3 });
+        const out = await w.engine.run(request(), w.inputs(Object.keys(specs)));
+        expect(Object.values(statusOf(out))).toEqual(['passed', 'passed', 'passed']);
+        expect(w.cell.acquires.filter((a) => a.shard === 0).map((a) => a.idempotencyKey)).toEqual(['suite:sr-1:0', 'suite:sr-1:0:1']);
     });
 
     it('a shard that fails its boot twice gives up: its specs go to the siblings and its demand stops being refreshed', async () => {
@@ -556,7 +583,7 @@ describe('the first pass of a suite run', () => {
 });
 
 describe('the time a spec costs a shard', () => {
-    it('stores a passing spec at the wall time it cost, the runner\'s start for each spec included, not at the duration the report gives', async () => {
+    it("stores a passing spec at the wall time it cost, the runner's start for each spec included, not at the duration the report gives", async () => {
         // Cypress under gVisor: every spec reports 30 s but costs 80 s of the shard (50 s opening the browser).
         const w = world({ overheadMs: 50_000, specs: Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => [`${n}.cy.ts`, { ms: 30_000 }])) }, { maxShards: 1 });
         await w.engine.run(request(), w.inputs(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `${n}.cy.ts`)));
@@ -615,7 +642,7 @@ describe('the runner start of a shard', () => {
 });
 
 describe('a claim that leaves the target no room', () => {
-    it('takes every host it may: fewer shards would only make the run slower', async () => {
+    it('gives each shard half the target of specs: another host would repeat the whole build', async () => {
         const specs = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
         const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8 });
         for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: MIN }]);
@@ -623,7 +650,8 @@ describe('a claim that leaves the target no room', () => {
         await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: 8 * MIN }]);
         await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 2 * MIN }]);
         await w.engine.run(request(), w.inputs(specs));
-        expect(w.demand.requested[0]).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+        // 12 min of specs at 5 min a shard: three hosts, not the eight the recipe allows.
+        expect(w.demand.requested[0]).toEqual([0, 1, 2]);
     });
 });
 
@@ -637,6 +665,30 @@ describe('a result file larger than an exec returns', () => {
 
 describe('a failed test its re-run reports without it', () => {
     const t = (title: string, status: 'passed' | 'failed', error?: string) => ({ title, status, attempts: [{ status, ms: 1, ...(error ? { error } : {}) }] });
+    it('does not treat skipped, pending or ambiguous retries as clean passes', () => {
+        const pass = t('cart', 'passed');
+        for (const status of ['skipped', 'pending'] as const)
+            expect(testRerun('cart', [{ ...pass, status }])).toMatchObject({ result: 'not_run' });
+        expect(testRerun('cart', [pass, pass])).toMatchObject({ result: 'not_run' });
+    });
+    it('checks failed attempts even when the last native retry passes', () => {
+        const pass = t('cart', 'passed');
+        const tests = [{ ...pass, attempts: [...t('cart', 'failed', 'new').attempts, ...pass.attempts] }];
+        expect(testRerun('cart', tests, 'known')).toEqual({ result: 'passed', quarantineMismatch: true });
+        expect(testRerun('cart', tests, 'new')).toEqual({ result: 'passed' });
+    });
+    it('keeps conflicting native retry evidence out of quarantine', () => {
+        const last = t('cart', 'failed', 'known');
+        expect(testRerun('cart', [{ ...last, attempts: [
+            ...t('cart', 'failed', 'new').attempts, ...last.attempts,
+        ] }])).toMatchObject({ result: 'failed', quarantineMismatch: true });
+    });
+    it('does not transfer a missing test exception to a hook with the same error', () => {
+        const hook = t('suite "before each" hook for "cart"', 'failed', 'unhandled promise rejection');
+        expect(testRerun('suite cart', [hook])).toMatchObject({
+            result: 'failed', errorSignature: 'unhandled promise rejection', quarantineMismatch: true,
+        });
+    });
     it('fails with a hook that failed in the re-run (the hook stopped the test before it ran)', () => {
         const r = missingTestRerun('suite draws the map', [t('suite "before each" hook: stub for "draws the map"', 'failed', 'unhandled promise rejection')]);
         expect(r).toMatchObject({ result: 'failed', timedOut: false });
@@ -645,7 +697,7 @@ describe('a failed test its re-run reports without it', () => {
         expect(missingTestRerun('suite "after all" hook for "x"', [t('suite x', 'failed', 'boom')])).toEqual({ result: 'passed' });
     });
     it('is not_run for a test genuinely missing', () => {
-        expect(missingTestRerun('suite x', [t('suite y', 'passed')])).toEqual({ result: 'not_run' });
+        expect(missingTestRerun('suite x', [t('suite y', 'passed')])).toEqual({ result: 'not_run', missingTitle: true });
     });
 });
 
@@ -719,19 +771,130 @@ describe("a shard's claim while its cell reconnects to the hub", () => {
     });
 });
 
-it('runs the active specs after quarantined reds and persists the effective verdict', async () => {
-    const paths = Array.from({length:12},(_,i) => String(i).padStart(2,'0')+'.cy.ts');
-    const unstable = paths.slice(0,4);
-    const w = world({specs:Object.fromEntries(paths.map(spec => [spec,{ms:MIN,...(unstable.includes(spec) ? {pr:[{fail:'AssertionError: cart empty'}]} : {})}]))},{maxShards:1,gate:'strict'});
-    const quarantined = new Map(unstable.map(spec => [spec,{spec,version:'1',reason:'manual',expected:[],failing:[]}]));
-    const engine = new SuiteEngine({env:w.cell,runs:w.runs,stats:w.stats,demand:w.demand,clock:w.clock,baselines:w.baselines,
-        quarantine:{registerSpecs:async()=>{},observe:async()=>{},quarantined:async()=>quarantined}});
-    const out = await engine.run(request(),w.inputs(paths,{}));
-    expect(out.firstPass.filter(r => r.status==='passed')).toHaveLength(8);
-    expect(out.state).toBe('passed');
-    const run = await w.runs.get(ORG,'sr-1');
+it.each(['unaffected', 'reached', 'unknown', 'shadow', 'no-reach', 'partial'])('records only unaffected flaky specs against the PR head (%s)', async (reach) => {
+    const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
+    const w = world(
+        {
+            specs: Object.fromEntries(
+                paths.map((spec) => [
+                    spec,
+                    spec === 'cart'
+                        ? {
+                              pr: [
+                                  { fail: 'AssertionError: cart empty' },
+                                  'pass',
+                              ],
+                          }
+                        : {},
+                ]),
+            ),
+        },
+        { maxShards: 1 },
+    );
+    const observeTest = jest.fn().mockResolvedValue(undefined);
+    const engine = new SuiteEngine({
+        env: w.cell,
+        runs: w.runs,
+        stats: w.stats,
+        demand: w.demand,
+        clock: w.clock,
+        baselines: w.baselines,
+        quarantine: {
+            registerSpecs: async () => {},
+            observeTest,
+            observeMain: async () => {}, quarantinedTests: async () => new Map(),
+        },
+    });
+    const cmd = request({ ...(reach === 'shadow' ? { mode: 'shadow' as const } : {}), mergeSha: 'c'.repeat(40), changedFiles: reach === 'unknown' ? undefined : ['app.js'] });
+    await engine.run(cmd, {
+        ...w.inputs(paths, {}),
+        diffReachComplete: reach !== 'partial',
+        diffReachedSpecs: reach === 'no-reach' ? undefined : reach === 'reached' ? ['cart'] : [],
+    });
+    if (reach !== 'unaffected') {
+        expect(observeTest).not.toHaveBeenCalled();
+        return;
+    }
+    expect(observeTest).toHaveBeenCalledWith(
+        expect.anything(),
+        'cart',
+        'cart works',
+        expect.any(String),
+        expect.objectContaining({ kind: 'classification', sha: cmd.prSha }),
+    );
+});
+
+it.each([true, false])('applies fail fast to the actual errors in a quarantined spec (matching: %s)', async (matching) => {
+    const paths = Array.from(
+        { length: 12 },
+        (_, i) => String(i).padStart(2, '0') + '.cy.ts',
+    );
+    const unstable = paths.slice(0, 4);
+    const w = world(
+        {
+            specs: Object.fromEntries(
+                paths.map((spec) => [
+                    spec,
+                    {
+                        ms: MIN,
+                        ...(unstable.includes(spec)
+                            ? { pr: [{ fail: 'AssertionError: cart empty' }] }
+                            : {}),
+                    },
+                ]),
+            ),
+        },
+        { maxShards: 1, gate: 'strict' },
+    );
+    const quarantined = new Map(
+        unstable.map((spec) => [
+            spec,
+            [
+                {
+                    title: spec + ' works',
+                    signature: matching ? 'AssertionError: cart empty' : 'different failure',
+                    version: 1,
+                    reason: 'manual',
+                },
+            ],
+        ]),
+    );
+    const engine = new SuiteEngine({
+        env: w.cell,
+        runs: w.runs,
+        stats: w.stats,
+        demand: w.demand,
+        clock: w.clock,
+        baselines: w.baselines,
+        quarantine: {
+            registerSpecs: async () => {},
+            observeTest: async () => {},
+            observeMain: async () => {}, quarantinedTests: async () => quarantined,
+        },
+    });
+    const out = await engine.run(request(), w.inputs(paths, {}));
+    const run = await w.runs.get(ORG, out.suiteRunId);
+    if (!matching) {
+        expect(out.firstPass.some((entry) => entry.status === 'not_run')).toBe(true);
+        expect(out.state).toBe('failed');
+        expect(run?.state).toBe('failed');
+        expect(run?.quarantineDecisions?.flatMap((decision) => decision.suppressedTitles)).toEqual([]);
+        return;
+    }
+    expect(out.firstPass.filter((r) => r.status === 'passed')).toHaveLength(8);
+    expect(out.classification?.tests.map(t => [t.spec, t.class]).sort())
+        .toEqual(unstable.map(spec => [spec, 'regression']));
+    expect(out.state).toBe('failed');
+    expect(run?.state).toBe('failed');
     expect(run?.quarantineDecisions).toHaveLength(4);
-    expect(run?.quarantineDecisions?.every(d => d.executed && d.newTitles.length > 0)).toBe(true);
+    expect(
+        run?.quarantineDecisions?.every(
+            (d) =>
+                d.executed &&
+                d.suppressedTitles.length === 0 &&
+                d.newTitles.length === 1,
+        ),
+    ).toBe(true);
 });
 
 it('requires every expected title to pass on its first attempt for recovery', () => {
@@ -741,4 +904,83 @@ it('requires every expected title to pass on its first attempt for recovery', ()
     expect(cleanMainExecution(result,['cart','refund'])).toBe(false);
     expect(cleanMainExecution(result,[])).toBe(false);
     expect(cleanMainExecution({...result,tests:[{...passed,attempts:[{status:'failed',ms:1},...passed.attempts]}]},['cart'])).toBe(false);
+});
+
+describe('partial runner reports under a strict gate', () => {
+    it.each(['truncated', 'missing_case', 'short_chunk'])('never passes a %s report', async (problem) => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN } }, ...(problem === 'short_chunk' ? { reportPadBytes: 40000 } : {}) }, { gate: 'strict' });
+        const exec = w.cell.exec.bind(w.cell);
+        w.cell.exec = async (claim, req) => {
+            const out = await exec(claim, req);
+            if (!('stdout' in out) || !req.stepId.includes(':read:')) return out;
+            if (problem === 'short_chunk' && req.command.startsWith('wc -c')) return { ...out, stdout: String(Number(out.stdout) + 1) };
+            if (!req.command.startsWith('cat --')) return out;
+            if (problem === 'truncated') return { ...out, stdout: out.stdout.split('</testsuite>')[0] };
+            if (problem === 'missing_case') return { ...out, stdout: out.stdout.replace('tests="1"', 'tests="2"') };
+            return out;
+        };
+        const result = await w.engine.run(request(), w.inputs(['a.cy.ts']));
+        expect(result.state).toBe('failed');
+        expect(result.firstPass[0].status).not.toBe('passed');
+    });
+});
+
+describe('reading the same report again while the runner is active', () => {
+    it.each(['prefix', 'empty', 'complete'])('reads a late failure on the original host after the first poll (%s)', async (first) => {
+        const w = world({ specs: { 'a.cy.ts': { ms: 1000, pr: [{ fail: 'assertion failed' }] }, 'b.cy.ts': { ms: MIN } } }, { maxShards: 1, gate: 'strict' });
+        const exec = w.cell.exec.bind(w.cell);
+        let reads = 0;
+        w.cell.exec = async (claim, req) => {
+            const out = await exec(claim, req);
+            if (!('stdout' in out) || !req.command.startsWith('cat --') || !out.stdout.includes('file="a.cy.ts"')) return out;
+            if (claim !== w.cell.starts[0].claimId) return out;
+            if (++reads !== 1 || first === 'complete') return out;
+            return { ...out, stdout: first === 'empty' ? '<testsuites tests="0"/>' : '<testsuite file="a.cy.ts"><testcase name="first"/>' };
+        };
+        const result = await w.engine.run(request(), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(reads).toBeGreaterThanOrEqual(first === 'complete' ? 1 : 2);
+        expect(statusOf(result)['a.cy.ts']).toBe('failed');
+    });
+});
+
+it.each([
+    ['new error', 'known error', 'failed'],
+    ['known error', 'new error', 'failed'],
+    ['known error', 'known error', 'passed'],
+])('judges both first-pass %s and retry %s against the known error', async (first, retry, state) => {
+    const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
+    const w = world({ specs: {
+        cart: { pr: [{ fail: first }, { fail: retry }] },
+        pay: {}, menu: {}, orders: {}, home: {},
+    } }, { maxShards: 1, gate: 'strict', ciTests: false });
+    const known = new Map([['cart', [{
+        title: 'cart works', signature: 'known error', version: 1, reason: 'manual',
+    }]]]);
+    const engine = new SuiteEngine({
+        env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, baselines: w.baselines,
+        templates: { hasReady: async () => false, requestBuild: async () => {} },
+        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, observeMain: async () => {}, quarantinedTests: async () => known },
+    });
+    const out = await engine.run(request(), w.inputs(paths, {}));
+    expect(out.classification?.tests[0].class).toBe('failed_unconfirmed');
+    expect(out.state).toBe(state);
+});
+
+it('diagnoses an active regression when known failures would otherwise trigger mass failure', async () => {
+    const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
+    const w = world({ specs: {
+        cart: { pr: [{ fail: 'known' }] }, pay: { pr: [{ fail: 'new' }] },
+        menu: {}, orders: {}, home: {},
+    } }, { maxShards: 1, ciTests: false });
+    const known = new Map([['cart', [{
+        title: 'cart works', signature: 'known', version: 1, reason: 'manual',
+    }]]]);
+    const engine = new SuiteEngine({
+        env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, baselines: w.baselines,
+        quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, observeMain: async () => {}, quarantinedTests: async () => known },
+    });
+    const out = await engine.run(request(), w.inputs(paths, {}));
+    expect(out.classification?.massFailure).toBe(false);
+    expect(out.classification?.tests).toContainEqual(expect.objectContaining({ spec: 'pay', class: 'regression' }));
+    expect(out.state).toBe('failed');
 });

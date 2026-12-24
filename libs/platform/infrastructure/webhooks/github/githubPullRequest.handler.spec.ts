@@ -28,6 +28,7 @@ describe('GitHubPullRequestHandler', () => {
         getCommitsForPullRequestForCodeReview: jest.Mock;
         getPullRequest: jest.Mock;
         isOwnAccount: jest.Mock;
+        hasCurrentApproval: jest.Mock;
         getReviewStatusByPullRequest: jest.Mock;
     };
     let generateIssuesFromPrClosedUseCase: { execute: jest.Mock };
@@ -90,6 +91,7 @@ describe('GitHubPullRequestHandler', () => {
                 base: { ref: 'main', sha: 'base-sha' },
             }),
             isOwnAccount: jest.fn().mockResolvedValue(false),
+            hasCurrentApproval: jest.fn(),
             getReviewStatusByPullRequest: jest.fn().mockResolvedValue(null),
         };
         generateIssuesFromPrClosedUseCase = {
@@ -402,15 +404,29 @@ describe('GitHubPullRequestHandler', () => {
         const pushRows = () =>
             outboxRepository.create.mock.calls
                 .map(([row]) => row)
-                .filter((row) => row?.payload?.event_name === 'runtime.default_branch_push.observed');
-        const params = (patch: Record<string, unknown> = {}, repository: Record<string, unknown> = {}) => ({
+                .filter(
+                    (row) =>
+                        row?.payload?.event_name ===
+                        'runtime.default_branch_push.observed',
+                );
+        const params = (
+            patch: Record<string, unknown> = {},
+            repository: Record<string, unknown> = {},
+        ) => ({
             platformType: PlatformType.GITHUB,
             event: 'push',
             correlationId: 'corr-1',
             payload: {
                 ref: 'refs/heads/main',
                 after: SHA,
-                repository: { id: 12345, name: 'test-repo', full_name: 'org/test-repo', default_branch: 'main', fork: false, ...repository },
+                repository: {
+                    id: 12345,
+                    name: 'test-repo',
+                    full_name: 'org/test-repo',
+                    default_branch: 'main',
+                    fork: false,
+                    ...repository,
+                },
                 ...patch,
             },
         });
@@ -425,11 +441,17 @@ describe('GitHubPullRequestHandler', () => {
             expect(row.payload.payload).toMatchObject({
                 organizationId: 'org-1',
                 teamId: 'team-1',
-                repository: { id: '12345', name: 'test-repo', fullName: 'org/test-repo' },
+                repository: {
+                    id: '12345',
+                    name: 'test-repo',
+                    fullName: 'org/test-repo',
+                },
                 branch: 'main',
                 headSha: SHA,
             });
-            expect(carryReviewCheckToMergeQueueUseCase.execute).not.toHaveBeenCalled();
+            expect(
+                carryReviewCheckToMergeQueueUseCase.execute,
+            ).not.toHaveBeenCalled();
         });
 
         it.each([
@@ -438,7 +460,9 @@ describe('GitHubPullRequestHandler', () => {
             ['a deletion', { deleted: true }, {}],
             ['a fork', {}, { fork: true }],
         ])('records nothing for %s', async (_label, payload, repository) => {
-            expect(handler.canHandle(params(payload, repository) as any)).toBe(false);
+            expect(handler.canHandle(params(payload, repository) as any)).toBe(
+                false,
+            );
             await handler.execute(params(payload, repository) as any);
             expect(pushRows()).toHaveLength(0);
         });
@@ -451,7 +475,9 @@ describe('GitHubPullRequestHandler', () => {
 
         it('does not fail the event when the outbox cannot take the row', async () => {
             outboxRepository.create.mockRejectedValue(new Error('down'));
-            await expect(handler.execute(params() as any)).resolves.toBeUndefined();
+            await expect(
+                handler.execute(params() as any),
+            ).resolves.toBeUndefined();
         });
     });
 
@@ -459,7 +485,35 @@ describe('GitHubPullRequestHandler', () => {
         const runtimeRows = () =>
             outboxRepository.create.mock.calls
                 .map(([row]) => row)
-                .filter((row) => row?.payload?.event_name === 'runtime.pull_request.observed');
+                .filter(
+                    (row) =>
+                        row?.payload?.event_name ===
+                        'runtime.pull_request.observed',
+                );
+
+        it('records only submitted approvals for this head without starting a code review', async () => {
+            const payload: any = makeGitHubPullRequestWebhookPayload('opened');
+            const sha = 'a'.repeat(40);
+            payload.pull_request.head.sha = sha;
+            const input = { event: 'pull_request_review', platformType: PlatformType.GITHUB, payload } as any;
+            for (const [action, state, commit_id] of [['dismissed', 'approved', sha], ['submitted', 'commented', sha], ['submitted', 'approved', 'b'.repeat(40)], ['submitted', 'approved', sha]]) {
+                payload.action = action;
+                payload.review = { state, commit_id, node_id: 'review-id' };
+                expect(handler.canHandle(input)).toBe(action === 'submitted' && state === 'approved' && commit_id === sha);
+                await handler.execute(input);
+            }
+            expect(runtimeRows()).toHaveLength(0);
+            expect(codeManagementService.hasCurrentApproval).toHaveBeenCalledTimes(1);
+            runtimeGate.shouldRecord.mockResolvedValueOnce(false);
+            await handler.execute(input);
+            expect(codeManagementService.hasCurrentApproval).toHaveBeenCalledTimes(1);
+            expect(runtimeRows()).toHaveLength(0);
+            codeManagementService.hasCurrentApproval.mockResolvedValue(true);
+            await handler.execute(input);
+            expect(runtimeRows()).toHaveLength(1);
+            expect(runtimeRows()[0].payload.payload).toMatchObject({ event: 'approved', headSha: sha, prNumber: 42 });
+            expect(enqueueCodeReviewJobUseCase.execute).not.toHaveBeenCalled();
+        });
 
         it('records each pull request event for the Runtime trigger in the outbox', async () => {
             const payload: any = makeGitHubPullRequestWebhookPayload('opened');
@@ -467,14 +521,24 @@ describe('GitHubPullRequestHandler', () => {
             payload.pull_request.draft = false;
             payload.pull_request.labels = [{ name: 'runtime' }];
             payload.pull_request.user = { login: 'dev', type: 'User' };
-            await handler.execute({ event: 'pull_request', platformType: PlatformType.GITHUB, payload } as any);
+            await handler.execute({
+                event: 'pull_request',
+                platformType: PlatformType.GITHUB,
+                payload,
+            } as any);
 
             const [row] = runtimeRows();
-            expect(row.routingKey).toBe('workflow.jobs.created.RUNTIME_TRIGGER');
+            expect(row.routingKey).toBe(
+                'workflow.jobs.created.RUNTIME_TRIGGER',
+            );
             expect(row.payload.payload).toMatchObject({
                 organizationId: 'org-1',
                 teamId: 'team-1',
-                repository: { id: '12345', name: 'test-repo', fullName: 'org/test-repo' },
+                repository: {
+                    id: '12345',
+                    name: 'test-repo',
+                    fullName: 'org/test-repo',
+                },
                 prNumber: 42,
                 event: 'opened',
                 headSha: 'a'.repeat(40),
@@ -491,7 +555,11 @@ describe('GitHubPullRequestHandler', () => {
                 action,
                 issue: { number: 42, pull_request: {} },
                 comment: { id: 778, body },
-                repository: { id: 12345, name: 'test-repo', full_name: 'org/test-repo' },
+                repository: {
+                    id: 12345,
+                    name: 'test-repo',
+                    full_name: 'org/test-repo',
+                },
                 sender: { id: 9, login: 'maria', type: 'User' },
             },
         });
@@ -502,27 +570,51 @@ describe('GitHubPullRequestHandler', () => {
             expect(enqueueCodeReviewJobUseCase.execute).not.toHaveBeenCalled();
             expect(chatWithKodyFromGitUseCase.execute).not.toHaveBeenCalled();
             const [row] = runtimeRows();
-            expect(row.payload.payload).toMatchObject({ event: 'comment', prNumber: 42, commenter: { id: '9', login: 'maria' } });
+            expect(row.payload.payload).toMatchObject({
+                event: 'comment',
+                prNumber: 42,
+                commenter: { id: '9', login: 'maria' },
+            });
         });
 
         it('writes nothing for a repository without a Runtime environment', async () => {
             runtimeGate.shouldRecord.mockResolvedValue(false);
             const payload: any = makeGitHubPullRequestWebhookPayload('opened');
-            await handler.execute({ event: 'pull_request', platformType: PlatformType.GITHUB, payload } as any);
+            await handler.execute({
+                event: 'pull_request',
+                platformType: PlatformType.GITHUB,
+                payload,
+            } as any);
             await handler.execute(comment('@kody runtime') as any);
 
-            expect(runtimeGate.shouldRecord).toHaveBeenCalledWith({ organizationId: 'org-1', repositoryId: '12345' });
+            expect(runtimeGate.shouldRecord).toHaveBeenCalledWith({
+                organizationId: 'org-1',
+                repositoryId: '12345',
+            });
             expect(runtimeRows()).toHaveLength(0);
-            expect(enqueueCodeReviewJobUseCase.execute).toHaveBeenCalledTimes(1);
+            expect(enqueueCodeReviewJobUseCase.execute).toHaveBeenCalledTimes(
+                1,
+            );
         });
 
         it('writes no Runtime row when the gate is not provided (Runtime off)', async () => {
             const outbox = { create: jest.fn() };
             const handler = new GitHubPullRequestHandler(
                 { execute: jest.fn() } as any,
-                { getContext: jest.fn().mockResolvedValue({ organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' } }) } as any,
+                {
+                    getContext: jest.fn().mockResolvedValue({
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                    }),
+                } as any,
                 {} as any,
-                { getCommitsForPullRequestForCodeReview: jest.fn().mockResolvedValue([]) } as any,
+                {
+                    getCommitsForPullRequestForCodeReview: jest
+                        .fn()
+                        .mockResolvedValue([]),
+                } as any,
                 { execute: jest.fn() } as any,
                 { emit: jest.fn() } as any,
                 { execute: jest.fn().mockResolvedValue('job') } as any,
@@ -530,14 +622,26 @@ describe('GitHubPullRequestHandler', () => {
                 outbox as any,
                 carryReviewCheckToMergeQueueUseCase as any,
             );
-            await handler.execute({ event: 'pull_request', platformType: PlatformType.GITHUB, payload: makeGitHubPullRequestWebhookPayload('opened') } as any);
+            await handler.execute({
+                event: 'pull_request',
+                platformType: PlatformType.GITHUB,
+                payload: makeGitHubPullRequestWebhookPayload('opened'),
+            } as any);
 
-            expect(outbox.create.mock.calls.filter(([row]) => row?.payload?.event_name === 'runtime.pull_request.observed')).toHaveLength(0);
+            expect(
+                outbox.create.mock.calls.filter(
+                    ([row]) =>
+                        row?.payload?.event_name ===
+                        'runtime.pull_request.observed',
+                ),
+            ).toHaveLength(0);
         });
 
         it('on a repository with no Runtime environment, `@kody runtime` stays a chat mention as before the Runtime', async () => {
             runtimeGate.shouldRecord.mockResolvedValue(false);
-            await handler.execute(comment('@kody runtime what does this do?') as any);
+            await handler.execute(
+                comment('@kody runtime what does this do?') as any,
+            );
 
             expect(runtimeRows()).toHaveLength(0);
             expect(chatWithKodyFromGitUseCase.execute).toHaveBeenCalledTimes(1);
@@ -547,9 +651,20 @@ describe('GitHubPullRequestHandler', () => {
             const chat = { execute: jest.fn() };
             const handler = new GitHubPullRequestHandler(
                 { execute: jest.fn() } as any,
-                { getContext: jest.fn().mockResolvedValue({ organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' } }) } as any,
+                {
+                    getContext: jest.fn().mockResolvedValue({
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                    }),
+                } as any,
                 chat as any,
-                { getCommitsForPullRequestForCodeReview: jest.fn().mockResolvedValue([]) } as any,
+                {
+                    getCommitsForPullRequestForCodeReview: jest
+                        .fn()
+                        .mockResolvedValue([]),
+                } as any,
                 { execute: jest.fn() } as any,
                 { emit: jest.fn() } as any,
                 { execute: jest.fn().mockResolvedValue('job') } as any,
@@ -565,10 +680,16 @@ describe('GitHubPullRequestHandler', () => {
         it('a gate failure never blocks the review', async () => {
             runtimeGate.shouldRecord.mockRejectedValue(new Error('db down'));
             const payload: any = makeGitHubPullRequestWebhookPayload('opened');
-            await handler.execute({ event: 'pull_request', platformType: PlatformType.GITHUB, payload } as any);
+            await handler.execute({
+                event: 'pull_request',
+                platformType: PlatformType.GITHUB,
+                payload,
+            } as any);
 
             expect(runtimeRows()).toHaveLength(0);
-            expect(enqueueCodeReviewJobUseCase.execute).toHaveBeenCalledTimes(1);
+            expect(enqueueCodeReviewJobUseCase.execute).toHaveBeenCalledTimes(
+                1,
+            );
         });
 
         it('an edited `@kody runtime` comment does not ask again', async () => {
@@ -631,6 +752,7 @@ describe('GitHubPullRequestHandler', () => {
                 const params = {
                     platformType: PlatformType.GITHUB,
                     event,
+                    signature: { kind: 'github-app' },
                     payload: { action, installation: { id: 42 } },
                 };
 
@@ -643,6 +765,85 @@ describe('GitHubPullRequestHandler', () => {
                 expect(savePullRequestUseCase.execute).not.toHaveBeenCalled();
             },
         );
+
+        describe('when signatures are enforced', () => {
+            const previous =
+                process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED;
+
+            beforeEach(() => {
+                process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED = 'true';
+            });
+            afterEach(() => {
+                if (previous === undefined) {
+                    delete process.env
+                        .CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED;
+                } else {
+                    process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED =
+                        previous;
+                }
+            });
+
+            it.each([
+                ['no signature', undefined],
+                ['no signature (null)', null],
+                [
+                    "a signature that is not the GitHub App's",
+                    { kind: 'hmac', digest: 'a'.repeat(64), rawBody: '' },
+                ],
+            ])('does not sync on %s', async (_name, signature) => {
+                for (const [event, action] of [
+                    ['installation_repositories', 'added'],
+                    ['repository', 'created'],
+                ]) {
+                    await handler.execute({
+                        platformType: PlatformType.GITHUB,
+                        event,
+                        signature,
+                        payload: { action, installation: { id: 42 } },
+                    } as any);
+                }
+
+                expect(
+                    syncAllRepositoriesUseCase.syncInstallation,
+                ).not.toHaveBeenCalled();
+            });
+
+            it('syncs when the GitHub App signed it', async () => {
+                await handler.execute({
+                    platformType: PlatformType.GITHUB,
+                    event: 'repository',
+                    signature: { kind: 'github-app' },
+                    payload: { action: 'created', installation: { id: 42 } },
+                } as any);
+
+                expect(
+                    syncAllRepositoriesUseCase.syncInstallation,
+                ).toHaveBeenCalledWith('42');
+            });
+        });
+
+        it('while not enforced, still syncs an unsigned one', async () => {
+            const previous =
+                process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED;
+            process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED = 'false';
+            try {
+                await handler.execute({
+                    platformType: PlatformType.GITHUB,
+                    event: 'repository',
+                    payload: { action: 'created', installation: { id: 42 } },
+                } as any);
+
+                expect(
+                    syncAllRepositoriesUseCase.syncInstallation,
+                ).toHaveBeenCalledWith('42');
+            } finally {
+                if (previous === undefined) {
+                    delete process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED;
+                } else {
+                    process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED = previous;
+                }
+            }
+        });
 
         it('ignores a repository event other than creation', () => {
             expect(
@@ -848,5 +1049,21 @@ describe('GitHubPullRequestHandler', () => {
                 ),
             ).rejects.toBe(failed);
         });
+    });
+
+    it('hands the signature the delivery carried to the context lookup', async () => {
+        const signature = { kind: 'github-app' } as const;
+
+        await handler.execute({
+            event: 'pull_request',
+            platformType: PlatformType.GITHUB,
+            payload: makeGitHubPullRequestWebhookPayload('synchronize'),
+            signature,
+        } as any);
+
+        expect(webhookContextService.getContext).toHaveBeenCalled();
+        for (const call of webhookContextService.getContext.mock.calls) {
+            expect(call[2]).toEqual(expect.objectContaining({ signature }));
+        }
     });
 });

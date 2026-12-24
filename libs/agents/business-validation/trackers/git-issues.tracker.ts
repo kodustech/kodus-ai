@@ -54,9 +54,24 @@ export class GitIssuesTracker extends McpTaskTracker {
         ) {
             return { status: 'not_found' };
         }
-        const repository =
-            (reference.kind === 'git_issue' && reference.repository) ||
-            context.repository;
+        // An issue of another repository is read only from a repository
+        // the workspace selected, named as it is stored; any other is a
+        // reference nothing answers.
+        const named =
+            reference.kind === 'git_issue' ? reference.repository : undefined;
+        const elsewhere =
+            !!named && !isSameRepository(named, context.repository);
+        const repository = elsewhere
+            ? context.referableRepositories?.find((candidate) =>
+                  isSameRepository(named, candidate),
+              )
+            : context.repository;
+        if (
+            (elsewhere && !repository) ||
+            (!elsewhere && context.repositoryOutsideSelection)
+        ) {
+            return { status: 'not_found' };
+        }
         if (!repository?.owner || !repository.name) {
             return {
                 status: 'error',

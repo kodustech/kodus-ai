@@ -14,7 +14,7 @@ const session: CellSession = { cellId: 'cell-s', replicaId: 'r', replicaUrl: 'ht
 const ask = { organizationId: 'org', environmentId: 'env', consumer: 'suite', ref: { side: 'pr' as const, sha: SHA } };
 const image = { fingerprint: 'f'.repeat(64), digest: `sha256:${'d'.repeat(64)}`, bytes: 1, pushMs: 1 };
 
-function setup(over: { waitMs?: number; start?: string } = {}) {
+function setup(over: { waitMs?: number; start?: string; noStore?: boolean } = {}) {
     const book = new InMemoryImageStoreBook();
     const claims = new Map<string, ClaimState>([['builder', 'bound']]);
     const readyAt = new Map<string, string>();
@@ -27,7 +27,7 @@ function setup(over: { waitMs?: number; start?: string } = {}) {
     let polls = 0;
     const service = new ImageStoreService({
         book,
-        pools: { imageStoreOf: async () => ImageStoreConfigSchema.parse({ provider: 'fake' }) },
+        pools: { imageStoreOf: async () => (over.noStore ? null : ImageStoreConfigSchema.parse({ provider: 'fake' })) },
         providerFor: () => new FakeImageStoreProvider(),
         claimState: async (id) => claims.get(id) ?? null,
         claimOf: async (id) => (claims.has(id) ? { state: claims.get(id)!, readyAt: readyAt.get(id) ?? null, releasedAt: releasedAt.get(id) ?? null, stateChangedAt: null, cellId: 'cell-s' } : null),
@@ -44,6 +44,17 @@ function setup(over: { waitMs?: number; start?: string } = {}) {
     const pending = () => book.startPrImage({ orgId: 'org', environmentId: 'env', prSha: SHA, builderClaim: 'builder', expiresAt: '2099-01-01T00:00:00.000Z' });
     return { service, book, claims, readyAt, releasedAt, now: () => now, advance: (ms: number) => void (now += ms), outcomes, logs, pending, onPoll: (f: (n: number) => void) => void (onPoll = f), polls: () => polls };
 }
+
+// Finding (QA): a setup said "build cache not saved" while the hub logged nothing about why: a pool with no (or an
+// invalid) imageStore block returned no grant without a word.
+describe('a pool with no image store', () => {
+    it('grants nothing and says so in the hub log, naming the pool', async () => {
+        const ctx = setup({ noStore: true });
+        const prepared = await ctx.service.prepare(session, ask, { claimId: 'shard-0', cellId: 'cell-s' });
+        expect(prepared).toBeUndefined();
+        expect(ctx.logs.find((l) => l.msg === 'image_store.none_on_pool')?.extra).toEqual({ poolId: session.poolId, claimId: 'shard-0', cellId: 'cell-s', environmentId: 'env', orgId: 'org' });
+    });
+});
 
 describe('a suite shard waiting for its PR image', () => {
     it('waits while the builder is pushing and takes the digest the moment it is ready', async () => {

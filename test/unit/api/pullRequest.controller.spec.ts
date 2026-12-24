@@ -10,6 +10,7 @@ import { GetPullRequestsDailyDigestUseCase } from '@libs/code-review/application
 import { GetPullRequestsFacetsUseCase } from '@libs/code-review/application/use-cases/dashboard/get-pull-requests-facets.use-case';
 import { GetAwaitingPullRequestsUseCase } from '@libs/code-review/application/use-cases/dashboard/get-awaiting-pull-requests.use-case';
 import { GetPullRequestAuthorsUseCase } from '@libs/code-review/application/use-cases/dashboard/get-pull-request-authors.use-case';
+import { GetPrDecisionUseCase } from '@libs/code-review/application/use-cases/approval/get-pr-decision.use-case';
 import { GetPullRequestFilesUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-files.use-case';
 import { GetPullRequestSuggestionsUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-suggestions.use-case';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
@@ -27,6 +28,7 @@ import { INTEGRATION_CONFIG_SERVICE_TOKEN } from '@libs/integrations/domain/inte
 import { FindTeamKeyPullRequestUseCase } from '@libs/code-review/application/use-cases/pullRequests/find-team-key-pull-request.use-case';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import { TenantScopeGuard } from '../../../apps/api/src/guards/tenant-scope.guard';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -54,6 +56,7 @@ const JWT_PAYLOAD = {
     status: STATUS.ACTIVE,
     organizationId: ORG_ID,
     sub: 'user-uuid-3333',
+    iat: Math.floor(Date.now() / 1000),
 };
 
 const VALID_JWT = 'valid.jwt.token';
@@ -129,6 +132,7 @@ const mockGetAwaitingPullRequests = { execute: jest.fn() };
 const mockGetPullRequestAuthors = { execute: jest.fn() };
 const mockGetPullRequestSuggestionsUseCase = { execute: jest.fn() };
 const mockGetPullRequestFilesUseCase = { execute: jest.fn() };
+const mockGetPrDecisionUseCase = { execute: jest.fn() };
 const mockCodeManagement = {
     getRepositories: jest.fn(),
     getPullRequestReviewThreads: jest.fn(),
@@ -179,6 +183,7 @@ function buildProviders(eventEmitter: any) {
             provide: GetPullRequestFilesUseCase,
             useValue: mockGetPullRequestFilesUseCase,
         },
+        { provide: GetPrDecisionUseCase, useValue: mockGetPrDecisionUseCase },
         { provide: BackfillHistoricalPRsUseCase, useValue: mockBackfillPRs },
         { provide: REQUEST, useValue: mockRequest },
         {
@@ -228,6 +233,10 @@ describe('PullRequestController', () => {
         module = await Test.createTestingModule({
             providers: buildProviders({ emit: jest.fn() }),
         })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
             .overrideGuard(PolicyGuard)
             .useValue({ canActivate: () => true })
             .compile();
@@ -240,6 +249,7 @@ describe('PullRequestController', () => {
         mockJwtService.verify.mockReturnValue(JWT_PAYLOAD);
         mockAuthService.validateUser.mockResolvedValue({
             email: USER_EMAIL,
+            organization: { uuid: ORG_ID },
             role: JWT_PAYLOAD.role,
             status: STATUS.ACTIVE,
         });
@@ -270,6 +280,38 @@ describe('PullRequestController', () => {
                 },
             },
             suggestionsCount: 2,
+        });
+    });
+
+    describe('GET /pull-requests/decision', () => {
+        it("reads the caller's organization, never one from the query", async () => {
+            mockGetPrDecisionUseCase.execute.mockResolvedValue({
+                executionId: 'e1',
+                policies: [],
+            });
+
+            await expect(
+                controller.getPullRequestDecision('repo-123', '42', 'team-1'),
+            ).resolves.toEqual({ executionId: 'e1', policies: [] });
+            expect(mockGetPrDecisionUseCase.execute).toHaveBeenCalledWith({
+                organizationId: ORG_ID,
+                teamId: 'team-1',
+                repositoryId: 'repo-123',
+                prNumber: 42,
+            });
+        });
+
+        it('rejects a missing repository or a PR number that is not a number', async () => {
+            await expect(
+                controller.getPullRequestDecision('', '42', 'team-1'),
+            ).rejects.toThrow(NotFoundException);
+            await expect(
+                controller.getPullRequestDecision('repo-123', 'abc', 'team-1'),
+            ).rejects.toThrow(NotFoundException);
+            await expect(
+                controller.getPullRequestDecision('repo-123', '42', ''),
+            ).rejects.toThrow(NotFoundException);
+            expect(mockGetPrDecisionUseCase.execute).not.toHaveBeenCalled();
         });
     });
 
@@ -402,6 +444,7 @@ describe('PullRequestController', () => {
         it('throws 401 when user account is inactive', async () => {
             mockAuthService.validateUser.mockResolvedValue({
                 email: USER_EMAIL,
+                organization: { uuid: ORG_ID },
                 role: JWT_PAYLOAD.role,
                 status: STATUS.REMOVED,
             });
@@ -420,9 +463,41 @@ describe('PullRequestController', () => {
             ).rejects.toThrow(UnauthorizedException);
         });
 
+        // The token's status matches the account; the CLI still only takes
+        // ACTIVE accounts.
+        it.each([STATUS.PENDING_EMAIL, STATUS.PENDING, STATUS.INACTIVE])(
+            'throws 401 when the account is %s, even with a token minted for that status',
+            async (status) => {
+                mockJwtService.verify.mockReturnValue({
+                    ...JWT_PAYLOAD,
+                    status,
+                });
+                mockAuthService.validateUser.mockResolvedValue({
+                    email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
+                    role: JWT_PAYLOAD.role,
+                    status,
+                });
+
+                await expect(
+                    controller.getSuggestionsByPullRequest(
+                        PR_URL,
+                        undefined,
+                        undefined,
+                        'json',
+                        undefined,
+                        undefined,
+                        undefined,
+                        BEARER_JWT,
+                    ),
+                ).rejects.toThrow(UnauthorizedException);
+            },
+        );
+
         it('throws 401 when user role has changed', async () => {
             mockAuthService.validateUser.mockResolvedValue({
                 email: USER_EMAIL,
+                organization: { uuid: ORG_ID },
                 role: 'member',
                 status: STATUS.ACTIVE,
             });
@@ -1080,6 +1155,10 @@ describe('SSE /pull-requests/executions/events (#1500)', () => {
         const module: TestingModule = await Test.createTestingModule({
             providers: buildProviders(emitter),
         })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
+            .overrideGuard(TenantScopeGuard)
+            .useValue({ canActivate: () => true })
             .overrideGuard(PolicyGuard)
             .useValue({ canActivate: () => true })
             .compile();

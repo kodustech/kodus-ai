@@ -18,7 +18,7 @@ import { toGateStep } from './probe-fields';
 import { type BrowserBaseline, checkUploadedRefs, envErrorEvidence, evidenceRequestOf, putStepOutput as putEvidence, type RunEvidence } from './run-evidence';
 import { isSecurityViolation, SecurityViolationError } from './security-violation';
 import { stableStepId } from './step-id';
-import { unreachableSideOf, type UnreachableSide } from './unreachable';
+import { unreachableRound, unreachableSideOf, type UnreachableSide } from './unreachable';
 import { throwIfStopped } from '../../shared/errors';
 
 // Replay (ADR-050): every round starts from the same state (machine.reset by
@@ -27,11 +27,13 @@ import { throwIfStopped } from '../../shared/errors';
 // a round that nobody recorded.
 //
 // The two sides are separate claims on separate machines, so a base round and
-// a PR round run side by side (runBatch): a batch of two base rounds and one
-// PR round takes two rounds of wall time, not three. Each pair starts its steps
-// base first, in one synchronous call, so a durable runner numbers them the
-// same way on every execution; results are applied base first, as one after
-// the other would.
+// a PR round run side by side: a batch of two base rounds and one PR round
+// takes two rounds of wall time, not three. When a probe's gate asks one side
+// again, the other side starts the next probe's rounds (replaySequence), and
+// each probe is still decided on its own rounds, in plan order. Each pair starts
+// its steps base first, in one synchronous call, so a durable runner numbers
+// them the same way on every execution; results are applied base first, as one
+// after the other would.
 
 export interface ReplayResult {
     decision: Extract<GateDecision, { kind: 'verdict' }>;
@@ -228,6 +230,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     if (claimFailure) return { claimFailure };
     // A side without a round resets as before: the call names no round at all.
     const snapshotId = args.rounds?.[side];
+    args.roles?.invalidateSessions(claims[side]);
     const reset = await (snapshotId ? env.reset(claims[side], args.pinnedImageId, snapshotId) : env.reset(claims[side], args.pinnedImageId));
     if (isSecurityViolation(reset)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: reset.signature };
     if (reset && 'code' in reset) {
@@ -277,7 +280,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         if (readiness.exited) {
             const lost = { code: 'transport_lost' as const, stepId, services: [readiness.exited] };
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'ready', error: { ...envErrorEvidence(lost), reason: exitedMessage(args.ready, readiness.exited) } });
-            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true, exitedBeforeProbe: true }), leaked: false };
         }
     }
     // The data the probe needs, made on this side's fresh machine (contracts/probe-given.ts). A given
@@ -292,7 +295,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         }
         if ('failure' in g) {
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'given', error: { code: 'given_failed', reason: g.failure } });
-            return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId } }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: g.failure, imageId: g.imageId, ...(g.withheld ? { withheld: true } : {}) } }), leaked: false };
         }
         sent = g.probe;
     }
@@ -305,15 +308,24 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     if ('failure' in roleRead) {
         if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'role', error: { code: 'given_failed', reason: roleRead.failure } });
-        return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: roleRead.failure, imageId: args.pinnedImageId } }), leaked: false };
+        return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId }, given: { failure: roleRead.failure, imageId: args.pinnedImageId, ...(roleRead.withheld ? { withheld: true } : {}) } }), leaked: false };
     }
     sent = roleRead.probe;
     // Cold after the reset for this route: send it unrecorded until it answers, then measure. A round that
     // fails after the warm-up still counts as it is: the warm-up only skips the first cold answers.
+    // A write is warmed with OPTIONS/HEAD, not with itself: when those already find the app exited, it died before the probe was
+    // sent, so the round cannot say the app crashed on the probe's request.
+    // Only the service the probe calls counts: a sidecar or a finished one-shot that exited says nothing about the app.
+    let exitedBeforeProbe = false;
+    const target = probedService(probe) ?? args.ready?.service;
     if (warmupOf(sent, 0)) {
         for (let i = 0; i < WARMUP_MAX_TRIES; i++) {
-            const warm = masked(await env.probe(claims[side], warmupOf(sent, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
+            const request = warmupOf(sent, i)!;
+            const warm = masked(await env.probe(claims[side], request, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
             if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
+            // Sticky until a warm-up answers: a later lost link without services does not clear an exit already seen.
+            const sawExit = isEnvError(warm) && 'services' in warm && !!target && !!warm.services?.some((x) => x.name === target) && request.spec.kind === 'http' && sent.spec.kind === 'http' && request.spec.method !== sent.spec.method;
+            exitedBeforeProbe = answered(warm) ? false : exitedBeforeProbe || sawExit;
             if (answered(warm)) break;
             if (i < WARMUP_MAX_TRIES - 1) await sleep(WARMUP_INTERVAL_MS);
         }
@@ -337,7 +349,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // The first healthy base round of a browser probe is the baseline: its screenshots are `same` by definition.
     const isBaseline = browser && side === 'base' && !knownBaseline && !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' && !!result.browser?.steps?.length;
-    const gate = toGateStep({ probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
+    const gate = toGateStep({ publicService: target, ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : {}), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
     if (args.evidence) {
@@ -365,90 +377,141 @@ export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaim
     return playRoundBody({ ...rest, claims: { base: baseClaimId, pr: '' } }, 'base', 1, undefined, false);
 }
 
-export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
-    const { probe, step } = args;
-    throwIfStopped(args.cancellation);
-    const roundArgs: RoundArgs = { ...args, answeredClaims: args.answeredClaims ?? new Set<string>(), steadyErrors: args.steadyErrors ?? new Map<string, number>(), startingErrors: args.startingErrors ?? new Map<string, number>() };
-    const maxRounds = args.maxRoundsPerSide ?? 4;
-    const steps: GateStep[] = [];
-    const rounds = { base: 0, pr: 0 };
-    const lanes: { base?: ReplayLane; pr?: ReplayLane } = {};
-    const answers: { base?: ResponseSample; pr?: ResponseSample } = {};
-    // A browser probe's baseline round (main's first healthy one): every later round diffs its screenshots against it.
-    let baseline: BrowserBaseline | undefined;
-    const browser = probe.spec.kind === 'browser';
-    // Token patterns, then the Run's canaries: what the cell's claim redactor left is cleaned again before it is kept.
-    const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries ?? []);
+/**
+ * The service this probe calls: its own target when it names one, else none (the ready check's service is the fallback).
+ * Only the round that sent the probe is given it, so an exit before the probe (ready check, given, role) never reads as the
+ * app crashing on this request.
+ */
+const probedService = (probe: Probe): string | undefined => ('target' in probe.spec ? probe.spec.target?.service : undefined) || undefined;
 
-    // Starts one round's durable step. No await before step(): the step is
-    // numbered when this is called, so runBatch decides the order.
-    const playRound = (side: 'base' | 'pr'): Promise<{ side: 'base' | 'pr'; out: RoundOut }> => {
-        throwIfStopped(args.cancellation);
-        const round = ++rounds[side];
-        // The baseline this round diffs against, and whether its side has a lane: what is known when it starts.
-        const knownBaseline = baseline;
-        const sideHasLane = !!lanes[side];
-        const played = step(roundName(args, side, round), () => playRoundBody(roundArgs, side, round, knownBaseline, sideHasLane));
-        return played.then((out) => ({ side, out }));
-    };
+/** A halt for safety (a leak, a violation): it ends the Run halted, before any other end. */
+const isSecurityHalt = (e: unknown) => e instanceof SecurityViolationError || e instanceof CanaryLeakError;
 
-    // What a round's recorded result changes, in the order one round after the other would.
-    const applyRound = async ({ side, out }: { side: 'base' | 'pr'; out: RoundOut }) => {
-        if ('claimFailure' in out) throwClaimLeaseFailure(out.claimFailure);
-        // Thrown outside the step, from what the step recorded, so a resumed workflow stops at the same round.
-        if ('pastDeadline' in out) throw new RunDeadlineError();
-        // From the recorded step, so a resumed workflow diffs against the same round.
-        if (out.baseline && !baseline) baseline = out.baseline;
-        // Thrown outside the step, so a resumed workflow replays the recorded leak and halts the same way.
-        if (out.violation) throw new SecurityViolationError(side, out.violation);
-        if (out.leaked) throw new CanaryLeakError('probe_output');
-        const s = out.gate;
-        if (out.lane && !lanes[side]) {
-            lanes[side] = out.lane;
-            answers[side] = { fields: s.fields, ...(out.text ? { text: out.text } : {}) };
-        }
-        return s;
-    };
-    const keepStep = async (s: GateStep) => {
-        steps.push(s);
-        await args.onStep?.(s);
-    };
+/** What a round's launch returns: its side, its probe's replay and the recorded result. */
+type Launched = { probe: ProbeReplay; side: 'base' | 'pr'; out: RoundOut };
 
-    // One batch of rounds, a base round and a PR round side by side. A browser
-    // probe's PR round waits for the base round that gives its baseline, as one
-    // after the other did. Both rounds of a pair end before either is applied,
-    // so a halt never leaves a step running; the base round is applied first.
-    // Steps are kept base rounds first, then the PR's, as one after the other kept them.
-    const runBatch = async (pending: { base: number; pr: number }) => {
-        const left = { ...pending };
-        const prSteps: GateStep[] = [];
-        while (left.base > 0 || left.pr > 0) {
-            const baseAlone = browser && !baseline && left.base > 0;
-            const sides = (['base', 'pr'] as const).filter((s) => left[s] > 0 && !(s === 'pr' && baseAlone));
-            for (const s of sides) left[s]--;
-            const settled = await Promise.allSettled(sides.map((s) => playRound(s)));
-            for (const r of settled) {
-                if (r.status === 'rejected') throw r.reason;
-                const s = await applyRound(r.value);
-                if (r.value.side === 'pr') prSteps.push(s);
-                else await keepStep(s);
-            }
-        }
-        for (const s of prSteps) await keepStep(s);
-    };
+/**
+ * One probe's rounds and gate decisions, as replaySequence drives them: the
+ * same batches, the same rounds in each and the same decisions as one probe
+ * replayed alone. Only when a round starts can change, never what the gate is
+ * given: it decides on this probe's rounds alone, and only once every earlier
+ * probe is decided.
+ */
+class ProbeReplay {
+    readonly roundArgs: RoundArgs;
+    readonly maxRounds: number;
+    readonly steps: GateStep[] = [];
+    readonly rounds = { base: 0, pr: 0 };
+    /** The rounds of the current batch not started yet. */
+    pending = { base: 0, pr: 0 };
+    private readonly lanes: { base?: ReplayLane; pr?: ReplayLane } = {};
+    private readonly answers: { base?: ResponseSample; pr?: ResponseSample } = {};
+    /** A browser probe's baseline round (main's first healthy one): every later round diffs its screenshots against it. */
+    private baseline: BrowserBaseline | undefined;
+    private readonly browser: boolean;
+    /** The PR's steps of the current batch: kept after its base steps, as one after the other kept them. */
+    private batchPr: GateStep[] = [];
+    /** What halts this probe (a lost lease, the deadline, a leak, a violation), thrown once it is the first undecided probe. */
+    fault: { error: unknown; side?: 'base' | 'pr' } | undefined;
+    private decisions = 0;
+    private readonly knownUnstableFields: string[];
+    private readonly clean: (text: string) => string;
 
-    // A first base round played before the replay counts as base round 1, applied as one after the other would.
-    if (args.firstBaseRound) {
-        rounds.base = 1;
-        await keepStep(await applyRound({ side: 'base', out: args.firstBaseRound }));
+    constructor(readonly args: ReplayArgs) {
+        this.roundArgs = { ...args, answeredClaims: args.answeredClaims ?? new Set<string>(), steadyErrors: args.steadyErrors ?? new Map<string, number>(), startingErrors: args.startingErrors ?? new Map<string, number>() };
+        this.maxRounds = args.maxRoundsPerSide ?? 4;
+        this.browser = args.probe.spec.kind === 'browser';
+        this.knownUnstableFields = args.stability?.knownUnstableFields ?? [];
+        // Token patterns, then the Run's canaries: what the cell's claim redactor left is cleaned again before it is kept.
+        this.clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries ?? []);
     }
-    const knownUnstableFields = args.stability?.knownUnstableFields ?? [];
-    const startBase = Math.min(Math.max(2, args.stability?.baseRounds ?? 2), maxRounds);
-    let pending = { base: startBase - rounds.base, pr: 1 };
-    for (let guard = 0; guard < maxRounds * 2 + 2; guard++) {
-        await runBatch(pending);
+
+    /** Opens the replay: a first base round played before it counts as base round 1, then the first batch. */
+    async open(): Promise<void> {
+        if (this.args.firstBaseRound) {
+            this.rounds.base = 1;
+            await this.absorb('base', this.args.firstBaseRound, true);
+        }
+        const startBase = Math.min(Math.max(2, this.args.stability?.baseRounds ?? 2), this.maxRounds);
+        this.pending = { base: startBase - this.rounds.base, pr: 1 };
+    }
+
+    /**
+     * Whether this probe has a round of that side to start now. A browser probe's PR round waits for the base round that gives its
+     * baseline, as one after the other did: read before any round of the tick starts.
+     */
+    wants(side: 'base' | 'pr'): boolean {
+        if (this.fault || this.pending[side] === 0) return false;
+        return !(side === 'pr' && this.browser && !this.baseline && this.pending.base > 0);
+    }
+
+    /** The batch is played: every round of it started and recorded. */
+    get batchDone(): boolean {
+        return this.pending.base === 0 && this.pending.pr === 0;
+    }
+
+    /** Starts one round's durable step. No await before step(): the step is numbered when this is called, so the caller decides the order. */
+    launch(side: 'base' | 'pr'): Promise<Launched> {
+        throwIfStopped(this.args.cancellation);
+        this.pending[side]--;
+        const round = ++this.rounds[side];
+        // The baseline this round diffs against, and whether its side has a lane: what is known when it starts.
+        const knownBaseline = this.baseline;
+        const sideHasLane = !!this.lanes[side];
+        const played = this.args.step(roundName(this.args, side, round), () => playRoundBody(this.roundArgs, side, round, knownBaseline, sideHasLane));
+        return played.then((out) => ({ probe: this, side, out }));
+    }
+
+    /**
+     * What a round's recorded result changes, in the order one round after the other would. A result that halts is kept
+     * as this probe's fault and nothing after it is applied; it is thrown once every earlier probe is decided.
+     */
+    async absorb(side: 'base' | 'pr', out: RoundOut, keepNow = side === 'base'): Promise<void> {
+        if (this.fault) return;
+        try {
+            if ('claimFailure' in out) throwClaimLeaseFailure(out.claimFailure);
+            // Thrown from what the step recorded, so a resumed workflow stops at the same round.
+            if ('pastDeadline' in out) throw new RunDeadlineError();
+            // From the recorded step, so a resumed workflow diffs against the same round.
+            if (out.baseline && !this.baseline) this.baseline = out.baseline;
+            // From the recorded step, so a resumed workflow replays the recorded leak and halts the same way.
+            if (out.violation) throw new SecurityViolationError(side, out.violation);
+            if (out.leaked) throw new CanaryLeakError('probe_output');
+        } catch (error) {
+            this.halt(error, side);
+            return;
+        }
+        const s = out.gate;
+        if (out.lane && !this.lanes[side]) {
+            this.lanes[side] = out.lane;
+            this.answers[side] = { fields: s.fields, ...(out.text ? { text: out.text } : {}) };
+        }
+        if (keepNow) await this.keepStep(s);
+        else this.batchPr.push(s);
+    }
+
+    /** Nothing more of this probe is played or applied: the first halt is kept and thrown when the probe is first undecided. */
+    halt(error: unknown, side?: 'base' | 'pr'): void {
+        this.fault ??= { error, ...(side ? { side } : {}) };
+        this.pending = { base: 0, pr: 0 };
+    }
+
+    private async keepStep(s: GateStep): Promise<void> {
+        this.steps.push(s);
+        await this.args.onStep?.(s);
+    }
+
+    /**
+     * The batch is played and every earlier probe is decided: its PR steps are kept, then the gate decides on this
+     * probe's rounds, with the rounds of the earlier probes for the unreachable cutoff. Undefined: the gate asked for
+     * more rounds, now pending.
+     */
+    async decide(prior: readonly GateStep[]): Promise<ReplayResult | undefined> {
+        for (const s of this.batchPr) await this.keepStep(s);
+        this.batchPr = [];
+        const steps = this.steps;
         // A side that never answered after its resets on the last rounds: more rounds only wait out the ready check again.
-        const unreachable = unreachableSideOf([...(args.prior ?? []), ...steps]);
+        const unreachable = unreachableSideOf([...prior, ...steps]);
         if (unreachable) {
             return {
                 decision: { kind: 'verdict', verdict: 'inconclusive', reason: `${unreachable.side === 'pr' ? 'the PR' : 'main'} did not answer after its reset; the replay stopped`, differingFields: [], maskedFields: [] },
@@ -456,29 +519,142 @@ export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
                 unreachable,
             };
         }
-        const d = decideProbe(steps, { pinnedImageId: args.pinnedImageId, maxRoundsPerSide: maxRounds, ...(knownUnstableFields.length ? { knownUnstableFields } : {}) });
-        if (d.kind === 'verdict') return { decision: d, steps, ...lanesOf(d.differingFields), ...diffOf(d.differingFields, d.maskedFields) };
-        if (rounds.base + d.base > maxRounds || rounds.pr + d.pr > maxRounds) break;
-        pending = { base: d.base, pr: d.pr };
+        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}) });
+        if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields) };
+        this.decisions++;
+        if (this.decisions < this.maxRounds * 2 + 2 && this.rounds.base + d.base <= this.maxRounds && this.rounds.pr + d.pr <= this.maxRounds) {
+            this.pending = { base: d.base, pr: d.pr };
+            if (!this.batchDone) return undefined;
+        }
+        return {
+            decision: { kind: 'verdict', verdict: 'inconclusive', reason: 'round limit reached', differingFields: [], maskedFields: [] },
+            steps,
+            ...this.lanesOf([]),
+            ...this.diffOf([], []),
+        };
     }
-    return {
-        decision: { kind: 'verdict', verdict: 'inconclusive', reason: 'round limit reached', differingFields: [], maskedFields: [] },
-        steps,
-        ...lanesOf([]),
-        ...diffOf([], []),
-    };
 
     /** Shown only: the verdict is already decided, this never changes it. */
-    function diffOf(differing: string[], masked: string[]): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
+    private diffOf(differing: string[], masked: string[]): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
+        const { answers } = this;
         if (!answers.base || !answers.pr) return {};
-        const responseDiff = responseDiffOf({ base: answers.base, pr: answers.pr, differing, masked, clean });
+        const responseDiff = responseDiffOf({ base: answers.base, pr: answers.pr, differing, masked, clean: this.clean });
         const statusChange = statusChangeOf(answers.base, answers.pr);
         const sameClientError = agreedClientErrorOf(answers.base, answers.pr);
         return { ...(responseDiff ? { responseDiff } : {}), ...(statusChange ? { statusChange } : {}), ...(sameClientError ? { sameClientError } : {}) };
     }
 
-    function lanesOf(differingFields: string[]): { lanes?: ReplayLanes } {
+    private lanesOf(differingFields: string[]): { lanes?: ReplayLanes } {
+        const { lanes } = this;
         if (!lanes.base || !lanes.pr) return {};
         return { lanes: replayLanesOf(lanes.base, lanes.pr, { responseDiffers: differingFields.length > 0 }) };
     }
+}
+
+/**
+ * How many probes past the first undecided one may play rounds: a side the first one does not need starts the next
+ * probe's rounds instead of waiting idle (with no round snapshot every reset is a full compose restart, about a minute).
+ */
+export const REPLAY_PROBES_AHEAD = 1;
+
+/**
+ * Replays probes in order and yields each one's result in that order, as replaying them one after the other would:
+ * the same rounds, in the same batches, decided by the gate on the same steps. Each side's machine plays one round at
+ * a time, so the claim's own state (its ready waits) sees the rounds in the same order. What changes is only when a
+ * round starts: while the first undecided probe needs rounds of one side only (the gate asks base or PR again), the
+ * other side starts the next probe's rounds (at most REPLAY_PROBES_AHEAD probes ahead).
+ *
+ * Deterministic for a durable runner: rounds start in ticks; a tick picks at most one round per side from what is
+ * recorded (the earliest probe that wants a round of that side), starts them base first in one synchronous call, and
+ * waits for every round it started before it applies them, so no step is left running when it throws or yields.
+ * After a base round main did not answer, no probe ahead plays: the replay may be about to stop there (unreachable.ts).
+ * A round that halts (a lost lease, the deadline, a step that threw) stops the rounds of its probe and of every
+ * later one, and is thrown once the probes before it are decided, as one after the other would have reached it.
+ * A leak or a violation, in any probe, wins over any other end of the replay (a side found unreachable, another
+ * probe's halt): the Run ends halted. The probes before it are still decided, as one after the other would, except
+ * that no round starts any more on the claim a violation flagged.
+ * The sequence ends after a side found unreachable: the replay stops there.
+ */
+export async function* replaySequence(probes: readonly ReplayArgs[], opts: { prior?: readonly GateStep[] } = {}): AsyncGenerator<ReplayResult, void, undefined> {
+    const prior: GateStep[] = [...(opts.prior ?? [])];
+    const open: ProbeReplay[] = [];
+    let next = 0;
+    for (const p of probes) throwIfStopped(p.cancellation);
+
+    // When main did not answer after its last reset (the base's last round played, or the last one of an open probe, such as a
+    // first base round played before the replay), the replay may be about to stop (unreachable.ts): no probe ahead is started then.
+    let lastBase = [...prior].reverse().find((s) => s.side === 'base');
+    const lastBaseOf = (p: ProbeReplay) => [...p.steps].reverse().find((s) => s.side === 'base');
+    const mayStop = () => [lastBase, ...open.map(lastBaseOf)].some((s) => !!s && unreachableRound(s));
+    const halted = () => open.findIndex((p) => !!p.fault);
+    // A leak or a violation recorded by any open probe, even one ahead: the Run must end halted, whatever the probes before it decide.
+    const securityHalt = () => open.find((p) => p.fault && isSecurityHalt(p.fault.error))?.fault;
+    // A violation flags its side's claim: no round starts there any more, not even one the first undecided probe needs.
+    const flagged = () => open.find((p) => p.fault?.error instanceof SecurityViolationError)?.fault;
+    /** The earliest open probe that wants a round of that side, never one at or past a probe that halts, and none on a flagged claim. */
+    const pick = (side: 'base' | 'pr') => {
+        const violation = flagged();
+        if (violation && (violation.side === undefined || violation.side === side)) return undefined;
+        const stop = mayStop() ? 1 : halted();
+        return open.find((p, i) => (stop < 0 || i < stop) && p.wants(side));
+    };
+    const canOpen = () => next < probes.length && halted() < 0 && !mayStop() && open.length <= REPLAY_PROBES_AHEAD;
+    const openNext = async () => {
+        const p = new ProbeReplay(probes[next++]);
+        open.push(p);
+        await p.open();
+    };
+
+
+    while (open.length > 0 || next < probes.length) {
+        if (open.length === 0) await openNext();
+        // Decide the first undecided probes whose batch is played, in order.
+        while (open.length > 0) {
+            const head = open[0];
+            if (head.fault) throw (securityHalt() ?? head.fault).error;
+            if (!head.batchDone) break;
+            const result = await head.decide(prior);
+            if (!result) break;
+            open.shift();
+            // The replay stops here: a leak or a violation a probe ahead already recorded still halts the Run.
+            const security = result.unreachable ? securityHalt() : undefined;
+            if (security) throw security.error;
+            prior.push(...result.steps);
+            yield result;
+            if (result.unreachable) return;
+            if (open.length === 0 && next < probes.length) await openNext();
+        }
+        if (open.length === 0) continue;
+        // A side the first undecided probes do not need starts the next probe's rounds.
+        let base = pick('base');
+        let pr = pick('pr');
+        while ((!base || !pr) && canOpen()) {
+            await openNext();
+            base = pick('base');
+            pr = pick('pr');
+        }
+        // Read before either starts: a browser probe's PR round waits for a base round of this same tick.
+        const sides = [...(base ? [{ probe: base, side: 'base' as const }] : []), ...(pr ? [{ probe: pr, side: 'pr' as const }] : [])];
+        if (sides.length === 0) {
+            // No round starts on a flagged claim: when the first undecided probe needs one there, the halt ends the replay.
+            const security = securityHalt();
+            if (security) throw security.error;
+            continue;
+        }
+        const settled = await Promise.allSettled(sides.map((x) => x.probe.launch(x.side)));
+        for (const [i, r] of settled.entries()) {
+            // A round whose step threw (a stopped Run, a step that failed for good) halts its probe like a recorded halt.
+            if (r.status === 'rejected') sides[i].probe.halt(r.reason, sides[i].side);
+            else {
+                await r.value.probe.absorb(r.value.side, r.value.out);
+                if (r.value.side === 'base' && 'gate' in r.value.out) lastBase = r.value.out.gate;
+            }
+        }
+    }
+}
+
+export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
+    throwIfStopped(args.cancellation);
+    for await (const result of replaySequence([args], { prior: args.prior ?? [] })) return result;
+    throw new Error('the replay ended without a decision');
 }

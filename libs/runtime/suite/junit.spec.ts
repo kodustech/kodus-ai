@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseJUnit } from './junit';
 
 // Invented fixture in the shape of mocha-junit-reporter (Cypress) and of the
@@ -131,4 +133,121 @@ describe('parseJUnit', () => {
         expect(() => parseJUnit('<html></html>')).toThrow(/JUnit/);
         expect(() => parseJUnit('not xml at all')).toThrow(/JUnit/);
     });
+});
+
+describe('streamed JUnit reports', () => {
+    const prefix = '<testsuites tests="2"><testsuite file="a.cy.ts"><testcase name="first"/>';
+    it('rejects a prefix before the runner finishes writing the failing test', () => {
+        expect(() => parseJUnit(prefix)).toThrow(new Error('not a JUnit report: the text is not XML'));
+        const completed = prefix + '<testcase name="second"><failure message="error"/></testcase></testsuite></testsuites>';
+        expect(parseJUnit(completed)[0].status).toBe('failed');
+    });
+
+    it('rejects missing tests and missing failures under a strict gate', () => {
+        for (const xml of [
+            prefix + '</testsuite></testsuites>',
+            '<testsuite file="a.cy.ts" failures="1"><testcase name="ok"/></testsuite>',
+            '<testsuites errors="1"><testsuite file="a.cy.ts"><testcase name="ok"/></testsuite></testsuites>',
+        ]) {
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(new Error('incomplete JUnit report'));
+            expect(parseJUnit(xml)[0].status).toBe('passed');
+        }
+    });
+
+    it('requires a count covering every case, at document or suite level, only under a strict gate', () => {
+        const suite = '<testsuite file="a.cy.ts"><testcase name="ok"/></testsuite>';
+        const counted = suite.replace('<testsuite ', '<testsuite tests="1" ');
+        for (const xml of [suite, `<testsuites>${counted}${suite}</testsuites>`, `<testsuites tests="0">${suite}</testsuites>`]) {
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(new Error('missing or inconsistent JUnit test count'));
+            expect(parseJUnit(xml)[0].status).toBe('passed');
+        }
+        for (const xml of [`<testsuites tests="1">${suite}</testsuites>`, `<testsuites>${counted}</testsuites>`]) {
+            expect(parseJUnit(xml, { strict: true })[0].tests).toHaveLength(1);
+        }
+    });
+
+    it.each([['failures', 'flakyFailure'], ['errors', 'flakyError']])('accounts for a recovered %s attempt without changing its final verdict', (header, tag) => {
+        const xml = `<testsuites tests="1" ${header}="1"><testsuite file="a.cy.ts" tests="1" ${header}="1"><testcase name="retry"><${tag} message="first try"/></testcase></testsuite></testsuites>`;
+        const [spec] = parseJUnit(xml, { strict: true });
+        expect(spec.status).toBe('passed');
+        expect(spec.tests[0].attempts.map(a => a.status)).toEqual(['failed', 'passed']);
+        const retriedTwice = xml.replace('</testcase>', `<${tag} message="second try"/></testcase>`);
+        expect(() => parseJUnit(retriedTwice.replace(`${header}="1"`, `${header}="2"`), { strict: true })).toThrow(new Error('incomplete JUnit report'));
+    });
+
+    it('takes a pending test Cypress counts and writes no row for, and nothing else missing', () => {
+        const report = (tests: number, skipped: string, rows = '<testcase name="one"/><testcase name="two"/>') =>
+            `<testsuites name="Mocha Tests" tests="${tests}" failures="0"${skipped}><testsuite name="Root Suite" tests="0" file="a.cy.ts" failures="0"></testsuite><testsuite name="owner" tests="${tests}" failures="0">${rows}</testsuite></testsuites>`;
+        const [spec] = parseJUnit(report(3, ' skipped="1"'), { strict: true });
+        expect(spec).toMatchObject({ spec: 'a.cy.ts', status: 'passed' });
+        expect(spec.tests.map((t) => t.title)).toEqual(['one', 'two']);
+        // One more missing than the header calls skipped, no skipped at all, or a skip that already has its row.
+        for (const xml of [report(4, ' skipped="1"'), report(3, ''), report(3, ' skipped="1"', '<testcase name="one"/><testcase name="two"><skipped/></testcase>')]) {
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(new Error('incomplete JUnit report'));
+        }
+    });
+
+    it.each([true, false])('takes a spec whose tests are all pending as skipped (strict %s)', (strict) => {
+        const xml = '<testsuites tests="2" failures="0" skipped="2"><testsuite name="Root Suite" tests="0" file="a.cy.ts"></testsuite><testsuite name="owner" tests="2" failures="0"></testsuite></testsuites>';
+        expect(parseJUnit(xml, { strict })).toEqual([{ spec: 'a.cy.ts', tests: [], status: 'skipped', durationMs: 0 }]);
+        // A failure counted anywhere is not a skipped spec, listed or not.
+        for (const wrong of [xml.replace('failures="0" skipped', 'failures="1" skipped'), xml.replace('failures="0" skipped', 'failures="0" errors="1" skipped'), xml.replace('tests="2" failures="0"></testsuite>', 'tests="2" failures="1"></testsuite>')]) {
+            if (strict) expect(() => parseJUnit(wrong, { strict })).toThrow(new Error('incomplete JUnit report'));
+            else expect(parseJUnit(wrong, { strict })).toEqual([]);
+        }
+        // A document just opened says nothing yet.
+        expect(parseJUnit('<testsuites tests="0"><testsuite file="a.cy.ts" tests="0"/></testsuites>')).toEqual([]);
+    });
+
+    it('counts nested suites once and keeps explicit skips', () => {
+        const xml = '<testsuites tests="2"><testsuite file="a.cy.ts" tests="2"><testcase name="first"/><testsuite tests="1"><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>';
+        expect(parseJUnit(xml, { strict: true })[0].tests.map((t) => t.status)).toEqual(['passed', 'skipped']);
+    });
+});
+
+it('distinguishes two assertions with the same Playwright JUnit message', () => {
+    // Playwright 1.60 JUnit reporter, Chrome, same test, different failing locator.
+    const xml = (name: string) => readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
+    const signature = (input: string) => parseJUnit(input)[0].errorSignature;
+    // Pin the persisted identities: changing them requires a quarantine rollout plan.
+    expect(signature(xml('total'))).toBe('[pw:relative:cnohdndcapolimcajpjddilgocolhedd] Error: expect(locator).toHaveText(expected) failed');
+    expect(signature(xml('tax'))).toBe('[pw:relative:gohkggjejbpmmbgdndidfikpjdgpefkj] Error: expect(locator).toHaveText(expected) failed');
+    const moved = xml('total').replace('.js:2:1 ›', '.js:142:1 ›').replace('> 4 |', '> 144 |');
+    expect(signature(moved)).toEqual(signature(xml('total')));
+    expect(signature(xml('total').replace('> 4 |', '> 5 |'))).not.toEqual(signature(xml('total')));
+    expect(signature(xml('total'))).not.toEqual(signature(xml('tax')));
+    const inline = ['cart-paid', 'order-sent'].map(name => signature(xml(name)));
+    expect(inline).toEqual([
+        '[pw:relative:eamcgiokimleejimmpdejdcadkhioekn] Error: expect(received).toBe(expected) // Object.is equality',
+        '[pw:relative:aibnmbgbakojoljbdenghpmdnhcanlnb] Error: expect(received).toBe(expected) // Object.is equality',
+    ]);
+    expect(signature(xml('total').replace(/message="[^"]+"/, 'message="assertions.spec.js:2:1 checkout"')))
+        .toEqual(signature(xml('total')));
+});
+
+it.each(['retry', 'soft'])('rejects combined Playwright %s failures before truncation', name => {
+    const xml = readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
+    const padded = xml.replace('Call log:', 'x'.repeat(5000));
+    expect(parseJUnit(padded)[0].tests[0]).toMatchObject({ status: 'failed', quarantineIneligible: true });
+});
+
+it.each(['error', 'rerunError', 'flakyError'])('keeps %s visible but ineligible for quarantine', tag => {
+    const failure = tag === 'rerunError' ? '<failure message="initial"/>' : '';
+    const xml = `<testsuite name="cart.spec.js" tests="1"><testcase name="cart">${failure}<${tag} type="TimeoutError" message="page.goto: Timeout"/></testcase></testsuite>`;
+    const test = parseJUnit(xml)[0].tests[0];
+    expect(test.quarantineIneligible).toBe(true);
+    const timeout = { status: 'failed', ms: 0, error: 'page.goto: Timeout' };
+    expect(test.attempts).toEqual({
+        error: [timeout],
+        rerunError: [{ status: 'failed', ms: 0, error: 'initial' }, timeout],
+        flakyError: [timeout, { status: 'passed', ms: 0 }],
+    }[tag]);
+});
+
+it.each([199, 3999])('preserves Unicode at the signature and report boundaries (%i)', length => {
+    const prefix = 'x'.repeat(length);
+    const xml = `<testsuite name="cart.spec.js"><testcase name="cart"><failure message="${prefix}😀"/></testcase></testsuite>`;
+    const result = parseJUnit(xml)[0];
+    expect(result.errorSignature).toBe(prefix.slice(0, 200));
+    expect(result.tests[0].attempts[0].error).toBe(length === 199 ? prefix + '😀' : prefix);
 });

@@ -336,7 +336,7 @@ export async function envRecipeSubmitAction(
         } else if (out.outcome === 'active') {
             cliInfo(
                 chalk.green(
-                    'It booted: the environment is active. Commit .kodus/ in a pull request; a committed recipe always wins over a sent one.',
+                    'The environment is active. Submit the full bundle again after changing the recipe or its build files.',
                 ),
             );
         } else if (out.outcome === 'blocked') {
@@ -409,7 +409,7 @@ recipeCommand
 recipeCommand
     .command('submit')
     .description(
-        'Send the recipe and its .kodus/ build files: Kodus sets the environment up from it until a recipe is committed (needs env:fix)',
+        'Replace the saved recipe and build files with this bundle and start setup (needs env:fix)',
     )
     .option(
         '--file <path>',

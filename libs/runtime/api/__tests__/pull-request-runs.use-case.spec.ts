@@ -211,6 +211,13 @@ describe('pull request Run views', () => {
         expect(both).toMatchObject({ regressions: 1, newEndpointErrors: 1, firstRegression: { field: { path: 'items[0].quantity' } } });
         expect(pullRequestRunView(run({ findings: [finding()] }))).not.toHaveProperty('newEndpointErrors');
     });
+
+    it("carries the published check the Run page reads, never an errored Run's stored title", () => {
+        const check = { conclusion: 'neutral' as const, title: 'No request reaches these changes · review them as code' };
+        expect(pullRequestRunView(run({ state: 'partly_tested', check })).check).toEqual(check);
+        expect(pullRequestRunView(run({ state: 'errored', check: { conclusion: 'neutral', title: 'internal: db timeout' } }))).not.toHaveProperty('check');
+        expect(pullRequestRunView(run({ state: 'partly_tested' }))).not.toHaveProperty('check');
+    });
 });
 
 describe('POST /runtime/pull-request-runs/request', () => {
@@ -223,7 +230,7 @@ describe('POST /runtime/pull-request-runs/request', () => {
         };
         const outbox = new FakeOutbox();
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(
             git as any,
             { issue: async () => 'repo-token' },

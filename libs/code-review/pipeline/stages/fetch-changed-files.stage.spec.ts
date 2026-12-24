@@ -6,6 +6,7 @@ import { AutomationStatus } from '@libs/automation/domain/automation/enum/automa
 import { AutomationMessage } from '@libs/automation/domain/automation/enum/automation-status';
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
+import { buildUserPrompt } from '@libs/code-review/infrastructure/agents/prompts/prompt-builder';
 import { KodyRulesScope } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 describe('FetchChangedFilesStage', () => {
@@ -189,6 +190,103 @@ describe('FetchChangedFilesStage', () => {
         ).toHaveBeenCalledTimes(1);
     });
 
+    describe('a custom agent with a spec (#2921)', () => {
+        const SPEC = 'openspec/changes/add-refunds/specs/refunds/spec.md';
+        const withSpec = () => {
+            context.codeReviewConfig.customAgents = [
+                { id: 'refunds', name: 'Refunds', enabled: true } as any,
+            ];
+            context.codeReviewConfig.knowledge = [
+                {
+                    path: 'openspec/changes/**',
+                    kind: 'spec',
+                    linkedTo: [{ agentId: 'refunds' }],
+                },
+            ];
+        };
+        const code = {
+            filename: 'src/refunds/refunds.ts',
+            status: 'modified',
+            patch: '',
+        };
+
+        it('lists every file of the pull request, earlier rounds included, without touching the PR-rule listing', async () => {
+            withSpec();
+            context.lastExecution = { lastAnalyzedCommit: 'sha-prev' };
+            mockPullRequestManagerService.getChangedFilesMetadata
+                .mockResolvedValueOnce([code])
+                .mockResolvedValueOnce([{ filename: SPEC }, code]);
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toEqual([SPEC, code.filename]);
+            expect(result.prFilePaths).toBeUndefined();
+        });
+
+        it('takes the files of a first round, ignored ones included, without a second listing', async () => {
+            withSpec();
+            context.codeReviewConfig.ignorePaths = ['openspec/**'];
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                [{ filename: SPEC, status: 'added', patch: '' }, code],
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toEqual([SPEC, code.filename]);
+            expect(
+                mockPullRequestManagerService.getChangedFilesMetadata,
+            ).toHaveBeenCalledTimes(1);
+        });
+
+        it("falls back to this round's files when the full listing fails", async () => {
+            withSpec();
+            context.lastExecution = { lastAnalyzedCommit: 'sha-prev' };
+            mockPullRequestManagerService.getChangedFilesMetadata
+                .mockResolvedValueOnce([code])
+                .mockRejectedValueOnce(new Error('rate limited'));
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toEqual([code.filename]);
+        });
+
+        it('lists nothing more without a spec linked to an agent', async () => {
+            context.codeReviewConfig.customAgents = [
+                { id: 'refunds', name: 'Refunds', enabled: true } as any,
+            ];
+            context.codeReviewConfig.knowledge = [
+                {
+                    path: 'openspec/changes/**',
+                    kind: 'spec',
+                    linkedTo: [{ agentId: 'someone-else' }],
+                },
+            ];
+            context.lastExecution = { lastAnalyzedCommit: 'sha-prev' };
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                [code],
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toBeUndefined();
+            expect(
+                mockPullRequestManagerService.getChangedFilesMetadata,
+            ).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it('reuses preliminaryFiles from the context instead of fetching', async () => {
         const files = [{ filename: 'src/a.ts', status: 'modified', patch: '' }];
         context.preliminaryFiles = files as any;
@@ -366,6 +464,100 @@ describe('FetchChangedFilesStage', () => {
             'malformed.ts',
         ]);
         expect(result.changedFiles[0]).toEqual(binary);
+    });
+
+    describe('trailing deletion hunks reach the prompt (#3176)', () => {
+        const addHunk = [
+            '@@ -1,3 +1,4 @@',
+            ' import logging',
+            '+import os',
+            ' logger = logging.getLogger(__name__)',
+            ' ',
+        ];
+        const delHunk = [
+            '@@ -40,4 +41,3 @@ def charge(order):',
+            '     except PaymentFailed:',
+            '         logger.exception("Payment failed")',
+            '-        raise',
+            ' ',
+        ];
+        const files = [
+            {
+                filename: 'add_then_del.py',
+                status: 'modified',
+                patch: [...addHunk, ...delHunk].join('\n'),
+            },
+            {
+                filename: 'del_then_add.py',
+                status: 'modified',
+                patch: [...delHunk, ...addHunk].join('\n'),
+            },
+            {
+                filename: 'del_only.py',
+                status: 'modified',
+                patch: delHunk.join('\n'),
+            },
+        ];
+
+        it('puts the added line and the removed line of each file in the user prompt, in source order', async () => {
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                files,
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockImplementation(
+                async (_o, _r, _p, kept) => kept,
+            );
+
+            const result = await stage.execute(context);
+            const prompt = buildUserPrompt(
+                {
+                    remoteCommands: {},
+                    changedFiles: result.changedFiles,
+                    languageResultPrompt: 'en-US',
+                    prNumber: 1,
+                } as any,
+                {
+                    identity: {
+                        name: 'bug-agent',
+                        description: 'x',
+                        goal: 'x',
+                        expertise: [],
+                    },
+                    categoryPrompt: '<Category>bugs</Category>',
+                    categoryLabel: 'bug',
+                    allowedLabels: ['bug'],
+                    supportsMixed: false,
+                } as any,
+            );
+
+            const section = (name: string, next?: string) =>
+                prompt.slice(
+                    prompt.indexOf(`### ${name}`),
+                    next ? prompt.indexOf(`### ${next}`) : undefined,
+                );
+            const addFirst = section('add_then_del.py', 'del_then_add.py');
+            expect(addFirst.indexOf('+import os')).toBeGreaterThan(-1);
+            expect(addFirst.indexOf('-        raise')).toBeGreaterThan(
+                addFirst.indexOf('+import os'),
+            );
+            const delFirst = section('del_then_add.py', 'del_only.py');
+            expect(delFirst.indexOf('-        raise')).toBeGreaterThan(-1);
+            expect(delFirst.indexOf('+import os')).toBeGreaterThan(
+                delFirst.indexOf('-        raise'),
+            );
+            expect(result.changedFiles[2].patchWithLinesStr).toBe(
+                [
+                    "## file: 'del_only.py'",
+                    '@@ -40,4 +41,3 @@ def charge(order):',
+                    '    41      except PaymentFailed:',
+                    '    42          logger.exception("Payment failed")',
+                    '       -        raise',
+                    '    43  ',
+                ].join('\n'),
+            );
+            expect(section('del_only.py')).toContain(
+                result.changedFiles[2].patchWithLinesStr,
+            );
+        });
     });
 
     describe('a patch longer than the line limit (#2206)', () => {

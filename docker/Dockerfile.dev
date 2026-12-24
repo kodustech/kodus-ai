@@ -9,7 +9,7 @@ ARG BUN_VERSION=1.2.12
 # GitHub releases for build-time downloads (prevents flaky 504s during CI).
 FROM docker.io/oven/bun:${BUN_VERSION}-debian AS bun-source
 
-FROM docker.io/library/node:24.23.0-bookworm-slim
+FROM docker.io/library/node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 ARG API_CLOUD_MODE
 ARG RELEASE_VERSION
@@ -46,7 +46,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=private \
       ca-certificates python3 make g++ procps git ripgrep
 
 # Copy the bun binary from the official image and install kodus-graph globally.
-ARG KODUS_GRAPH_VERSION=0.3.0
+ARG KODUS_GRAPH_VERSION=0.3.4
 COPY --from=bun-source /usr/local/bin/bun /usr/local/bin/bun
 RUN bun install -g @kodus/kodus-graph@${KODUS_GRAPH_VERSION}
 

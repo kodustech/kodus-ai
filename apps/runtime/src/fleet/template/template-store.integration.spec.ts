@@ -8,7 +8,7 @@ import { isolatedDatabase } from '../../testing/isolated-database';
 import { PgTemplateSetupRequester } from './pg-template-setup-requester';
 import { templateNameOf } from './template-name';
 import { PgSetupCandidates } from './setup-candidates-store';
-import { PgTemplateStore, StoreTemplateResolver } from './template-store';
+import { PgTemplateStore, StoreTemplateResolver, TEMPLATE_FAILURE_BACKOFF_MS } from './template-store';
 
 // Opt-in: RUNTIME_IT_DATABASE_URL. docs/runtime/host-providers.md §8.2.
 const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'env_templates');
@@ -79,6 +79,66 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await store.fail(at, 'bake_failed');
         await store.begin({ ...at, name: templateNameOf('org-f', 'env-f', fp, 'v2'), cellBase: 'v2' });
         expect(await store.promote(at)).toEqual([templateNameOf('org-f', 'env-f', fp, 'v1')]);
+    });
+
+    it('a stopped platform bake failure holds its key for PLATFORM_BAKE_RETRY_HOURS, then is tried again; a stopped setup failure keeps holding', async () => {
+        const store = new PgTemplateStore(pool);
+        for (const [env, failure, released] of [
+            ['env-ib', 'image_bake_failed:error: bake volume logs_data', true],
+            ['env-legacy', 'bake_failed:error: bake volume logs_data', true],
+            ['env-legacy-src', 'bake_failed:timeout@template', true],
+            ['env-own', 'bake_failed:boot:command_failed: npm start exited 1', false],
+            ['env-own-timeout', 'bake_failed:bake_timeout', false],
+        ] as const) {
+            const fp = '6'.repeat(64);
+            const at = { organizationId: 'org-ib', environmentId: env, poolId: 'p1', fingerprint: fp };
+            for (let i = 0; i < 3; i++) {
+                await store.begin({ ...at, name: templateNameOf('org-ib', env, fp, 'v1'), cellBase: 'v1' });
+                await store.fail(at, failure);
+            }
+            const key = { ...at, cellBase: 'v1' };
+            // What the rebuild pass and a Run's demand pass: past the ordinary backoff, so only the stop can hold the key.
+            const failedAfter = new Date(Date.now() - TEMPLATE_FAILURE_BACKOFF_MS);
+            await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '5 hours' WHERE environment_id = $1`, [env]);
+            expect([env, await store.holds(key, failedAfter)]).toEqual([env, true]);
+            await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '7 hours' WHERE environment_id = $1`, [env]);
+            expect([env, await store.holds(key, failedAfter)]).toEqual([env, !released]);
+        }
+    });
+
+    it('the 6 h retry of a stopped image bake starts a fresh count, so an uncounted failure after it never holds the key for good', async () => {
+        const store = new PgTemplateStore(pool);
+        const fp = '7'.repeat(64);
+        const at = { organizationId: 'org-ib2', environmentId: 'env-ib2', poolId: 'p1', fingerprint: fp };
+        const row = { ...at, name: templateNameOf('org-ib2', 'env-ib2', fp, 'v1'), cellBase: 'v1' };
+        for (let i = 0; i < 3; i++) {
+            await store.begin(row);
+            await store.fail(at, 'image_bake_failed:error');
+        }
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '7 hours' WHERE environment_id = 'env-ib2'`);
+        expect(await store.begin(row)).toBe(true);
+        const count = await pool.query(`SELECT consecutive_failures FROM runtime.runtime_env_templates WHERE environment_id = 'env-ib2'`);
+        expect(count.rows[0].consecutive_failures).toBe(0);
+        await store.fail(at, 'save_failed:provider_500');
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '1 day' WHERE environment_id = 'env-ib2'`);
+        expect(await store.holds({ ...at, cellBase: 'v1' }, new Date(Date.now() - TEMPLATE_FAILURE_BACKOFF_MS))).toBe(false);
+    });
+
+    it('a setup the product refused stops at once and holds every pool and base of the environment until a newer setup or a retry', async () => {
+        const store = new PgTemplateStore(pool);
+        const fp = '7'.repeat(64);
+        const at = { organizationId: 'org-sr', environmentId: 'env-sr', poolId: 'p1', fingerprint: fp };
+        await store.begin({ ...at, name: templateNameOf('org-sr', 'env-sr', fp, 'v1'), cellBase: 'v1' });
+        expect(await store.fail(at, 'setup_refused:setup:token_unavailable: no token')).toEqual({ stopped: 1 });
+        const elsewhere = { organizationId: 'org-sr', environmentId: 'env-sr', poolId: 'p2', fingerprint: '8'.repeat(64), cellBase: 'v2' };
+        const longAgo = new Date(Date.now() - 86_400_000);
+        expect(await store.holds(elsewhere, new Date())).toBe(true);
+        expect(await store.holds(elsewhere, new Date(), longAgo)).toBe(true);
+        expect(await store.holds(elsewhere, new Date(), new Date(Date.now() + 60_000))).toBe(false);
+        expect(await store.holds({ ...elsewhere, environmentId: 'env-other' }, new Date())).toBe(false);
+        expect(await new PgTemplateReader(pool).stoppedFor('org-sr', 'env-sr')).toMatchObject({ failures: 1, reason: 'setup_refused:setup:token_unavailable: no token' });
+        await new PgCommandStore(pool).releaseStoppedTemplates({ organizationId: 'org-sr', environmentId: 'env-sr' });
+        expect(await store.holds(elsewhere, new Date(), longAgo)).toBe(false);
     });
 
     it('the setup request marks only the building row of that environment', async () => {
@@ -235,6 +295,23 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.holds({ ...at, cellBase: 'v29' }, recent)).toBe(true);
     });
 
+    // dev 2026-12-17: the cell base rebuilt under its name with a bake fix; the failure on the old revision kept every Run cold.
+    it('a failure on an older revision of the same cell base backs nothing off; one on the revision now, or of unknown revision, still does', async () => {
+        const store = new PgTemplateStore(pool);
+        const at = { organizationId: 'org-rev', environmentId: 'env-rev', poolId: 'p', fingerprint: 'f'.repeat(64) };
+        const recent = new Date(Date.now() - 1_800_000);
+        await store.begin({ ...at, name: 'n', cellBase: 'kodus-cell', baseRevision: '3', setupHostId: 'tpl-1' });
+        await store.fail(at, 'bake_failed:error: bake volume logs_data');
+        expect(await store.holds({ ...at, cellBase: 'kodus-cell', baseRevision: '4' }, recent)).toBe(false);
+        expect(await store.refreshInFlight({ ...at, cellBase: 'kodus-cell', inputKey: at.fingerprint, baseRevision: '4' }, recent)).toBe(false);
+        expect(await store.holds({ ...at, cellBase: 'kodus-cell', baseRevision: '3' }, recent)).toBe(true);
+        expect(await store.holds({ ...at, cellBase: 'kodus-cell' }, recent)).toBe(true);
+        // The build on the new revision starts its own count of failures.
+        expect(await store.begin({ ...at, name: 'n', cellBase: 'kodus-cell', baseRevision: '4', setupHostId: 'tpl-2' })).toBe(true);
+        const n = await pool.query(`SELECT consecutive_failures FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2`, [at.organizationId, at.environmentId]);
+        expect(Number(n.rows[0].consecutive_failures)).toBe(0);
+    });
+
     // docs/runtime/host-providers.md §8.2.2.
     it('records the main commit a template holds when it turns ready, and reads its age and how far behind main it is', async () => {
         const store = new PgTemplateStore(pool);
@@ -304,6 +381,17 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
     });
 
+    it('backs a passing provider error (try_again) off for minutes, like a save the provider failed', async () => {
+        const store = new PgTemplateStore(pool);
+        const at = { organizationId: 'org-t', environmentId: 'env-t', poolId: 'p', fingerprint: 'd'.repeat(64) };
+        const since30m = () => new Date(Date.now() - 30 * 60_000);
+        await store.begin({ ...at, name: 'n', cellBase: 'v47' });
+        await store.fail(at, 'provider_transient:try_again');
+        expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(true);
+        await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '3 minutes' WHERE org_id = 'org-t'`);
+        expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
+    });
+
     it("names the snapshots no template serves an hour after they stopped serving, never one a live row of another pool names, and counts what the templates hold", async () => {
         const store = new PgTemplateStore(pool);
         const base = { organizationId: 'org-g', environmentId: 'env-g', poolId: 'p', cellBase: 'v47' };
@@ -334,6 +422,39 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         // A row taken over by a new build is not gone any more.
         await store.begin(failed);
         expect((await pool.query(`SELECT snapshot_gone_at FROM runtime.runtime_env_templates WHERE snapshot_name = 'snap-g-f'`)).rows[0].snapshot_gone_at).toBeNull();
+    });
+
+    it("names a purged organization's snapshots once due, counts them as held, and ends each when it is gone (a second removal when a build was in flight)", async () => {
+        const store = new PgTemplateStore(pool);
+        const mine = async () => (await store.strandedSnapshots(100)).filter((n) => n.startsWith('snap-u-')).sort();
+        const queued = async () => (await pool.query(`SELECT snapshot_name, again_at IS NOT NULL AS again, remove_after > now() AS later FROM runtime.runtime_snapshot_removals WHERE snapshot_name LIKE 'snap-u-%' ORDER BY 1`)).rows;
+        const before = await store.savedSnapshots();
+        await pool.query(
+            `INSERT INTO runtime.runtime_snapshot_removals (snapshot_name, remove_after, again_at) VALUES
+               ('snap-u-now', now(), NULL), ('snap-u-later', now() + interval '1 hour', NULL), ('snap-u-twice', now(), now() + interval '3 hours'), ('snap-u-served', now(), NULL)`,
+        );
+        // A template that serves the same name again (the organization came back) is never cut under it.
+        const served = { organizationId: 'org-u', environmentId: 'env-u', poolId: 'p', cellBase: 'v47', fingerprint: 'e1'.repeat(32), name: 'snap-u-served' };
+        await store.begin(served);
+        await store.promote(served);
+        expect(await mine()).toEqual(['snap-u-now', 'snap-u-twice']);
+        expect(await store.savedSnapshots()).toBe(before + 4);
+        // The purged names come before the rest when the pass takes only a few.
+        expect((await store.strandedSnapshots(2)).sort()).toEqual(['snap-u-now', 'snap-u-twice']);
+
+        await store.markSnapshotGone('snap-u-now');
+        await store.markSnapshotGone('snap-u-twice');
+        expect(await mine()).toEqual([]);
+        expect(await queued()).toEqual([
+            { snapshot_name: 'snap-u-later', again: false, later: true },
+            { snapshot_name: 'snap-u-served', again: false, later: false },
+            { snapshot_name: 'snap-u-twice', again: false, later: true },
+        ]);
+        await pool.query(`UPDATE runtime.runtime_snapshot_removals SET remove_after = now() WHERE snapshot_name = 'snap-u-twice'`);
+        expect(await mine()).toEqual(['snap-u-twice']);
+        await store.markSnapshotGone('snap-u-twice');
+        expect((await queued()).map((r) => r.snapshot_name)).toEqual(['snap-u-later', 'snap-u-served']);
+        await pool.query(`DELETE FROM runtime.runtime_snapshot_removals WHERE snapshot_name LIKE 'snap-u-%'`);
     });
 
     it('a failed freshness rebuild backs off, a watchdog-ended one does not, and the ready template keeps serving', async () => {

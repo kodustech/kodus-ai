@@ -1,6 +1,7 @@
 import {
     CreateCheckRunParams,
     FindCheckRunParams,
+    GetCheckRunParams,
     IChecksAdapter,
     UpdateCheckRunParams,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
@@ -17,6 +18,9 @@ export class NullChecksAdapter implements IChecksAdapter {
         return Promise.resolve(true);
     }
     findCheckRun(params: FindCheckRunParams): Promise<string | number | null> {
+        return Promise.resolve(null);
+    }
+    isCheckRunOpen(_params: GetCheckRunParams): Promise<boolean | null> {
         return Promise.resolve(null);
     }
 }

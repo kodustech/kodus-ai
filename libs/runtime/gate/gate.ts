@@ -45,12 +45,19 @@ export interface GateStep {
      * fields hold only `given`; main failing them leaves nothing to compare.
      */
     given?: string;
+    /**
+     * The round's `given` is the sign-in of the probe's role (a login session the Run withholds on both sides once it fails
+     * on either): the probe was not sent for a reason outside the PR's change, so no side's answer is compared.
+     */
+    signInWithheld?: boolean;
     /** A service the cell found exited when this round got no answer (name, exit code, end of its already redacted log). */
-    exited?: { name: string; exitCode: number; logTail: string[] };
+    exited?: { name: string; exitCode: number; logTail: string[]; /** It is the service the probe calls (the ready check's), not a sidecar. */ public?: boolean };
     /** A browser round the cell could not play, and why (a closed category the cell named, never the page's URL). Shown only: no verdict reads it. */
     browserRefusal?: BrowserRefusal;
     /** The round got past its machine.reset: a round whose reset failed never asked whether the app answered. */
     afterReset?: boolean;
+    /** The app was found exited by the ready check, before this round's probe was sent: the request did not cause it. */
+    exitedBeforeProbe?: boolean;
     /** The round got no answer because the cell could not be reached (cell_unavailable): the platform's fault, never the app not answering. */
     cellFault?: boolean;
 }
@@ -135,9 +142,15 @@ export const isDecisiveField = (field: string) => !field.includes('.');
  */
 /** The start of the reason of a probe whose given requests failed on main (report.ts reads it for the uncovered reason). */
 export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the probe was never sent there';
+/** The start of the reason of a probe whose role could not sign in on a side: the role is withheld, the probe not compared. */
+export const SIGN_IN_WITHHELD = 'the sign-in of the probe\'s role failed, so the role is withheld on both sides and the probe was not compared';
 
-/** The start of the reason of a probe both sides refused before its handler ran (report.ts reads it for the uncovered reason). */
+/** The start of the reason of a probe refused before its handler on both sides: the same refusal on both, or a route this PR adds that refuses every round with 401/403 while main, ready, has no such route (decideNewEndpoint; report.ts reads it for the uncovered reason). */
 export const HANDLER_NOT_REACHED = 'the request was refused before the handler on both sides';
+const HANDLER_NOT_REACHED_STATUS = /^\(status (40[1345])\)/;
+/** The status of a reason that starts with {@link HANDLER_NOT_REACHED} (`401`, `403`, `404` or `405`), else undefined. */
+export const handlerNotReachedStatus = (reason: string): string | undefined =>
+    reason.startsWith(`${HANDLER_NOT_REACHED} `) ? HANDLER_NOT_REACHED_STATUS.exec(reason.slice(HANDLER_NOT_REACHED.length + 1))?.[1] : undefined;
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
@@ -263,6 +276,11 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     // The given requests failed on main: the probe never ran there, so nothing on the PR can be compared with it.
     const baseGiven = base.find((s) => s.given !== undefined);
     if (baseGiven) return verdict('inconclusive', `${GIVEN_FAILED_ON_MAIN}: ${baseGiven.given}`);
+    // The sign-in of the probe's role failed on a side (most often the PR's, after main's rounds already ran signed in): the
+    // Run withholds the role, so the probe was not sent there. That is no change the PR made to the probe's data: it is never
+    // read as the given requests failing on the PR.
+    const withheld = [...base, ...pr].find((s) => s.signInWithheld);
+    if (withheld) return verdict('inconclusive', `${SIGN_IN_WITHHELD}: ${withheld.given ?? 'the sign-in did not open'}`);
 
     // Rule 5: lost transport, timeout, OOM or crash.
     const baseHealthy = base.every(healthy);
@@ -511,6 +529,12 @@ export function decideNewEndpoint<D extends GateDecision>(decision: D, steps: Ga
     if (!absentOnBase || prStatuses.some((s) => s === undefined)) return decision;
     const mainSays = base[0].fields.status;
     const prSays = [...new Set(prStatuses)].join('/');
+    // The route this PR adds refuses every round with the same 401 or 403: its handler never ran, so the difference
+    // is the login in front of it, not its behavior. The probe needs a credential (report.ts: not_authenticated).
+    if (new Set(prStatuses).size === 1 && (prStatuses[0] === 401 || prStatuses[0] === 403)) {
+        const { findingKind: _wall, ...walled } = decision;
+        return { ...walled, verdict: 'inconclusive', differingFields: [], reason: `${HANDLER_NOT_REACHED} (status ${prSays}): main has no such route (${mainSays}) and the route this PR adds refused every round, so the probe needs a credential` } as D;
+    }
     if (prStatuses.some((s) => s! >= 500)) {
         return { ...decision, findingKind: 'new_endpoint_error', reason: `a route this PR adds answers ${prSays} on the PR; main has no such route (${mainSays})` } as D;
     }

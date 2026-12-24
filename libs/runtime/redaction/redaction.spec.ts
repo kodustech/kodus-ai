@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { REDACTION_RULES, REDACTION_RULES_SOURCE, redactPatterns } from './redaction';
+import { clipChars, REDACTION_RULES, REDACTION_RULES_SOURCE, redactedOneLine, redactPatterns } from './redaction';
 
 describe('S-51 token-pattern redaction (shared with the cell)', () => {
     it('is the same rule file the Go cell embeds, with the gitleaks commit and MIT notice', () => {
@@ -44,5 +44,30 @@ describe('presigned URL credentials', () => {
         expect(text).not.toContain('ASIA2EXAMPLEEXAMPLE7');
         expect(text).toContain('docker-images-prod.s3.dualstack.us-east-1.amazonaws.com');
         expect(text).toContain('X-Amz-Expires=1200');
+    });
+});
+
+describe('redactedOneLine', () => {
+    it('redacts token patterns, folds lines and clips', () => {
+        const token = 'ghp_' + 'a'.repeat(36);
+        const out = redactedOneLine(`step 4/9 failed\n\tauth ${token}\n` + 'x'.repeat(600), 512)!;
+        expect(out.startsWith('step 4/9 failed auth ')).toBe(true);
+        expect(out).not.toContain(token);
+        expect(out).not.toContain('\n');
+        expect(out.length).toBeLessThanOrEqual(512);
+    });
+
+    it('is undefined for no text', () => {
+        expect(redactedOneLine(undefined, 10)).toBeUndefined();
+        expect(redactedOneLine(' \n ', 10)).toBeUndefined();
+    });
+});
+
+describe('clipChars', () => {
+    it('never cuts an emoji in half', () => {
+        expect(clipChars('ab\u{1F600}cd', 3)).toBe('ab');
+        expect(clipChars('ab\u{1F600}cd', 4)).toBe('ab\u{1F600}');
+        expect(clipChars('abc', 5)).toBe('abc');
+        expect(redactedOneLine('x\u{1F600}', 2)).toBe('x');
     });
 });

@@ -2,6 +2,7 @@ import {
     AstGraphRepository,
     GraphNodeJson,
     GraphEdgeJson,
+    graphCounts,
 } from './astGraph.repository';
 
 /**
@@ -563,5 +564,201 @@ describe('AstGraphRepository — exportSubgraphJsonString', () => {
         );
         const out = await repo.exportSubgraphJsonString('REPO', ['src/a.ts']);
         expect(out).toBe(FALLBACK);
+    });
+});
+
+describe('AstGraphRepository — exportNamedNodesJsonString', () => {
+    it('does not query for no names or no budget', async () => {
+        const query = jest.fn();
+        const repo = makeRepo(query);
+
+        expect(
+            await repo.exportNamedNodesJsonString('REPO', [], ['src/a.ts'], 10),
+        ).toBe('[]');
+        expect(
+            await repo.exportNamedNodesJsonString(
+                'REPO',
+                ['save'],
+                ['src/a.ts'],
+                0,
+            ),
+        ).toBe('[]');
+        expect(query).not.toHaveBeenCalled();
+    });
+
+    it('passes no preferred files, types or directories by default', async () => {
+        const query = jest.fn().mockResolvedValue([{ nodes_json: '[]' }]);
+        const repo = makeRepo(query);
+
+        await repo.exportNamedNodesJsonString('REPO', ['save'], [], 10);
+
+        expect(query.mock.calls[0][1]).toEqual([
+            'REPO',
+            ['save'],
+            [],
+            10,
+            [],
+            [],
+            [],
+            [],
+            [],
+        ]);
+    });
+
+    it('passes [repoId, names, excluded files, limit, preferred files, preferred types, preferred directories, receiver types, signature types] and returns nodes_json', async () => {
+        const query = jest
+            .fn()
+            .mockResolvedValue([{ nodes_json: '[{"name":"save"}]' }]);
+        const repo = makeRepo(query);
+
+        const out = await repo.exportNamedNodesJsonString(
+            'REPO',
+            ['save'],
+            ['src/a.ts'],
+            2000,
+            ['src/order.ts'],
+            ['OrderRepository'],
+            ['src/repositories/'],
+            ['OrderStore'],
+            ['OrderInput'],
+        );
+
+        expect(out).toBe('[{"name":"save"}]');
+        expect(query.mock.calls[0][1]).toEqual([
+            'REPO',
+            ['save'],
+            ['src/a.ts'],
+            2000,
+            ['src/order.ts'],
+            ['OrderRepository'],
+            ['src/repositories/'],
+            ['OrderStore'],
+            ['OrderInput'],
+        ]);
+        const sql = query.mock.calls[0][0].replace(/--.*$/gm, '');
+        // Within a name: the receivers' classes, the signatures' types, the
+        // preferred files, the preferred types (a NULL parent counts as not
+        // preferred), the preferred directories, then the path order.
+        expect(sql).toMatch(
+            /PARTITION BY name\s+ORDER BY \(parent_name = ANY\(\$8::text\[\]\)\) IS TRUE DESC,\s+\(parent_name = ANY\(\$9::text\[\]\)\) IS TRUE DESC,\s+file_path = ANY\(\$5::text\[\]\) DESC,\s+\(parent_name = ANY\(\$6::text\[\]\)\) IS TRUE DESC,\s+EXISTS \(SELECT 1 FROM unnest\(\$7::text\[\]\) dir\s+WHERE starts_with\(file_path, dir\)\) DESC,\s+file_path, line_start/,
+        );
+        expect(sql).toMatch(
+            /WHERE repo_id = \$1\s+AND name = ANY\(\$2::text\[\]\)\s+AND NOT is_test\s+AND kind <> 'Test'\s+AND NOT \(file_path = ANY\(\$3::text\[\]\)\)/,
+        );
+        expect(sql).toMatch(
+            /ORDER BY resolves DESC, rn, name, file_path, line_start\s+LIMIT \$4/,
+        );
+        expect(query.mock.calls[0][0]).not.toContain('ast_edges');
+    });
+
+    it('falls back to an empty array when nodes_json is null', async () => {
+        const repo = makeRepo(
+            jest.fn().mockResolvedValue([{ nodes_json: null }]),
+        );
+        expect(
+            await repo.exportNamedNodesJsonString('REPO', ['save'], [], 10),
+        ).toBe('[]');
+    });
+});
+
+describe('AstGraphRepository — stored edges', () => {
+    const call: GraphEdgeJson = {
+        kind: 'CALLS',
+        source_qualified: 'src/users.ts::createUser',
+        target_qualified: 'src/mailer.ts::send',
+        file_path: 'src/users.ts',
+        line: 3,
+        confidence: 0.9,
+    };
+    const eventEdge: GraphEdgeJson = {
+        kind: 'CALLS',
+        source_qualified: 'src/users.ts::createUser',
+        target_qualified: 'src/listeners.ts::register',
+        file_path: 'src/users.ts',
+        line: 3,
+        confidence: 0.5,
+        provenance: 'heuristic',
+    };
+
+    function makeWritingRepo() {
+        const query = jest.fn(async (_sql: string, params: unknown[]) => ({
+            affected: params.length,
+        }));
+        const manager = {
+            queryRunner: { query },
+            findOneOrFail: jest.fn().mockResolvedValue({
+                uuid: 'REPO',
+                astGraphNodeCount: 0,
+                astGraphEdgeCount: 0,
+            }),
+        };
+        const dataSource = {
+            transaction: jest.fn(async (cb: any) => cb(manager)),
+        } as any;
+        const repo = new AstGraphRepository({} as any, {} as any, dataSource);
+        const edgeParams = () =>
+            query.mock.calls
+                .filter(([sql]) => sql.startsWith('INSERT INTO ast_edges'))
+                .flatMap(([, params]) => params);
+        return { repo, edgeParams };
+    }
+
+    // ast_edges has no provenance column: a stored heuristic edge would
+    // come back from the export as a plain call.
+    it('does not store heuristic edges on a full rebuild', async () => {
+        const { repo, edgeParams } = makeWritingRepo();
+
+        await repo.fullRebuild('REPO', [], [call, eventEdge]);
+
+        expect(edgeParams()).toContain('src/mailer.ts::send');
+        expect(edgeParams()).not.toContain('src/listeners.ts::register');
+    });
+
+    it('does not store heuristic edges on an incremental update', async () => {
+        const { repo, edgeParams } = makeWritingRepo();
+
+        await repo.incrementalUpdate(
+            'REPO',
+            ['src/users.ts'],
+            [],
+            [call, eventEdge],
+        );
+
+        expect(edgeParams()).toContain('src/mailer.ts::send');
+        expect(edgeParams()).not.toContain('src/listeners.ts::register');
+    });
+});
+
+describe('graphCounts', () => {
+    const delta = {
+        replacedAll: false,
+        deletedNodes: 10,
+        deletedEdges: 40,
+        insertedNodes: 12,
+        insertedEdges: 35,
+    };
+
+    it('applies a file-scoped write to the stored counts', () => {
+        expect(
+            graphCounts(
+                { astGraphNodeCount: 1000, astGraphEdgeCount: 5000 },
+                delta,
+            ),
+        ).toEqual({ nodeCount: 1002, edgeCount: 4995 });
+    });
+
+    it('counts only the inserted rows when the write replaced everything', () => {
+        expect(
+            graphCounts(
+                { astGraphNodeCount: 1000, astGraphEdgeCount: 5000 },
+                { ...delta, replacedAll: true },
+            ),
+        ).toEqual({ nodeCount: 12, edgeCount: 35 });
+    });
+
+    it('never goes below zero when the stored counts lag the rows', () => {
+        expect(
+            graphCounts({ astGraphNodeCount: 0, astGraphEdgeCount: 0 }, delta),
+        ).toEqual({ nodeCount: 2, edgeCount: 0 });
     });
 });

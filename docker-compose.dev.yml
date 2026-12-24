@@ -39,6 +39,12 @@ x-app-service-template: &app-service-defaults
         - node_modules_cache:/usr/src/app/node_modules
         - pnpm_store:/usr/src/app/.pnpm-store
         - logs_data:/usr/src/app/logs
+    # The code mount is the whole checkout, and the Runtime's dev material sits in it (.runtime-openbao: the unseal key and every
+    # AppRole; .runtime-certs: the CA key and each service's key). An empty read-only tmpfs covers both in every service, so a
+    # service reads only the files of its own mounts (kodus-api: /certs). A service that sets its own `volumes` still inherits this.
+    tmpfs: &runtime-material-covered
+        - /usr/src/app/.runtime-openbao:ro
+        - /usr/src/app/.runtime-certs:ro
     networks:
         - kodus-backend-services
         - shared-network
@@ -77,13 +83,16 @@ x-runtime-env: &runtime-env
     DBOS_LOG_LEVEL: warn
 
 x-runtime-service-template: &runtime-service-defaults
-    image: node:22.23.4-slim
+    image: node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
     working_dir: /usr/src/app
     volumes:
         - .:/usr/src/app:delegated
         - ${RUNTIME_NODE_MODULES:-./node_modules}:/usr/src/app/node_modules:ro
         - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
         - runtime_streams:/data/runtime-streams
+    # As in the app template: the checkout's .runtime-openbao and .runtime-certs are covered; /certs and, for the hub alone,
+    # /openbao-hub are the mounts these services read.
+    tmpfs: *runtime-material-covered
     restart: unless-stopped
     # The hub and the worker create the kodus_runtime database on boot when it
     # is missing (apps/runtime/src/shared/persistence/runtime-schema.ts ensureDatabase).
@@ -200,6 +209,10 @@ services:
             - API_RUNTIME_ENV_SESSION_URL=${API_RUNTIME_ENV_SESSION_URL:-http://kodus_runtime_worker:3430}
             # Dev and e2e only: the product's Git calls for the Runtime answered from this file (refused in production).
             - API_RUNTIME_DEV_GIT_STUB_FILE=${API_RUNTIME_DEV_GIT_STUB_FILE:-}
+            # Dev only: a PAT-connected org hands the cell its raw PAT (a -dev cell takes it) instead of a
+            # source ticket. Refused in production and cloud mode (repository-download-token.ts devPatDownloadAllowed).
+            # Set false to exercise the source-ticket path locally.
+            - API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=${API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD:-true}
             # GET /runtime/runs/:id/evidence/:stepId signs a 5-minute URL for the
             # evidence server of runtime-worker (its own origin, port 3420).
             - API_RUNTIME_EVIDENCE_BASE_URL=${API_RUNTIME_EVIDENCE_BASE_URL:-http://127.0.0.1:3420}
@@ -222,7 +235,8 @@ services:
             - pnpm_store:/usr/src/app/.pnpm-store
             - logs_data:/usr/src/app/logs
             - runtime_streams:/data/runtime-streams:ro
-            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...). Never the ops-admin AppRole: it stays in .runtime-openbao.
+            # The OpenBao AppRole and CA that openbao/api.env names (/certs/openbao/...): the API's own, which writes and never reads a value back.
+            # Never the hub's AppRole (.runtime-openbao/hub, runtime-hub only) or the ops-admin's (.runtime-openbao).
             - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
 
     worker:
@@ -304,13 +318,15 @@ services:
             - API_RUNTIME_ENABLED=${API_RUNTIME_ENABLED:-true}
             - API_RUNTIME_RUN_TOKEN_SECRET=${API_RUNTIME_RUN_TOKEN_SECRET:-dev-only-runtime-run-token-secret-0000}
             - API_RUNTIME_SECRET_SEAL_KEY=${API_RUNTIME_SECRET_SEAL_KEY:-de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de7de70}
+            # Dev only, as kodus-api: a PAT org's raw PAT to a -dev cell (refused in production and cloud mode).
+            - API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD=${API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD:-true}
             # The PR trigger and the external-findings maintenance read the Run projection
             # (runtime.runtime_runs) read-only, as kodus-api does.
             - API_RUNTIME_DATABASE_READ_URL=${API_RUNTIME_DATABASE_READ_URL:-postgres://${API_PG_DB_USERNAME}:${API_PG_DB_PASSWORD}@db_postgres:5432/kodus_runtime}
 
     # Deep scan worker (#2451) — only the security-scan queue, so a scan's
-    # long model loops never share a process with reviews. Cloud-only
-    # feature: opt-in here, like analytics. Bring it up with
+    # long model loops never share a process with reviews. Alpha (self-hosted
+    # needs ALPHA_FEATURES=true): opt-in here, like analytics. Bring it up with
     # `KODUS_DEV_EXTRAS=security-scan pnpm run docker:start` (or `=extras`).
     worker-security-scan:
         <<: *app-service-defaults
@@ -663,67 +679,6 @@ services:
                     memory: 512M
         logging: *default-logging
 
-    try:
-        # Public PR review demo (try.kodus.io). Opt-in — the default
-        # `pnpm run docker:start` skips it because most backend flows don't
-        # need the marketing-facing surface running. Bring it up with
-        # `docker compose -f docker-compose.dev.yml --profile demo up try`
-        # or include it in the `extras` umbrella for everything-at-once.
-        profiles:
-            - demo
-            - extras
-        build:
-            context: ./apps/try
-            dockerfile: ../../docker/Dockerfile.try.dev
-        container_name: kodus_try
-        depends_on:
-            kodus-api:
-                condition: service_healthy
-        ports:
-            - '${TRY_PORT:-3002}:3002'
-        env_file:
-            # See kodus-api: .env.local is the per-dev override layer.
-            - path: ${ENV_FILE:-.env}
-            - path: .env.local
-              required: false
-        volumes:
-            - ./apps/try:/usr/src/app:delegated
-            - try_node_modules_cache:/usr/src/app/node_modules
-            - try_next_cache:/usr/src/app/.next
-        restart: unless-stopped
-        healthcheck:
-            test:
-                [
-                    'CMD',
-                    'node',
-                    '-e',
-                    "fetch('http://localhost:3002/health').then((res)=>process.exit(res.ok?0:1)).catch(()=>process.exit(1))",
-                ]
-            interval: 30s
-            timeout: 10s
-            retries: 3
-            start_period: 30s
-        networks:
-            - kodus-backend-services
-            - shared-network
-        environment:
-            - CHOKIDAR_USEPOLLING=false
-            - NODE_ENV=development
-            - NEXT_TELEMETRY_DISABLED=1
-            # Inside the compose network the API is reachable as
-            # `kodus-api`, but the browser running outside the network
-            # hits the public host port instead. NEXT_PUBLIC_* is baked
-            # into the client bundle at build time / read in the browser,
-            # so the host-side URL is the correct choice.
-            - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:3001}
-        deploy:
-            resources:
-                limits:
-                    memory: 1G
-                reservations:
-                    memory: 256M
-        logging: *default-logging
-
     #----------------------------------------------------------------
     # Observability & Profiling
     #----------------------------------------------------------------
@@ -767,6 +722,15 @@ services:
         <<: *runtime-service-defaults
         container_name: kodus_runtime_hub
         profiles: ['runtime']
+        volumes:
+            # The template's volumes, and the hub's own.
+            - .:/usr/src/app:delegated
+            - ${RUNTIME_NODE_MODULES:-./node_modules}:/usr/src/app/node_modules:ro
+            - ${RUNTIME_CERTS_DIR:-./.runtime-certs}:/certs:ro
+            - runtime_streams:/data/runtime-streams
+            # The hub's OpenBao AppRole and client certificate (hub.env names /openbao-hub/...), written by scripts/runtime/dev-openbao.sh.
+            # Only this service mounts it: that AppRole mints a read token for any organization, and /certs is every service's.
+            - ${RUNTIME_OPENBAO_DIR:-./.runtime-openbao}/hub:/openbao-hub:ro
         env_file:
             # The hub's OpenBao AppRole (mints the per-claim token a cell reads one org's secrets with), written by
             # scripts/runtime/dev-openbao.sh; absent: claims carry no secret token and a cell drops their secrets.
@@ -832,6 +796,7 @@ services:
             RUNTIME_RELEASE_VERSION: ${RUNTIME_RELEASE_VERSION-development}
             RUNTIME_ENV_DRIVER: hub
             RUNTIME_METRICS_PORT: '9465'
+            RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: ${RUNTIME_SUITE_SHORT_CYPRESS_BATCHES:-0}
             # Previews are off until the preview domain is set (decision 1).
             RUNTIME_PREVIEW_DOMAIN: ${RUNTIME_PREVIEW_DOMAIN:-}
             # Opens the repo and Run tokens the product sends sealed (AES-256-GCM, bound to the Run
@@ -964,6 +929,10 @@ services:
             - evidence-s3
         restart: 'no'
         command: node -r ts-node/register/transpile-only -r tsconfig-paths/register apps/runtime/src/e2e/evidence-bucket.ts
+        volumes:
+            # The code only: it speaks to the bucket with the keys of its environment and reads no certificate.
+            - .:/usr/src/app:delegated
+            - ${RUNTIME_NODE_MODULES:-./node_modules}:/usr/src/app/node_modules:ro
         environment:
             <<: *runtime-env
         depends_on:
@@ -975,8 +944,10 @@ services:
     #   RUNTIME_OPENBAO_UID=$(id -u) docker compose -f docker-compose.dev.yml --profile runtime-secrets up -d runtime-openbao
     # the API loads .runtime-certs/openbao/api.env by itself when it exists (kodus-api env_file). The server's material (unseal key,
     # TLS key, Postgres password, every AppRole id including the break-glass ops-admin's) is in .runtime-openbao (RUNTIME_OPENBAO_DIR),
-    # which only the two OpenBao services mount; .runtime-certs/openbao holds only the CA and the API's and hub's AppRole ids and client certificates, because
-    # the API, hub and worker mount all of .runtime-certs. Storage is the dev Postgres, database
+    # which only the two OpenBao services mount; .runtime-certs/openbao holds only the CA and the API's AppRole ids and client certificate, because
+    # the API, hub, worker, fleet and preview edge mount all of .runtime-certs; the hub's AppRole ids and client certificate are in
+    # .runtime-openbao/hub, which only runtime-hub mounts (/openbao-hub). Both directories sit in the checkout by default, so the two
+    # service templates cover them inside the code mount (their `tmpfs`). Storage is the dev Postgres, database
     # kodus_openbao with its own role; static-key auto-unseal; self-initialized on the first start (KV v2
     # at runtime-kv, the API and injector policies and AppRoles). No root token survives the init.
     # Unmodified upstream image (MPL-2.0), pinned by digest.
@@ -1169,8 +1140,6 @@ volumes:
     logs_data:
     web_node_modules_cache:
     web_next_cache:
-    try_node_modules_cache:
-    try_next_cache:
     pgdata:
     mongodbdata:
     pyroscope-data:

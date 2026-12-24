@@ -199,17 +199,31 @@ describe("Environment page", () => {
     it("a setup in progress opens its steps", () => {
         mockEnvironment.data = env({
             state: "setting_up",
-            setup: setup({ state: "setting_up" as EnvironmentSetup["state"] }),
+            // Asked for now: one past the API's 3 h is no longer on its way (isEnvironmentBusy).
+            setup: setup({ state: "setting_up" as EnvironmentSetup["state"], requestedAt: new Date().toISOString() }),
         });
         render(<EnvironmentDetailPage environmentId="env-1" />);
         expect(fold("Last setup")!.open).toBe(true);
+    });
+
+    // The next step "The setup did not finish" carries the setup (action `setup`), so the header hid its button; but
+    // the card showed only when blocked, busy or never set up, so with a setup record and a request past the API's 3 h
+    // the page offered no way to set up again.
+    it.each([
+        ["a lost rebuild request", { state: "setup_requested" as const, setupRequestedAt: new Date(Date.now() - 4 * 3_600_000).toISOString(), setup: setup() }],
+        ["a setup still running past the API's wait", { state: "setting_up" as const, setup: setup({ state: "setting_up" as EnvironmentSetup["state"], requestedAt: new Date(Date.now() - 4 * 3_600_000).toISOString() }) }],
+    ])("%s with a setup record shows the next step with its one Set up button", (_name, patch) => {
+        mockEnvironment.data = env(patch);
+        render(<EnvironmentDetailPage environmentId="env-1" />);
+        expect(section("Next step")).toHaveTextContent("The setup did not finish");
+        expect(screen.getAllByRole("button", { name: "Set up" })).toHaveLength(1);
     });
 
     it("ready: the simulation, the repository's recipe and what was learned show", () => {
         mockEnvironment.data = env({ setup: setup() });
         mockLessons.data = [{ lessonId: "l1" }];
         render(<EnvironmentDetailPage environmentId="env-1" />);
-        expect(screen.getByText("Build & topology recipe")).toBeVisible();
+        expect(screen.getByText("Environment configuration source")).toBeVisible();
         fireEvent.click(screen.getByRole("link", { name: "Advanced" }));
         expect(fold("Simulate on past PRs")).toHaveAttribute("id", "simulation");
         expect(section("What Kody learned")).toBeInTheDocument();

@@ -6,7 +6,9 @@ import { Inject, Injectable, NotFoundException, Optional, ServiceUnavailableExce
 
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import type { ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
-import type { MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { MACHINE_SIZE_PRESETS, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { machineSizeUnavailable, runsOnOf } from '../../domain/machine-size-plan';
+import { RuntimeMachineCapacity } from '../runtime-machine-capacity.service';
 import type { PreviewSecrets } from '@libs/runtime/contracts/preview';
 import type { EnvironmentLearnRecord, EnvironmentSetupRecord, RuntimeRunProjection } from '@libs/runtime/run';
 import type {
@@ -21,6 +23,7 @@ import type {
 } from '@libs/runtime/contracts/views/environments';
 
 import { effectiveForkPolicy, forkPolicyOf } from '../../domain/fork-policy';
+import { setupRecordAnswering } from '../../domain/setup-in-flight';
 import { effectivePoolSize } from '../../domain/pool';
 import {
     RUNTIME_API_CONFIG,
@@ -157,6 +160,8 @@ export interface EnvironmentSource {
     poolSize?: number | null;
     /** Set only for an environment of the product table: the org's secrets in its previews. */
     previewSecrets?: PreviewSecrets;
+    /** Set only for an environment of the product table: which PRs of its repository need it (null: every PR). */
+    scope?: ProductEnvironment['scope'];
     /** The product table's pool state (policy, activity, applied size, usage), for the pool view. */
     pool?: Pick<ProductEnvironment, 'poolSize' | 'poolPolicy' | 'poolActivityAt' | 'poolAppliedSize' | 'poolUsage'> & Pick<ProductEnvironment, 'environmentId' | 'organizationId'>;
     createdAt?: string;
@@ -187,7 +192,7 @@ export class EnvironmentViewBuilder {
         private readonly setups?: RuntimeEnvironmentSetupReader,
         @Optional()
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config?: Pick<RuntimeApiConfig, 'pool'>,
+        private readonly config?: Pick<RuntimeApiConfig, 'pool'> & Partial<Pick<RuntimeApiConfig, 'machineSize'>>,
         @Optional()
         private readonly poolController?: RuntimePoolController,
         // Required by Nest; a builder made without it (the older tests) lists no repositories.
@@ -199,7 +204,27 @@ export class EnvironmentViewBuilder {
         @Optional()
         @Inject(RUNTIME_TEMPLATE_READER)
         private readonly templates?: RuntimeTemplateReader,
+        // What the org's hosts grant one machine, for the Machine size card; without it only the plan bounds the offer.
+        @Optional()
+        private readonly capacity?: RuntimeMachineCapacity,
     ) {}
+
+    /** The Machine size card's offer: the default preset and the presets it cannot offer, with why. */
+    private async machineSizeOfferOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['machineSizeOffer']> {
+        const plan = this.config?.machineSize;
+        if (!plan) return undefined;
+        const { served, defaultPreset } = this.capacity ? await this.capacity.of(env.organizationId) : { served: null, defaultPreset: null };
+        const unavailable: NonNullable<RuntimeEnvironmentView['machineSizeOffer']>['unavailable'] = {};
+        const runsOn: NonNullable<RuntimeEnvironmentView['machineSizeOffer']>['runsOn'] = {};
+        for (const preset of MACHINE_SIZE_PRESETS) {
+            const why = machineSizeUnavailable(plan, preset, served);
+            if (why) unavailable[preset] = why;
+            // No pool of its own shape yet: placement runs it on the smallest larger one, and the card says so.
+            const on = runsOnOf(preset, served);
+            if (!why && on && on !== preset) runsOn[preset] = on;
+        }
+        return { defaultPreset, unavailable, ...(Object.keys(runsOn).length ? { runsOn } : {}) };
+    }
 
     /** The environment's ready template: the main commit it holds and how old it is. A read that fails says nothing (the screen loses a line, never the environment). */
     private async templateOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['template']> {
@@ -207,12 +232,15 @@ export class EnvironmentViewBuilder {
         return (await this.templates.readyFor(env.organizationId, env.environmentId).catch(() => null)) ?? undefined;
     }
 
-    /** The environment's template that stopped retrying. A read that fails says nothing. */
+    /** The environment's template that stopped retrying, or whose last build failed with none ready. A read that fails says nothing. */
     private async templateRetryOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['templateRetry']> {
         if (!this.templates) return undefined;
         try {
             const stopped = await this.templates.stoppedFor(env.organizationId, env.environmentId);
-            return stopped ? { state: 'stopped', ...stopped } : undefined;
+            if (stopped) return { state: 'stopped', ...stopped };
+            // A failed build with no ready template: the setup is green, yet every Run boots cold until a template is built.
+            const failed = await this.templates.failedFor?.(env.organizationId, env.environmentId);
+            return failed ? { state: 'failed', ...failed } : undefined;
         } catch (e) {
             // The screen loses the hint, never the environment; the failed read is logged, not lost.
             this.logger.warn({
@@ -369,7 +397,7 @@ export class EnvironmentViewBuilder {
         const rows = await (this.setups?.statuses
             ? this.setups.statuses(organizationId, ids)
             : Promise.all(ids.map((id) => this.setups?.get(organizationId, id) ?? null)).then((list) =>
-                  list.filter((r): r is EnvironmentSetupRecord => !!r).map((r) => ({ environmentId: r.environmentId, state: r.state, requestedAt: r.requestedAt, updatedAt: r.updatedAt, ...(r.progress?.updatedAt ? { progressAt: r.progress.updatedAt } : {}) })),
+                  list.filter((r): r is EnvironmentSetupRecord => !!r).map((r) => ({ environmentId: r.environmentId, state: r.state, requestedAt: r.requestedAt, updatedAt: r.updatedAt, ...(r.yieldedRequestedAt ? { yieldedRequestedAt: r.yieldedRequestedAt } : {}), ...(r.progress?.updatedAt ? { progressAt: r.progress.updatedAt } : {}) })),
               )
         ).catch(() => {
             throw new ServiceUnavailableException('The environment setups could not be read. Try again.');
@@ -381,6 +409,7 @@ export class EnvironmentViewBuilder {
             return {
                 environmentId: e.environmentId,
                 ...(state ? { state } : {}),
+                ...(e.setupRequestedAt ? { setupRequestedAt: e.setupRequestedAt } : {}),
                 ...(ours
                     ? { setup: { state: ours.state, requestedAt: ours.requestedAt, updatedAt: ours.updatedAt, ...(ours.progressAt ? { progress: { updatedAt: ours.progressAt } } : {}) } }
                     : {}),
@@ -409,12 +438,18 @@ export class EnvironmentViewBuilder {
             this.templateOf(env),
         ]);
         const latest = mine[0];
-        const [repositories, buildCache, templateRetry] = await Promise.all([
+        const [repositories, buildCache, templateRetry, machineSizeOffer] = await Promise.all([
             this.repositoriesOf(env, ours),
             this.buildCacheOf(env, ours),
             this.templateRetryOf(env),
+            // Only on the environment's own page, where the card is: the list does not read the hosts per environment.
+            withEgress && env.machineSize !== undefined ? this.machineSizeOfferOf(env) : Promise.resolve(undefined),
         ]);
-        const storedRecipe = env.submittedRecipe?.content ?? ours?.recipe?.baseContent ?? ours?.recipe?.content;
+        const setupContent = ours?.recipe?.baseContent ?? ours?.recipe?.content;
+        const storedFiles = env.submittedRecipe?.gitSource?.buildFiles && setupContent
+            ? ours?.recipe?.files
+            : env.submittedRecipe?.files;
+        const storedRecipe = env.submittedRecipe?.gitSource || env.submittedRecipe?.followDefaultBranch ? setupContent : env.submittedRecipe?.content ?? setupContent;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
         const state = effectiveState(env, ours);
@@ -426,9 +461,12 @@ export class EnvironmentViewBuilder {
             ...(env.submittedRecipe
                 ? {
                       recipe: {
-                          content: env.submittedRecipe.content,
-                          ...(env.submittedRecipe.files?.length
-                              ? { files: env.submittedRecipe.files.map((f) => ({ path: f.path, content: f.content })) }
+                          content: storedRecipe ?? '',
+                          ...(storedRecipe == null ? { contentUnavailable: true } : {}),
+                          ...(env.submittedRecipe.gitSource ? { gitSource: env.submittedRecipe.gitSource } : {}),
+                          ...(env.submittedRecipe.followDefaultBranch ? { followDefaultBranch: true } : {}),
+                          ...(storedFiles?.length
+                              ? { files: storedFiles.map((f) => ({ path: f.path, content: f.content })) }
                               : {}),
                           updatedAt: env.submittedRecipe.submittedAt,
                       },
@@ -437,12 +475,15 @@ export class EnvironmentViewBuilder {
             managed: env.managed === true,
             ...(repositories ? { repositories } : {}),
             ...(state ? { state } : {}),
+            ...(env.setupRequestedAt ? { setupRequestedAt: env.setupRequestedAt } : {}),
             ...(env.diagnosticHold !== undefined ? { diagnosticHold: env.diagnosticHold } : {}),
             ...(env.machineSize !== undefined ? { machineSize: env.machineSize } : {}),
+            ...(machineSizeOffer ? { machineSizeOffer } : {}),
             ...(env.forkPullRequests !== undefined
                 ? { forkPullRequests: env.forkPullRequests, effectiveForkPullRequests: effectiveForkPolicy(env.forkPullRequests, repositories?.length ?? 1) }
                 : {}),
             ...(env.previewSecrets !== undefined ? { previewSecrets: env.previewSecrets } : {}),
+            ...(env.scope !== undefined ? { scope: env.scope } : {}),
             // Only an environment of the product table has settings to change.
             ...(this.config && env.pool
                 ? { pool: this.poolView(env.pool as ProductEnvironment) }
@@ -490,6 +531,8 @@ export class EnvironmentViewBuilder {
                           ...(ours.progress ? { progress: ours.progress } : {}),
                           ...(ours.lastActive ? { lastActive: ours.lastActive } : {}),
                           ...(ours.machineSize ? { machineSize: ours.machineSize } : {}),
+                          // What Runs boot at while this setup is not active (setting up, or blocked): the last good setup's size.
+                          ...(ours.state !== 'active' && ours.serving ? { servingMachineSize: ours.serving.machineSize ?? null } : {}),
                           ...(ours.bootTiming ? { bootTiming: ours.bootTiming } : {}),
                           ...(ours.learn ? { learn: learnView(ours.learn) } : {}),
                           // Kody's last rewrite of the recipe for a new version of its instructions: versions, the reason, the outcome.
@@ -530,11 +573,15 @@ export class EnvironmentViewBuilder {
     }
 }
 
-/** The worker's record wins once it answers the latest request (setup_requested → setting_up → active | blocked). */
+/**
+ * The worker's record wins once it answers the latest request (setup_requested → setting_up → active | blocked), the
+ * API's in-flight rule (setupRecordAnswering): an earlier setup is the answer once the requested one ended without a
+ * record of its own, never "Setting up" for ever; one still queued stays requested.
+ */
 const effectiveState = (
     env: Pick<EnvironmentSource, 'setupRequestedAt' | 'state'>,
-    ours: Pick<EnvironmentSetupRecord, 'requestedAt' | 'state'> | null,
-): RuntimeEnvironmentState | undefined => (ours && (!env.setupRequestedAt || ours.requestedAt >= env.setupRequestedAt) ? ours.state : env.state);
+    ours: Pick<EnvironmentSetupRecord, 'requestedAt' | 'state' | 'yieldedRequestedAt'> | null,
+): RuntimeEnvironmentState | undefined => setupRecordAnswering(env, ours)?.state ?? env.state;
 
 /**
  * GET /runtime/environments/status: an environment of the product table, its
@@ -544,6 +591,8 @@ const effectiveState = (
 export interface RuntimeEnvironmentStatusView {
     environmentId: string;
     state?: RuntimeEnvironmentState;
+    /** When the product row last asked for a setup (RuntimeEnvironmentView.setupRequestedAt). */
+    setupRequestedAt?: string;
     setup?: Pick<EnvironmentSetupRecord, 'state' | 'requestedAt' | 'updatedAt'> & { progress?: { updatedAt: string } };
     updatedAt?: string;
 }
@@ -566,6 +615,7 @@ const fromProduct = (e: ProductEnvironment): EnvironmentSource => ({
     machineSize: e.machineSize ?? null,
     forkPullRequests: forkPolicyOf(e.forkPullRequests),
     previewSecrets: e.previewSecrets === 'run' ? 'run' : 'none',
+    scope: e.scope ?? null,
     poolSize: e.poolSize ?? null,
     pool: {
         environmentId: e.environmentId,

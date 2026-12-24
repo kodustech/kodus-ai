@@ -1,7 +1,12 @@
 import { BROWSER_REFUSAL_WORDS } from "@libs/runtime/run/browser-refusal-words";
 
 import type { ProbeVerdict, RuntimeRun, RunUncovered } from "../contracts";
-import { blockerKindLabel, RUN_PATH_OUTCOME_META, type Tone } from "../labels";
+import {
+    blockerKindLabel,
+    isUnreachableOnly,
+    RUN_PATH_OUTCOME_META,
+    type Tone,
+} from "../labels";
 import { baseVersionLabel } from "./base-version";
 import { code, codeList, type RichText } from "./rich-text";
 import type { RunPath, RunPaths } from "./run-paths";
@@ -39,7 +44,7 @@ const UNCOVERED_REASON: Record<RunUncovered["reason"], string> = {
         "The same failure was observed on both versions. This path was exercised but could not be cleared.",
     not_reached: "No request reached it during the test.",
     inconclusive:
-        "The base version answered differently between attempts, so no comparison holds.",
+        "Kody could not get a comparison that holds on both versions. Open the evidence for why.",
     unverified: "Kody could not verify the result.",
     blocker: "Something the app needs was missing.",
 };
@@ -50,7 +55,8 @@ const NO_PROBE_CAUSE_REASON: Record<
     string
 > = {
     plan_failed: "No test for this file: Kody could not make a test plan for this Run.",
-    planner_declined: "No test for this file: Kody judged that no request can reach it.",
+    // A report that carries the planner's closed cause says it (DECLINED_CAUSE_REASON); this is the line of one that does not.
+    planner_declined: "No test for this file: Kody could not test it.",
     explored_no_probe:
         "No test for this file: Kody explored the app but found no request that reaches it.",
     no_probe_submitted: "No test for this file: the test plan had no test for it.",
@@ -59,6 +65,25 @@ const NO_PROBE_CAUSE_REASON: Record<
     // Read only when the entry has no checked service and port; with them untestedReason names the exact recipe line.
     target_not_exposed:
         "No test for this file: the service that serves it is not exposed in the recipe.",
+    // Read only when the entry has no checked service name; with it untestedReason names the service.
+    service_not_booted:
+        "Not tested: this file belongs to a service this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
+};
+
+/** Why the planner declined a file, by its closed cause (the report's declinedCause): fixed words, never the planner's text. */
+const DECLINED_CAUSE_REASON: Record<
+    NonNullable<RunUncovered["declinedCause"]>,
+    string
+> = {
+    no_request_reaches: "No test for this file: Kody judged that no request can reach it.",
+    could_not_trace: "No test for this file: Kody could not find the request that reaches it.",
+    needs_login:
+        "No test for this file: the request that reaches it needs a login and Kody had no Header / Token test account it could use for it. Add or check one under Test Accounts & Auth on the environment page (email and password accounts sign in Flows, not probes).",
+    port_not_target:
+        "No test for this file: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
+    job_only:
+        "No test for this file: only a queue, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so no probe can reach it from outside. Check it by hand, or through the request that enqueues it.",
+    other: "No test for this file: Kody could not test it.",
 };
 
 /** The first try after a reset that hit a cold app, said on the side it happened. */
@@ -87,7 +112,7 @@ const UNDECIDED_REASON: Partial<Record<ProbeVerdict["verdict"], string>> = {
 
 const reasonLabel = (reason: RunUncovered["reason"], baseLabel: string) =>
     reason === "inconclusive"
-        ? `${baseLabel} answered differently between attempts, so no comparison holds.`
+        ? `Kody could not get a comparison that holds on ${baseLabel} and this PR. Open the evidence for why.`
         : UNCOVERED_REASON[reason];
 
 const environmentHref = (environmentId: string) =>
@@ -102,11 +127,25 @@ export const untestedReason = (
     if (!uncovered) return { detail: [UNCOVERED_REASON.no_probe] };
     const blocker = uncovered.blocker;
     if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "not_authenticated")
-        return {
-            detail: [
-                "Not tested: the probe could not authenticate (both versions refused it with 401 or 403). Add a role for these routes in the setup file.",
-            ],
-        };
+        return uncovered.refusedRole
+            ? {
+                  detail: [
+                      `Not tested: Kody sent the ${uncovered.refusedRole} test account and the app refused it with 401 or 403. Its token may have expired or not reach this route.`,
+                  ],
+                  action: {
+                      href: environmentHref(environmentId),
+                      label: "Check the test account",
+                  },
+              }
+            : {
+                  detail: [
+                      "Not tested: the probe could not authenticate (the app refused it with 401 or 403). Add a Header / Token test account under Test Accounts & Auth (email and password accounts sign in Flows, not probes), or a role in the setup file.",
+                  ],
+                  action: {
+                      href: environmentHref(environmentId),
+                      label: "Add a test account",
+                  },
+              };
     if (
         uncovered.reason === "inconclusive" &&
         uncovered.inconclusiveCause === "browser_not_played" &&
@@ -138,6 +177,16 @@ export const untestedReason = (
                 label: "Open the environment",
             },
         };
+    if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "route_not_served")
+        return {
+            detail: [
+                `Not tested: ${baseLabel} and this PR both answered 404 or 405 to a route the changed code declares, so the app Kody booted does not serve it. The recipe may start an older build or another app: set the environment up again, and if it still answers 404 or 405, check the recipe's start command.`,
+            ],
+            action: {
+                href: environmentHref(environmentId),
+                label: "Open the environment",
+            },
+        };
     const target = uncovered.unreachableTarget;
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "target_not_exposed" && target)
         // The same sentence the PR comment says (libs/runtime/contracts/enums.ts exposeNeedSentence); service and port are checked fields.
@@ -155,6 +204,26 @@ export const untestedReason = (
                 href: environmentHref(environmentId),
                 label: `Expose ${target.service}:${target.port}`,
             },
+        };
+    if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "service_not_booted" && uncovered.notBootedService)
+        // The same sentence the PR comment says (render-runtime-comment.ts); the service name is a checked field.
+        return {
+            detail: [
+                "This file belongs to the ",
+                code(uncovered.notBootedService),
+                " service, which this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
+            ],
+            action: {
+                href: environmentHref(environmentId),
+                label: "Open the environment",
+            },
+        };
+    if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "planner_declined" && uncovered.declinedCause)
+        return {
+            detail: [DECLINED_CAUSE_REASON[uncovered.declinedCause]],
+            ...(uncovered.declinedCause === "needs_login"
+                ? { action: { href: environmentHref(environmentId), label: "Open the environment" } }
+                : {}),
         };
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause)
         return { detail: [NO_PROBE_CAUSE_REASON[uncovered.noProbeCause]] };
@@ -215,12 +284,29 @@ export const coverageRows = (
     runPaths: Pick<RunPaths, "paths" | "untested">,
     run: Pick<
         RuntimeRun,
-        "environmentId" | "uncovered" | "probes" | "findings" | "baseBranch"
+        | "environmentId"
+        | "uncovered"
+        | "probes"
+        | "findings"
+        | "baseBranch"
+        | "state"
+        | "check"
     >,
 ): CoverageRow[] => {
     const recordedBaseLabel = baseVersionLabel(run);
+    // A "Review as code" Run stored before reports carried the planner's cause: every file it declined is one no
+    // request reaches (the worker sets that check only then), so its rows say so, as the chip and headline do.
+    const unreachableOnly = isUnreachableOnly(run);
     const uncoveredBy = new Map(
-        (run.uncovered ?? []).map((u) => [u.entryPoint, u]),
+        (run.uncovered ?? []).map((u) => [
+            u.entryPoint,
+            unreachableOnly &&
+            u.reason === "no_probe" &&
+            u.noProbeCause === "planner_declined" &&
+            !u.declinedCause
+                ? { ...u, declinedCause: "no_request_reaches" as const }
+                : u,
+        ]),
     );
     const verdictOf = new Map(
         [...(run.findings ?? []), ...(run.probes ?? [])].map((p) => [

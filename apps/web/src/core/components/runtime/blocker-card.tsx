@@ -8,6 +8,7 @@ import type {
     AppliedBlockerFix,
     BlockerFix,
     BlockerGroup,
+    MachineSizePreset,
 } from "@services/runtime/contracts";
 import { blockerKindLabel } from "@services/runtime/labels";
 import {
@@ -17,9 +18,11 @@ import {
 } from "@services/runtime/model/blockers";
 import { repositoryChangeError } from "@services/runtime/model/environment-repositories";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
+import { machineSizeChoiceLabel } from "@services/runtime/model/machine-size";
 import {
     useAddEnvironmentRepository,
     useApplyBlockerFix,
+    useUpdateEnvironmentSettings,
 } from "@services/runtime/queries";
 import {
     ArrowRightIcon,
@@ -45,6 +48,7 @@ const WHO_LABEL: Record<BlockerFix["who"], string> = {
     dev: "In your repository",
     kody: "Kody",
     settings: "In Kodus",
+    kodus: "Kodus's side",
 };
 /** The chip of a fix made in Kodus's settings (settingsFixLink). */
 const IN_KODUS_LABEL = "In Kodus";
@@ -189,18 +193,111 @@ const MembershipFixRow = ({
     );
 };
 
+/** The size the environment is on and the next larger one the installation offers (machineSizeStepOf). */
+export type MachineSizeStep = {
+    current: MachineSizePreset;
+    next?: MachineSizePreset;
+};
+
+/**
+ * The larger-machine fix as one click: save the next size up, which starts the setup on it (the API answers
+ * machineSizeSetup), the same as choosing it in the Machine size section. On the largest size offered it says so,
+ * and the recipe fix is what is left.
+ */
+export const NextMachineSize = ({
+    environmentId,
+    step,
+    recommended,
+    canApply,
+    setupInFlight,
+}: {
+    environmentId: string;
+    step: MachineSizeStep;
+    recommended: boolean;
+    canApply: boolean;
+    setupInFlight: boolean;
+}) => {
+    const update = useUpdateEnvironmentSettings();
+    const { next } = step;
+    if (!next)
+        return (
+            <p className="text-text-tertiary text-xs">
+                {setupInFlight
+                    ? // Just moved here: whether the build fits is what this setup finds out.
+                      `The environment is being set up on ${machineSizeChoiceLabel(step.current)}. This page updates when it finishes.`
+                    : `${machineSizeChoiceLabel(step.current)} is the largest size available here, so the build has to need less.`}
+            </p>
+        );
+    const label = machineSizeChoiceLabel(next);
+    return (
+        <div className="flex flex-col gap-1.5">
+            <p className="text-text-tertiary text-xs">
+                The environment is on {machineSizeChoiceLabel(step.current)}.
+            </p>
+            <div>
+                <Button
+                    size="sm"
+                    variant={recommended ? "secondary" : "helper"}
+                    leftIcon={<PlayIcon />}
+                    loading={update.isPending}
+                    disabled={!canApply || setupInFlight || update.isSuccess}
+                    onClick={() =>
+                        update.mutate(
+                            { environmentId, machineSize: next },
+                            {
+                                onSuccess: (res) => {
+                                    const outcome = res?.machineSizeSetup;
+                                    toast({
+                                        variant: "success",
+                                        title:
+                                            outcome === "started"
+                                                ? `Setting up on ${label}`
+                                                : `${label} saved`,
+                                        description:
+                                            outcome === "started"
+                                                ? "This page updates when it finishes. Runs use the new size once the setup is done."
+                                                : outcome === "in_flight"
+                                                  ? `A setup is already running, so this one did not start. When it ends, run the setup again to move to ${label}.`
+                                                  : "Run the setup again to boot on it.",
+                                    });
+                                },
+                                onError: (error) =>
+                                    toast({
+                                        variant: "danger",
+                                        title: "Couldn't change the machine size",
+                                        description: runtimeErrorMessage(error, {
+                                            fallback: "Try again in a moment.",
+                                            403: "Only the owner of the organization can change it.",
+                                        }),
+                                    }),
+                            },
+                        )
+                    }>
+                    {setupInFlight
+                        ? SETUP_IN_FLIGHT_LABEL
+                        : `Run the setup on ${label}`}
+                </Button>
+            </div>
+        </div>
+    );
+};
+
 const FixRow = ({
     environmentId,
     signature,
     fix,
     recommended,
     canApply,
+    setupInFlight = false,
+    machineSize,
 }: {
     environmentId: string;
     signature: string;
     fix: BlockerFix;
     recommended: boolean;
     canApply: boolean;
+    setupInFlight?: boolean;
+    machineSize?: MachineSizeStep;
 }) => {
     const apply = useApplyBlockerFix();
     const [pr, setPr] = useState<{ number: number; url: string }>();
@@ -208,6 +305,10 @@ const FixRow = ({
     const [fullAccess, setFullAccess] = useState(false);
     const button = fixButtonLabel(fix);
     const setting = settingsFixLink(fix, environmentId);
+    // A setup already on its way: another click would only start another machine for the same code.
+    const waitsForSetup = setupInFlight && fix.action === "retry_setup";
+    // Only the larger-machine fix: a size the provider account cannot hold asks for a smaller one (id smaller_machine).
+    const resize = fix.id === "bump_machine" ? machineSize : undefined;
 
     const run = (mode?: "passthrough") =>
         apply.mutate(
@@ -252,7 +353,16 @@ const FixRow = ({
                 <p className="text-text-secondary text-sm">{fix.detail}</p>
             )}
             {fix.recipeDiff && <DiffBlock diff={fix.recipeDiff} />}
-            {setting && (
+            {resize && (
+                <NextMachineSize
+                    environmentId={environmentId}
+                    step={resize}
+                    recommended={recommended}
+                    canApply={canApply}
+                    setupInFlight={setupInFlight}
+                />
+            )}
+            {setting && !resize?.next && (
                 <Link
                     href={setting.href}
                     className="flex w-fit items-center gap-1 text-sm">
@@ -284,9 +394,9 @@ const FixRow = ({
                                 )
                             }
                             loading={apply.isPending}
-                            disabled={!canApply}
+                            disabled={!canApply || waitsForSetup}
                             onClick={() => run()}>
-                            {button}
+                            {waitsForSetup ? SETUP_IN_FLIGHT_LABEL : button}
                         </Button>
                         {fix.action === "approve_host" && !fix.id.startsWith("approve_full:") && (
                             <ApproveHostSecondStep
@@ -303,6 +413,9 @@ const FixRow = ({
         </li>
     );
 };
+
+/** The retry button while a setup is requested or running. */
+export const SETUP_IN_FLIGHT_LABEL = "Setting up…";
 
 /** What one click allows, and full access behind a second step with the risk said plainly. */
 export const APPROVE_READS_ONLY_NOTE =
@@ -384,13 +497,19 @@ export const BlockerCard = ({
     environmentId,
     group,
     canApply,
+    setupInFlight = false,
     detailsHref,
+    machineSize,
 }: {
     environmentId: string;
     group: BlockerGroup;
     /** The viewer can manage the environment; otherwise the fixes are shown, not applied. */
     canApply: boolean;
+    /** A setup is requested or running: "Run the setup again" waits for it instead of starting another. */
+    setupInFlight?: boolean;
     detailsHref?: string;
+    /** The environment's size and the next one offered: a larger-machine fix becomes one click. */
+    machineSize?: MachineSizeStep;
 }) => {
     const fixes = group.fixes ?? [];
     const isPlatform = group.kind === "platform";
@@ -495,6 +614,8 @@ export const BlockerCard = ({
                                 fix={fix}
                                 recommended={i === 0}
                                 canApply={canApply}
+                                setupInFlight={setupInFlight}
+                                machineSize={machineSize}
                             />
                         );
                     })}

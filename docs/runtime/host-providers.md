@@ -62,7 +62,7 @@ flowchart LR
 - One enrollment everywhere: a single-use, short-lived `kcf_` token per host, bound to pool, host and the Run, delivered
   by the provider's own channel (agent37's instance `env`). Provider credentials never reach a host.
 - The cell, its isolation driver, the reset in under a second inside the host, and the product are unchanged.
-- Customer data at rest in agent37 (the template) needs legal sign-off; until then an agent37 pool admits only Kodus's org.
+- Which orgs run is decided in the product (release track and plan); an agent37 pool admits every org its scope admits unless it names orgs in `admission.allowOrgs`.
 
 ## 2. What exists
 
@@ -229,7 +229,7 @@ labels:
   arch: x86_64
   tenancy: run               # perRun hosts serve one Run of one org
 weight: 100                  # higher first, when several pools may take a Run
-admission: { allowOrgs: [<kodus org id>] }   # until legal accepts customer data at rest in agent37
+# admission: { allowOrgs: [<org id>] }   # optional: restrict the pool to named orgs
 perRun:
   bootTimeoutSeconds: 900    # create to the provider reporting the host running (agent37 boots measured 6 s to 11 min)
   roomWaitSeconds: 2100      # a create waits this long for room (full account, no machine) before the host fails; the Run queues meanwhile
@@ -297,7 +297,7 @@ The runtime state is three tables in the Runtime database, created by new `RUNTI
 | Table | Writer | Readers | Holds |
 | --- | --- | --- | --- |
 | `runtime_host_pools` | runtime-fleet (`apply` for spec with its class, the loop for status); the hub inserts static pools at registration | worker (placement), hub (pool of a cell), API (screens, read-only role) | scope, provider, lifecycle, spec jsonb (pool and class), `spec_hash`, `cordoned_at`, status: `scalable`, failures, last error |
-| `runtime_hosts` | runtime-fleet | API (read-only), hub (link to the cell) | host id, pool, provider id, state, bound key, `usd_per_hour`, timestamps, last error |
+| `runtime_hosts` | runtime-fleet | API (read-only), hub (link to the cell), worker (`cell_base`, to never compare a Run's sides on different cells) | host id, pool, provider id, state, bound key, `usd_per_hour`, `cell_base` (the base the machine was made from), timestamps, last error |
 | `runtime_host_events` | runtime-fleet | API (read-only) | one row per host transition, reason from a closed set |
 | `runtime_cells` + `pool_id`, `host_id`, `bound_key`, `cordoned_at` | hub (at registration; cordon through its internal route) | everyone | the cell's pool, its host, whether placement skips it |
 | `runtime_cell_sessions` + `pool_id`, `bound_key`, `cordoned_at` | hub (at hello, from the cell row) | worker | as above, for the directory |
@@ -574,6 +574,10 @@ perRun:
 - **Idle expiry.** The host's workflow checks every 15 s and takes the host back (retire, destroy) when `idleMinutes` pass,
   when the environment's template is no longer the one the host was made from (a rebuild), when the template is gone, or
   when the pool no longer has `warm`. None of these is a failure.
+- **Given back for waiting demand.** A reconcile pass that leaves demand waiting for room (a Run, a setup or a shard of
+  another environment, since a ready warm host of the same one was bound first) moves up to that many ready warm hosts to
+  `terminating` (`reclaimWarm`, log `fleet.warm.reclaimed`), with the same compare-and-set as the idle expiry; the host's
+  workflow sees the row on its next read and tears it down. A warm host still booting is left alone. No step is added.
 - **Steps.** Warm hosts run in the same `fleet.perRun:<hostId>` workflow with new step names only (`clock.warm`, `warm:<i>`,
   `warm.expire:<i>`, `warm.extend:<i>`); the steps of a Run host are unchanged, so a deploy needs no `RUNTIME_RELEASE_VERSION`
   bump for them. Change the version only if a release changes an existing step.
@@ -769,7 +773,7 @@ sequenceDiagram
 
 ### 8.2 Host images and environment templates
 
-A Run asked while its environment's template is `building` does not boot a host from the cell base (two cold cells ended `environment_not_prepared`): the Run's perRun host waits for the build (`apps/runtime/src/fleet/per-run-host.ts` `waitForTemplate`), the Run's acquire keeps answering `no_capacity` with the text "waiting for the environment to be prepared", and the host starts from the template once it is `ready`. A build that ends `failed` with the environment's own failure (`bake_failed`: its recipe or setup did not bake) fails the demand `template_failed`, which does not count against the pool's breaker (one organization's setup never stops hosts for the others); any other failure (provider, save, watchdog) keeps the cold boot. The check after the wait reads the template without triggering a build (`TemplateResolver.peek`). A Run that finds no template and no build starts the build itself (`TriggeringTemplateResolver.resolve` awaits `TemplateBuildTrigger.onDemand`, bounded by `BEGIN_WAIT_MS`, until `buildEnvironmentTemplate` has written the `building` row and called `begun`; it never waits for the build), so the host step's `template.build` check right after sees `building` and the first Run of an environment waits too. A suite shard's host never waits, and a Run whose build is refused or held (no bake, failure back-off, org not admitted) keeps the cold boot.
+A Run asked while its environment's template is `building` does not boot a host from the cell base (two cold cells ended `environment_not_prepared`): the Run's perRun host waits for the build (`apps/runtime/src/fleet/per-run-host.ts` `waitForTemplate`), the Run's acquire keeps answering `no_capacity` with the text "waiting for the environment to be prepared", and the host starts from the template once it is `ready`. A build that ends `failed` with the environment's own failure (`bake_failed`: its recipe or setup did not bake) fails the demand `template_failed`, which does not count against the pool's breaker (one organization's setup never stops hosts for the others). A failed image bake (the setup was ready and its bake accepted, then the cell refused `cell.seal` with `bake_failed_<reason>`: stored `image_bake_failed:<reason>[: <detail>]`, or `bake_failed:error`/`timeout`/`cleanup_pending` on rows written before that word, `template-store.ts` `isPlatformBakeFailure`) is Kodus's failure, never the environment's: a Run whose pair shares one host boots it cold, a Run split per side (`/base`, `/pr`) cannot pass cold and fails `template_unavailable` (Kodus's words: nothing to change, tried again automatically; not counted by the breaker; log `fleet.host.template_unavailable` with `alarm: true`). The build logs `template.bake_failed` with `alarm: true`; it counts toward `TEMPLATE_STOP_AFTER_FAILURES` (each try pays a host), and once stopped it is tried again by itself `PLATFORM_BAKE_RETRY_HOURS` (6) after its last failure, where a stopped setup failure waits for a new cell base, fingerprint or retry. Any other failure (provider, save, watchdog) keeps the cold boot. The check after the wait reads the template without triggering a build (`TemplateResolver.peek`). A Run that finds no template and no build starts the build itself (`TriggeringTemplateResolver.resolve` awaits `TemplateBuildTrigger.onDemand`, bounded by `BEGIN_WAIT_MS`, until `buildEnvironmentTemplate` has written the `building` row and called `begun`; it never waits for the build), so the host step's `template.build` check right after sees `building` and the first Run of an environment waits too. A suite shard's host never waits, and a Run whose build is refused or held (no bake, failure back-off, org not admitted) keeps the cold boot.
 
 On agent37, the host image and the environment's warm state are one artifact: an **agent37 template per environment** (a snapshot of a VM, `POST /v1/instances/{id}/snapshot`, `saving` then `ready`).
 
@@ -815,8 +819,8 @@ Rules:
   hosts only when the repository's setup changed.
 - **Customer data at rest in agent37.** A template holds the environment's seeded data and images (a snapshot of the
   VM's whole data disk). The class's `region` (`us` or `eu`) is a field of the host; where agent37 keeps a template's bytes beyond
-  it is not stated here, so until legal signs off an agent37 pool admits only Kodus's org (`admission.allowOrgs`), and the
-  template step refuses any other org.
+  it is not stated here. Which orgs get a template is decided by their setup in the product (release track and plan);
+  a pool that names orgs in `admission.allowOrgs` makes the template step refuse any other org.
 - **CPU.** The agent37 profile runs the cell on `docker-gvisor` and takes no microVM memory snapshot: the template holds
   the disk only, so the host's CPU model does not matter to a restore. (On the previous provider, boat, a Firecracker memory
   snapshot restored only on the CPU it was taken on and no model was promised; measured 2026-12-02, section 13.1.) The cell
@@ -850,6 +854,9 @@ stale files, and falls back to a plain clone when the restore fails
   Dockerfiles, and the compose files the recipe names. The cell base is the other half of a template's identity and was
   already in its row and its name. The product reads the inputs (it holds the repository credentials;
   `build-inputs.reader.ts`) and sends one digest on the setup command (`buildInputsDigest`), which the setup record keeps.
+  It groups up to 50 paths per read, with a 48 MiB budget for file contents. Unknown sizes reserve the full 8 MiB
+  per file. When GitHub's Contents API returns `encoding: none`, the reader fetches the blob by SHA and checks
+  its decoded size. An omitted lockfile body must never hash as an empty file.
   A main push that changes only app source gives the same key, so the template stays and the commit's setup runs as before.
 - **Falls back to the commit.** When the product cannot tell (no listing on the platform, a Git failure, a listed file it
   cannot read, no input files, more than 300), or for a multi-repository environment (its bake is keyed by every
@@ -1229,7 +1236,7 @@ utilization under 20% for a day.
 | Who is root on the host | Our cell, and agent37 (its exec runs commands as the image's default user) and any holder of our agent37 API key | Our cell; AWS as hypervisor | Our cell; whoever has the room | The customer |
 | PR code boundary | The cell's isolation driver (gVisor on the agent37 profile) + nftables + egress on the host; agent37's VM is only the floor | microVM, or gVisor; security group to the egress | microVM or gVisor | As today |
 | Egress | Open at agent37 unless the class sets `agent37.network`: then agent37 enforces an allow list from outside the VM (the class's entries plus the environment's claim hosts, at most 100 in all; domains, `*.domain`, IPv4 and IPv4 CIDR, no IPv6; private ranges always closed), a second fence behind the cell's. Over the limit the create is refused, never sent open or cut | Ours + security groups + DNS firewall (`aws-cell`) | Ours + the site's firewall | Ours + theirs |
-| Data that leaves to the provider | Checkout, build, service data and injected secrets in the Run host's memory and disk while the Run lives, nothing kept after the destroy; the environment template (default branch build, images, seeded data, no secrets, no identity) at rest in agent37's templates, which needs legal sign-off | Same, in our account | Same, on owned hardware | Never leaves the customer |
+| Data that leaves to the provider | Checkout, build, service data and injected secrets in the Run host's memory and disk while the Run lives, nothing kept after the destroy; the environment template (default branch build, images, seeded data, no secrets, no identity) at rest in agent37's templates | Same, in our account | Same, on owned hardware | Never leaves the customer |
 | Provider credential | agent37 key in runtime-fleet only; it can exec on every host, so it is as sensitive as a root key to the fleet: its own agent37 workspace, rotated on a schedule, never logged | runtime-fleet's IAM role, scoped by tag; hosts hold ECR pull only | Provider API key or PXE server, in runtime-fleet only | None |
 | Co-tenancy | Not verified for agent37: the design treats the VM as shared hardware, so the cell's isolation is the boundary | Our instances; one thread per core on shared cells | Ours | Theirs |
 | Blast radius of one host | Every claim on it; with `tenancy: org`, one org | Every claim on it (many orgs on a shared cell) | Same | One org |
@@ -1243,8 +1250,8 @@ Consequences written into the defaults:
 - An agent37 host's instance env carries `KODUS_ENROLL` and nothing else of ours: a single-use token, never an account secret. The
   base's entrypoint unsets it before dockerd and hostinit start, and agent37 never returns env; its exec still inherits it, which is
   why only a single-use token goes there.
-- A pool admits orgs by `admission.allowOrgs` until legal accepts the provider (agent37: DPA and the subprocessor list);
-  Kodus's own org first.
+- A pool admits every org its scope admits; `admission.allowOrgs` optionally restricts it to named orgs. Which orgs run
+  at all is the product's release track and plan.
 
 ### 12.2 The S-cases this touches, and new ones
 
@@ -1325,8 +1332,8 @@ environment template as a provider snapshot), now agent37's (boat was removed 20
 Open, each built with the safe default:
 
 1. **agent37 host size.** `4x32` (4 vCPU, 32 GB, $0.0877/h plus the disk). `4x16` and `8x64` are the other shapes, if a Run needs them.
-2. **Legal for customer data at rest in agent37.** Until signed off, agent37 pools admit only Kodus's org and the template
-   step refuses other orgs.
+2. **Customer data at rest in agent37.** Decided: no per-org list in infra; the product's release track and plan admit
+   an org, and a pool may still name orgs in `admission.allowOrgs`.
 3. **Memory snapshot in the template.** None: the agent37 profile runs `docker-gvisor` and the template holds the disk.
 4. **Which Runs go to agent37.** Only `runtime` Runs (consumer `runtime` with a Run id). Setups, sandboxes and the
    template's own setup run where they run today, or on the template host. On a pool that builds templates, a default-branch

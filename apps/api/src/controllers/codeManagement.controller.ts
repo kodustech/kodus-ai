@@ -233,9 +233,11 @@ export class CodeManagementController {
     @Post('/repositories')
     @UseGuards(PolicyGuard)
     @CheckPolicies(
+        // The same grant as the other writes of a connection's repository
+        // selection (the selection mode, removing a repository).
         checkPermissions({
             action: Action.Create,
-            resource: ResourceType.CodeReviewSettings,
+            resource: ResourceType.GitSettings,
         }),
     )
     @ApiOperation({
@@ -260,7 +262,60 @@ export class CodeManagementController {
             deferWebhooks?: boolean;
         },
     ) {
-        return this.createRepositoriesUseCase.execute(body);
+        // Field by field: the use case also takes options that only callers
+        // inside the API may set.
+        return this.createRepositoriesUseCase.execute({
+            repositories: body?.repositories,
+            teamId: body?.teamId,
+            connectionId: body?.connectionId,
+            type: body?.type,
+            deferWebhooks: body?.deferWebhooks,
+        });
+    }
+
+    @Post('/repositories/remove')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Delete,
+            resource: ResourceType.GitSettings,
+        }),
+    )
+    @ApiOperation({ summary: 'Remove one repository from a manual selection' })
+    public async removeRepository(
+        @Body()
+        body: {
+            teamId: string;
+            connectionId: string;
+            repositoryId: string | number;
+        },
+    ) {
+        const repositoryId =
+            typeof body?.repositoryId === 'string' ||
+            typeof body?.repositoryId === 'number'
+                ? String(body.repositoryId)
+                      .replace(/\p{Cf}/gu, '')
+                      .trim()
+                : '';
+        if (
+            typeof body?.teamId !== 'string' ||
+            !body.teamId ||
+            typeof body.connectionId !== 'string' ||
+            !body.connectionId ||
+            !repositoryId
+        ) {
+            throw new BadRequestException(
+                'Team, connection and repository are required.',
+            );
+        }
+        const connectionId = await this.memberListConnection(body.connectionId);
+        const result = await this.createRepositoriesUseCase.execute(
+            { teamId: body.teamId, connectionId },
+            repositoryId,
+        );
+        if (!result.status) throw new BadRequestException(result.message);
+        return result;
     }
 
     @Get('/repository-selection')

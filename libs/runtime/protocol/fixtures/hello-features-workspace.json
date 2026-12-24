@@ -69,7 +69,12 @@
         "browserRefusal",
         "claimMemoryPeak",
         "vaultRelay",
-        "uploadForm"
+        "uploadForm",
+        "hubSource",
+        "linkSource",
+        "bakeFailureDetail",
+        "submodules",
+        "loginSessions"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

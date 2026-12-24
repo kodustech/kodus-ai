@@ -77,10 +77,141 @@ describe('neutralReasonOf', () => {
     });
 });
 
-it.each(['strict','default'] as const)('suppresses only quarantined assertion failures under %s', gate => {
-    const options = {gate,quarantinedSpecs:new Set(['a.cy.ts'])};
-    expect(suiteVerdictOf(input([t('regression'),t('failed_unconfirmed')],options)).state).toBe('passed');
-    expect(suiteVerdictOf(input([t('regression',{},'b')],options)).causes).toEqual(['regression']);
-    expect(suiteVerdictOf(input([t('unclassified',{reason:'infra'})],options)).causes).toEqual(['infra_red']);
-    expect(suiteVerdictOf(input([],{...options,ranCount:0})).causes).toEqual(['nothing_ran']);
+it.each(['strict', 'default'] as const)(
+    'suppresses only quarantined assertion failures under %s',
+    (gate) => {
+        const options = {
+            gate,
+            quarantinedTests: new Map([
+                ['a.cy.ts', [{ title: 'a.cy.ts works', signature: 'known' }]],
+            ]),
+        };
+        expect(
+            suiteVerdictOf(
+                input(
+                    [
+                        t('flaky', { prSignature: 'known' }),
+                        t('failed_unconfirmed', { prSignature: 'known' }),
+                    ],
+                    options,
+                ),
+            ).state,
+        ).toBe('passed');
+        expect(
+            suiteVerdictOf(input([t('regression', {}, 'b')], options)).causes,
+        ).toEqual(['regression']);
+        expect(
+            suiteVerdictOf(
+                input([t('unclassified', { reason: 'infra' })], options),
+            ).causes,
+        ).toEqual(['infra_red']);
+        expect(
+            suiteVerdictOf(input([], { ...options, ranCount: 0 })).causes,
+        ).toEqual(['nothing_ran']);
+    },
+);
+
+describe('test and signature scoped quarantine', () => {
+    const known = new Map([
+        [
+            'checkout.cy.ts',
+            [{ title: 'coupon', signature: 'AssertionError: coupon expired' }],
+        ],
+    ]);
+    const firstPass = [{ spec: 'checkout.cy.ts', status: 'failed' }];
+    const red = (
+        title: string,
+        signature: string,
+        over: Partial<ClassifiedTest> = {},
+    ) =>
+        t(
+            'regression',
+            { title, prSignature: signature, ...over },
+            'checkout.cy.ts',
+        );
+    it('blocks confirmed regressions even when a known signature matches', () => {
+        const v = suiteVerdictOf(
+            input([red('coupon', 'AssertionError: coupon expired')], {
+                quarantinedTests: known,
+                firstPass,
+                gate: 'strict',
+            }),
+        );
+        expect(v).toEqual({ state: 'failed', causes: ['regression'] });
+        expect(
+            suiteVerdictOf(
+                input(
+                    [
+                        red('coupon', 'AssertionError: coupon expired'),
+                        red('payment', 'AssertionError: payment declined'),
+                    ],
+                    { quarantinedTests: known, firstPass, gate: 'strict' },
+                ),
+            ).causes,
+        ).toContain('regression');
+    });
+    it('blocks a different signature on the same test and refuses missing identity', () => {
+        for (const candidate of [
+            red('coupon', 'AssertionError: payment declined'),
+            red('coupon', ''),
+            red('', 'AssertionError: coupon expired'),
+        ])
+            expect(
+                suiteVerdictOf(
+                    input([candidate], {
+                        quarantinedTests: known,
+                        firstPass,
+                        gate: 'strict',
+                    }),
+                ).state,
+            ).toBe('failed');
+    });
+    it('never hides infra, timeout, or a test that did not run', () => {
+        for (const candidate of [
+            t(
+                'unclassified',
+                {
+                    title: 'coupon',
+                    reason: 'infra',
+                    prSignature: 'AssertionError: coupon expired',
+                },
+                'checkout.cy.ts',
+            ),
+            t(
+                'unclassified',
+                {
+                    title: 'coupon',
+                    reason: 'timeout',
+                    prSignature: 'AssertionError: coupon expired',
+                },
+                'checkout.cy.ts',
+            ),
+            t(
+                'unclassified',
+                {
+                    title: 'coupon',
+                    reason: 'not_run',
+                    prSignature: 'AssertionError: coupon expired',
+                },
+                'checkout.cy.ts',
+            ),
+            red('coupon', 'AssertionError: coupon expired', { timedOut: true }),
+        ])
+            expect(
+                suiteVerdictOf(
+                    input([candidate], {
+                        quarantinedTests: known,
+                        firstPass,
+                        gate: 'strict',
+                    }),
+                ).state,
+            ).toBe('failed');
+    });
+    it('does not interpret a legacy spec quarantine as a test exception', () => {
+        const legacy = {
+            ...input([red('coupon', 'AssertionError: coupon expired')], { firstPass, gate: 'strict' }),
+            quarantinedSpecs: new Set(['checkout.cy.ts']),
+        };
+        expect(suiteVerdictOf(legacy).state).toBe('failed');
+    });
 });

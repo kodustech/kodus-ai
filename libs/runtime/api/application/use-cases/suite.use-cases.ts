@@ -13,6 +13,8 @@ import {
     RUNTIME_ENVIRONMENT_SETUP_READER,
     RUNTIME_GIT_PORT,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
+    RUNTIME_ORG_REPOSITORIES,
+    type RuntimeOrgRepositories,
     type Clock,
     type ProductEnvironmentStore,
     type RuntimeApiConfig,
@@ -21,13 +23,20 @@ import {
 } from '../../domain/ports';
 import { RUNTIME_SUITE_READER, type RuntimeSuiteReader, type StoredSuiteRun } from '../../domain/suite';
 import { environmentSuiteView, runSuiteView } from '../../domain/suite-view';
-import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
+import { environmentRepositoryIds, RuntimeEnvironmentMembers, supportsGitHubCi } from '../environment-members.service';
 import { signedEvidenceUrlOf } from '../evidence-url';
 import { RuntimeRunAccessService, type RuntimeAuthorization } from '../run-access.service';
-import { suiteDeclarationAt } from '../suite-recipe';
+import { suiteBatchOf, suiteShardCeiling, type RecipeSuite } from '@libs/runtime/protocol/recipe';
+import { suiteTuningHints, type SuiteTuningHint } from '@libs/runtime/suite/tuning';
+import { createLogger } from '@libs/core/log/logger';
+
+import { suiteSourceAt, suiteTuningHonored, type SuiteSetup, type SuiteSource } from '../suite-recipe';
 import { RuntimeSuiteRetrier } from '../suite-retrier.service';
+import { RuntimeSuiteRequester } from '../suite-requester.service';
 import { RuntimeSuiteSelection } from '../suite-selection.service';
 import { orgOf, validId } from './environment-view';
+
+const tuningLogger = createLogger('RuntimeSuiteTuning');
 
 /** The red specs of the first pass: what "Re-run failed" runs again. */
 const RED = new Set(['failed', 'infra', 'not_run']);
@@ -137,6 +146,7 @@ export class GetRuntimeEnvironmentSuiteUseCase {
         @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit'>,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups: Pick<RuntimeEnvironmentSetupReader, 'get'>,
         @Inject(RUNTIME_API_CONFIG) private readonly config: Pick<RuntimeApiConfig, 'suiteCi'>,
+        @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
     ) {}
 
     async execute(input: { user: Partial<IUser>; environmentId: string }): Promise<RuntimeEnvironmentSuiteView> {
@@ -144,24 +154,76 @@ export class GetRuntimeEnvironmentSuiteUseCase {
         const setup = await this.setups.get(env.organizationId, env.environmentId);
         const mainSha = setup?.sha;
         const repo = { organizationId: env.organizationId, teamId: env.teamId, repositoryId: env.repositoryId, repositoryName: env.repositoryName };
-        const [recipe, selection, lastBaseline, baselineRequest] = await Promise.all([
-            mainSha ? suiteDeclarationAt(this.git, repo, mainSha, setup) : undefined,
+        const [found, selection, lastBaseline, baselineRequest, github] = await Promise.all([
+            mainSha ? suiteSourceAt(this.git, repo, mainSha, setup) : undefined,
             this.reader.selectionState(env.organizationId, env.environmentId),
             this.reader.lastBaseline(env.organizationId, env.environmentId),
             this.reader.lastBaselineRequest(env.organizationId, env.environmentId),
+            this.repositories && supportsGitHubCi(env, this.repositories),
         ]);
         const braked = (selection.off && selection.offBy !== 'person') || selection.fullPrsLeft > 0;
         const miss = braked ? await this.reader.lastMiss(env.organizationId, env.environmentId, selection.reenabledAt) : null;
+        const recipe = found ? declaredSuite(found.suite, found.source, setup) : undefined;
+        const hints = found ? await this.hintsFor(env.organizationId, env.environmentId, found.suite, recipe!.tuning === 'declared') : [];
         return environmentSuiteView({
             environmentId: env.environmentId,
-            ...(recipe ? { recipe: { runner: recipe.runner, specs: recipe.specs, command: recipe.command, ...(recipe.cwd ? { cwd: recipe.cwd } : {}), ...(recipe.results?.junit ? { results: { junit: recipe.results.junit } } : {}), ...(recipe.shards !== undefined ? { shards: recipe.shards } : {}), gate: recipe.gate, baseline: recipe.baseline } } : {}),
+            ...(recipe ? { recipe } : {}),
+            ...(hints.length ? { hints } : {}),
             lastBaseline,
             baselineRequest,
             selection,
             miss,
-            ci: { setting: env.suiteCi ?? null, deployment: !!this.config.suiteCi },
+            ci: { github, policy: env.suiteCiPolicy, events: env.suiteCiEvents, setting: env.suiteCi ?? null, deployment: !!this.config.suiteCi },
         });
     }
+
+    /** The measured hints for the declared suite; none when nothing is measured, or the read fails (the screen still loads). */
+    private async hintsFor(organizationId: string, environmentId: string, suite: RecipeSuite, honored: boolean): Promise<SuiteTuningHint[]> {
+        if (!this.reader.specStatsSummary) return [];
+        const stats = await this.reader.specStatsSummary(organizationId, environmentId).catch((error: unknown) => {
+            tuningLogger.warn({ message: 'suite tuning stats unreadable', context: 'GetRuntimeEnvironmentSuiteUseCase', error: error instanceof Error ? error : new Error(String(error)), metadata: { organizationId, environmentId } });
+            return null;
+        });
+        if (!stats) return [];
+        return suiteTuningHints({
+            ...stats,
+            recipe: {
+                honored,
+                ...(suite.shards !== undefined ? { shards: suite.shards } : {}),
+                ...(suite.timeoutSeconds?.shard !== undefined ? { shardTimeoutSeconds: suite.timeoutSeconds.shard } : {}),
+                ...(suite.timeoutSeconds?.spec !== undefined ? { specTimeoutSeconds: suite.timeoutSeconds.spec } : {}),
+                ...(suite.batch?.specs !== undefined ? { batchSpecs: suite.batch.specs } : {}),
+            },
+        });
+    }
+}
+
+/**
+ * The suite block as Settings shows it: what the recipe declares, where it was read, and whether its tuning keys apply. One rule for
+ * every source (the repository file, a recipe saved in Kodus as Cloud or Git configuration, an inferred or authored one), the same the
+ * worker applies when it runs the suite.
+ */
+export function declaredSuite(suite: RecipeSuite, source: SuiteSource, setup?: SuiteSetup) {
+    const honored = suiteTuningHonored(source, setup);
+    const batch = suiteBatchOf(suite.batch, honored);
+    const origin = source === 'environment' ? setup?.recipe?.origin : undefined;
+    return {
+        runner: suite.runner,
+        specs: suite.specs,
+        command: suite.command,
+        ...(suite.cwd ? { cwd: suite.cwd } : {}),
+        ...(suite.results?.junit ? { results: { junit: suite.results.junit } } : {}),
+        ...(suite.shards !== undefined ? { shards: suite.shards } : {}),
+        gate: suite.gate,
+        baseline: suite.baseline,
+        source,
+        ...(origin ? { origin } : {}),
+        tuning: (honored && (suite.shards !== undefined || batch) ? 'declared' : 'automatic') as 'declared' | 'automatic',
+        maxHosts: suiteShardCeiling(suite.shards, honored),
+        ...(batch ? { batch } : {}),
+        ...(suite.timeoutSeconds?.spec !== undefined ? { specTimeoutSeconds: suite.timeoutSeconds.spec } : {}),
+        ...(suite.timeoutSeconds?.shard !== undefined ? { shardTimeoutSeconds: suite.timeoutSeconds.shard } : {}),
+    };
 }
 
 /**
@@ -181,5 +243,37 @@ export class ResumeSuiteSelectionUseCase {
         const env = await environmentFor(this.environments, this.authorization, this.members, input.user, input.environmentId, Action.Manage);
         await this.selection.set({ user: input.user, organizationId: env.organizationId, environmentId: env.environmentId, selection: 'on' });
         return { state: 'requested' };
+    }
+}
+
+/** A private CI measurement on a pinned PR head: no check, no supersede, no quarantine or timing writes. The result is read back from the same environment. */
+@Injectable()
+export class SuiteBenchmarkUseCase {
+    constructor(
+        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'get'>,
+        @Inject(AuthorizationService) private readonly authorization: RuntimeAuthorization,
+        @Inject(RuntimeEnvironmentMembers) private readonly members: RuntimeEnvironmentMembers,
+        @Inject(RuntimeSuiteRequester) private readonly requester: Pick<RuntimeSuiteRequester, 'requestCi'>,
+        @Inject(RUNTIME_SUITE_READER) private readonly reader: Pick<RuntimeSuiteReader, 'get'>,
+    ) {}
+
+    async start(input: { user: Partial<IUser>; environmentId: string; body: {
+        requestId: string; prNumber: number; headSha: string; maxShards: number; reuseRunner?: boolean; specs?: string[];
+    } }) {
+        const environment = await environmentFor(this.environments, this.authorization, this.members, input.user, input.environmentId, Action.Manage);
+        const { prNumber, headSha, requestId, maxShards, reuseRunner, specs } = input.body;
+        const outcome = await this.requester.requestCi({
+            environment, prNumber, expectedHead: headSha, askedBy: requestId,
+            benchmark: { maxShards, reuseRunner: reuseRunner ?? false, ...(specs ? { specs } : {}) },
+        });
+        if (outcome.status === 'skipped') throw new ConflictException(outcome.reason);
+        return { ...outcome, publish: false };
+    }
+
+    async result(input: { user: Partial<IUser>; environmentId: string; suiteRunId: string }) {
+        const env = await environmentFor(this.environments, this.authorization, this.members, input.user, input.environmentId, Action.Manage);
+        const stored = validId(input.suiteRunId) ? await this.reader.get(env.organizationId, input.suiteRunId) : null;
+        if (!stored?.run.benchmark || stored.run.organizationId !== env.organizationId || stored.run.environmentId !== env.environmentId || stored.run.repositoryId !== env.repositoryId) throw new NotFoundException('Benchmark not found');
+        return { ...runSuiteView(stored), benchmark: stored.run.benchmark, publish: false };
     }
 }

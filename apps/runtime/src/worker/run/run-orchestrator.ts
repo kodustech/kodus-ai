@@ -1,11 +1,12 @@
 
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { analyzeDiff, type DiffAnalysis } from '@libs/runtime/entry-points/diff-analysis';
+import { keepsItsPathAndContent } from '@libs/runtime/entry-points/no-effect';
 import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contracts/limits';
 import { EXERCISED_LINES_LIMITS, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
 import { exercisedSummaryOf } from '@libs/runtime/run/exercised-lines';
 import { isKeptCheckNotRun } from '@libs/runtime/contracts/kept-check';
-import type { ReportExercised } from '@libs/runtime/run/run-report';
+import { declinedCauseOf, type ReportExercised } from '@libs/runtime/run/run-report';
 import type { RunCapacityTimeline, RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 import { AcquireRequest, Blocked, buildCacheLogFields, cacheNotReaching, Claim, isBlocked, isCapacityWait, readyDeadlineOf, readyTimeoutMinutes } from '@libs/runtime/environment';
 import {
@@ -14,11 +15,12 @@ import {
     markUnbackedClaims,
 } from '@libs/runtime/gate';
 import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
-import type { IntentProbe } from '@libs/runtime/contracts/run-plan';
+import type { DeclinedCause, IntentProbe } from '@libs/runtime/contracts/run-plan';
 import { hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from '@libs/runtime/planner/intent-author';
 import {
     canTransition,
     decideRunVerdict,
+    onlyUnreachableLeft,
     NOTHING_TO_TEST,
     type BootFacts,
     blockerAliasOf,
@@ -45,6 +47,7 @@ import {
     VerdictState,
 } from '@libs/runtime/run';
 import { bootFailureOf, deniedHostsBootFailureOf, type RunBootFailure } from '@libs/runtime/run/boot-failure';
+import { testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 import { prOnlyDeniedHosts } from '@libs/runtime/blockers/catalog';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { ATTR, withRunSpan } from '@libs/runtime/telemetry';
@@ -55,7 +58,7 @@ import { RunPlanRequestRefusedError } from '../agent/http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
 import type { AgentPlan } from '../agent/runtime-agent';
 import { loginOfRecipe, rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
-import { Canary, canaryLeakSite, containsCanary, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
+import { Canary, canaryLeakSite, containsCanary, isCanaryLeak, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
 import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
 import { runPlannedTests, TestRun } from '../intent/test-runs';
@@ -77,14 +80,18 @@ import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck } from './kept-checks';
 import { planReportOf } from './plan-report';
-import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, uncoveredOf, unreachableTargetOf, buildReport, observedOf, replayOf } from './report';
+import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, uncoveredNotCompared, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, attributeToNotBootedServices, uncoveredOf, unreachableTargetOf, buildReport, observedOf, replayOf } from './report';
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
+import { attachLoginSessions, precheckLogins } from './login-sessions';
+import { learnLogin } from '../agent/login-learner';
+import { workerLoginLoop } from '../agent/login-model-loop';
+import { CanaryLeakError } from '../canary/canary';
 import { replayIntentProbes, replayKeptChecks, replayProbes } from './replay-probes';
 import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
-import { addTokens, finishedLine, newTally, phaseLine, type RunTally } from './run-log';
+import { addTokens, declinedCountsOf, finishedLine, newTally, phaseLine, tallyProbeCounts, type RunTally } from './run-log';
 import { type EarlyPlan, type FirstBaseRounds, type FirstSide, planWhileThePrBoots, prBuildBegun } from './early-plan';
 import { DEFAULT_SHARD_TIMEOUT_MS } from '../suite/suite-config';
 import { RERUN_TIMEOUT_MS } from '../suite/suite-engine';
@@ -369,8 +376,9 @@ async function withRound(deps: RunDeps, req: RuntimeRunRequested, side: 'base' |
     if (!deps.roundSnapshots || !deps.env.snapshotRound || isBlocked(b.claim)) return b;
     const r = await deps.env.snapshotRound(b.claim.claimId, stableStepId(req.runId, req.attempt, `round:${side}:${attempt}`));
     if ('code' in r) {
-        // A cell that keeps no memory snapshots (gVisor) answers this for every Run: not a warning.
-        deps.log?.info({ msg: 'run.round.none', runId: req.runId, side, claimId: b.claim.claimId, code: r.code });
+        // A cell that keeps no memory snapshots (gVisor) answers snapshot_unavailable for every Run: not a warning. Every reset of
+        // the side is then a full compose restart; a lost link (transport_lost) is told apart from it.
+        deps.log?.info({ msg: 'run.round.none', runId: req.runId, side, claimId: b.claim.claimId, code: r.code, ...(r.code === 'snapshot_unavailable' ? { cause: r.cause, ...(r.refusal ? { refusal: r.refusal } : {}) } : {}) });
         return b;
     }
     deps.log?.info({ msg: 'run.round', runId: req.runId, side, claimId: b.claim.claimId, ms: r.ms });
@@ -631,10 +639,18 @@ export interface PublishContext {
     securityViolation?: SecurityViolation;
 }
 
-/** What the check of this Run reads besides its verdict: a security violation, and the org's choice for a partly tested Run. */
-const checkOptionsOf = (req: Partial<Pick<RuntimeRunRequested, 'partlyTestedCheck'>>, ctx: Pick<PublishContext, 'securityViolation'>): CheckOptions => ({
+/**
+ * What the check of this Run reads besides its verdict: a security violation, the org's choice for a partly tested Run,
+ * and how many of the PR's entry points the projection's probes compared (the count the lists and the Run page read).
+ */
+const checkOptionsOf = (
+    req: Partial<Pick<RuntimeRunRequested, 'partlyTestedCheck'>>,
+    ctx: Pick<PublishContext, 'securityViolation'>,
+    projection: Pick<RuntimeRunProjection, 'findings' | 'probes'> | null | undefined,
+): CheckOptions => ({
     securityViolation: !!ctx.securityViolation,
     ...(req.partlyTestedCheck ? { partlyTestedCheck: req.partlyTestedCheck } : {}),
+    testedEntryPoints: testedEntryPointCount([...(projection?.findings ?? []), ...(projection?.probes ?? [])]),
 });
 
 export async function publish(
@@ -651,7 +667,7 @@ export async function publish(
     return deps.step('publish', async (): Promise<string[]> => {
         const at = deps.now().toISOString();
         const stored = await deps.projection.get(req.runId);
-        const computed = checkConclusionFor(state, verdict as any, reason, { ...checkOptionsOf(req, ctx), ...(stored?.timeoutCause ? { timeoutCause: stored.timeoutCause } : {}) });
+        const computed = checkConclusionFor(state, verdict as any, reason, { ...checkOptionsOf(req, ctx, stored), ...(stored?.timeoutCause ? { timeoutCause: stored.timeoutCause } : {}) });
         const check = { ...computed, title: redactCanaries(computed.title, canaries) };
         await deps.projection.upsert(req.runId, { publishStartedAt: at, check });
         // Simulation and external verification have no publication authority or product target.
@@ -664,7 +680,10 @@ export async function publish(
         // Run has no request at hand; its projection says when it was requested.
         const requestedAt = req.requestedAt ?? current?.requestedAt ?? at;
         const diagnosis = diagnosisOf(current, state, verdict?.verdictState, requestedAt, at, ctx.bootMs);
-        deps.log?.info({ msg: 'run.diagnosis', runId: req.runId, state, cause: diagnosis.cause, verdict: diagnosis.verdict, causeText: diagnosis.causeText, fix: diagnosis.fix, phases: diagnosis.phases, notes: diagnosis.notes.map((n) => n.code) });
+        // An errored Run's causeText names only its closed cause ("llm unavailable"): the line carries the reason it
+        // ended with (free of canaries, and of credential patterns here), so an operator reads which call failed and how without the database.
+        const failure = state === 'errored' && reason ? { reason: redactPatterns(reason).text.slice(0, 500) } : {};
+        deps.log?.info({ msg: 'run.diagnosis', runId: req.runId, state, cause: diagnosis.cause, verdict: diagnosis.verdict, causeText: diagnosis.causeText, fix: diagnosis.fix, phases: diagnosis.phases, notes: diagnosis.notes.map((n) => n.code), ...failure });
         const report = redactDeep(
                   buildReport({
                       req: { requestedAt, trigger: req.trigger, headSha: req.headSha },
@@ -675,6 +694,7 @@ export async function publish(
                       uncovered: current?.uncoveredEntryPoints ?? [],
                       blockedOutbound: ctx.blockedOutbound,
                       dependencyChangeUntested: ctx.dependencyChangeUntested,
+                      unreachableOnly: !!verdict && 'unreachableOnly' in verdict && verdict.unreachableOnly === true,
                       bootMs: ctx.bootMs,
                       commands: ctx.steps.length || undefined,
                       cellOwner: current?.cellOwner,
@@ -975,9 +995,10 @@ async function startRun(req: RuntimeRunRequested, deps: RunDeps, opts: RunOption
     const declared = rolesOfRecipe(req.environment.recipe?.content);
     // The test user's login is withheld the same way: a fork's or a bot's probe never signs in.
     const login = loginOfRecipe(req.environment.recipe?.content);
-    const withheld = (!!declared || !!req.configuredRoles || !!login) && unreviewedPullRequest(req);
+    const withheld = (!!declared || !!req.configuredRoles || !!req.configuredLogins || !!login) && unreviewedPullRequest(req);
     if (withheld) deps.log?.info({ msg: 'run.roles.withheld', runId: req.runId, reason: req.pullRequest.fork ? 'fork' : 'bot_author' });
-    const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles, login);
+    const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles, login, req.configuredLogins);
+    if (roles?.loginOverrides.length) deps.log?.info({ msg: 'run.roles.login_wins', runId: req.runId, roles: roles.loginOverrides });
     return { req, deps, opts, span, startedAt, canaries, ...(roles ? { roles } : {}), ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
 }
 
@@ -1018,7 +1039,9 @@ async function finishRun(run: RunScope, state: RunState, verdict?: VerdictOutcom
         if (reportMs !== undefined) deps.log?.info(phaseLine(req, 'reporting', reportMs));
         deps.log?.info(finishedLine(req, { state, verdictState, totalMs: at - Date.parse(startedAt.at) }, { ...tally, reportMs }));
     });
-    const check = checkConclusionFor(state, verdict as any, reason, { ...checkOptionsOf(req, ctx), ...(patch?.timeoutCause ? { timeoutCause: patch.timeoutCause } : {}) });
+    // The probes the published check counted (publish reads the same projection), so the result names the Run as the check does.
+    const probed = await deps.projection.get(req.runId);
+    const check = checkConclusionFor(state, verdict as any, reason, { ...checkOptionsOf(req, ctx, probed), ...(patch?.timeoutCause ? { timeoutCause: patch.timeoutCause } : {}) });
     return { state, verdictState, conclusion: check.conclusion, title: check.title };
 }
 
@@ -1240,6 +1263,12 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
         return { finished: await finishRun(run, 'halted', undefined, `security violation on the ${bootViolation.side} claim`) };
     }
     if (isBlocked(base)) return { finished: await couldNotBoot(run, b, base) };
+    // Before anything compares the sides (a PR boot failure included): two machines of different cell bases (a pool apply
+    // between their hosts) differ in the cell's own proxy, observer and drivers, and that is no difference of the PR.
+    // A blocked PR names the cell it was booting on (held only when kept for a diagnosis).
+    const prCellId = isBlocked(pr) ? (pr.cellId ?? pr.held?.cellId) : pr.cellId;
+    const bases = await differentCellBases(run, 'boot:cell-bases', base.cellId, prCellId);
+    if (bases) return { finished: await mixedCellBases(run, b, { base: bases[0], pr: bases[1] }) };
     // What the records say about each side, once: the proof of the boot and the cause the Run names are decided from the same facts.
     const sideFacts = (c: Claim | Blocked, extra: Partial<BootFacts> = {}): BootFacts => ({
         claimId: isBlocked(c) ? (c.held?.claimId ?? '') : c.claimId,
@@ -1283,7 +1312,7 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
         // A base that built its own images is that comparison already.
         let coldBase: BootFacts['coldBase'] = unresolvedImage(base) ? 'boots' : 'none';
         if (!unresolvedImage(base)) {
-            const cold = await confirmedByColdBase(run);
+            const cold = await confirmedByColdBase(run, prCellId);
             coldBase = cold;
             if (cold === 'fails') return { finished: await prBootNotAttributed(run, b, pr, 'the base fails to build here too; not attributed to the PR', kindOf(proveBoot('pr', 'blocked', sideFacts(pr, { coldBase: cold })))) };
             // Without a base built the same way that booted there is no comparison: a side that only ran out of time says
@@ -1402,6 +1431,9 @@ const INCONCLUSIVE_COLD_SIGNATURES = new Set([
     'memory_unavailable',
     'pair_unavailable',
     'no_cell',
+    // The repository's source could not be staged for the hub (the product, the forge, the store, the ticket expired): nothing was sent to a cell.
+    'source_unavailable',
+    'source_expired',
 ]);
 
 /**
@@ -1416,7 +1448,7 @@ const INCONCLUSIVE_COLD_SIGNATURES = new Set([
 /** Every blocker of the side is the hub's boot timeout: a fact about time only (no exit, no error of the build). */
 const timedOutOnly = (side: Blocked): boolean => side.blockers.length > 0 && side.blockers.every((x) => x.signature === 'boot_timeout');
 
-async function confirmedByColdBase(run: RunScope): Promise<'fails' | 'boots' | 'unknown'> {
+async function confirmedByColdBase(run: RunScope, prCellId: string | undefined): Promise<'fails' | 'boots' | 'unknown'> {
     const { deps, req } = run;
     return deps.step('confirm:base-cold', async () => {
         let claim: Claim | Blocked;
@@ -1441,13 +1473,70 @@ async function confirmedByColdBase(run: RunScope): Promise<'fails' | 'boots' | '
             return 'unknown' as const;
         }
         if (!isBlocked(claim)) {
-            await deps.env.release(claim.claimId).catch((e) => deps.onReleaseFailed?.(claim.claimId, e as Error));
+            const booted = claim;
+            // A cold base on another cell base than the PR's (a pool apply before its host was made) is no comparison either.
+            // A base that cannot be read is no comparison either: unknown, never a regression on a guess.
+            let mixed: readonly [string, string] | undefined | 'unread';
+            try {
+                mixed = await readDifferentCellBases(run, booted.cellId, prCellId);
+            } catch (e) {
+                deps.log?.warn({ msg: 'run.cold_base.cell_base_unread', runId: req.runId, error: (e as Error)?.message });
+                mixed = 'unread';
+            } finally {
+                await deps.env.release(booted.claimId).catch((e) => deps.onReleaseFailed?.(booted.claimId, e as Error));
+            }
+            if (mixed === 'unread') return 'unknown' as const;
+            if (mixed) {
+                deps.log?.warn({ msg: 'run.cold_base.cell_base_mismatch', runId: req.runId, coldCellBase: mixed[0], prCellBase: mixed[1] });
+                return 'unknown' as const;
+            }
             return 'boots' as const;
         }
         const unanswered = claim.blockers.some((x) => INCONCLUSIVE_COLD_SIGNATURES.has(x.signature) || x.kind === 'security_violation' || x.kind === 'capacity');
         return unanswered || isCapacityWait(claim) ? ('unknown' as const) : ('fails' as const);
     });
 }
+
+/**
+ * The cell bases of two cells of the Run's claims when the fleet recorded both and they differ (runtime_hosts.cell_base of each
+ * cell's host): a pool apply between the two hosts put them on different cells. Undefined when they match, when either is
+ * unknown (a cell that is no fleet host, a host made before the base was recorded), or when the deps cannot read them.
+ */
+async function readDifferentCellBases(run: RunScope, a: string, b: string | undefined): Promise<readonly [string, string] | undefined> {
+    const { deps, req } = run;
+    if (!b || a === b || !deps.claims.cellBasesOf) return undefined;
+    const bases = await deps.claims.cellBasesOf(req.organizationId, [a, b]);
+    const [ba, bb] = [bases[a], bases[b]];
+    return ba && bb && ba !== bb ? ([ba, bb] as const) : undefined;
+}
+
+/** readDifferentCellBases as one durable step: a replayed Run reads the same answer. */
+async function differentCellBases(run: RunScope, name: string, a: string, b: string | undefined): Promise<readonly [string, string] | undefined> {
+    if (!b || a === b || !run.deps.claims.cellBasesOf) return undefined;
+    return (await run.deps.step(name, async () => (await readDifferentCellBases(run, a, b)) ?? null)) ?? undefined;
+}
+
+/**
+ * The base and the PR ran on machines of different cell bases: nothing they did can be compared, so the Run says nothing of
+ * the PR. Partly tested with no finding (whatever the PR's boot did), every behavior entry point inconclusive, and a reason that
+ * asks for the Run again (the next one gets two hosts of the pool's one base). The bases go to the log, not to the PR.
+ */
+async function mixedCellBases(run: RunScope, b: BootedSides, bases: { base: string; pr: string }): Promise<RunResult> {
+    const { deps, req } = run;
+    deps.log?.warn({ msg: 'run.boot.cell_base_mismatch', runId: req.runId, baseCellBase: bases.base, prCellBase: bases.pr });
+    await dropEarlyPlan(run);
+    const analysis = await diffAnalysisOf(run);
+    const ids = await deps.step('uncovered:cell-bases', async () => {
+        const ids = behaviorEntryPointIds(analysis);
+        await deps.projection.upsert(req.runId, { uncoveredEntryPoints: ids, uncovered: uncoveredNotCompared(ids), ...coldBuildOf(b) });
+        return ids;
+    });
+    const decided = decideRunVerdict({ entryPoints: ids, probes: [] });
+    const verdict = { ...decided, verdictState: 'partly_tested' as const, forcedNeutral: [...decided.forcedNeutral, CELL_BASES_DIFFER] };
+    return finishRun(run, 'partly_tested', verdict, `${CELL_BASES_DIFFER} (a cell update reached one side's machine and not the other's): nothing was compared; run it again`);
+}
+
+const CELL_BASES_DIFFER = 'the base and the PR ran on different cell versions';
 
 /** The hosts the PR claim's failure bundle says the proxy denied it (the cell's own record, never its log); a platform-denied host is no host to approve. */
 const bundleDeniedOf = (pr: Blocked): Array<{ side: 'pr'; host: string }> =>
@@ -1520,7 +1609,9 @@ async function planProbes(
     // The output's head goes to the plan block only: `exploration` stays what ran and how it ended.
     const exploration = explored;
     addTokens(tally, planned.usage);
+    // The planner's own count; reportVerdict adds the intent probes and kept checks (tallyProbeCounts).
     tally.probesPlanned = planned.probes.length;
+    tally.plannerProbesPlanned = planned.probes.length;
     tally.explored = planned.explored;
     tally.exploreFailed = exploration.filter((c) => c.failed).length;
     if (exploration.length) await deps.step('agent:exploration', async () => deps.projection.upsert(req.runId, { exploration }));
@@ -1545,6 +1636,13 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
         targets: req.environment.expose,
         plannerVersion: TEST_PLANNER_VERSION,
         recipe: req.environment.recipe?.content,
+        // The accounts the planner is told (names, never a value or a reference): one added since makes a new plan.
+        accounts: {
+            roles: Object.entries(req.configuredRoles ?? {})
+                .map(([name, r]): [string, string, string, string?] => [name, r.service, r.header, ...(r.scheme ? [r.scheme] : [])] as [string, string, string, string?])
+                .sort((a, b) => a[0].localeCompare(b[0])),
+            logins: Object.keys(req.configuredLogins ?? {}).sort(),
+        },
     });
     const past = deps.pastPlans
         ? await deps.pastPlans
@@ -1810,7 +1908,17 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
     const input = intentAuthorInput(req, behavior, { service: target.service, port: target.port }, t.plan.probes);
     if (!hasStatedIntent(input)) return void none('no_stated_intent');
     const out = await run.span('runtime.run.intent_author')(() =>
-        deps.step('intent:author', () => author.author(input, { runId: req.runId, organizationId: req.organizationId, runToken: req.runToken })),
+        deps.step('intent:author', async () => {
+            const authored = await author.author(
+                input,
+                { runId: req.runId, organizationId: req.organizationId, runToken: req.runToken },
+                // The repair turn starts only while the Run is neither stopped nor out of time.
+                { signal: deps.cancellationSignal?.(), ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}) },
+            );
+            // Counts only, from inside the step so a resumed workflow never logs it twice.
+            if (authored.status === 'authored' && authored.repair) deps.log?.info({ msg: 'run.intent.repair', runId: req.runId, ...authored.repair });
+            return authored;
+        }),
     );
     if (out.status !== 'authored') {
         if (out.status === 'unavailable') deps.log?.warn({ msg: 'run.intent.author_unavailable', runId: req.runId, reason: out.reason });
@@ -1860,6 +1968,7 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
             env: deps.env,
             step: deps.step,
             canaries,
+            ...(run.roles ? { roles: run.roles } : {}),
             // A fork's or a bot's diff chose these commands: none of them runs on the base machine, which holds the org's secrets.
             ...(unreviewedPullRequest(req) ? { unreviewed: true } : {}),
             ...(deps.evidence ? { evidence: runEvidence(deps, req, 'test') } : {}),
@@ -1923,10 +2032,30 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     };
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
     try {
+        // Learned login: the stored script of each login role opens on both claims, with no model (login-sessions.ts).
+        const loginDigest = req.environment.setupKey ?? req.environment.imageId;
+        if (run.roles && deps.loginScripts && Object.keys(req.configuredLogins ?? {}).length)
+            attachLoginSessions({ roles: run.roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt });
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
-        await replayProbes(run, ready, t, behavior, securityOf);
+        // The kept checks play after the plan's probes (none on an external finding's closed plan): the replay phase counts them.
+        if (run.roles && deps.loginScripts) {
+            // A role that cannot sign in on either side is withheld on both: its probes are not sent (probe_not_sent, with the closed code).
+            // A role only a given request names needs its script too: the request is played (signed in) before the probe.
+            const used = t.plan.probes.flatMap((p) => [
+                ...[(p as { probe?: { spec?: { role?: string } } }).probe?.spec?.role ?? (p as { spec?: { role?: string } }).spec?.role ?? []].flat(),
+                ...((p as { given?: ReadonlyArray<{ role?: string }> }).given ?? []).flatMap((g) => g.role ?? []),
+            ]);
+            // Learn first, on the BASE claim only, a role whose stored script is missing or stale; a fork's or a bot's Run has no roles at all.
+            if (used.length && (deps.loginModel || deps.loginLoop))
+                await learnUsedLogins(run, ready, used, loginDigest);
+            if (used.length)
+                await precheckLogins({ env: deps.env, roles: run.roles, used, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}),
+                    // Each sign-in waits up to its own timeout: a stopped or late Run does not start the next role's.
+                    stopped: () => deps.cancellationSignal?.()?.aborted === true || (run.deadlineAt !== undefined && deps.now().getTime() >= run.deadlineAt) });
+        }
+        await replayProbes(run, ready, t, behavior, securityOf, providedPlan ? 0 : (req.keptChecks?.length ?? 0));
         // A side that never answers stops the replay (the kept checks and intent probes would only wait for it), but what the probes
         // before the cutoff decided is still classified: a finding does not keep its default 'unintended'.
         if (!t.unreachable && !providedPlan) await replayKeptChecks(run, ready, t, securityOf);
@@ -1953,6 +2082,10 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
             }
         }
     }
+    // The intent probes and kept checks that reached a verdict, counted apart (probesPlanned sums every kind: tallyProbeCounts).
+    const keptIds = new Set(t.kept.flatMap((k) => (k.probeId ? [k.probeId] : [])));
+    run.tally.probesIntent = verdicts.filter((v) => v.source === 'intent').length;
+    run.tally.probesKept = verdicts.filter((v) => keptIds.has(v.probeId)).length;
     return t;
 }
 
@@ -1993,10 +2126,10 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const unverifiedClaims = markUnbackedClaims(plan.claims, allSteps).filter((c) => !c.backedByProbe);
     // Only a leak or a security violation stops the suite; an unreachable side only ends the replay (the suite uses its own hosts).
     ctx.stoppedEarly = !!leak || !!ctx.securityViolation || !!t.unreachable;
-    tally.probesDecided = verdicts.filter((v) => v.verdict !== 'inconclusive').length;
+    tallyProbeCounts(tally, { planner: plan.probes.length, intent: t.intentProbes.length, kept: t.kept.length }, verdicts);
     run.reportingAt = await deps.step('reporting:at', async () => {
         const at = deps.now().getTime();
-        deps.log?.info(phaseLine(req, 'testing', at - t.testingAt, { probes: plan.probes.length, decided: tally.probesDecided ?? 0 }));
+        deps.log?.info(phaseLine(req, 'testing', at - t.testingAt, { probes: tally.probesPlanned ?? 0, decided: tally.probesDecided ?? 0 }));
         return at;
     });
     tally.testMs = run.reportingAt - t.testingAt;
@@ -2031,7 +2164,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const exercised = await exercisedOnPr(run, pr);
     // Every kept check of the request has an outcome, from the final verdicts (after intent): a halt leaves the rest skipped.
     const kept = req.keptChecks?.length ? keptOutcomesOf(req.keptChecks, t.kept, probes) : undefined;
-    const verdict = decideRunVerdict({
+    const decided = decideRunVerdict({
         entryPoints: t.verdictEntryPoints,
         probes,
         blockedOutbound: egress.hosts.filter((e) => e.phase === 'test').length,
@@ -2042,6 +2175,39 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         ...(exercised ? { exercised: exercised.summary } : {}),
         ...(kept ? { keptChecksNotRun: kept.filter(isKeptCheckNotRun).length } : {}),
     });
+    // Why each entry point stayed uncovered, built once: the projection stores it and the check reads it.
+    const uncovered = uncoveredOf(
+        probes,
+        decided.uncoveredEntryPoints,
+        ctx.stoppedEarly,
+        (entryPoint) => noProbeCauseOf(plan, entryPoint),
+        // The service must be one of the compose services the base machine booted, and the recipe must not expose that port already.
+        (entryPoint) => unreachableTargetOf(plan, entryPoint, { booted: base.manifest.services.map((x) => x.name), exposed: req.environment.expose }),
+        // The worker's own words (they name a field, a variable or a request, never a value), still redacted like any text that leaves the Run.
+        (entryPoint) => {
+            const why = probeNotSentOf(plan.probes, allSteps, entryPoint);
+            return why === undefined ? undefined : redactCanaries(redactPatterns(run.roles ? run.roles.redactText(why) : why).text, canaries);
+        },
+        (probeId) => {
+            const spec = plan.probes.find((p) => p.probe.id === probeId)?.probe.spec;
+            return spec?.kind === 'http' ? spec.role : undefined;
+        },
+        (entryPoint) => declinedCauseOf(plan.declinedCauses, entryPoint),
+    );
+    // Counted from what the report keeps: a file of a service that did not boot carries that cause, not the planner's.
+    const reportedUncovered = attributeToNotBootedServices(uncovered, req.environment.services, base.manifest.services.map((x) => x.name));
+    tally.declined = declinedCountsOf(reportedUncovered);
+    // Only changes no request reaches are left: a neutral check that says to review them as code. The detail must be whole (uncoveredOf keeps 100),
+    // and each file must be one the PR edits or adds in place: a renamed or deleted file, or one whose patch cannot be read, never qualifies.
+    const inPlace = new Map<string, boolean>();
+    for (const f of req.diff) {
+        inPlace.set(`unmapped:${f.path}`, inPlace.get(`unmapped:${f.path}`) !== false && keepsItsPathAndContent(f));
+        if (f.previousPath) inPlace.set(`unmapped:${f.previousPath}`, false);
+    }
+    const verdict =
+        uncovered.length === decided.uncoveredEntryPoints.length && onlyUnreachableLeft(decided, uncovered, (entryPoint) => inPlace.get(entryPoint) === true && unreachableByPlan(plan.declinedCauses, entryPoint))
+            ? { ...decided, unreachableOnly: true as const }
+            : decided;
     tally.findings = verdict.findings.length;
     if (ctx.securityViolation) await securityViolationEvent(deps, req, ctx.securityViolation);
     else if (leak) await securityEvent(deps, req, leak);
@@ -2056,25 +2222,14 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         expose: req.environment.expose,
         recipe: req.environment.recipe,
     });
+    // A changed file of a service this environment does not boot says so (after the verdict: it never changes what the gate decided).
     await deps.step('verdict', async () => {
         await deps.projection.upsert(req.runId, {
             probes,
             findings: verdict.findings,
             ...(reproduction ? { reproduction: redactDeep(reproduction, canaries) } : {}),
             uncoveredEntryPoints: verdict.uncoveredEntryPoints,
-            uncovered: uncoveredOf(
-                probes,
-                verdict.uncoveredEntryPoints,
-                ctx.stoppedEarly,
-                (entryPoint) => noProbeCauseOf(plan, entryPoint),
-                // The service must be one of the compose services the base machine booted, and the recipe must not expose that port already.
-                (entryPoint) => unreachableTargetOf(plan, entryPoint, { booted: base.manifest.services.map((x) => x.name), exposed: req.environment.expose }),
-                // The worker's own words (they name a field, a variable or a request, never a value), still redacted like any text that leaves the Run.
-                (entryPoint) => {
-                    const why = probeNotSentOf(plan.probes, allSteps, entryPoint);
-                    return why === undefined ? undefined : redactCanaries(redactPatterns(run.roles ? run.roles.redactText(why) : why).text, canaries);
-                },
-            ),
+            uncovered: reportedUncovered,
             verdictState: verdict.verdictState,
             ...(exercised ? { exercised } : {}),
             ...(kept ? { keptChecks: kept } : {}),
@@ -2270,4 +2425,84 @@ export async function finalizeStoppedRun(
     const published = (await publish(deps, run, state, undefined, reason)) ?? [];
     await deps.step('log:finished', async () => deps.log?.info(finishedLine(run, { state, verdictState: current.verdictState }, { ...newTally(), published })));
     return true;
+}
+
+/**
+ * Whether the plan gives this entry point the closed cause `no_request_reaches` and no other: a plan that names it
+ * twice with different causes was not sure, and never relaxes a check (run-plan.ts declinedCausesOf).
+ */
+function unreachableByPlan(causes: readonly DeclinedCause[] | undefined, entryPoint: string): boolean {
+    const mine = (causes ?? []).filter((d) => d.entryPoint === entryPoint);
+    return mine.length > 0 && mine.every((d) => d.cause === 'no_request_reaches');
+}
+
+/** Learned login, base side: each used login role with no learned script for this recipe digest gets one (login-learner.ts). Never fails the Run. */
+async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly string[], recipeDigest: string): Promise<void> {
+    const { deps, req, roles } = run;
+    if (!roles || !deps.loginScripts || !(deps.loginModel || deps.loginLoop) || unreviewedPullRequest(req)) return;
+    // A base cell that does not name loginSessions can never open a session (the hub answers unavailable, and left the login
+    // bindings out of the claim): learning there would explore and ask the model every Run for a script nothing can check.
+    if (ready.base.capabilities?.loginSessions !== 'v1') {
+        deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, reason: 'cell_without_login_sessions' });
+        return;
+    }
+    const known = new Set(roles.sessionRoleNames());
+    for (const role of new Set(used)) {
+        if (!known.has(role)) continue;
+        // One step per role: the workflow's cancellation is the running step's (DBOS sets it only inside a step, as for the
+        // planner), so the Run's stop is read in here; a finished learning is not run again when the workflow resumes.
+        const stopped = await deps.step(`login:learn:${role}`, () => learnOneLogin(run, ready, role, recipeDigest));
+        if (stopped) break;
+    }
+}
+
+/** One role's learning, inside its step. True when the Run is stopped or past its deadline: no role after it is learned. */
+async function learnOneLogin(run: RunScope, ready: ReadySides, role: string, recipeDigest: string): Promise<boolean> {
+    const { deps, req } = run;
+    if (!deps.loginScripts) return false;
+    // The Run's stop and its deadline, as the replay reads them: a stopped or late Run learns nothing more, and a learning
+    // under way stops its model turns, explorations and sign-ins.
+    const cancel = deps.cancellationSignal?.();
+    const left = run.deadlineAt === undefined ? undefined : run.deadlineAt - deps.now().getTime();
+    if (cancel?.aborted || (left !== undefined && left <= 0)) {
+        deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, role, reason: cancel?.aborted ? 'stopped' : 'deadline' });
+        return true;
+    }
+    const signals = [...(cancel ? [cancel] : []), ...(left !== undefined ? [AbortSignal.timeout(left)] : [])];
+    const signal = signals.length ? AbortSignal.any(signals) : undefined;
+    const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId, role };
+    // The learner stops on a canary and settles as failed; the Run then halts on it, as on a canary anywhere else.
+    let leak: CanaryLeakError | undefined;
+    try {
+        if (await deps.loginScripts.get(scope, recipeDigest)) return false;
+        const canaries = deps.canaries.forRun(req);
+        await learnLogin({
+            env: deps.env,
+            loop: deps.loginLoop
+                ? deps.loginLoop({ role, runId: req.runId, attempt: req.attempt, runToken: req.runToken, ...(signal ? { signal } : {}) })
+                : workerLoginLoop({ client: deps.loginModel!, runId: req.runId, attempt: req.attempt, runToken: req.runToken, role, ...(signal ? { signal } : {}) }),
+            ...(signal ? { signal } : {}),
+            store: deps.loginScripts,
+            scope,
+            recipeDigest,
+            baseClaimId: ready.base.claimId,
+            runId: req.runId,
+            attempt: req.attempt,
+            loginPath: req.configuredLogins?.[role]?.loginPath ?? '/login',
+            // Everything the model reads. The worker holds no value of a configured login, so it cannot mask one: the exploration
+            // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
+            // What the worker adds is the canary check: a canary in the text stops the learning.
+            guard: (text) => {
+                if (containsCanary(text, canaries)) throw (leak = new CanaryLeakError('llm_prompt'));
+                return text;
+            },
+            ...(deps.log ? { log: deps.log } : {}),
+        });
+    } catch (e) {
+        if (isCanaryLeak(e)) throw e;
+        // Learning never fails the Run: the role is simply not signed in (precheck withholds it).
+        deps.log?.info({ msg: 'login.learn.error', runId: req.runId, role, error: e instanceof Error ? e.name : 'error' });
+    }
+    if (leak) throw leak;
+    return false;
 }

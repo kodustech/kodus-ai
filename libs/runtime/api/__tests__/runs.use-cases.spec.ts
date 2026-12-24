@@ -71,6 +71,9 @@ class FakeGit implements RuntimeGitPort {
     async isOrganizationMember() {
         return this.member;
     }
+    async isCommandByIdentity() {
+        return true;
+    }
     async resolveGitIdentity() {
         return this.identity;
     }
@@ -142,6 +145,33 @@ describe('List and get Runs', () => {
         const scoped = { ensure: async () => undefined, getRepositoryScope: async () => [REPO] };
         const list = new ListRuntimeRunsUseCase(await storeWith(mine, ...others), scoped as any, new RuntimeRunCostService(clock, new InMemoryLlmSpend()));
         expect((await list.execute({ user: repoAdmin })).map((r) => r.runId)).toEqual([mine.runId]);
+    });
+
+    it("a summary carries how many of the PR's entry points the Run compared, from two keys of each probe, never the probes whole", async () => {
+        const inconclusive = { probeId: 'i', entryPoint: 'GET /a', verdict: 'inconclusive' as const, reason: 'r' };
+        const outside = { probeId: 'o', entryPoint: 'unmapped', verdict: 'not_reproduced' as const, reason: 'r' };
+        const compared = { probeId: 'c', entryPoint: 'GET /b', verdict: 'not_reproduced' as const, reason: 'r' };
+        const nothing = run({ state: 'partly_tested', verdictState: 'partly_tested', requestedAt: '2026-10-29T10:00:00.000Z', findings: [], probes: [inconclusive, outside] });
+        const some = run({ state: 'partly_tested', verdictState: 'partly_tested', requestedAt: '2026-10-29T11:00:00.000Z', findings: [], probes: [inconclusive, compared] });
+        const store = await storeWith(nothing, some);
+        const asked: unknown[] = [];
+        // A store that reads only what it is asked, as the Postgres reader does.
+        const reader = Object.create(store);
+        reader.listSummaries = async (filter: any, _fields: readonly string[], each?: Record<string, readonly string[]>) => {
+            asked.push(each);
+            const keep = (list?: any[], keys?: readonly string[]) => (list && keys ? list.map((p) => Object.fromEntries(keys.map((k) => [k, p[k]]))) : undefined);
+            return (await store.list(filter)).map(({ findings, probes, ...r }: any) => ({ ...r, findings: keep(findings, each?.findings), probes: keep(probes, each?.probes) }));
+        };
+        const list = new ListRuntimeRunsUseCase(reader, realAuthorization(), new RuntimeRunCostService(clock, new InMemoryLlmSpend()));
+        const summaries = await list.execute({ user: owner, repositoryId: REPO });
+        expect(summaries.map((r) => [r.runId, r.tested])).toEqual([
+            [some.runId, 1],
+            [nothing.runId, 0],
+        ]);
+        expect(asked).toEqual([{ findings: ['entryPoint', 'verdict'], probes: ['entryPoint', 'verdict'] }]);
+        // A store without listSummaries answers whole reports: the same count.
+        const whole = new ListRuntimeRunsUseCase(store, realAuthorization(), new RuntimeRunCostService(clock, new InMemoryLlmSpend()));
+        expect((await whole.execute({ user: owner, repositoryId: REPO })).map((r) => r.tested)).toEqual([1, 0]);
     });
 
     it('returns the detail with its LLM cost and without the internal correlation id', async () => {
@@ -417,7 +447,7 @@ describe('Run again', () => {
             await create(row);
         };
         const repoTokens = { issue: jest.fn(async (_input: any) => 'repo-token') };
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(
             git,
             repoTokens,
@@ -439,7 +469,8 @@ describe('Run again', () => {
         const request = s.outbox.rows[0].payload.payload;
         expect(await s.targets.get(res.runId)).toEqual(runTargetOf(request, PlatformType.GITHUB));
         expect(await s.targets.get(res.runId)).toMatchObject({ organizationId: ORG, repositoryId: REPO, pullRequestNumber: 7, headSha: SHA, attempt: 2 });
-        expect(s.repoTokens.issue).toHaveBeenCalledWith({ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop' });
+        // Each side's token carries the pins, at that side's commit, of the submodules the environment's setup commit declares.
+        expect(s.repoTokens.issue).toHaveBeenCalledWith({ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', checkout: { commits: [expect.stringMatching(/^[0-9a-f]{40}$/)], environmentId: 'env-1' } });
         // One token per side: each claim revokes the token it fetched with.
         expect(s.repoTokens.issue).toHaveBeenCalledTimes(2);
     });
@@ -531,7 +562,7 @@ describe('Run again', () => {
         const prev = run();
         const s = await setup(prev);
         const builder = new RuntimeRunRequestBuilder(s.git, s.repoTokens, { get: async () => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, imageId: 'img-2' }) }, config({ secretSealKey: undefined }), clock);
-        const enqueuer = new RuntimeRunEnqueuer(s.targets, s.outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(s.targets, s.outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const uc = new RunRuntimeAgainUseCase(new RuntimeRunAccessService(s.store, realAuthorization()), s.store, s.git, builder, enqueuer, config(), { get: async () => null });
         await expect(uc.execute({ user: owner, runId: prev.runId })).rejects.toBeInstanceOf(ServiceUnavailableException);
         expect(s.outbox.rows).toHaveLength(0);

@@ -40,6 +40,7 @@ export const ORGANIZATION_PURGE_TABLES: ReadonlyArray<readonly [table: string, c
     ['runtime_kept_build_hosts', 'org_id'],
     ['runtime_spare_hosts', 'org_id'],
     ['runtime_kept_check_results', 'org_id'],
+    ['runtime_login_scripts', 'organization_id'],
     ['runtime_lessons', 'organization_id'],
     ['runtime_machine_reservations', 'org_id'],
     ['runtime_org_machine_budget', 'organization_id'],
@@ -72,6 +73,10 @@ export const ORGANIZATION_PURGE_TABLES: ReadonlyArray<readonly [table: string, c
     ['runtime_suite_runs', 'organization_id'],
     ['runtime_suite_shards', 'organization_id'],
     ['runtime_suite_spec_events', 'organization_id'],
+    ['runtime_suite_test_quarantine_events', 'organization_id'],
+    ['runtime_suite_test_quarantine', 'organization_id'],
+    ['runtime_suite_quarantine_policy_events', 'organization_id'],
+    ['runtime_suite_quarantine_policy', 'organization_id'],
     ['runtime_suite_flow_specs', 'organization_id'],
     ['runtime_suite_flows', 'organization_id'],
     ['runtime_suite_specs', 'organization_id'],
@@ -100,9 +105,27 @@ export interface OrganizationPurgeStore {
     liveClaims(organizationId: string): Promise<Array<{ claimId: string; runId: string | null }>>;
     /** Stops the organization's host pools from taking demand, so runtime-fleet drains their hosts. Returns the pools changed. */
     cordonPools(organizationId: string): Promise<number>;
-    /** Deletes every row of the organization; rows deleted per table (only the tables that had any). */
-    deleteOrganization(organizationId: string, batch?: number): Promise<{ deleted: Record<string, number>; hostsKept: number }>;
+    /**
+     * Deletes every row of the organization; rows deleted per table (only the tables that had any). The saved snapshots its
+     * environment templates name are handed to runtime-fleet first (`runtime_snapshot_removals`): `snapshotsQueued` of them.
+     */
+    deleteOrganization(organizationId: string, batch?: number): Promise<{ deleted: Record<string, number>; hostsKept: number; snapshotsQueued: number }>;
 }
+
+/**
+ * The provider snapshots an organization's templates name, queued for runtime-fleet before the rows that name them go: the
+ * snapshot of every row not seen deleted, and the one a row replaced and has not retired yet. A template whose build is in
+ * flight may still be saved after the first removal, so its name is removed again once a build cannot be alive (3 hours, the
+ * bound `TemplateStore.begin` uses). Queued again by a retry: the later time wins.
+ */
+export const QUEUE_ORGANIZATION_SNAPSHOTS_SQL = `INSERT INTO runtime.runtime_snapshot_removals (snapshot_name, again_at)
+    SELECT s.name, max(s.again_at) FROM (
+        SELECT snapshot_name AS name, CASE WHEN state = 'building' THEN now() + interval '3 hours' END AS again_at
+          FROM runtime.runtime_env_templates WHERE org_id = $1 AND (snapshot_gone_at IS NULL OR state IN ('ready', 'building'))
+        UNION ALL
+        SELECT retired_snapshot, NULL::timestamptz FROM runtime.runtime_env_templates WHERE org_id = $1 AND retired_snapshot IS NOT NULL
+    ) s GROUP BY s.name
+    ON CONFLICT (snapshot_name) DO UPDATE SET again_at = GREATEST(runtime.runtime_snapshot_removals.again_at, EXCLUDED.again_at)`;
 
 export class PgOrganizationPurgeStore implements OrganizationPurgeStore {
     constructor(private readonly pool: Pick<Pool, 'query'>) {}
@@ -123,6 +146,8 @@ export class PgOrganizationPurgeStore implements OrganizationPurgeStore {
             const n = await this.deleteWhere(table, where, organizationId, batch);
             if (n) deleted[table] = (deleted[table] ?? 0) + n;
         };
+        // Before the template rows go: nothing else names their snapshots, and the provider cannot list them by organization.
+        const snapshotsQueued = (await this.pool.query(QUEUE_ORGANIZATION_SNAPSHOTS_SQL, [organizationId])).rowCount ?? 0;
         for (const [table, where] of ORGANIZATION_PURGE_CHILDREN) await sweep(table, where);
         for (const [table, column] of ORGANIZATION_PURGE_TABLES) {
             if (table === 'runtime_hosts') await sweep(table, `organization_id = $1 AND state = 'terminated'`);
@@ -131,7 +156,7 @@ export class PgOrganizationPurgeStore implements OrganizationPurgeStore {
             else await sweep(table, `${column} = $1`);
         }
         const kept = await this.pool.query(`SELECT count(*)::int AS n FROM runtime.runtime_hosts WHERE organization_id = $1`, [organizationId]);
-        return { deleted, hostsKept: Number(kept.rows[0]?.n ?? 0) };
+        return { deleted, hostsKept: Number(kept.rows[0]?.n ?? 0), snapshotsQueued };
     }
 
     /** `where` binds `$1`; deletes `batch` rows a statement until one comes back short. */

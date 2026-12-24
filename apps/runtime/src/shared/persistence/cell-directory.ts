@@ -4,9 +4,10 @@ import { lockKey, lockStatement, withTransaction } from '@libs/runtime/run/adapt
 import type { Pool } from 'pg';
 
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
-import type { MachineSize } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZES, type MachineSize } from '@libs/runtime/contracts/machine-size';
 import { type IsolationMinimum, isolationsSatisfying } from '@libs/runtime/contracts/isolation';
 import { candidatePools, templateSetupKey, type Placement } from '@libs/runtime/placement/candidate-pools';
+import { CELL_FEATURES, type CellFeature } from '@libs/runtime/protocol/messages';
 
 import type { HostPoolReader } from './host-pools';
 
@@ -44,6 +45,11 @@ import type { HostPoolReader } from './host-pools';
 // first, and a Run whose first pool is perRun waits for its own host: the
 // reservation records demand (runtime_pool_demand) and runtime-fleet makes the
 // host. With no placement (only static pools), eligibility is what it was.
+//
+// A claim that needs optional cell behaviour (CellWant.requiredFeatures, e.g.
+// hubSource for a repository the hub serves) goes only to a cell whose hello
+// named every one of them: when cells are connected but none does, the answer
+// is "feature unavailable", never a cell that would refuse the claim.
 
 export interface CellLocation {
     cellId: string;
@@ -70,12 +76,17 @@ export type CellRefusal =
     | { refused: 'no_capacity'; hosts?: number; nextFreeAt?: string; pool?: string; hostStarting?: true; awaitingTemplate?: true; hostProvisioning?: true }
     /** The Run's perRun host could not be made (the fleet marked its demand failed): `reason` from a closed set. */
     | { refused: 'host_unavailable'; pool: string; reason: string }
-    /** Cells are connected for the org, but none grants the size asked; `largest` is the most one of them grants (null: none grants any). */
-    | { refused: 'size_unavailable'; size: MachineSize; largest: MachineSize | null }
+    /**
+     * Cells are connected for the org, but none grants the size asked; `largest` is the most one of them grants (null: none grants any).
+     * `unserved`: no host pool of that size or larger serves the org at all (placement `sizeUnserved`), so no cell will ever be asked.
+     */
+    | { refused: 'size_unavailable'; size: MachineSize; largest: MachineSize | null; unserved?: true }
     /** Cells are connected for the org, but none runs claims under the isolation asked or above. */
     | { refused: 'isolation_unavailable'; isolation: IsolationMinimum }
     /** The claim's other side runs on a backend (driver, isolation) no connected cell of the org runs any more. */
-    | { refused: 'backend_unavailable'; driver: string; isolation: string | null; pool?: string };
+    | { refused: 'backend_unavailable'; driver: string; isolation: string | null; pool?: string }
+    /** Cells are connected for the org, but none named every feature the claim needs in its hello (CellWant.requiredFeatures). */
+    | { refused: 'feature_unavailable'; features: CellFeature[] };
 
 /** What the claim being placed asks of its cell. */
 export interface CellWant {
@@ -115,6 +126,19 @@ export interface CellWant {
      * this host, a later build owns the key: refused `host_unavailable` (`template_host_replaced`), never a wait.
      */
     templateHostId?: string;
+    /**
+     * The hello features the claim needs (protocol CELL_FEATURES, a closed set): only a cell that named every one is
+     * eligible. hubSource when a repository of the acquire comes from a source ticket (the cell downloads it from the hub).
+     */
+    requiredFeatures?: readonly CellFeature[];
+}
+
+/** The required features as the SQL takes them (null: none asked); throws on a name outside CELL_FEATURES. */
+export function requiredFeaturesParam(features: readonly string[] | undefined): CellFeature[] | null {
+    if (!features?.length) return null;
+    const unknown = features.filter((f) => !(CELL_FEATURES as readonly string[]).includes(f));
+    if (unknown.length) throw new Error(`unknown cell feature(s) required: ${unknown.join(', ')}`);
+    return [...new Set(features as readonly CellFeature[])].sort();
 }
 
 export const isCellRefusal = (r: CellLocation | CellRefusal | null): r is CellRefusal => !!r && 'refused' in r;
@@ -160,6 +184,9 @@ const eligible = (pools: string, key: string) =>
 
 /** The cell runs claims under one of the isolations in the placeholder (text[]), or none was asked (null). */
 const isolated = (isolations: string) => `(${isolations}::text[] IS NULL OR isolation = ANY(${isolations}::text[]))`;
+
+/** The cell named every feature in the placeholder (text[]) in its hello, or none was asked (null). */
+const featured = (features: string) => `(${features}::text[] IS NULL OR features @> ${features}::text[])`;
 
 /** The cell runs the backend in the two placeholders (driver, isolation), or none was asked (driver null). */
 const sameBackend = (driver: string, isolation: string) => `(${driver}::text IS NULL OR (driver = ${driver}::text AND isolation IS NOT DISTINCT FROM ${isolation}::text))`;
@@ -211,7 +238,7 @@ const ORDER = `array_position($11::text[], s.pool_id) ASC NULLS LAST, COALESCE(s
  * candidate only while the org is under it. $6, $7: the size asked (memory
  * MB, CPUs; null: none). $8: the isolations that satisfy the claim's minimum
  * (null: any). $9, $10: the other side's backend. $11, $12: the pools and the
- * bound key (eligible). No row: nothing was reserved.
+ * bound key (eligible). $13: the features the claim needs (null: none). No row: nothing was reserved.
  */
 /**
  * The live cells bound to the template key ($1): the one on host $2 (`own_cell`), else the pool of one on another
@@ -226,22 +253,24 @@ export const RESERVE_CELL_SQL = `WITH mine AS (${MINE})
 UPDATE runtime.runtime_cell_sessions SET free_slots = free_slots - 1
   WHERE cell_id = (
     SELECT s.cell_id FROM runtime.runtime_cell_sessions s
-     WHERE ${eligible('$11', '$12')} AND ${isolated('$8')} AND ${grants('$6', '$7')} AND ${sameBackend('$9', '$10')} AND s.free_slots > 0 AND (s.owner <> 'kodus' OR $5::int IS NULL OR ${SHARED_OPEN} < $5::int)
+     WHERE ${eligible('$11', '$12')} AND ${featured('$13')} AND ${isolated('$8')} AND ${grants('$6', '$7')} AND ${sameBackend('$9', '$10')} AND s.free_slots > 0 AND (s.owner <> 'kodus' OR $5::int IS NULL OR ${SHARED_OPEN} < $5::int)
      ORDER BY ${ORDER}
      LIMIT 1 FOR UPDATE OF s SKIP LOCKED)
   RETURNING *`;
 
 /**
- * Why RESERVE_CELL_SQL reserved nothing: eligible cells, those that satisfy
- * the isolation ($6), those of them that grant the size ($4, $5), those with a
- * free slot (all, the org's own), and the org's live claims on shared cells.
+ * Why RESERVE_CELL_SQL reserved nothing: eligible cells, those that name the
+ * features ($9), those of them that satisfy the isolation ($6), those that
+ * grant the size ($4, $5), those with a free slot (all, the org's own), and
+ * the org's live claims on shared cells.
  */
 export const CELL_CAPACITY_SQL = `WITH mine AS (${MINE})
 SELECT count(*) FILTER (WHERE ${eligible('$7', '$8')})::int AS eligible,
-       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${isolated('$6')})::int AS isolating,
-       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${isolated('$6')} AND ${grants('$4', '$5')})::int AS granting,
-       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${isolated('$6')} AND ${grants('$4', '$5')} AND free_slots > 0)::int AS free,
-       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${isolated('$6')} AND ${grants('$4', '$5')} AND free_slots > 0 AND owner <> 'kodus')::int AS free_own,
+       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${featured('$9')})::int AS featured,
+       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${featured('$9')} AND ${isolated('$6')})::int AS isolating,
+       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${featured('$9')} AND ${isolated('$6')} AND ${grants('$4', '$5')})::int AS granting,
+       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${featured('$9')} AND ${isolated('$6')} AND ${grants('$4', '$5')} AND free_slots > 0)::int AS free,
+       count(*) FILTER (WHERE ${eligible('$7', '$8')} AND ${featured('$9')} AND ${isolated('$6')} AND ${grants('$4', '$5')} AND free_slots > 0 AND owner <> 'kodus')::int AS free_own,
        ${SHARED_OPEN}::int AS shared_open
   FROM runtime.runtime_cell_sessions`;
 
@@ -333,10 +362,10 @@ export async function reserveCellFor(
     opts: CellWant & { sharedClaimCap?: number | null } = {},
 ): Promise<CellReservation> {
     const mine = [orgId, [...LIVE_CLAIM_STATES], opts.claimId ?? null];
-    const size = [opts.size?.memoryMb ?? null, opts.size?.cpus ?? null];
     // 'any' (or none asked) filters nothing; a minimum names the isolations that satisfy it.
     const isolations = opts.isolation && opts.isolation !== 'any' ? [...isolationsSatisfying(opts.isolation)] : null;
     const cap = sharedCapFor(opts.consumer, opts.sharedClaimCap ?? null);
+    const features = requiredFeaturesParam(opts.requiredFeatures);
     // The Run's other side, once placed (or reserved), fixes the backend this side may run on.
     const sibling = opts.sameBackendAs?.length ? (await pool.query(SIBLING_BACKEND_SQL, [opts.sameBackendAs, orgId])).rows[0] : undefined;
     const backend = [sibling?.driver ?? null, sibling?.isolation ?? null];
@@ -351,6 +380,9 @@ export async function reserveCellFor(
         if (h?.own_cell) opts = { ...opts, prefer: h.own_cell };
     }
     const placement = templateKey ? undefined : opts.placement;
+    // No perRun pool of the claim's shape nor a larger one (the environment's size is one VM): refused, never placed on a smaller shape.
+    // A claim that names no size is the default preset's (candidatePools).
+    if (placement?.sizeUnserved) return { refused: 'size_unavailable', size: opts.size ?? { ...MACHINE_SIZES[DEFAULT_MACHINE_SIZE_PRESET] }, largest: null };
     // Base and PR never span pools: once a side is placed, its pool is the only candidate.
     let pools: string[] | null = placement ? (sibling?.pool_id ? [sibling.pool_id] : placement.pools) : null;
     let key: string | null = templateKey;
@@ -366,11 +398,15 @@ export async function reserveCellFor(
         pools = pools.filter((p) => !placement.perRun.includes(p));
     }
     const scope = [pools, key];
+    // On a host bound to the claim (its perRun host, or its template's) the host is the size: placement chose the pool of the
+    // claim's shape, and the claim asks what that cell grants (sizeOnOwnHost), so the nominal preset is never compared to it.
+    const sized = !key && !!opts.size;
+    const size = sized ? [opts.size!.memoryMb, opts.size!.cpus] : [null, null];
     const named = pools?.length === 1 ? { pool: pools[0] } : first ? { pool: first } : {};
     for (let attempt = 0; attempt < RESERVE_ATTEMPTS; attempt++) {
-        const reserved = await pool.query(RESERVE_CELL_SQL, [...mine, opts.prefer ?? null, cap, ...size, isolations, ...backend, ...scope]);
+        const reserved = await pool.query(RESERVE_CELL_SQL, [...mine, opts.prefer ?? null, cap, ...size, isolations, ...backend, ...scope, features]);
         if (reserved.rows[0]) return { row: reserved.rows[0] };
-        const c = (await pool.query(CELL_CAPACITY_SQL, [...mine, ...size, isolations, ...scope])).rows[0] ?? { eligible: 0, isolating: 0, granting: 0, free: 0, free_own: 0, shared_open: 0 };
+        const c = (await pool.query(CELL_CAPACITY_SQL, [...mine, ...size, isolations, ...scope, features])).rows[0] ?? { eligible: 0, featured: 0, isolating: 0, granting: 0, free: 0, free_own: 0, shared_open: 0 };
         // No host bound to the Run yet: it is on its way (the demand above), a wait like a full cell. Read before the
         // backend: a side on a host of its own (a pair split across hosts) has no cell in scope until its host registers.
         // The fleet holds the host back while the environment's template builds (per-run-host.ts waitForTemplate): said, so the Run shows it.
@@ -386,8 +422,10 @@ export async function reserveCellFor(
             return { refused: 'backend_unavailable', driver: sibling.driver, isolation: sibling.isolation ?? null, ...(placement && sibling.pool_id ? { pool: sibling.pool_id } : {}) };
         }
         if (!c.eligible) return { refused: 'no_cell' };
+        // Read before isolation and size: a newer cell is what the claim lacks, not a bigger one.
+        if (features && !c.featured) return { refused: 'feature_unavailable', features };
         if (isolations && !c.isolating) return { refused: 'isolation_unavailable', isolation: opts.isolation! };
-        if (opts.size && !c.granting) return { refused: 'size_unavailable', size: opts.size, largest: await largestGrant(pool, orgId, isolations, scope) };
+        if (sized && !c.granting) return { refused: 'size_unavailable', size: opts.size!, largest: await largestGrant(pool, orgId, isolations, scope) };
         if (cap !== null && c.shared_open >= cap && !c.free_own) {
             const nextFreeAt = isoOf((await pool.query(ORG_NEXT_FREE_SQL, mine)).rows[0]?.at);
             return { refused: 'org_capacity', cap, open: c.shared_open, ...(nextFreeAt ? { nextFreeAt } : {}) };
@@ -446,6 +484,20 @@ export interface PgCellDirectoryOptions {
     inTransaction: InTransaction;
     /** The pools placement chooses among; absent: no placement (every eligible cell, as before pools). */
     pools?: HostPoolReader;
+    /** Where a placement on a larger shape than the claim's is said (`placement.size_upsized`); absent: not said. */
+    log?: PlacementLog;
+}
+
+/** One structured log line (the process's RuntimeLogger). */
+export type PlacementLog = (msg: string, fields: Record<string, unknown>) => void;
+
+/**
+ * Says a claim placed on a larger VM shape than its own (candidatePools `upsized`: no pool of its shape yet, as in a rollout
+ * before the pools of every shape exist), so the cost of the bigger host is seen. Ids and presets only.
+ */
+export function logUpsized(log: PlacementLog | undefined, placement: { upsized?: { from: string; to: string }; pools: string[] } | null | undefined, ids: Record<string, unknown>): void {
+    if (!log || !placement?.upsized) return;
+    log('placement.size_upsized', { ...ids, asked: placement.upsized.from, runsOn: placement.upsized.to, poolId: placement.pools[0] });
 }
 
 export class PgCellDirectory implements CellDirectory {
@@ -458,8 +510,9 @@ export class PgCellDirectory implements CellDirectory {
         const placement =
             want.placement ??
             (this.opts.pools && want.consumer
-                ? (candidatePools(await this.opts.pools.list(), { organizationId: orgId, consumer: want.consumer, runId: want.runId, ...(want.side ? { side: want.side } : {}), ...(want.side && want.size ? { sideSize: { memoryMb: want.size.memoryMb, cpus: want.size.cpus } } : {}), suiteRunId: want.suiteRunId, shard: want.shard, setupKey: want.setupKey, isolation: want.isolation }) ?? undefined)
+                ? (candidatePools(await this.opts.pools.list(), { organizationId: orgId, consumer: want.consumer, runId: want.runId, ...(want.side ? { side: want.side } : {}), ...(want.size ? { size: { memoryMb: want.size.memoryMb, cpus: want.size.cpus } } : {}), suiteRunId: want.suiteRunId, shard: want.shard, setupKey: want.setupKey, isolation: want.isolation }) ?? undefined)
                 : undefined);
+        logUpsized(this.opts.log, placement, { organizationId: orgId, consumer: want.consumer, runId: want.runId, side: want.side, suiteRunId: want.suiteRunId, shard: want.shard, environmentId: want.environmentId });
         const r = await reserveCellCapped(this.opts.inTransaction, orgId, { ...want, placement, sharedClaimCap: this.opts.sharedClaimCap ?? DEFAULT_ORG_SHARED_CLAIM_CAP });
         if ('row' in r) {
             const row = r.row;

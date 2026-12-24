@@ -1,3 +1,4 @@
+import { SUITE_CI_EVENTS, type SuiteCiEvent, type SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
     ArrayMaxSize,
@@ -15,6 +16,7 @@ import {
     IsString,
     Max,
     MaxLength,
+    Matches,
     Min,
     ValidateIf,
     IsObject,
@@ -157,6 +159,17 @@ export class CreateRuntimeEnvironmentDto {
         description: 'Optional recipe YAML (and .kodus/ build files) stored in Kodus DB.',
     })
     recipe?: { content: string; files?: Array<{ path: string; content: string }> };
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({
+        type: Object,
+        nullable: true,
+        example: { paths: ['legacy/app/**'], ignore: ['**/*.md'], diffMentions: ['isSelfHosted'] },
+        description:
+            "Which pull requests of its repository need this environment, when the repository has several (a monorepo's apps, one product in two shapes): changed files matching `paths`, or a changed line naming a word in `diffMentions`; files matching `ignore` never count. null: every pull request.",
+    })
+    scope?: { paths?: string[]; ignore?: string[]; diffMentions?: string[] } | null;
 }
 
 /** One .kodus/ build file. A class, not an inline type: implicit conversion turned each item of an untyped array into []. */
@@ -171,18 +184,37 @@ export class RecipeBuildFileDto {
 }
 
 export class UpdateEnvironmentRecipeDto {
+    @IsOptional()
+    @IsObject()
+    @Type(() => Object)
+    @ApiPropertyOptional({ description: 'Connected repository ID, optional branch, YAML path and optional .kodus/ build file paths.' })
+    gitSource?: { repositoryId: string; branch?: string; path: string; buildFiles?: string[] };
+
+    @IsOptional()
+    @Type(() => Object)
+    @IsBoolean()
+    @ApiPropertyOptional({ description: 'Validate without saving or starting a setup.' })
+    validateOnly?: boolean;
+
+    @IsOptional()
+    @Type(() => Object) // Do not convert the string "false" to true.
+    @IsBoolean()
+    @ApiPropertyOptional({ description: 'Use .kodus/workspace.yaml at the primary default branch commit for each setup, retaining the supplied build files. False switches back to the supplied YAML.' })
+    followDefaultBranch?: boolean;
+
+    @ValidateIf(body => !body.gitSource)
     @IsString()
     @IsNotEmpty()
     @MaxLength(65_536)
-    @ApiProperty({ description: 'Recipe YAML stored in Kodus DB.' })
-    content: string;
+    @ApiPropertyOptional({ description: 'Recipe YAML for Cloud storage.' })
+    content?: string;
 
     @IsOptional()
     @IsArray()
     @ArrayMaxSize(20)
     @ValidateNested({ each: true })
     @Type(() => RecipeBuildFileDto)
-    @ApiPropertyOptional({ description: 'Optional auxiliary .kodus/ build files.', type: [RecipeBuildFileDto] })
+    @ApiPropertyOptional({ description: 'Omit to keep the saved .kodus/ build files. Send an array to replace them or [] to remove them.', type: [RecipeBuildFileDto] })
     files?: RecipeBuildFileDto[];
 
     @IsOptional()
@@ -273,9 +305,22 @@ export class UpdateEnvironmentSettingsDto {
     @ApiPropertyOptional({
         type: Boolean,
         nullable: true,
-        description: "Run the repository's e2e suite on every push as a CI check; null follows the deployment's default.",
+        description: "Run the repository's e2e suite on selected PR events; null follows the deployment's default.",
     })
     suiteCi?: boolean | null;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayUnique()
+    @IsIn(SUITE_CI_EVENTS, { each: true })
+    @ApiPropertyOptional({ enum: [...SUITE_CI_EVENTS], isArray: true, nullable: true })
+    suiteCiEvents?: SuiteCiEvent[] | null;
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({ type: Object, nullable: true, description: 'GitHub merge checkout and either a workflow path or include patterns.' })
+    suiteCiPolicy?: SuiteCiPolicy | null;
 
     @IsOptional()
     @IsBoolean()
@@ -283,6 +328,17 @@ export class UpdateEnvironmentSettingsDto {
         description: 'Run only the specs the change reaches (true) or the whole suite on every pull request (false). The Runtime applies it; the stored state is read from GET /runtime/environments/:id/suite.',
     })
     suiteSelection?: boolean;
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({
+        type: Object,
+        nullable: true,
+        example: { paths: ['legacy/app/**'], ignore: ['**/*.md'], diffMentions: ['isSelfHosted'] },
+        description:
+            "Which pull requests of its repository need this environment, when the repository has several (a monorepo's apps, one product in two shapes): changed files matching `paths`, or a changed line naming a word in `diffMentions`; files matching `ignore` never count. null: every pull request.",
+    })
+    scope?: { paths?: string[]; ignore?: string[]; diffMentions?: string[] } | null;
 }
 
 export class ApplyBlockerFixDto {
@@ -670,4 +726,52 @@ export class ToggleSuiteSpecDto {
     @IsIn(['active', 'quarantined']) state!: 'active' | 'quarantined';
     @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
     @IsInt() @Min(0) expectedVersion!: number;
+}
+export class ToggleSuiteTestDto extends ToggleSuiteSpecDto {
+    @IsString() @IsNotEmpty() @MaxLength(500) title!: string;
+    @IsOptional() @IsString() @IsNotEmpty() @MaxLength(200) signature?: string;
+}
+export class SetSuiteTestPolicyDto extends VersionedFlowDto {
+    @IsString() @IsNotEmpty() repositoryId!: string;
+    @IsString() @IsNotEmpty() spec!: string;
+    @IsString() @IsNotEmpty() @MaxLength(500) title!: string;
+    @IsIn(['automatic', 'always', 'never']) policy!:
+        'automatic' | 'always' | 'never';
+    @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+}
+export class SetSuiteQuarantinePolicyDto extends VersionedFlowDto {
+    @IsIn([true, false]) autoEntry!: boolean;
+    @IsInt() @Min(1) @Max(20) recoveryTarget!: number;
+    @IsInt() @Min(1) @Max(20) entryFlakyCount!: number;
+    @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+}
+
+export class SuiteBenchmarkDto {
+    @IsUUID()
+    requestId!: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(2147483647)
+    prNumber!: number;
+
+    @Matches(/^[0-9a-f]{40}$/)
+    headSha!: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(24)
+    maxShards!: number;
+
+    @IsOptional()
+    @IsBoolean()
+    reuseRunner?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayMaxSize(500)
+    @ArrayUnique()
+    @Matches(/^(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_][A-Za-z0-9_./@+-]{0,255}$/, { each: true })
+    specs?: string[];
 }

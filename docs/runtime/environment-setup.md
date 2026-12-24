@@ -8,6 +8,13 @@ How a Kody Runtime environment comes up, as the code does it on 2026-11-11. Term
 A setup builds the environment from its default-branch head, proves it answers, and leaves a baked image (and a
 warm pool, when configured) that every pull request Run boots from.
 
+**Editing a saved setup.** The product setup requester loads the environment's submitted recipe from Kodus.
+By default, committing a copy to Git does not update that saved bundle. For `PUT /runtime/environments/:id/recipe`, send
+`content` alone to keep the saved build files. Send `files` to replace the entire set or `files: []` to remove it.
+The first installation needs all auxiliary files. By default the update asks for a new setup, which can incur
+compute charges. Use `rebuild: false` to save without requesting a setup. The CLI submission is a separate full
+bundle operation. Its recipe check applies additional authoring checks to the build files.
+
 On an agent37 `perRun` pool that builds environment templates, the host a default-branch setup ran on is also the host that is sealed and
 saved as the environment's template once the setup ends active and its bake is acked: the environment boots once, not twice
 ([host-providers.md section 8.2.4](host-providers.md)). The worker, the request and the setup record are unchanged; a setup that ends
@@ -23,7 +30,7 @@ sequenceDiagram
     API->>API: resolve head, recipe, size, sealed tokens
     API->>W: outbox: runtime.environment.setup_requested
     W->>W: DBOS queue runtime-setups, RUNTIME_SETUP_PER_ORG setups per org at a time (default 2)
-    opt no recipe committed and none inferred
+    opt no recipe submitted and none inferred
         W->>API: POST recipe-author (setup token)
         API-->>W: recipe and .kodus/ files, or no_recipe
     end
@@ -50,10 +57,9 @@ sequenceDiagram
   marks the environment `setup_requested` (`libs/runtime/api/application/runtime-setup-requester.service.ts:90-126`).
 - `resolve` does everything the worker must not decide (`runtime-setup-requester.service.ts:129-229`):
   - the default-branch head from the Git API; GitHub only for now (`:136-151`);
-  - the recipe at that commit: `.kodus/workspace.runtime.yaml` first, then `.kodus/workspace.yaml`
-    (`libs/runtime/contracts/enums.ts:119`, `runtime-setup-requester.service.ts:156-170`), at most 64 KiB
-    (`libs/runtime/contracts/runtime-commands.ts:125`);
-  - with no recipe, a deterministic inference from the repository files, no LLM (`:172-178`);
+  - the recipe saved on the environment in Kodus and its build files, pinned to that head for setup
+    (`libs/runtime/api/application/runtime-setup-requester.service.ts`, method `resolve`);
+  - when none is saved, deterministic inference from the repository files without an LLM;
   - parse and machine size against the plan's ceiling (`:181-204`);
   - a one-hour download token sealed to this setup's key (`:206-216`), the members' heads and tokens
     (`:237`, see [multi-repo.md](multi-repo.md)), and the LLM token Kody's author uses (`:225`).
@@ -79,10 +85,73 @@ sequenceDiagram
 
 ## 3. The recipe
 
-Four sources, first match wins:
+### Choosing the configuration source
 
-1. **Committed** in the repository (the paths above).
-2. **Submitted** by the developer's own coding agent with their own model: `kodus env recipe submit` (the
+Open **Environment configuration source** on the environment page. Cloud keeps the submitted YAML in Kodus.
+Git is optional. A manager can select a connected repository, a branch (blank follows the default), and a
+relative path (defaults to `.kodus/workspace.yaml`). Only select a trusted branch. Its maintainers can
+change executable commands, and the selected files become visible to readers of the environment.
+
+For a workspace with `shop` and `api`, the file can live in either repo or in a separate `platform-infra`
+repo in the same team. Selecting a source adds no workspace members or checkout tokens. Commands still run
+against the application workspace, so keep scripts there and call them from the YAML. The same setup can
+be used for development, previews and verification. CI suites are optional. No pipeline import is required.
+
+For example, validate with PUT `/runtime/environments/:id/recipe` using the connected repository ID.
+
+```json
+{
+  "gitSource": {
+    "repositoryId": "4711",
+    "branch": "stable",
+    "path": "environments/shop.yaml",
+    "buildFiles": [".kodus/Dockerfile", ".kodus/compose.yaml"]
+  },
+  "validateOnly": true
+}
+```
+
+**Validate** reads the files from one commit and checks syntax and limits without saving or booting.
+**Save & rebuild** reads and checks again, saves, then requests setup. A failed boot does not roll back
+the source. Each setup resolves the current branch again. Missing or invalid inputs block setup.
+Omit `buildFiles` to keep the bundle stored in Kodus. Git accepts up to four distinct build files directly
+under `.kodus/`, each up to 16 KiB and together up to 48 KiB. To stop syncing, select Cloud and review
+the YAML and files before saving (`content`, `files`, and `followDefaultBranch: false`).
+GitHub and GitLab pushes to the selected branch use the same release gate, coalescing and daily limit
+as default branch pushes. The Git API determines the commit. A configuration-only repository does
+not trigger PR verification for the workspace.
+
+The setup stores the application commit in `recipe.sha` and the revision supplying the Git files in
+`recipe.configurationSha`. The push ledger prefixes configuration-only revisions with `git:` so the
+drain can distinguish them from application commits. Replaying a push already covered by the running
+or active setup does not spend another setup. After switching to Cloud, the drain discards pending
+configuration-only pushes. Deploy the product with `API_RUNTIME_REVISION_COMMANDS` unset. Git source saves
+and merge checkout settings are unavailable during this window. Ordinary manual suites keep the legacy payload.
+After every Runtime worker accepts `configurationSha`, `mergeSha` and `manualCi`, enable the flag on the
+API and product workers. Before reverting the Runtime workers, disable the flag and drain the command queue.
+
+**Legacy default branch tracking** (local tests only). An environment manager can send `followDefaultBranch: true`
+in the recipe PUT alongside valid `content` and the managed build files. Enable this only when the people who
+can merge to the primary repository's default branch are trusted to change the setup, including its commands
+and resource requests. The stored YAML remains a copy. Every new setup, including template builds, reads
+`.kodus/workspace.yaml` at the same primary SHA the Git API returned for that setup. It never uses a PR head,
+the SHA asserted by a webhook, or a repository copy of the managed files. The effective bundle keeps
+`origin: submitted` so that the same validation, shard ceiling and resource limits apply.
+
+A default branch push goes through the existing setup trigger, its release gate, coalescing and
+`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`, spread over the day (one push setup per 24 h / limit after the latest setup; a
+recipe change is not held). Setting that limit to zero disables push setups. Saving the flag does
+not itself enable PR suites. A missing, unreadable or invalid YAML blocks setup before download token issuance.
+The product does not silently substitute the old YAML. The editor displays the last setup read-only. To change
+the auxiliary files, send the whole file set and reaffirm the flag. To stop tracking, PUT the intended YAML with
+`followDefaultBranch: false`. The CLI and one-click recipe edits cannot turn off tracking.
+
+For environments using the saved YAML, committing a workspace alone does not change setup. The CLI reads `.kodus/workspace.runtime.yaml` first, then `.kodus/workspace.yaml`. Submit
+the reviewed version after any change to the workspace or its build files. Suite discovery also checks
+the repository separately (`libs/runtime/api/application/suite-recipe.ts`). An explicitly submitted suite
+booted at the requested commit takes precedence.
+
+1. **Submitted** by the developer's own coding agent with their own model: `kodus env recipe submit` (the
    `kodus-runtime-setup` skill), the `/mcp/env` tool `env_recipe_submit`. The API checks it: submit blocks on the parse and the `.kodus/` build files
    under Kody's bounds (`libs/runtime/api/application/env-tools.service.ts` `recipeProblems`); `env_recipe_check` also reads the
    repository at its default-branch head and runs the checks Kody's own submissions pass (`checkAuthoredSubmission`,
@@ -104,13 +173,18 @@ Four sources, first match wins:
    build args and that a stage must declare them (Kodus adds those `ARG`s, and the Firebase emulator fetch, only to
    Dockerfiles Kody writes, not to files a developer sends), and the Firebase emulators mirror
    (`FIREBASE_EMULATORS_MIRROR`, `buildmirror.go`).
-3. **Inferred** by Kodus from the files, with no model (`runtime-setup-requester.service.ts:173-176`).
-4. **Written by Kody**, only when nothing is committed and inference failed
+2. **Inferred** by Kodus from the files, with no model.
+3. **Written by Kody**, only when nothing is submitted and inference failed
    (`environment-setup.service.ts:443`), and only for the default-branch head (`:935`;
    `libs/runtime/api/application/use-cases/recipe-author.use-case.ts:202`). The last setup's authored recipe comes
    first: at the same commit, one that booted is kept with no call (`environment-setup.service.ts:948`); at a new
    commit the product checks it again and answers it as is, with no model call, unless the checks refuse it or
-   its last boot failed (`:915-926`, `lastAuthoredRecipe` at `:145`).
+   its last boot failed (`:915-926`, `lastAuthoredRecipe` at `:145`). When the build inputs at the new commit
+   (package manifests, lockfiles, Dockerfiles: `buildInputsDigest`) differ from the last setup's, the worker sends
+   `inputsChanged` and the product does not answer it as is: Kody checks it again from it, and may submit it unchanged
+   (`resolve-recipe.ts` `buildInputsChanged`; stage `inputs_changed` in `recipe-author.agent.ts`). A digest the product
+   could not compute is never a change. Seen on QA 2026-12-12: a recipe written before the repository had a server
+   kept passing the checks after main added one, and every Run answered 404. Unit-tested, not proven live.
 
 **When the author's instructions change.** Each authored recipe records the version of the instructions that wrote
 it (`recipe.authorVersion`; none recorded: 1). The versions are `RECIPE_AUTHOR_REVISIONS`
@@ -202,6 +276,35 @@ product with the org's BYOK key, which never reaches the worker.
   policy, the recipe's setup/migrate/seed, the observer's read-only database account
   (`apps/runtime-cell/internal/agent/prepare.go:26-46`). The code step fetches the tarball, extracts it with no
   network, revokes the token, and lays Kody's files and the recipe over it (`prepare.go:194-270`).
+- **Git submodules:** GitHub's tarball leaves a submodule's directory empty. A recipe lists the ones the build needs in
+  `submodules: [legacy/app/packages/commons]` (opt-in; `update = none` in `.gitmodules` does not stop it). Wherever
+  the product mints the repository's download token (setup, Run, suite, env_up, preview), it mints a token for each
+  submodule's repository through the org's GitHub App installation (by owner/name: the repository does not need to be
+  selected in Kodus) and seals them with the repository's (`libs/runtime/api/application/submodule-tokens.ts`,
+  `libs/runtime/contracts/repo-token-bundle.ts`). Submodule repositories come from the setup commit (the environment's
+  setup on the default branch, the same commit whose recipe PR Runs boot with): its recipe lists the paths and its
+  `.gitmodules` gives each path's repository. A pull request changes only the commit a submodule points to: at every
+  other commit the token fetches (a Run's base, the PR head) only the gitlink's pin is read. A path the PR adds is not
+  fetched; a path the PR removes, or points to another repository, gets no pin on that side (a warn log names the path),
+  so unless the recipe that side boots no longer lists it, the side ends `submodule_unavailable` (the cell or, for a
+  suite token shared by main and the PR head, the worker; partly tested, never a regression) while the base side runs
+  (the PR's change applies once it is on the default branch and the environment is set up again). Only an active setup
+  names the setup commit. Until a default-branch push that changes a submodule's URL or adds one is set up, Runs,
+  baselines and previews use the active setup's submodules: a changed URL is not fetched until the new setup is active,
+  and an added path is not fetched. With no setup commit no submodule token is minted, and a list the caller passes or
+  the setup's recipe gives fails saying so (no recipe a commit carries is read). An installation that does not reach the repository, a URL that is not github.com, or a
+  path that is no submodule at the setup commit fails the setup naming the path; nothing boots with the directory empty. The worker sends the submodules of the
+  claim's commit as `claim.acquire submodules`, only to a cell that names the `submodules` feature (the hub refuses
+  any other, `submodules_unsupported`). The cell fetches each after the repository, with the same extractor and
+  revocation, into a fresh directory it then moves into the path (`internal/agent/submodules.go`); a path that
+  leaves the repository, crosses a link or already has files is refused (`submodule_fetch`). The pins enter the
+  template key (`build-inputs.reader.ts`) and the extracted content enters the build fingerprint.
+  A PR side whose submodule did not come (`submodule_fetch`, `submodule_unavailable`, `submodules_unsupported`) is
+  never a regression: `CELL_FAULT_SIGNATURES` (`report.ts`) holds them, so the Run is partly tested and names the path.
+  Dev 2026-12-17: a setup fetched the pin and its build read the submodule's file; a Run on a pin bump fetched each
+  side's own pin (`submodule.fetched`, two SHAs). A PR pointing the submodule at another repository gets no pin on its side,
+  and its base side keeps its own (spec `submodule-tokens.spec.ts`; not yet seen on the dev stack). Not proven live: the GitHub App installation token per submodule (the dev stack used a PAT
+  org) and `suite.pr_selection.areas.root` (spec only).
 - Compose `Up` runs sandbox, build, render, data, up, record (`internal/drivers/dockergvisor/up.go:25-46`).
 - Image pulls: compose never pulls (every service runs with `pull_policy: never`); the cell pulls each image-only service itself, except one whose `image:` is the `image:` of a service the same project builds. That one runs the build's image, so a recipe can build an image once and share it (`app: {build, image: x}`, `cypress: {image: x}`) without a registry round trip (`internal/compose/sandbox/image.go`, `sharedBuilt`).
 - **gVisor:** containers run under the `runsc` runtime, the default and a requirement

@@ -1,5 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 
+import { GitHubReaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
+import { isRuntimeCommand } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
@@ -7,6 +9,7 @@ import {
     INTEGRATION_CONFIG_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { type ITeamService, TEAM_SERVICE_TOKEN } from '@libs/organization/domain/team/contracts/team.service.contract';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { kodusFilesChangedBy } from '@libs/runtime/contracts/enums';
@@ -125,9 +128,9 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
 
     constructor(private readonly codeManagement: CodeManagementService) {}
 
-    private cacheKey(input: OrgTeam & { repositoryId: string; sha: string }, path: string): string | undefined {
+    private cacheKey(input: OrgTeam & { integrationId?: string; repositoryId: string; sha: string }, path: string): string | undefined {
         // Only a full SHA names an immutable tree (a branch or tag name moves).
-        return FULL_SHA.test(input.sha) ? `${input.organizationId}\0${input.repositoryId}\0${input.sha.toLowerCase()}\0${path}` : undefined;
+        return FULL_SHA.test(input.sha) ? `${input.organizationId}\0${input.teamId}\0${input.integrationId ?? ''}\0${input.repositoryId}\0${input.sha.toLowerCase()}\0${path}` : undefined;
     }
 
     async openPullRequestWithFiles(
@@ -173,6 +176,9 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         const baseBranch = RunBaseBranchSchema.safeParse(pr.base.ref);
         return {
             headSha: pr.head.sha,
+            ...(pr.testMergeSha && FULL_SHA.test(pr.testMergeSha) ? { mergeSha: pr.testMergeSha } : {}),
+            ...(pr.mergePending ? { mergePending: true } : {}),
+            ...(pr.changedFilesCount !== undefined ? { changedFilesCount: pr.changedFilesCount } : {}),
             baseSha: pr.base.sha,
             ...(baseBranch.success ? { baseBranch: baseBranch.data } : {}),
             ...(typeof pr.head.ref === 'string' && pr.head.ref.length > 0 && pr.head.ref.length <= 256 ? { headBranch: pr.head.ref } : {}),
@@ -197,7 +203,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * cut is said (`truncated`), never hidden: the Run is then partly tested.
      */
     async getPullRequestDiff(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string; baseSha?: string },
     ): Promise<PullRequestDiff> {
         const raw: Array<{ filename?: unknown; patch?: unknown; status?: unknown; previous_filename?: unknown }> =
             (await this.codeManagement.getFilesByPullRequestId({
@@ -205,6 +211,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
                 repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
                 prNumber: input.prNumber,
                 headSha: input.headSha,
+                ...(input.baseSha ? { baseSha: input.baseSha } : {}),
             })) ?? [];
         const named = raw.filter((f) => typeof f?.filename === 'string' && f.filename.length > 0);
         // Before any cut, and with the old name of a rename: the worker tells a PR that moves or edits the recipe (S-19).
@@ -330,10 +337,10 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * failed reads as empty (the platform services log and return []), so the
      * reconciler then hands nothing.
      */
-    async listOpenPullRequests(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<OpenPullRequestSummary[]> {
+    async listOpenPullRequests(input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string }): Promise<OpenPullRequestSummary[]> {
         const prs =
             (await this.codeManagement.getPullRequests({
-                organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+                organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId, ...(input.integrationId ? { integrationId: input.integrationId } : {}) },
                 // Every platform service finds the repository by id; Forgejo reads owner/repo from the name.
                 repository: { id: input.repositoryId, name: input.repositoryName },
                 filters: { state: PullRequestState.OPENED },
@@ -345,14 +352,15 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             if (!Number.isSafeInteger(number) || number < 1 || typeof headSha !== 'string' || !FULL_SHA.test(headSha)) continue;
             if (pr.state !== undefined && pr.state !== PullRequestState.OPENED) continue;
             const updated = typeof pr.updated_at === 'string' && Number.isFinite(Date.parse(pr.updated_at)) ? new Date(pr.updated_at).toISOString() : undefined;
-            out.push({ number, headSha: headSha.toLowerCase(), ...(typeof pr.isDraft === 'boolean' ? { draft: pr.isDraft } : {}), ...(updated ? { updatedAt: updated } : {}) });
+            out.push({ number, ...(pr.base?.sha && FULL_SHA.test(pr.base.sha) ? { baseSha: pr.base.sha.toLowerCase() } : {}), headSha: headSha.toLowerCase(), ...(typeof pr.isDraft === 'boolean' ? { draft: pr.isDraft } : {}), ...(updated ? { updatedAt: updated } : {}) });
         }
         return out;
     }
 
-    async getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<DefaultBranchHead> {
-        const organizationAndTeamData = { organizationId: input.organizationId, teamId: input.teamId };
+    async getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; branch?: string }): Promise<DefaultBranchHead> {
+        const organizationAndTeamData = { organizationId: input.organizationId, teamId: input.teamId, ...(input.integrationId ? { integrationId: input.integrationId } : {}) };
         const head = await this.codeManagement.getDefaultBranchHead({
+            ...(input.branch ? { branch: input.branch } : {}),
             organizationAndTeamData,
             repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
         });
@@ -361,7 +369,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             const platform = await this.codeManagement.getTypeIntegration(organizationAndTeamData).catch(() => null);
             return { status: 'unsupported_platform', platform: platform ?? null };
         }
-        if (!head || !/^[0-9a-f]{40}$/.test(head.sha)) return { status: 'not_found' };
+        if (!head || (input.branch && head.branch !== input.branch) || !/^[0-9a-f]{40}$/.test(head.sha)) return { status: 'not_found' };
         return { status: 'ok', branch: head.branch, sha: head.sha };
     }
 
@@ -377,14 +385,24 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         return answer === undefined ? 'unsupported_platform' : answer;
     }
 
+    async readSubmoduleAtCommit(input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string }): Promise<{ sha: string } | null | 'unsupported_platform'> {
+        const answer = await this.codeManagement.getSubmoduleAtRef({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
+            path: input.path,
+            ref: input.sha,
+        });
+        return answer === undefined ? 'unsupported_platform' : answer;
+    }
+
     async readFileAtCommit(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; maxBytes: number },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'> {
         const key = this.cacheKey(input, input.path);
         const kept = key ? this.commitFiles.get(key, input.maxBytes) : undefined;
         if (kept !== undefined) return kept;
         const text = await this.codeManagement.getFileContentAtRef({
-            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId, ...(input.integrationId ? { integrationId: input.integrationId } : {}) },
             repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
             path: input.path,
             ref: input.sha,
@@ -402,7 +420,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * answers as reading each path alone; a Git API failure throws.
      */
     async readFilesAtCommit(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number; singleReads?: { count: number } },
     ): Promise<Map<string, string | null> | 'unsupported_platform'> {
         const out = new Map<string, string | null>();
         const missing: string[] = [];
@@ -432,6 +450,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             out.set(path, text);
         }
         // Not settled by the batch (or no batch read here): one call each, a few at a time.
+        if (input.singleReads) input.singleReads.count += single.length;
         for (let i = 0; i < single.length; i += CONTENT_CONCURRENCY) {
             const group = single.slice(i, i + CONTENT_CONCURRENCY);
             const texts = await Promise.all(group.map((path) => this.readFileAtCommit({ ...input, path })));
@@ -484,6 +503,39 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         return diagnosis?.read ?? 'unknown';
     }
 
+    async acknowledgeComment(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string }): Promise<void> {
+        const commentId = Number(input.commentId);
+        // The platforms' comment ids are integers; anything else is not a comment this API can react to.
+        if (!Number.isSafeInteger(commentId) || commentId <= 0) return;
+        await this.codeManagement.addReactionToComment({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
+            prNumber: input.prNumber,
+            commentId,
+            reaction: GitHubReaction.EYES,
+        });
+    }
+
+    async isCommandByIdentity(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string; identity: GitIdentity },
+    ): Promise<boolean | undefined> {
+        const stored = await this.codeManagement.readComment({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
+            commentId: input.commentId,
+            pullRequestNumber: input.prNumber,
+        });
+        if (stored === undefined) return undefined;
+        if (!stored) return false;
+        const bare = (id: string) => id.replace(/[{}]/g, '').toLowerCase();
+        // An id names one user; a login may be a display name another user can take.
+        const sameAuthor =
+            stored.authorId && input.identity.id
+                ? bare(stored.authorId) === bare(input.identity.id)
+                : !!stored.login && !!input.identity.login && stored.login.toLowerCase() === input.identity.login.toLowerCase();
+        return sameAuthor && stored.pullRequestNumber === input.prNumber && isRuntimeCommand(stored.body);
+    }
+
     async userCanWrite(input: OrgTeam & { repositoryId: string; repositoryName: string; identity: GitIdentity }) {
         return this.codeManagement.userCanWrite({
             organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
@@ -523,17 +575,23 @@ export class IntegrationConfigOrgRepositories implements RuntimeOrgRepositories 
     ) {}
 
     async list(organizationId: string) {
-        const team = await this.teams.findOneByOrganizationId(organizationId);
+        // The org's workspace: its first active team. A plain findOne by org
+        // can land on a removed team, whose repositories row is empty.
+        const team = await this.teams.findFirstCreatedTeam(organizationId);
         const teamId = team?.uuid;
         if (!teamId) return { teamId: '', repositories: [] };
-        const repositories =
-            (await this.integrationConfig.findIntegrationConfigFormatted<Repositories[]>(IntegrationConfigKey.REPOSITORIES, {
-                organizationId,
-                teamId,
-            })) ?? [];
-        return {
-            teamId,
-            repositories: repositories.map((r) => ({ repositoryId: String(r.id), repositoryName: String(r.full_name ?? r.name ?? r.id) })),
-        };
+        const rows = await this.integrationConfig.findAllOfTeamByConfigKey(
+            IntegrationConfigKey.REPOSITORIES, { organizationId, teamId },
+        );
+        const repositories = (rows ?? []).flatMap(row => {
+            const connected: Repositories[] = Array.isArray(row.configValue) ? row.configValue : [];
+            return connected.map(r => ({
+                repositoryId: String(r.id),
+                repositoryName: String(r.full_name ?? r.name ?? r.id),
+                integrationId: row.integration?.uuid,
+                github: row.integration?.platform === PlatformType.GITHUB,
+            }));
+        });
+        return { teamId, repositories };
     }
 }

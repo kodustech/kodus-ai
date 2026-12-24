@@ -1,6 +1,7 @@
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
+import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -25,6 +26,7 @@ import {
     GetAwaitingPullRequestsUseCase,
     AwaitingPullRequest,
 } from '@libs/code-review/application/use-cases/dashboard/get-awaiting-pull-requests.use-case';
+import { GetPrDecisionUseCase } from '@libs/code-review/application/use-cases/approval/get-pr-decision.use-case';
 import { GetPullRequestFilesUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-files.use-case';
 import { GetPullRequestSuggestionsUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-suggestions.use-case';
 import {
@@ -87,6 +89,7 @@ import {
     ApiTags,
     ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { isUUID } from 'class-validator';
 import {
     ITeamCliKeyService,
     TEAM_CLI_KEY_SERVICE_TOKEN,
@@ -108,12 +111,15 @@ import {
     PullRequestBackfillResponseDto,
     PullRequestExecutionsResponseDto,
 } from '../dtos/pull-request-executions-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 /** How long a stream trusts the repository scope it read. */
 const EXECUTION_STREAM_SCOPE_TTL_MS = 15_000;
 
 @ApiTags('Pull Requests')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('pull-requests')
 export class PullRequestController implements OnApplicationShutdown {
     private readonly jwtConfig: JWT;
@@ -127,6 +133,7 @@ export class PullRequestController implements OnApplicationShutdown {
         private readonly getPullRequestAuthorsUseCase: GetPullRequestAuthorsUseCase,
         private readonly getPullRequestSuggestionsUseCase: GetPullRequestSuggestionsUseCase,
         private readonly getPullRequestFilesUseCase: GetPullRequestFilesUseCase,
+        private readonly getPrDecisionUseCase: GetPrDecisionUseCase,
         private readonly codeManagementService: CodeManagementService,
         private readonly backfillHistoricalPRsUseCase: BackfillHistoricalPRsUseCase,
         @Inject(REQUEST)
@@ -604,13 +611,11 @@ export class PullRequestController implements OnApplicationShutdown {
             });
 
             if (
-                !user ||
-                user.role !== jwtPayload.role ||
-                user.status !== jwtPayload.status ||
-                user.status === STATUS.REMOVED
+                !sessionMatchesUser(jwtPayload, user, this.jwtConfig.secret) ||
+                !statusCanUseApp(user.status)
             ) {
                 throw new UnauthorizedException(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
 
@@ -804,6 +809,56 @@ export class PullRequestController implements OnApplicationShutdown {
             repositoryId,
             repositoryName,
             prNumber: parseInt(prNumber, 10),
+        });
+    }
+
+    @Get('/decision')
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkRepoPermissions({
+            action: Action.Read,
+            resource: ResourceType.PullRequests,
+            repo: { key: { query: 'repositoryId' } },
+        }),
+    )
+    @ApiOperation({
+        summary: 'Get the approval decision of a review run',
+        description:
+            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. With `executionId`, returns what that run of this PR stored instead, or null when the id is not a run of this PR or the run has not decided. It reads the stored result and never runs a new assessment.',
+    })
+    public async getPullRequestDecision(
+        @Query('repositoryId') repositoryId: string,
+        @Query('prNumber') prNumber: string,
+        @Query('teamId') teamId: string,
+        @Query('repositoryName') repositoryName?: string,
+        @Query('executionId') executionId?: string,
+    ) {
+        const organizationId = this.request.user?.organization?.uuid;
+        const number = Number.parseInt(prNumber, 10);
+        // The execution lookup resolves the team's automations first; without
+        // a team it finds none and would answer "no decision" for a PR that has one.
+        if (
+            !organizationId ||
+            !repositoryId ||
+            !teamId ||
+            !Number.isInteger(number)
+        ) {
+            throw new NotFoundException('Missing required parameters');
+        }
+        // Run ids are UUIDs; anything else is answered here instead of
+        // failing as a query.
+        if (executionId && !isUUID(executionId)) {
+            throw new BadRequestException('executionId must be a UUID');
+        }
+
+        return this.getPrDecisionUseCase.execute({
+            organizationId,
+            teamId,
+            repositoryId,
+            repositoryName,
+            prNumber: number,
+            executionId: executionId || undefined,
         });
     }
 

@@ -117,6 +117,12 @@ export interface RuntimeConfig {
     /** Product API base URL of the LLM gateway (RUNTIME_LLM_GATEWAY_URL); unset → recorded responses. */
     llmGatewayUrl?: string;
     /**
+     * Worker: a repository whose download token is a source ticket asks the product first for the forge's own
+     * signed archive URL (repoSource link, feature linkSource), so the cell downloads from the forge and no byte
+     * crosses the hub (RUNTIME_SOURCE_LINK on/off, default on). Off, or no link: the archive is staged and relayed.
+     */
+    sourceLinks: boolean;
+    /**
      * Preview URLs (docs/runtime/preview-urls.md). previewDomain
      * (RUNTIME_PREVIEW_DOMAIN): the registrable domain previews are served
      * under, never the one Kodus runs on; absent, previews are off and the
@@ -127,6 +133,17 @@ export interface RuntimeConfig {
     previewTunnelUrl?: string;
     /** True in the production image (NODE_ENV=production or RUNTIME_PRODUCTION_IMAGE=1). */
     productionImage: boolean;
+    /**
+     * Hub only (loadHubConfig): the Runtime bucket (RUNTIME_EVIDENCE_STORE=s3, RUNTIME_EVIDENCE_S3_*) the source relay
+     * (/cells/source) reads a claim's repository tarball from. Absent: the relay refuses every request.
+     */
+    sourceStore?: S3EvidenceConfig;
+}
+
+/** The hub's config: the shared one, plus the store the worker stages source tarballs in when it is S3. */
+export function loadHubConfig(env: Env = process.env): RuntimeConfig {
+    const base = loadRuntimeConfig(env);
+    return (env.RUNTIME_EVIDENCE_STORE || 'file') === 's3' ? { ...base, sourceStore: loadS3EvidenceConfig(env, 'RUNTIME_') } : base;
 }
 
 export interface WorkerConfig extends RuntimeConfig {
@@ -155,6 +172,20 @@ export interface WorkerConfig extends RuntimeConfig {
      * replica to the same 'local'). Unset outside production.
      */
     executorId?: string;
+    /**
+     * RUNTIME_EXECUTOR_ID=@auto: one id per ECS task, `<slot>-<task id>`, resolved before Nest starts from the task
+     * metadata at metadataUri (ECS_CONTAINER_METADATA_URI_V4, set by ECS) by worker/drain/executor-identity.ts, which
+     * then sets executorId and slot. slot is the task's ECS service name (ServiceName in the metadata), the group a
+     * newer task drains. Two tasks never share an id, so a task that starts never recovers a live one's workflows, and
+     * the drain and fencing of worker/drain apply. Absent with a fixed id: the slot is the id itself, so drain never
+     * triggers.
+     */
+    executorAuto?: { metadataUri: string; slot?: string };
+    /**
+     * ECS scale-in protection, held while not drained through the agent at agentUri (ECS_AGENT_URI, set by ECS). Present
+     * only with RUNTIME_EXECUTOR_ID=@auto inside an ECS task; absent: no call. Needs ecs:UpdateTaskProtection on the task role.
+     */
+    ecsTaskProtection?: { agentUri: string };
     admission: AdmissionLimits & { retryMs: number; leaseMs: number; attemptConcurrency: number; attemptPerOrg: number };
     /**
      * RUNTIME_SETUP_PER_ORG (1..32, default 4): environment setups of one org
@@ -182,6 +213,8 @@ export interface WorkerConfig extends RuntimeConfig {
      * 3 GB image the push and pull took longer than the build they saved.
      */
     suiteSharedPrImage: boolean;
+    /** Allow additional Cypress CI shards with short queue batches when runner startup is cheap. */
+    suiteShortCypressBatches: boolean;
     /**
      * RUNTIME_WORKER_CONCURRENCY (1..global, default min(10, RUNTIME_GLOBAL_CONCURRENCY)): workflows one
      * replica runs at once on each machine-work queue (Runs, setups, suites; DBOS applies it per queue).
@@ -208,6 +241,11 @@ export interface WorkerConfig extends RuntimeConfig {
      * waves, and a Run holds its slot up to 45 min, so the last wave starts within ~90 min.
      */
     queueTimeoutMs: number;
+    /**
+     * How long a setup waits for an earlier setup of its environment (`setup:turn`). Not an env var: unset, the
+     * worker keeps SETUP_TURN_MAX_WAIT_MS (3 h, worker/dbos/setup-turn.ts); the workflow specs shorten it.
+     */
+    setupTurnMaxWaitMs?: number;
     /**
      * RUNTIME_ISOLATION_MINIMUM (any | kernel | vm): the least isolation every Run and setup claim
      * asks (isolation-architecture.md C1); the hub places a claim only on a cell that satisfies it,
@@ -393,6 +431,7 @@ export function loadRuntimeConfig(env: Env = process.env): RuntimeConfig {
         prImageWaitMs: boundedInt(env, 'RUNTIME_PR_IMAGE_WAIT_SECONDS', 1800, 0, 7200) * 1000,
         maxTokensPerRun: int(env, 'RUNTIME_MAX_TOKENS_PER_RUN', DEFAULT_MAX_TOKENS_PER_RUN, 1),
         llmGatewayUrl: env.RUNTIME_LLM_GATEWAY_URL || undefined,
+        sourceLinks: onOff(env, 'RUNTIME_SOURCE_LINK', true),
         ...previewSettings(env),
         productionImage: isProductionImage(env),
     };
@@ -494,10 +533,64 @@ function executorIdOf(env: Env, productionImage: boolean): string | undefined {
 }
 
 /**
- * Store pool connections kept beside one per workflow: the sweeper and maintenance tick, the broker
- * handlers' reads (the PR locks have their own pool), the evidence server and projection reads.
+ * The value of RUNTIME_EXECUTOR_ID that asks for one id per ECS task (WorkerConfig.executorAuto). Outside the fixed ids'
+ * alphabet on purpose: a release before auto ids refuses to boot on it (an image-only rollback that kept it fails loudly
+ * instead of booting every task under one shared id), and the bare word `auto` stays a fixed id, as it was there.
  */
-export const PG_POOL_HEADROOM = 4;
+export const AUTO_EXECUTOR_ID = '@auto';
+/** `<slot>-<task id>` fits the 128 characters of an executor id: an ECS task id is 32 characters (36 in the older ARN format). */
+export const EXECUTOR_SLOT_MAX = 91;
+
+/** A slot (the ECS service name under auto) that fits an executor id; anything else stops the process. */
+export function assertExecutorSlot(slot: string, source: string): string {
+    if (slot.length < 1 || slot.length > EXECUTOR_SLOT_MAX || !/^[A-Za-z0-9]/.test(slot) || /[^A-Za-z0-9._-]/.test(slot)) {
+        throw new Error(`${source} must be 1-${EXECUTOR_SLOT_MAX} letters, digits, dots, underscores or hyphens, starting with a letter or digit, to make an executor id`);
+    }
+    return slot;
+}
+
+/** The fleet keeps a fixed id: its drain is not built (docs/runtime/run-path.md, deploys). */
+function fixedExecutorIdOf(env: Env, productionImage: boolean): string | undefined {
+    if (env.RUNTIME_EXECUTOR_ID === AUTO_EXECUTOR_ID) throw new Error(`RUNTIME_EXECUTOR_ID=${AUTO_EXECUTOR_ID} is supported for the runtime-worker only; give this process a fixed id`);
+    return executorIdOf(env, productionImage);
+}
+
+/**
+ * The worker's executor identity: a fixed id (as before), or `@auto` with the ECS task metadata URI its id and slot are
+ * read from at boot (worker/drain/executor-identity.ts). A fixed id never drains nor fences (worker/drain): its row is a
+ * record only.
+ */
+function workerExecutorOf(env: Env, productionImage: boolean): Pick<WorkerConfig, 'executorId' | 'executorAuto'> {
+    if (env.RUNTIME_EXECUTOR_ID !== AUTO_EXECUTOR_ID) {
+        const executorId = executorIdOf(env, productionImage);
+        return executorId ? { executorId } : {};
+    }
+    if (env.DBOS__VMID) throw new Error(`RUNTIME_EXECUTOR_ID=${AUTO_EXECUTOR_ID} and DBOS__VMID disagree; unset DBOS__VMID`);
+    const metadataUri = env.ECS_CONTAINER_METADATA_URI_V4 || undefined;
+    if (!metadataUri || !/^https?:\/\/[^\s]+$/.test(metadataUri)) {
+        throw new Error(`RUNTIME_EXECUTOR_ID=${AUTO_EXECUTOR_ID} requires ECS_CONTAINER_METADATA_URI_V4 (set by the ECS agent in a task): the task id and service name the executor id is made of`);
+    }
+    return { executorAuto: { metadataUri } };
+}
+
+/**
+ * ECS scale-in protection: on with RUNTIME_EXECUTOR_ID=@auto when the ECS agent gave this task its URI (ECS_AGENT_URI),
+ * off otherwise. A fixed id never calls it: today's deploy stops the old task before the new one starts.
+ */
+function ecsTaskProtectionOf(env: Env, executor: Pick<WorkerConfig, 'executorAuto'>): Pick<WorkerConfig, 'ecsTaskProtection'> {
+    if (!executor.executorAuto) return {};
+    const agentUri = env.ECS_AGENT_URI || undefined;
+    if (!agentUri) return {};
+    if (!/^https?:\/\/[^\s]+$/.test(agentUri)) throw new Error('ECS_AGENT_URI must be an http(s) URL');
+    return { ecsTaskProtection: { agentUri } };
+}
+
+/**
+ * Store pool connections kept beside one per workflow: the sweeper and maintenance tick, the executor
+ * heartbeat (worker/drain), the broker handlers' reads (the PR locks have their own pool), the evidence
+ * server and projection reads.
+ */
+export const PG_POOL_HEADROOM = 5;
 
 /** The concurrency knobs one replica's queues are sized from (worker/dbos/queue-limits.ts). */
 type ReplicaSlotSettings = Pick<WorkerConfig, 'globalConcurrency' | 'durableAdmission' | 'setupConcurrency' | 'suiteConcurrency' | 'workerConcurrency'> & {
@@ -573,7 +666,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     const admissionRetryMs = boundedInt(env, 'RUNTIME_ADMISSION_RETRY_MS', 5000, 100, 60_000);
     const isolationMinimum = IsolationMinimumSchema.parse(env.RUNTIME_ISOLATION_MINIMUM || (base.productionImage ? 'kernel' : 'any'));
     const microvmRepos = microvmReposOf(env.RUNTIME_MICROVM_REPOS);
-    const executorId = executorIdOf(env, base.productionImage);
+    const executor = workerExecutorOf(env, base.productionImage);
     return {
         ...base,
         brokerPrefetch,
@@ -582,7 +675,8 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
             lockPoolMax: 2 * brokerPrefetch + 2,
             connectionTimeoutMs: boundedInt(env, 'RUNTIME_PG_CONNECTION_TIMEOUT_MS', 5000, 100, 60_000),
         },
-        ...(executorId ? { executorId } : {}),
+        ...executor,
+        ...ecsTaskProtectionOf(env, executor),
         brokerRetry: {
             maxRetries: retrySetting(env, 'RUNTIME_COMMAND_MAX_RETRIES', 'WORKFLOW_QUEUE_WORKER_MAX_RETRIES', 5, 0, 10),
             delayMs: brokerRetryDelayMs,
@@ -613,6 +707,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         suiteMaxHosts: boundedInt(env, 'RUNTIME_SUITE_MAX_HOSTS', 20, 1, 64),
         suiteBaselineCadenceHours: boundedInt(env, 'RUNTIME_SUITE_BASELINE_CADENCE_HOURS', 24, 1, 720),
         suiteSharedPrImage: flag01(env, 'RUNTIME_SUITE_SHARED_PR_IMAGE'),
+        suiteShortCypressBatches: flag01(env, 'RUNTIME_SUITE_SHORT_CYPRESS_BATCHES'),
         workerConcurrency,
         roundSnapshots: flag01(env, 'RUNTIME_ROUND_SNAPSHOTS', '1'),
         capacityWaitMaxMs: boundedInt(env, 'RUNTIME_CAPACITY_WAIT_MAX_MS', 30 * 60_000, 0, 30 * 60_000),
@@ -680,8 +775,25 @@ export interface FleetConfig extends RuntimeConfig {
     secretSealKey: Buffer;
     /** agent37 (RUNTIME_AGENT37_API_KEY; RUNTIME_AGENT37_API_URL, RUNTIME_AGENT37_EXEC_URL, RUNTIME_AGENT37_INSTANCE_DOMAIN): absent, no agent37 pool is scalable. */
     agent37?: { apiUrl: string; execUrl: string; instanceDomain: string; apiKey: string };
+    /**
+     * RUNTIME_FLEET_HOST_ALLOW: hosts every host with a network policy opens, comma separated (the evidence bucket,
+     * `<bucket>.s3.<region>.amazonaws.com`, which the cell uploads to). Empty: only the pool's list.
+     */
+    platformHosts: string[];
     /** Dev only (RUNTIME_FLEET_FAKE_PROVIDER=1): the in-process fake provider for `fake` pools. Refused in production. */
     fakeProvider: boolean;
+}
+
+/** A host name a network policy can carry: letters, digits, dots and hyphens, no scheme, port or path. */
+const POLICY_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/** RUNTIME_FLEET_HOST_ALLOW as a list; an entry that is not a host name is refused at start, not sent to the provider. */
+export function platformHostsOf(raw: string | undefined): string[] {
+    const hosts = (raw ?? '').split(',').map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean);
+    const bad = hosts.find((h) => !POLICY_HOST.test(h));
+    if (bad !== undefined) throw new Error('RUNTIME_FLEET_HOST_ALLOW must be host names separated by commas (no scheme, port or path)');
+    if (hosts.length > 20) throw new Error('RUNTIME_FLEET_HOST_ALLOW takes at most 20 hosts');
+    return [...new Set(hosts)];
 }
 
 export function loadFleetConfig(env: Env = process.env): FleetConfig {
@@ -714,7 +826,7 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
     return {
         ...base,
         releaseVersion,
-        executorId: executorIdOf(env, base.productionImage),
+        executorId: fixedExecutorIdOf(env, base.productionImage),
         dbosLogLevel: env.DBOS_LOG_LEVEL || 'warn',
         systemDatabaseUrl,
         installation,
@@ -737,6 +849,7 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
                   },
               }
             : {}),
+        platformHosts: platformHostsOf(env.RUNTIME_FLEET_HOST_ALLOW),
         fakeProvider,
     };
 }
@@ -883,6 +996,15 @@ export function microvmReposOf(raw: string | undefined): string[] {
         if (!/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/.test(n)) throw new Error(`RUNTIME_MICROVM_REPOS: "${n}" is not an owner/repo name`);
     }
     return [...new Set(names)];
+}
+
+/** An on/off flag (unset or empty: the default); anything else refuses the config. */
+function onOff(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+    const flag = (env[name] ?? '').trim();
+    if (flag === '') return fallback;
+    if (flag === 'on') return true;
+    if (flag === 'off') return false;
+    throw new Error(`${name} must be on or off`);
 }
 
 /** RUNTIME_OPENBAO_RELAY (on/off, default off) with the host and port of RUNTIME_OPENBAO_ADDR. */

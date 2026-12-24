@@ -32,6 +32,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/enrollment"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/gitsource"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubprotocol"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubsource"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/injector"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/lifecycle"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/metrics"
@@ -182,6 +183,8 @@ func run(log *slog.Logger, args []string) error {
 		WorkDir:              st.WorkDir,
 		Extractor:            tarball.NetNSExtractor{Command: []string{exe, "extract"}, AllowWithoutNetNS: st.Dev},
 		Revoker:              git,
+		RepoCache:            &tarball.RepoCache{Dir: filepath.Join(st.WorkDir, repoCacheDir)},
+		Delta:                git.DeltaFor,
 		// claim.acquire names the repo; the cell builds the URL from
 		// validated parts, on the Git API it was configured with.
 		Repo:    func(acq protocol.ClaimAcquireBody) (string, error) { return git.TarballURL(acq.Repo, acq.Sha) },
@@ -237,8 +240,21 @@ func buildAgent(log *slog.Logger, st settings, cfg *agent.Config, drv opened, ho
 		release = func(deadline context.Context) error { return lifecycle.WaitWithin(deadline, "preview", svc.Close) }
 		cfg.Preview = &agent.PreviewCapability{Service: svc, Upstreams: previewUpstreams}
 	}
+	// A claim's code from the hub (repoSource "hub") comes over the cell's own
+	// mTLS identity; a hub URL that is not wss (a local dev hub) leaves the
+	// feature unnamed, and such a hub sends forge tokens as before.
+	if src, err := hubsource.New(st.HubURL, func() *tls.Config { return holder.ClientTLS(hubRoots) }); err == nil {
+		cfg.HubSource = src
+	}
 	fail := func(err error) (func(context.Context) error, func(context.Context) error, error) {
 		return nil, release, err
+	}
+	if cfg.HubSource != nil && st.HubSourceCacheMB > 0 {
+		cache, err := openSourceCache(st, log)
+		if err != nil {
+			return fail(err)
+		}
+		cfg.SourceCache = cache
 	}
 
 	if st.EgressEPs != "" {

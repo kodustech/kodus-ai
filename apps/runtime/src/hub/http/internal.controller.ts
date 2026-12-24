@@ -1,3 +1,4 @@
+import { SessionOpenRequestSchema } from '@libs/runtime/contracts/login-session';
 import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
 import { BrowserExploreRequestSchema } from '@libs/runtime/contracts/browser-exploration';
 import { MemberCleanupPendingError } from '../../shared/errors';
@@ -5,10 +6,10 @@ import { Body, Controller, Get, HttpCode, HttpException, Inject, NotFoundExcepti
 import { z } from 'zod';
 
 import { ProbeSchema } from '@libs/runtime/probe';
-import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRepoSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
+import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
 import { CLAIM_CONSUMERS } from '@libs/runtime/contracts/enums';
 import { IsolationMinimumSchema } from '@libs/runtime/contracts/isolation';
-import { EXEC_SERVICE_PATTERN } from '@libs/runtime/protocol/messages';
+import { ClaimSubmoduleSchema, EXEC_SERVICE_PATTERN, MAX_CLAIM_SUBMODULES } from '@libs/runtime/protocol/messages';
 import { MAX_HEALTH_TIMEOUT_SECONDS } from '@libs/runtime/protocol/recipe';
 import { PreviewIdSchema } from '@libs/runtime/contracts/preview';
 import { MAX_WORKSPACE_REPOSITORIES, REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
@@ -28,10 +29,29 @@ import {
 // claim route names the tenant (organizationId, and the Run when there is
 // one); the hub checks it against the claim row and answers 404 on a mismatch.
 
+import { RepoSourceSchema, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
+
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
 const Id = z.string().min(1).max(256);
 const Tenant = { organizationId: Id, runId: Id.nullable().optional() };
 const Consumer = z.enum(CLAIM_CONSUMERS);
+
+/**
+ * A member repository of an acquire: the protocol's ClaimRepo, with the hub's source object (repoSource, from the
+ * worker's staging of a source ticket: key, SHA-256 and size) in place of the cell's `'hub'`. Exactly one of repoToken
+ * and repoSource; or the forge's signed link ({ kind: 'link', url }). The claim service checks the key is this org's
+ * and of the member's commit (isSourceKeyOf), and a link is pinned to it (sourceLinkCommit).
+ */
+const AcquireRepoSchema = z
+    .strictObject({
+        alias: z.string().regex(REPOSITORY_ALIAS_PATTERN),
+        repo: RepoRefSchema,
+        sha: Sha,
+        repoToken: z.string().min(1).max(8_192).optional(),
+        repoSource: RepoSourceSchema.optional(),
+    })
+    .refine((r) => (r.repoToken === undefined) !== (r.repoSource === undefined), { message: 'a repository has a download token or a source object, exactly one', path: ['repoToken'] })
+    .refine((r) => r.repoSource === undefined || r.alias !== SOURCE_PRIMARY, { message: `the alias ${SOURCE_PRIMARY} is the claim's own repository's`, path: ['alias'] });
 
 const AcquireBody = z.strictObject({
     organizationId: Id,
@@ -44,7 +64,9 @@ const AcquireBody = z.strictObject({
     idempotencyKey: z.string().min(1).max(256),
     expose: z.array(ExposeSchema),
     repo: RepoRefSchema,
-    repoToken: z.string().min(1),
+    // Exactly one: the token the cell downloads from the forge with, or the object the hub serves it (feature hubSource).
+    repoToken: z.string().min(1).optional(),
+    repoSource: RepoSourceSchema.optional(),
     diagnosticHold: z.boolean().optional(),
     seedsCache: z.boolean().optional(),
     skipBake: z.boolean().optional(),
@@ -60,6 +82,8 @@ const AcquireBody = z.strictObject({
     setupBootMs: z.number().int().positive().max(86_400_000).optional(),
     recipe: ClaimRecipeSchema.optional(),
     size: MachineSizeSchema.optional(),
+    // The size the environment chose, before a host of its own turned `size` into its grant: recorded for billing only.
+    contractedSize: MachineSizeSchema.optional(),
     // The least isolation the claim runs under (isolation-architecture.md C1): a cell that does not satisfy it blocks the claim.
     isolation: IsolationMinimumSchema.optional(),
     canaries: z.array(ClaimCanarySchema).max(CANARY_SLOTS.length).optional(),
@@ -69,8 +93,12 @@ const AcquireBody = z.strictObject({
     forkPullRequest: z.boolean().optional(),
     previewSecrets: z.boolean().optional(),
     // The other repositories of a multi-repository environment (claim.acquire repos).
-    repos: z.array(ClaimRepoSchema).min(1).max(MAX_WORKSPACE_REPOSITORIES - 1).optional(),
-}).refine((b) => claimReposError(b.repos) === undefined, { message: 'each repository of a claim has its own alias', path: ['repos'] });
+    repos: z.array(AcquireRepoSchema).min(1).max(MAX_WORKSPACE_REPOSITORIES - 1).optional(),
+    // The claim's repository's git submodules the recipe lists (claim.acquire submodules).
+    submodules: z.array(ClaimSubmoduleSchema).min(1).max(MAX_CLAIM_SUBMODULES).optional(),
+})
+    .refine((b) => claimReposError(b.repos) === undefined, { message: 'each repository of a claim has its own alias', path: ['repos'] })
+    .refine((b) => (b.repoToken === undefined) !== (b.repoSource === undefined), { message: 'a claim has a download token or a source object, exactly one', path: ['repoToken'] });
 const SandboxAcquireBody = z.strictObject({
     organizationId: Id,
     idempotencyKey: z.string().min(1).max(256),
@@ -203,6 +231,16 @@ export class InternalController {
         return this.hub.purgeOrganizationData(parseBody(Id, organizationId));
     }
 
+    /**
+     * The org purge's stream leg: the Run streams this hub keeps as files (RUNTIME_STREAM_DIR) for the organization are
+     * removed, and the answer says how many. With the streams in Postgres and no file left, there is nothing to remove.
+     */
+    @Post('organizations/:organizationId/run-streams-purge')
+    @HttpCode(200)
+    async purgeRunStreams(@Param('organizationId') organizationId: string) {
+        return { deleted: await this.hub.purgeRunStreams(parseBody(Id, organizationId)) };
+    }
+
     @Post('cells/:cellId/acquire')
     @HttpCode(200)
     async acquire(@Param('cellId') cellId: string, @Body() body: unknown) {
@@ -254,6 +292,13 @@ export class InternalController {
     async exploreBrowser(@Param('claimId') claimId: string, @Body() body: unknown) {
         const b = parseBody(z.strictObject({ ...Tenant, request: BrowserExploreRequestSchema, stepId: z.uuid() }), body);
         return this.hub.exploreBrowser(ref(claimId, b), b.request, b.stepId).catch(mapped);
+    }
+
+    @Post('claims/:claimId/session-open')
+    @HttpCode(200)
+    async openSession(@Param('claimId') claimId: string, @Body() body: unknown) {
+        const b = parseBody(z.strictObject({ ...Tenant, request: SessionOpenRequestSchema, stepId: z.uuid() }), body);
+        return this.hub.openSession(ref(claimId, b), b.request, b.stepId).catch(mapped);
     }
 
     @Post('claims/:claimId/exec')

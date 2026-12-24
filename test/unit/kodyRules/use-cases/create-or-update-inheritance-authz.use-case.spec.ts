@@ -69,12 +69,12 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
         sanitizeFileName: jest.fn(),
         buildRuleFileName: jest.fn(
             (title?: string, uuid?: string) =>
-                `${(title || '')
-                    .toLowerCase()
-                    .replace(/[^a-z0-9]+/g, '-')
-                    .replace(/^-+|-+$/g, '') || 'rule'}${
-                    uuid ? `-${String(uuid).slice(0, 8)}` : ''
-                }.yml`,
+                `${
+                    (title || '')
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, '-')
+                        .replace(/^-+|-+$/g, '') || 'rule'
+                }${uuid ? `-${String(uuid).slice(0, 8)}` : ''}.yml`,
         ),
     };
 
@@ -158,8 +158,7 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
                     provide: CONTEXT_RESOLUTION_SERVICE_TOKEN,
                     useValue: {
                         getTeamIdByOrganizationAndRepository: jest.fn(),
-                        getRepositoryNameByOrganizationAndRepository:
-                            jest.fn(),
+                        getRepositoryNameByOrganizationAndRepository: jest.fn(),
                     } as Partial<IContextResolutionService>,
                 },
                 {
@@ -182,9 +181,7 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
                 {
                     provide: KODY_RULE_DETECTOR_COMPILER_TOKEN,
                     useValue: {
-                        compileAndSave: jest
-                            .fn()
-                            .mockResolvedValue(undefined),
+                        compileAndSave: jest.fn().mockResolvedValue(undefined),
                     },
                 },
             ],
@@ -236,7 +233,11 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
         const useCase = await buildUseCase(repoAdminUser);
 
         const dto = toggleDto({
-            inheritance: { inheritable: true, exclude: ['repo-a'], include: [] },
+            inheritance: {
+                inheritable: true,
+                exclude: ['repo-a'],
+                include: [],
+            },
         });
 
         await expect(useCase.execute(dto, 'org-1')).resolves.toBeDefined();
@@ -268,7 +269,11 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
         const useCase = await buildUseCase(repoAdminUser);
 
         const dto = toggleDto({
-            inheritance: { inheritable: true, exclude: ['repo-b'], include: [] },
+            inheritance: {
+                inheritable: true,
+                exclude: ['repo-b'],
+                include: [],
+            },
         });
 
         await expect(useCase.execute(dto, 'org-1')).rejects.toThrow(
@@ -283,7 +288,11 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
 
         const dto = toggleDto({
             title: 'Changed title',
-            inheritance: { inheritable: true, exclude: ['repo-a'], include: [] },
+            inheritance: {
+                inheritable: true,
+                exclude: ['repo-a'],
+                include: [],
+            },
         });
 
         await expect(useCase.execute(dto, 'org-1')).rejects.toThrow(
@@ -297,7 +306,11 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
         const useCase = await buildUseCase(repoAdminUser);
 
         const dto = toggleDto({
-            inheritance: { inheritable: false, exclude: ['repo-a'], include: [] },
+            inheritance: {
+                inheritable: false,
+                exclude: ['repo-a'],
+                include: [],
+            },
         });
 
         await expect(useCase.execute(dto, 'org-1')).rejects.toThrow(
@@ -319,12 +332,80 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
         expect(kodyRulesServiceMock.createOrUpdate).not.toHaveBeenCalled();
     });
 
+    describe('an update is judged on the scope the stored rule is in', () => {
+        it('denies a repo admin editing a global rule by naming their own repository', async () => {
+            const useCase = await buildUseCase(repoAdminUser);
+
+            const dto = toggleDto({
+                repositoryId: 'repo-a',
+                title: 'Rewritten',
+                rule: 'Rewritten',
+            });
+
+            await expect(useCase.execute(dto, 'org-1')).rejects.toThrow(
+                ForbiddenException,
+            );
+            expect(kodyRulesServiceMock.createOrUpdate).not.toHaveBeenCalled();
+        });
+
+        it("denies a repo admin editing another repository's rule by naming their own", async () => {
+            kodyRulesServiceMock.findById.mockResolvedValue({
+                ...existingGlobalRule,
+                repositoryId: 'repo-b',
+            } as any);
+            const useCase = await buildUseCase(repoAdminUser);
+
+            const dto = toggleDto({
+                repositoryId: 'repo-a',
+                title: 'Rewritten',
+            });
+
+            await expect(useCase.execute(dto, 'org-1')).rejects.toThrow(
+                ForbiddenException,
+            );
+            expect(kodyRulesServiceMock.createOrUpdate).not.toHaveBeenCalled();
+        });
+
+        it('denies a repo admin moving a rule of their repository to one they are not assigned', async () => {
+            kodyRulesServiceMock.findById.mockResolvedValue({
+                ...existingGlobalRule,
+                repositoryId: 'repo-a',
+            } as any);
+            const useCase = await buildUseCase(repoAdminUser);
+
+            await expect(
+                useCase.execute(toggleDto({ repositoryId: 'repo-b' }), 'org-1'),
+            ).rejects.toThrow(ForbiddenException);
+            expect(kodyRulesServiceMock.createOrUpdate).not.toHaveBeenCalled();
+        });
+
+        it('lets a repo admin edit a rule of their own repository', async () => {
+            kodyRulesServiceMock.findById.mockResolvedValue({
+                ...existingGlobalRule,
+                repositoryId: 'repo-a',
+            } as any);
+            const useCase = await buildUseCase(repoAdminUser);
+
+            await expect(
+                useCase.execute(
+                    toggleDto({ repositoryId: 'repo-a', title: 'Edited' }),
+                    'org-1',
+                ),
+            ).resolves.toBeDefined();
+            expect(kodyRulesServiceMock.createOrUpdate).toHaveBeenCalled();
+        });
+    });
+
     it('keeps the owner able to edit global rules and toggles alike', async () => {
         const useCase = await buildUseCase(ownerUser);
 
         const dto = toggleDto({
             title: 'Owner edit',
-            inheritance: { inheritable: true, exclude: ['repo-b'], include: [] },
+            inheritance: {
+                inheritable: true,
+                exclude: ['repo-b'],
+                include: [],
+            },
         });
 
         await expect(useCase.execute(dto, 'org-1')).resolves.toBeDefined();

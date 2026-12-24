@@ -46,4 +46,13 @@ describe('fullEvidenceOf', () => {
         expect(ev.lines.at(-1)).toBe('compose line 59');
         expect(ev.lines.length).toBeLessThanOrEqual(49);
     });
+
+    it("keeps the app's first exception line when its stack pushed it out of the last lines (dev 2026-12-16)", () => {
+        const stack = Array.from({ length: 80 }, (_, i) => `    at Module._compile (/app/node_modules/webpack/lib/m${i}.js:1:1)`);
+        const input = build({ message: 'compose failed', bundle: bundle(['> webpack --mode production', 'Error: Cannot find module ./config', ...stack]) });
+        const ev = fullEvidenceOf(input, classifyBlocker(input));
+        expect(ev.lines).toContain('Error: Cannot find module ./config');
+        expect(ev.lines.at(-1)).toBe(stack.at(-1));
+        expect(ev.lines.length).toBeLessThanOrEqual(49);
+    });
 });

@@ -125,7 +125,7 @@ export const CreditsWalletStrip = () => {
     const router = useRouter();
     const searchParams = useSearchParams();
     const queryClient = useQueryClient();
-    const credits = useKodusCreditBalance();
+    const credits = useKodusCreditBalance({ quote: true });
     const canEdit = usePermission(Action.Update, ResourceType.Billing);
     const [customAmount, setCustomAmount] = useState("");
     // Which amount is selected. The packs and "Other" are values of ONE
@@ -228,17 +228,23 @@ export const CreditsWalletStrip = () => {
     // labelled with what lands in the wallet; this is what leaves the account,
     // and until now it appeared on screen only for custom amounts — so the
     // one-click path was the one path that never showed its price.
-    const charged = (amount: number) => usd(amount * (1 + markup / 100));
+    const charged = (amount: number, fee: number) =>
+        usd(amount * (1 + fee / 100));
     // Nothing is buyable while the balance is unknown: topping up blind is how
-    // someone double-funds an account that was already full.
-    const canBuy = canEdit && known;
+    // someone double-funds an account that was already full. Nor while the
+    // fee is unknown: the button states the price, and only billing knows it.
+    const priced = markup !== undefined;
+    const canBuy = canEdit && known && priced;
 
     return (
         <div
             id="kodus-credits"
             data-testid="kodus-credits-wallet"
             className="flex flex-col gap-3">
-            {credits.neverFunded && (
+            {/* The wallet now loads for orgs with no Kodus model too (it
+                quotes the fee and funds Runtime), and this banner claims one
+                is set up. */}
+            {credits.neverFunded && credits.usesKodusProvider && (
                 <div
                     className="bg-primary-light/10 text-text-primary flex items-start gap-2 rounded-md px-3 py-2 text-sm"
                     data-testid="kodus-credits-never-funded">
@@ -310,7 +316,8 @@ export const CreditsWalletStrip = () => {
                             <>
                                 Covers Kodus-routed AI models and Runtime
                                 compute above your monthly allowance. A{" "}
-                                {markup}% platform fee is added when you top up.
+                                {priced ? `${markup}%` : ""} platform fee is
+                                added when you top up.
                             </>
                         ) : (
                             <>
@@ -418,17 +425,21 @@ export const CreditsWalletStrip = () => {
                                 pendingAmount === amount
                             }
                             onClick={() => amount && topUp(amount)}>
-                            {amountValid
-                                ? `Top up ${charged(amount as number)}`
+                            {amountValid && priced
+                                ? `Top up ${charged(amount as number, markup)}`
                                 : "Top up"}
                         </Button>
 
                         <span className="text-text-tertiary text-right text-xs tabular-nums">
-                            {selectedOption === "other" && !amountValid
-                                ? `Enter ${usd(min, 0)}–${usd(max, 0)}`
-                                : amountValid
-                                  ? `Adds ${usd(amount as number, 2)} in credits · ${markup}% fee included`
-                                  : `${markup}% fee added at checkout`}
+                            {!priced
+                                ? credits.quoteLoading
+                                    ? "Loading price…"
+                                    : "Price unavailable"
+                                : selectedOption === "other" && !amountValid
+                                  ? `Enter ${usd(min, 0)}–${usd(max, 0)}`
+                                  : amountValid
+                                    ? `Adds ${usd(amount as number, 2)} in credits · ${markup}% fee included`
+                                    : `${markup}% fee added at checkout`}
                         </span>
                     </div>
                 </div>
@@ -752,6 +763,7 @@ type RunRow = {
     prNumber?: number;
     startedAt: string;
     models: string[];
+    rates: string[];
     tokens: number;
     cost: number;
     pending: boolean;
@@ -773,7 +785,7 @@ export const CreditsLedgerDrawer = ({
     onOpenChange: (open: boolean) => void;
 }) => {
     const { teamId } = useSelectedTeamId();
-    const credits = useKodusCreditBalance();
+    const credits = useKodusCreditBalance({ quote: true });
     const [expanded, setExpanded] = useState(false);
 
     const ledgerQuery = useQuery<CreditLedgerEntry[]>({
@@ -794,23 +806,32 @@ export const CreditsLedgerDrawer = ({
         for (const c of chargesQuery.data ?? []) {
             const key = c.correlationId ?? c.spanId;
             const existing = byRun.get(key);
+            const served = c.upstream ? `${c.model} (${c.upstream})` : c.model;
+            const p = c.pricing;
+            const rates = p
+                ? [
+                      `${served} · $${c.amountUsd.toFixed(6)} · tokens × USD per 1M · input ${Math.max(0, c.tokens.input - c.tokens.cacheRead - c.tokens.cacheWrite)} × ${p.inputPerMillion} · cache read ${c.tokens.cacheRead} × ${p.cacheReadPerMillion ?? p.inputPerMillion} · cache write ${c.tokens.cacheWrite} × ${p.cacheWritePerMillion ?? p.inputPerMillion} · output ${c.tokens.output} × ${p.outputPerMillion}`,
+                  ]
+                : [];
             const tokens = c.tokens.input + c.tokens.output;
             if (!existing) {
                 byRun.set(key, {
                     key,
                     prNumber: c.prNumber,
                     startedAt: c.spanAt,
-                    models: [c.model],
+                    models: [served],
+                    rates,
                     tokens,
                     cost: c.amountUsd,
                     pending: c.status === "pending",
                 });
             } else {
+                existing.rates.push(...rates);
                 existing.tokens += tokens;
                 existing.cost += c.amountUsd;
                 existing.pending = existing.pending || c.status === "pending";
-                if (!existing.models.includes(c.model))
-                    existing.models.push(c.model);
+                if (!existing.models.includes(served))
+                    existing.models.push(served);
                 if (c.spanAt < existing.startedAt)
                     existing.startedAt = c.spanAt;
             }
@@ -842,8 +863,9 @@ export const CreditsLedgerDrawer = ({
                                 : "—"}
                         </span>
                         . Debits are per token at the provider&apos;s list
-                        price; top-ups include the {credits.markupPct}% platform
-                        fee.
+                        price.
+                        {credits.markupPct !== undefined &&
+                            ` Top-ups include the ${credits.markupPct}% platform fee.`}
                     </SheetDescription>
                 </SheetHeader>
 
@@ -965,6 +987,14 @@ export const CreditsLedgerDrawer = ({
                                                 </td>
                                                 <td className="text-text-secondary max-w-48 truncate py-2 pr-4">
                                                     {run.models.join(", ")}
+                                                    {run.rates.length > 0 && (
+                                                        <details className="text-xs whitespace-normal">
+                                                            <summary className="cursor-pointer">Rates</summary>
+                                                            {run.rates.map((rate, i) => (
+                                                                <div key={i}>{rate}</div>
+                                                            ))}
+                                                        </details>
+                                                    )}
                                                 </td>
                                                 <td className="text-text-primary py-2 pr-4 text-right font-mono">
                                                     {formatTokens(run.tokens)}

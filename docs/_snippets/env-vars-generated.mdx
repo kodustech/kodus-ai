@@ -11,6 +11,7 @@
 | `API_LOG_PRETTY` | – | boolean | ⚙️ Both | Pretty-print logs (dev) vs JSON (prod). |
 | `API_CLOUD_MODE` | – | boolean | ☁️ Cloud | Cloud-only — billing + analytics. Self-hosted MUST keep false. |
 | `BETA_FEATURES` | – | boolean | 🏠 Self-hosted | Self-hosted opt-in for `beta`-stage features in the catalog (release/features.yaml). Default (unset / false) keeps the operator on generally-available features only. Set to `true` to receive features Kodus has shipped to cloud customers but not yet promoted to GA. Cloud uses the per-org `release_track` column instead and ignores this flag. |
+| `ALPHA_FEATURES` | – | boolean | 🏠 Self-hosted | Self-hosted opt-in for `alpha`-stage features in the catalog (release/features.yaml). Default (unset / false) keeps alphas off. Set to `true` to receive features still in early testing; it also turns on the `beta`-stage features, like the cloud `alpha` release track. Cloud uses the per-org `release_track` column instead and ignores this flag. Deep scan also needs a WORKER_ROLE=security-scan worker, and runs its reproduction tests only with SANDBOX_PROVIDER=e2b. Kody Runtime does not read this flag. |
 | `RELEASE_VERSION` | – | string | ☁️ Cloud | Released version tag, set by CI on prod builds. |
 | `KODUS_LICENSE_KEY` | – | secret | 🏢 Self-hosted Enterprise | Self-hosted license key. Unlocks enterprise features. EE-only — documented in the docs reference; does not appear in either default .env.example. |
 | `API_DEVELOPMENT_MODE` | – | boolean | ☁️ Cloud | Dev-only bypass of permission validation. Cloud devs only. |
@@ -89,12 +90,12 @@
 
 | Variable | Required | Type | Scope | Description |
 | --- | --- | --- | --- | --- |
-| `WORKER_ROLE` | ✅ | enum(code-review,analytics,security-scan) | ⚙️ Both | Selects which workload this worker container handles. The kodus-worker image refuses to boot without this — and the queues it owns (workflow.jobs.*) are created on its first connection, so if the worker dies on boot the api/webhooks fail with QueueBind 404 on every webhook event. Every deployment runs code-review; analytics is a separate Cockpit worker when that feature is enabled. security-scan is the cloud's deep scan worker: only that queue. |
+| `WORKER_ROLE` | ✅ | enum(code-review,analytics,security-scan) | ⚙️ Both | Selects which workload this worker container handles. The kodus-worker image refuses to boot without this — and the queues it owns (workflow.jobs.*) are created on its first connection, so if the worker dies on boot the api/webhooks fail with QueueBind 404 on every webhook event. Every deployment runs code-review; analytics is a separate Cockpit worker when that feature is enabled. security-scan is the deep scan worker: only that queue. |
 | `WORKFLOW_QUEUE_WORKER_PREFETCH` | – | number | ⚙️ Both |  |
 | `WORKFLOW_QUEUE_PUBLISHER_PREFETCH` | – | number | ⚙️ Both |  |
 | `WORKFLOW_QUEUE_WEBHOOK_PREFETCH` | – | number | ⚙️ Both |  |
 | `WORKFLOW_QUEUE_CODE_REVIEW_PREFETCH` | – | number | ⚙️ Both |  |
-| `WORKFLOW_QUEUE_SECURITY_SCAN_PREFETCH` | – | number | ☁️ Cloud | Deep scans one security-scan worker runs at once. Each holds a sandbox and four model loops for up to half an hour per slice. |
+| `WORKFLOW_QUEUE_SECURITY_SCAN_PREFETCH` | – | number | ⚙️ Both | Deep scans one security-scan worker runs at once. Each holds a sandbox and four model loops for up to half an hour per slice. |
 | `WORKFLOW_QUEUE_WEBHOOK_PROCESS_TIMEOUT_MS` | – | number | ⚙️ Both |  |
 | `WORKFLOW_QUEUE_CODE_REVIEW_PROCESS_TIMEOUT_MS` | – | number | ⚙️ Both |  |
 | `WORKFLOW_OUTBOX_MAX_ATTEMPTS` | – | number | ⚙️ Both | Max retries before a message is marked FAILED. |
@@ -107,7 +108,7 @@
 | `API_JWT_SECRET` | ✅ | secret | ⚙️ Both |  |
 | `API_JWT_REFRESH_SECRET` | ✅ | secret | ⚙️ Both | JWT refresh token signing secret. Read by libs/core/infrastructure/config/ loaders/jwt.config.loader.ts. Note: name is API_JWT_REFRESH_SECRET (with underscore). The legacy name API_JWT_REFRESHSECRET (without underscore) was a typo and is no longer read by code. |
 | `API_JWT_REFRESH_EXPIRES_IN` | – | string | ⚙️ Both | Cloud uses long-lived refresh (365d); self-hosted hardens to 7d. Override either side here without touching the other. |
-| `API_JWT_PRIVATE_KEY` | – | secret | ☁️ Cloud | RSA private key (PEM) used to sign RS256 tokens for integrated products (e.g. kodus-helpdesk cloud SSO). Newlines must be escaped as \\n in the env value. The matching public key is configured in the consuming service. |
+| `API_SIGNUP_INVITE_ONLY` | – | boolean | 🏠 Self-hosted | Invite-only sign-up. When true, once the instance has its first account, nobody gets in without an invitation or the organization's SSO: sign-up with email and password or an OAuth provider is refused, and so is joining an organization by email domain (auto-join). |
 | `API_CRYPTO_KEY` | ✅ | secret | ⚙️ Both | Symmetric key for column-level encryption (DB). |
 
 ## LLM providers
@@ -140,6 +141,10 @@
 | `API_SECURITY_SCAN_UNIT_CONCURRENCY` | – | number | ☁️ Cloud | Deep scan: units one scan job audits at once (1-16); each holds one model request in flight. Default 4. |
 | `API_SECURITY_SCAN_UNITS_PER_JOB` | – | number | ☁️ Cloud | Deep scan: the most units one job starts before it hands the scan on, so other repositories' scans get a turn between its jobs (1-500). Default 24. |
 | `API_SECURITY_SCAN_MAX_ACTIVE_PER_ORG` | – | number | ☁️ Cloud | Deep scan: scans one organization may have queued or running at once (1-100). Default 3. |
+| `API_KODUS_PROVIDER_MODELS` | – | string | ☁️ Cloud | Comma-separated approved model IDs. Blank preserves the Fireworks-only alpha. |
+| `API_KODUS_PROVIDER_SILK_API_KEY` | – | secret | ☁️ Cloud | Optional pay-as-you-go routes for the Kodus provider. |
+| `API_KODUS_PROVIDER_WAFER_API_KEY` | – | secret | ☁️ Cloud |  |
+| `API_KODUS_PROVIDER_REFUSELESS_API_KEY` | – | secret | ☁️ Cloud |  |
 | `API_KODUS_PROVIDER_FIREWORKS_API_KEY` | – | secret | ☁️ Cloud | Fireworks carries today's catalog (DeepSeek / Kimi / GLM); endpoint from API_FIREWORKS_BASE_URL above. |
 | `API_KODUS_PROVIDER_ANTHROPIC_API_KEY` | – | secret | ☁️ Cloud |  |
 | `API_KODUS_PROVIDER_OPENAI_API_KEY` | – | secret | ☁️ Cloud |  |
@@ -183,7 +188,9 @@
 | `GLOBAL_AZURE_REPOS_CODE_MANAGEMENT_WEBHOOK` | – | url | ⚙️ Both |  |
 | `API_FORGEJO_CODE_MANAGEMENT_WEBHOOK` | – | url | ⚙️ Both |  |
 | `CODE_MANAGEMENT_SECRET` | ✅ | secret | ⚙️ Both | Shared secret used to sign internal webhook calls. |
-| `CODE_MANAGEMENT_WEBHOOK_TOKEN` | – | secret | ⚙️ Both |  |
+| `CODE_MANAGEMENT_WEBHOOK_TOKEN` | – | secret | ⚙️ Both | Root of every webhook secret: each repository's webhook is signed with a secret derived from it, and a GitHub App must use this exact value as its "Webhook secret". Changing it invalidates every signed webhook. |
+| `CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED` | – | boolean | ⚙️ Both | Refuse webhook deliveries whose signature does not match their repository's secret, for integrations whose webhooks were installed with one. On by default; false only logs a mismatch. |
+| `CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE` | – | boolean | ⚙️ Both | Reinstall the webhooks of integrations created before webhooks were signed, with their secret, on their first unsigned delivery. On by default; false leaves existing hooks as they are. It rewrites every selected repository's hook through the provider API. Hooks set up from the app get their secret either way. |
 | `API_DISCORD_TRIAL_REQUEST_WEBHOOK_URL` | – | secret | ☁️ Cloud | Discord channel webhook used to deliver "Request more trial reviews" form submissions to our team. Optional — when unset the request fails honestly and the UI tells the user the channel is not configured. |
 
 ## Observability
@@ -260,8 +267,8 @@
 | `WEB_NEXTAUTH_SECRET` | ✅ | secret | ⚙️ Both | Generate with: openssl rand -base64 32. Must equal NEXTAUTH_SECRET — the installer's generate-secrets.sh mirrors them automatically. |
 | `NEXTAUTH_URL` | – | url | ⚙️ Both |  |
 | `WEB_GITHUB_INSTALL_URL` | – | url | ☁️ Cloud |  |
-| `WEB_OAUTH_GITHUB_CLIENT_ID` | – | string | ☁️ Cloud |  |
-| `WEB_OAUTH_GITHUB_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
+| `WEB_OAUTH_GITHUB_CLIENT_ID` | – | string | ☁️ Cloud | GitHub OAuth app behind "Sign in with GitHub". Read by the web and by the API: set the same value on both. |
+| `WEB_OAUTH_GITHUB_CLIENT_SECRET` | – | secret | ☁️ Cloud | Secret of the same GitHub OAuth app. Read by the web and by the API. |
 
 ## Support links (cosmetic)
 
@@ -311,15 +318,14 @@
 | `WEB_HOSTNAME_BILLING` | – | string | ☁️ Cloud |  |
 | `WEB_PORT_BILLING` | – | port | ☁️ Cloud |  |
 | `API_BILLING_WEBHOOK_SECRET` | – | secret | ☁️ Cloud | Shared secret used to verify HMAC-SHA256 signatures on inbound notification webhooks from the billing service (e.g. payment-failed, trial-expiring). |
+| `API_GITHUB_MARKETPLACE_WEBHOOK_SECRET` | – | secret | ☁️ Cloud | Secret of the webhook on the kody-ai GitHub Marketplace listing (set on the listing page, not in the GitHub App). Verifies X-Hub-Signature-256 on POST /github/marketplace/webhook; unset refuses every delivery. |
 
 ## Optional advanced config — documented in docs, not in default template
 
 | Variable | Required | Type | Scope | Description |
 | --- | --- | --- | --- | --- |
-| `API_GOOGLE_CLIENT_ID` | – | string | ☁️ Cloud | Google OAuth (social login). Self-hosted user fills in if they want it. |
-| `API_GOOGLE_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
 | `API_GITLAB_TOKEN_URL` | – | url | ☁️ Cloud | GitLab OAuth token URL override. |
-| `WEB_OAUTH_GITLAB_CLIENT_ID` | – | string | ☁️ Cloud |  |
+| `WEB_OAUTH_GITLAB_CLIENT_ID` | – | string | ☁️ Cloud | GitLab application behind "Sign in with GitLab". Read by the web and by the API: set the same value on both. |
 | `WEB_OAUTH_GITLAB_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
 | `WEB_GITLAB_OAUTH_URL` | – | url | ☁️ Cloud |  |
 | `WEB_GITLAB_SCOPES` | – | string | ☁️ Cloud |  |
@@ -447,6 +453,7 @@
 | `API_RUNTIME_CRON_PRODUCT_RETENTION` | – | cron | ☁️ Cloud | product retention tick. Type and default: cron expr, */10 * * * *. Read by: API cron. Defined in `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:19`; docs/runtime/knobs.md. |
 | `API_RUNTIME_CRON_PUBLICATION_REDRIVE` | – | cron | ☁️ Cloud | redrive of unpublished results. Type and default: cron expr, * * * * *. Read by: API cron. Defined in `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:22`; docs/runtime/knobs.md. |
 | `API_RUNTIME_CRON_PUSH_SETUP_DRAIN` | – | cron | ☁️ Cloud | setups a default-branch push held back while another setup ran. Type and default: cron expr, */2 * * * *. Read by: API cron. Defined in `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:23`; docs/runtime/knobs.md. |
+| `API_RUNTIME_CRON_E2E_REPAIR` | – | cron | ☁️ Cloud | one e2e repair attempt, and what the open repairs proved; does nothing while no environment opted in. Type and default: cron expr, */10 * * * *. Read by: product worker cron. Defined in `libs/runtime/api/infrastructure/runtime-cron-schedules.ts`; docs/runtime/knobs.md. |
 | `API_RUNTIME_CRON_WEBHOOK_RECONCILER` | – | cron | ☁️ Cloud | webhook reconciler tick. Type and default: cron expr, */10 * * * *. Read by: API cron. Defined in `libs/runtime/api/infrastructure/runtime-cron-schedules.ts:18`; docs/runtime/knobs.md. |
 | `API_RUNTIME_DATABASE_READ_URL` | – | secret (url) | ☁️ Cloud | Runtime Postgres read-only URL; unset: cell reader answers 503 and egress reader reads nothing. Type and default: url (secret, never log), unset. Read by: API. Must set: YES. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:112`; docs/runtime/knobs.md. |
 | `API_RUNTIME_DEV_ALLOW_PAT_DOWNLOAD` | – | boolean | ☁️ Cloud | dev only: a PAT-connected GitHub repo is downloaded with the PAT; refused in production and cloud mode. Type and default: true, unset. Read by: API, product worker. Must set: never in production. Defined in `libs/platform/infrastructure/adapters/services/github/repository-download-token.ts:104`; docs/runtime/knobs.md. |
@@ -496,6 +503,8 @@
 | `API_RUNTIME_PREVIEW_PUBLIC_PORT` | – | number | ☁️ Cloud | dev only: port of a local preview edge. Type and default: int 2..5 digits, unset. Read by: API. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:107`; docs/runtime/knobs.md. |
 | `API_RUNTIME_PRODUCTION_IMAGE` | – | string | ☁️ Cloud | production checks: dev secrets refused, the dev PAT download off. Type and default: 1, unset (NODE_ENV=production also counts). Read by: API, product worker. Must set: no (NODE_ENV=production). Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:63`; docs/runtime/knobs.md. |
 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` | – | number | ☁️ Cloud | setups a default-branch push may start per environment per UTC day; 0 turns the push trigger off (template rebuild on push). Type and default: int 0..1000, 12. Read by: API (default-branch push trigger). Must set: tune (12/day bounds template freshness). Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:32`; docs/runtime/knobs.md. |
+| `API_RUNTIME_E2E_REPAIR_ENVIRONMENTS` | – | string | ☁️ Cloud | environments where Kody opens a pull request to repair an e2e test that always fails on main. Type and default: comma-separated <organizationId>/<environmentId>, unset (off); a bad entry is logged and left out. Read by: product worker. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts`; docs/runtime/knobs.md. |
+| `API_RUNTIME_E2E_REPAIRS_PER_DAY` | – | number | ☁️ Cloud | e2e repair attempts per environment per UTC day. Type and default: int 1..20, 2. Read by: product worker. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts`; docs/runtime/knobs.md. |
 | `API_RUNTIME_RUN_TOKEN_SECRET` | – | secret | ☁️ Cloud | signs Run tokens; unset: no Run can be enqueued and API_RUNTIME_ENABLED defaults to off; dev value refused in production. Type and default: string (secret, never log), unset. Read by: API, product worker. Must set: YES. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:64`; docs/runtime/knobs.md. |
 | `API_RUNTIME_SANDBOX_URL` | – | url | ☁️ Cloud | the runtime-worker listener the code sandbox calls. Type and default: url, unset (falls to `API_RUNTIME_ENV_SESSION_URL`). Read by: API, product worker (runtime sandbox provider). Must set: if SANDBOX_PROVIDER=runtime. Defined in `libs/sandbox/infrastructure/providers/runtime-sandbox.service.ts:418`; docs/runtime/knobs.md. |
 | `API_RUNTIME_SECRET_SEAL_KEY` | – | secret | ☁️ Cloud | seals the repo and Run tokens the product hands the Runtime; same key as the worker's `RUNTIME_SECRET_SEAL_KEY`; unset: nothing that carries a token is enqueued. Type and default: key (secret, never log), unset. Read by: API, product worker, sandbox provider. Must set: yes. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:102`; docs/runtime/knobs.md. |
@@ -504,6 +513,7 @@
 | `API_RUNTIME_STREAM_POLL_INTERVAL_MS` | – | number | ☁️ Cloud | Run stream poll interval. Type and default: int >= 1, 500. Read by: API. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:101`; docs/runtime/knobs.md. |
 | `API_RUNTIME_STREAM_STORE` | – | string | ☁️ Cloud | where the API reads the Run stream; same as the hub's `RUNTIME_STREAM_STORE`. Type and default: file \| postgres, postgres. Read by: API. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:108`; docs/runtime/knobs.md. |
 | `API_RUNTIME_SUITE_CI` | – | boolean | ☁️ Cloud | the PR own events ask for the repository e2e suite (CI mode); per-environment suiteCi overrides it. Type and default: true, unset. Read by: API. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:94`; docs/runtime/knobs.md. |
+| `API_RUNTIME_REVISION_COMMANDS` | – | boolean | ☁️ Cloud | Enable Git recipe, merge checkout and manual CI metadata only after upgrading every Runtime worker. |
 | `API_RUNTIME_WEBHOOK_RECONCILER_ENABLED` | – | boolean | ☁️ Cloud | recovers pull requests whose webhook was lost. Type and default: true, off. Read by: API cron. Must set: yes (off: lost webhooks stay lost). Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:21`; docs/runtime/knobs.md. |
 | `API_RUNTIME_WEBHOOK_RECONCILER_GRACE_MINUTES` | – | number | ☁️ Cloud | a PR newer than this is left alone. Type and default: int 1..1440, 10. Read by: API cron. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:23`; docs/runtime/knobs.md. |
 | `API_RUNTIME_WEBHOOK_RECONCILER_PER_ORG_PER_TICK` | – | number | ☁️ Cloud | runs requested per org per tick. Type and default: int 1..50, 2. Read by: API cron. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:24`; docs/runtime/knobs.md. |
@@ -645,3 +655,4 @@
 | `RUNTIME_WORKER_TLS_CERT` | – | string | Kody Runtime | worker OU=worker client certificate (fleet: its own client certificate). Type and default: file path (PEM). Read by: worker, fleet. Must set: yes in production. Defined in `apps/runtime/src/shared/config.ts:318`; docs/runtime/knobs.md. |
 | `RUNTIME_WORKER_TLS_KEY` | – | secret | Kody Runtime | worker client key. Type and default: file path (secret, never log). Read by: worker, fleet. Must set: yes in production. Defined in `apps/runtime/src/shared/config.ts:319`; docs/runtime/knobs.md. |
 | `API_RUNTIME_ASKED_RUNS_PER_PR_DAY` | – | number | ⚙️ Both | Runs asked by hand (the kody runtime comment, Run again, Run on this PR) on one PR and environment in 24 h; the proof --all comment never counts against it. Type and default: int 1..10000, 100; out of range or not a number is the default. Read by: API (PR trigger). Must set: tune. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:96`; docs/runtime/knobs.md. |
+| `RUNTIME_FLEET_HOST_ALLOW` | – | string | Kody Runtime | Hosts every Runtime host with a network policy opens, comma separated (e.g. the evidence bucket virtual-hosted name). Empty: only the pool egress list. |

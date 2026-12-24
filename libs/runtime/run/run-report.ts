@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { BLOCKER_KINDS, BROWSER_REFUSALS, BUDGET_CAUSES, TIMEOUT_CAUSES, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
-import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
+import { CANNOT_PROVE_CAUSES, CHANGE_INTENT_MAX, type CannotProveCause, type DeclinedCause } from '@libs/runtime/contracts/run-plan';
 import { KEPT_CHECK_SOURCE, KeptCheckOutcomeSchema, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { RepositoryAliasSchema } from '@libs/runtime/contracts/workspace';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
@@ -100,6 +100,8 @@ export const ReportIntentSchema = z.strictObject({
     state: z.enum(INTENT_CHECK_STATES),
     assertions: z.number().int().min(0).max(1_000),
     held: z.number().int().min(0).max(1_000),
+    /** Claims not counted in `assertions`: the app refused their request with 401/403 before the behavior they describe, and the probe was set aside for it. */
+    authBlocked: z.number().int().min(0).max(1_000).optional(),
     mismatches: z
         .array(
             z.strictObject({
@@ -234,7 +236,7 @@ export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
  * target_not_exposed: the planner named a compose service and port, one the Run's machines booted, that serves the code under test
  * and that the recipe's services.expose does not list (carried with it as `unreachableTarget`, checked by the worker; the one-line fix is an expose entry).
  */
-export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only', 'target_not_exposed'] as const;
+export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only', 'target_not_exposed', 'service_not_booted'] as const;
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
 
 /**
@@ -243,23 +245,58 @@ export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
  */
 export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
     plan_failed: 'Kody could not make a test plan for this Run',
-    planner_declined: 'Kody judged that no request can reach it',
+    // The planner's own closed cause says more (DECLINED_CAUSE_WORDS); this is the line of a report that carries none.
+    planner_declined: 'Kody could not test it',
     explored_no_probe: 'Kody explored the app but found no request that reaches it',
     no_probe_submitted: 'the test plan had no test for it',
     validation_only: 'its requests were refused the same way on both sides before the changed code ran',
     // Read only when the entry has no checked service and port (the schema allows it); the row with them says the exact recipe line.
     target_not_exposed: 'the service that serves it is not exposed in the recipe',
+    // Read only when the entry has no checked service name (the schema allows it); the row with it names the service.
+    service_not_booted: 'it belongs to a service this environment does not boot',
 };
+
+/**
+ * Why the planner declined an entry point (reason no_probe, cause planner_declined), in the planner's own closed set
+ * (run-plan.ts CANNOT_PROVE_CAUSES), as a phrase a developer reads after "<entry point>:". Fixed text, never the planner's words.
+ * `other` is also what a report without the field says (an older Run, or a planner that gave no cause).
+ */
+export const DECLINED_CAUSE_WORDS: Record<CannotProveCause, string> = {
+    no_request_reaches: 'Kody judged that no request can reach it',
+    could_not_trace: 'Kody could not find the request that reaches it',
+    needs_login: 'the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
+    port_not_target: "Kody judged it is served on a port the environment's recipe does not expose",
+    job_only: 'only a queue, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so no probe can reach it from outside',
+    other: 'Kody could not test it',
+};
+
+/** The phrase for an entry point with no probe: the planner's closed cause when the report carries it, else the cause's own line. */
+export function noProbeWordsOf(u: { noProbeCause: NoProbeCause; declinedCause?: CannotProveCause }): string {
+    return u.noProbeCause === 'planner_declined' && u.declinedCause ? DECLINED_CAUSE_WORDS[u.declinedCause] : NO_PROBE_CAUSE_WORDS[u.noProbeCause];
+}
+
+/**
+ * The closed cause the plan gave `entryPoint` when it declined it. Several causes for one id (a plan that names it twice;
+ * declinedCausesOf already keeps one): the first that is not `no_request_reaches`, as there, because the planner was not
+ * sure no request reaches it. None: undefined.
+ */
+export function declinedCauseOf(causes: readonly DeclinedCause[] | undefined, entryPoint: string): CannotProveCause | undefined {
+    const mine = (causes ?? []).filter((d) => d.entryPoint === entryPoint);
+    return mine.find((d) => d.cause !== 'no_request_reaches')?.cause ?? mine[0]?.cause;
+}
 
 /**
  * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
  * never the gate's text. not_authenticated: base and the PR both answered 401 or 403 to every round, so the request
- * never reached the handler and needs a credential (a probe role in the setup file). browser_not_played: the cell
+ * never reached the handler and needs a credential (a test account or a probe role in the setup file); also a route main does not serve (404 or 405) that the PR refuses with 401 or 403 on every round. browser_not_played: the cell
  * could not play a browser round and named why (`browserRefusal`, BROWSER_REFUSAL_WORDS). probe_not_sent: the worker
  * could not prepare the probe planned for it on main (a role or the recipe's login it could not read, a given request
  * that did not answer 2xx), so it was never sent and nothing was compared; `probeNotSent` says what it could not prepare.
+ * route_not_served: base and the PR both answered 404 or 405 to every round of a route the changed code declares, so
+ * the app Kody booted does not serve it (a recipe that starts an older build or another app, or a path prefix the
+ * probe missed); setting the environment up again or fixing the recipe's start command is the fix, not the PR.
  */
-export const INCONCLUSIVE_CAUSES = ['not_authenticated', 'browser_not_played', 'probe_not_sent'] as const;
+export const INCONCLUSIVE_CAUSES = ['not_authenticated', 'browser_not_played', 'probe_not_sent', 'route_not_served'] as const;
 export type InconclusiveCause = (typeof INCONCLUSIVE_CAUSES)[number];
 
 /** The longest `probeNotSent` an uncovered entry carries. */
@@ -273,10 +310,20 @@ export const UncoveredSchema = z.strictObject({
     reason: z.enum(['no_probe', 'inconclusive', 'blocker', 'unverified', 'not_reached', 'pre_existing']),
     /** For no_probe: why the planner left it without one (NO_PROBE_CAUSES). */
     noProbeCause: z.enum(NO_PROBE_CAUSES).optional(),
+    /** For no_probe with cause planner_declined: the planner's closed cause for declining it (CANNOT_PROVE_CAUSES). Absent: it gave none. */
+    declinedCause: z.enum(CANNOT_PROVE_CAUSES).optional(),
     /** For target_not_exposed: the service and port to add to services.expose. Two checked fields, never the planner's text. */
     unreachableTarget: z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), port: z.number().int().min(1).max(65_535) }).optional(),
+    /** For service_not_booted: the compose service the changed file belongs to, which this environment does not boot. A checked name, never a path or file content. */
+    notBootedService: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
     /** For inconclusive: the cause the developer can act on (INCONCLUSIVE_CAUSES). */
     inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
+    /**
+     * For inconclusive with cause not_authenticated: the probe role the refused probe carried (a name from the recipe or
+     * Test Accounts, never a value). Present: Kody sent that account's credential and it was refused, so the fix is the
+     * account, not adding one.
+     */
+    refusedRole: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
     /** For inconclusive with cause browser_not_played: the category the cell named (BROWSER_REFUSALS). A closed word, never a URL. */
     browserRefusal: z.enum(BROWSER_REFUSALS).optional(),
     /**
@@ -347,6 +394,13 @@ export const RuntimeRunReportSchema = z.strictObject({
         .array(z.strictObject({ host: z.string().min(1).max(253), port: z.number().int().min(1).max(65_535).optional() }))
         .max(20),
     dependencyChangeUntested: z.boolean().optional(),
+    /**
+     * The worker's decision that every entry point this partly tested Run left uncovered is one Kody judged no request
+     * reaches (run-state.ts onlyUnreachableLeft, read with causes the report does not carry: a truncated diff, a
+     * drawn-identity mismatch, more than 100 uncovered). The product's check is neutral only with it and its own
+     * reading of the report agreeing. Absent: an older Runtime or another outcome.
+     */
+    unreachableOnly: z.literal(true).optional(),
     /** Probe and test commands the cells ran for this Run. */
     commands: z.number().int().min(0).max(100_000).optional(),
     machinesDestroyed: z.boolean().optional(),
@@ -366,7 +420,17 @@ export const RuntimeRunReportSchema = z.strictObject({
     /** needsSetup: nothing failed to boot; the cell holds no prepared image of the environment, and the setup has to run again. */
     /** alias: the repository of a multi-repository environment that did not boot, when the blocker names one. */
     /** phases: where the boot was when it stopped, slowest first, the one it was in marked `running` (a timeout has no other trace). */
-    bootFailure: z.strictObject({ failsOnBase: z.boolean(), kind: z.enum(BLOCKER_KINDS), needsSetup: z.boolean().optional(), alias: RepositoryAliasSchema.optional(), phases: BootPhasesSchema.optional() }).optional(),
+    /** cause: what the kind alone does not say (BOOT_BLOCKER_CAUSES: a boot that outlived its wait is kind resources); absent in older reports. */
+    bootFailure: z
+        .strictObject({
+            failsOnBase: z.boolean(),
+            kind: z.enum(BLOCKER_KINDS),
+            needsSetup: z.boolean().optional(),
+            alias: RepositoryAliasSchema.optional(),
+            phases: BootPhasesSchema.optional(),
+            cause: z.enum(BOOT_BLOCKER_CAUSES).optional(),
+        })
+        .optional(),
     /**
      * A side whose builds ran with no cache because the cell had evicted the
      * environment's build state to free disk (when: evictedAt); a new setup

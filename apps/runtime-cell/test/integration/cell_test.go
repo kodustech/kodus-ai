@@ -231,7 +231,7 @@ func (w *world) acquireBody(org string) *protocol.ClaimAcquireBody {
 	return &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/r", APIBase: "https://api.github.com"},
 		OrgID: org, EnvironmentID: "env-1", ImageID: "img-1", Side: protocol.SideBase, Sha: sha,
-		Consumer: protocol.ConsumerRuntime, RepoToken: "ghs_download",
+		Consumer: protocol.ConsumerRuntime, RepoToken: ptr("ghs_download"),
 		Expose:        []protocol.Expose{{Service: "api", Port: int64(w.appPort), Kind: protocol.ExposeKindHTTP}},
 		HardExpiresAt: time.Now().Add(55 * time.Minute).UTC().Format(time.RFC3339),
 	}
@@ -571,7 +571,7 @@ func TestS09CellSurvivesExhaustion(t *testing.T) {
 	if err := w.hub.Send(ctx, "cell-1", "claim-3", &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/r", APIBase: "https://api.github.com"},
 		OrgID: "org-a", EnvironmentID: "env-1", ImageID: "img-1", Side: protocol.SidePr, Sha: sha,
-		Consumer: protocol.ConsumerRuntime, RepoToken: "ghs_download", Expose: []protocol.Expose{},
+		Consumer: protocol.ConsumerRuntime, RepoToken: ptr("ghs_download"), Expose: []protocol.Expose{},
 		HardExpiresAt: time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339),
 	}); err != nil {
 		t.Fatal(err)
@@ -603,7 +603,7 @@ func TestS09CellSurvivesExhaustion(t *testing.T) {
 	err = w.hub.Send(ctx, "cell-1", "claim-4", &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/r", APIBase: "https://api.github.com"},
 		OrgID: "org-a", EnvironmentID: "env-1", ImageID: "img-1", Side: protocol.SidePr, Sha: sha,
-		Consumer: protocol.ConsumerRuntime, RepoToken: "ghs_download", Expose: []protocol.Expose{},
+		Consumer: protocol.ConsumerRuntime, RepoToken: ptr("ghs_download"), Expose: []protocol.Expose{},
 		HardExpiresAt: time.Now().Add(5 * time.Hour).UTC().Format(time.RFC3339),
 	})
 	expectNack(err, "ceiling_exceeded")
@@ -624,7 +624,7 @@ func TestEgressPolicyReplacesExtraAllow(t *testing.T) {
 	err := w.hub.Send(ctx, "cell-1", "claim-1", &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/r", APIBase: "https://api.github.com"},
 		OrgID: "org-a", EnvironmentID: "env-1", ImageID: "img-1", Side: protocol.SideBase, Sha: sha,
-		Consumer: protocol.ConsumerRuntime, RepoToken: "ghs_download", Expose: []protocol.Expose{},
+		Consumer: protocol.ConsumerRuntime, RepoToken: ptr("ghs_download"), Expose: []protocol.Expose{},
 		HardExpiresAt: time.Now().Add(55 * time.Minute).UTC().Format(time.RFC3339),
 	})
 	if err != nil {
@@ -758,7 +758,7 @@ func TestClaimFailedResentAndNackEndsRetries(t *testing.T) {
 	if err := w.hub.Send(ctx, "cell-1", "claim-f", &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/r", APIBase: "https://api.github.com"},
 		OrgID: "org-a", EnvironmentID: "env-1", ImageID: "img-1", Side: protocol.SidePr, Sha: sha,
-		Consumer: protocol.ConsumerRuntime, RepoToken: "ghs_download", Expose: []protocol.Expose{},
+		Consumer: protocol.ConsumerRuntime, RepoToken: ptr("ghs_download"), Expose: []protocol.Expose{},
 		HardExpiresAt: time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339),
 	}); err != nil {
 		t.Fatal(err)
@@ -788,7 +788,7 @@ func TestClaimFailedResentAndNackEndsRetries(t *testing.T) {
 	if err := w.hub.SendUntracked(ctx, "cell-1", "claim-gone", &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/r", APIBase: "https://api.github.com"},
 		OrgID: "org-a", EnvironmentID: "env-1", ImageID: "img-1", Side: protocol.SideBase, Sha: sha,
-		Consumer: protocol.ConsumerRuntime, RepoToken: "ghs_download", Expose: []protocol.Expose{},
+		Consumer: protocol.ConsumerRuntime, RepoToken: ptr("ghs_download"), Expose: []protocol.Expose{},
 		HardExpiresAt: time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339),
 	}); err != nil {
 		t.Fatal(err)

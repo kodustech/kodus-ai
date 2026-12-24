@@ -55,6 +55,32 @@ export function mainOutcomeAt(observations: ReadonlyArray<Pick<MainObservation, 
     return passed && failed ? 'mixed' : failed ? 'failed' : 'passed';
 }
 
+interface ReportedTest {
+    title: string;
+    status: string;
+    errorSignature?: string;
+}
+
+/** A second failure or a duplicate title makes a spec-wide shortcut ambiguous. */
+export function singleFailure<T extends ReportedTest>(tests: readonly T[]): T | undefined {
+    const failed = tests.filter((t) => t.status === 'failed');
+    if (failed.length !== 1 || !failed[0].title.trim()) return;
+    if (tests.some((t) => t !== failed[0] && t.title === failed[0].title)) return;
+    return failed[0];
+}
+
+/** All reports at the same commit must identify the same failing test and error. */
+export function consistentFailureAt(observations: ReadonlyArray<MainObservation & { tests: readonly ReportedTest[] }>) {
+    if (mainOutcomeAt(observations) !== 'failed') return;
+    const first = singleFailure(observations[0].tests);
+    if (!first?.errorSignature) return;
+    for (const observation of observations) {
+        const test = singleFailure(observation.tests);
+        if (observation.mainSha !== observations[0].mainSha || test?.title !== first.title || test.errorSignature !== first.errorSignature) return;
+    }
+    return { title: first.title, signature: first.errorSignature };
+}
+
 // ---- when main runs the whole suite ------------------------------------------
 
 export type BaselineDueReason = 'first' | 'digest_changed' | 'map_missing' | 'map_digest' | 'map_stale' | 'cadence';
@@ -72,6 +98,11 @@ export interface BaselineDueInput {
     keepsMap: boolean;
     /** The newest complete coverage map of the environment. */
     map?: { suiteDigest: string; finishedAt: number };
+    /**
+     * The newest complete baseline of this digest already tried to record a map and it came out incomplete: a suite that
+     * cannot produce one (no dumps) would otherwise make every new template run the whole suite again. The cadence retries.
+     */
+    mapUnavailable?: boolean;
 }
 
 /**
@@ -82,7 +113,7 @@ export interface BaselineDueInput {
 export function baselineDue(i: BaselineDueInput): { due: true; reason: BaselineDueReason } | { due: false; reason: 'lazy' } {
     if (!i.baseline) return { due: true, reason: 'first' };
     if (i.baseline.suiteDigest !== i.suiteDigest) return { due: true, reason: 'digest_changed' };
-    if (i.keepsMap) {
+    if (i.keepsMap && !i.mapUnavailable) {
         if (!i.map) return { due: true, reason: 'map_missing' };
         if (i.map.suiteDigest !== i.suiteDigest) return { due: true, reason: 'map_digest' };
         if (i.now - i.map.finishedAt > MAP_MAX_AGE_MS) return { due: true, reason: 'map_stale' };

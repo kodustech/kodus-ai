@@ -15,6 +15,7 @@ import type { RepositoryModel } from './repository.model';
 @Index('idx_ast_nodes_repo_file', ['repoId', 'filePath'])
 @Index('idx_ast_nodes_repo_kind', ['repoId', 'kind'])
 @Index('idx_ast_nodes_repo_qual', ['repoId', 'qualifiedName'])
+@Index('idx_ast_nodes_repo_name', ['repoId', 'name'])
 export class AstNodeModel {
     @PrimaryGeneratedColumn({ type: 'bigint' })
     id: string;

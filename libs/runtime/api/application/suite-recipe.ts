@@ -11,6 +11,13 @@ export type SuiteSetup = Pick<EnvironmentSetupRecord, 'sha' | 'recipe'> | null |
 export type SuiteSource = 'repository' | 'environment';
 
 /**
+ * Whether the block's tuning keys (`shards`, `batch`) are the customer's and so applied: a recipe committed in the repository, or one
+ * a person saved in Kodus (Cloud or Git configuration, `submitted`). A recipe Kodus inferred or Kody wrote leaves them to the engine.
+ * The worker applies the same rule from the setup's origin (suite-config.ts suiteConfigOf).
+ */
+export const suiteTuningHonored = (source: SuiteSource, setup?: SuiteSetup): boolean => source === 'repository' || setup?.recipe?.origin === 'submitted';
+
+/**
  * The recipe the environment booted at `sha` when it is not the repository's: one Kody wrote or Kodus inferred, recorded on
  * the setup. The Runs already boot it before anyone commits it; the suite runs from it too, so a customer has e2e from the
  * first pull request instead of after a commit of .kodus/ (a design partner's monorepo would have had none until then).
@@ -23,7 +30,7 @@ export function environmentRecipeAt(setup: SuiteSetup, sha: string): string | un
 
 /**
  * The e2e suite the environment's recipe declares at `sha`, as far as the product needs it to mint the right number of download
- * tokens: the shard ceiling (the recipe's `shards` only for a committed recipe, the limit of the suite for an environment one), and whether a baseline is asked for. Undefined when the recipe at that commit declares no suite (or
+ * tokens: the shard ceiling (the recipe's `shards` for committed and submitted recipes, the suite limit for generated ones), and whether a baseline is asked for. Undefined when the recipe at that commit declares no suite (or
  * none can be read), so nothing is minted for a suite that cannot run. See suiteSourceAt for source precedence.
  */
 export async function suiteOfRecipeAt(
@@ -36,7 +43,7 @@ export async function suiteOfRecipeAt(
     const suite = found?.suite;
     return suite && found
         ? {
-              shards: suiteShardCeiling(suite.shards, found.source === 'repository'),
+              shards: suiteShardCeiling(suite.shards, suiteTuningHonored(found.source, setup)),
               baseline: suite.baseline,
               specs: suite.specs,
               ...(suite.cwd !== undefined ? { cwd: suite.cwd } : {}),

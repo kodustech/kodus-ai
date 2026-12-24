@@ -62,6 +62,16 @@ describe('selectPrSpecs', () => {
         spec('f.cy.ts'),
     ];
 
+    it('a shared path runs every tagged area, including new ones, while respecting the tier', () => {
+        const areaMap = JSON.stringify({ '*': ['app/start.*', 'app/router/**'], billing: ['app/bill.ts'] });
+        const select = (...changed: string[]) => selectPrSpecs({ rule: RULE, specs: [...specs, spec('g.cy.ts', '// @tier daily')], changed, areaMap });
+        for (const paths of [['app/start.ts'], ['app/router/a/b.ts', 'app/bill.ts']]) {
+            expect(select(...paths)).toMatchObject({ specs: ['a.cy.ts', 'b.cy.ts', 'c.cy.ts'] });
+        }
+        expect(select('app/bill.ts')).toMatchObject({ areas: ['billing'], specs: ['a.cy.ts', 'b.cy.ts'] });
+        expect(select('other/router/x.ts')).toMatchObject({ areas: [], specs: ['a.cy.ts'] });
+    });
+
     // Behavior: always-specs plus the daily specs of the areas the change touches; weekly and untagged ones never.
     it('selects the always specs and the specs of the touched areas, in the suite order', () => {
         expect(selectPrSpecs({ rule: RULE, specs, changed: ['src/billing/pay.ts', 'README.md'], areaMap: MAP })).toEqual({ ok: true, specs: ['a.cy.ts', 'b.cy.ts'], total: 6, always: '@tier critical', areas: ['billing'] });
@@ -81,6 +91,34 @@ describe('selectPrSpecs', () => {
     it('gives an error for a missing map, a bad map and an empty selection', () => {
         expect(selectPrSpecs({ rule: RULE, specs, changed: ['src/billing/x.ts'] })).toEqual({ ok: false, error: 'map_missing' });
         expect(selectPrSpecs({ rule: RULE, specs, changed: ['src/billing/x.ts'], areaMap: '{"a": "x"}' })).toEqual({ ok: false, error: 'map_bad_globs' });
-        expect(selectPrSpecs({ rule: RULE, specs: specs.slice(1), changed: ['nothing.md'], areaMap: MAP })).toEqual({ ok: false, error: 'none_selected' });
+        expect(selectPrSpecs({ rule: RULE, specs: specs.slice(1), changed: ['nothing.md'], areaMap: MAP })).toEqual({ ok: false, error: 'none_selected', noArea: { reason: 'no_glob_matched', changed: 1, underRoot: 1 } });
+    });
+
+    // An app in a subdirectory: the map's globs are relative to it, the PR's files to the repository root.
+    describe('with areas.root', () => {
+        const rooted = (root: string): PrSelectionRule => ({ ...RULE, areas: { ...RULE.areas!, root } });
+
+        it('matches the files inside the root with its prefix taken off', () => {
+            for (const root of ['legacy/app', 'legacy/app/', './legacy/app']) {
+                expect(selectPrSpecs({ rule: rooted(root), specs, changed: ['legacy/app/src/billing/pay.ts', 'README.md'], areaMap: MAP })).toEqual({ ok: true, specs: ['a.cy.ts', 'b.cy.ts'], total: 6, always: '@tier critical', areas: ['billing'] });
+            }
+        });
+
+        it('never matches a file outside the root, even one the map would match from the repository root', () => {
+            expect(selectPrSpecs({ rule: rooted('legacy/app'), specs, changed: ['src/billing/pay.ts', 'legacy/apple/src/billing/x.ts'], areaMap: MAP })).toMatchObject({
+                specs: ['a.cy.ts'],
+                areas: [],
+                noArea: { reason: 'no_changed_file_under_root', changed: 2, underRoot: 0 },
+            });
+        });
+
+        it('says no glob matched when files are inside the root but none is mapped', () => {
+            expect(selectPrSpecs({ rule: rooted('legacy/app'), specs, changed: ['legacy/app/README.md'], areaMap: MAP })).toMatchObject({ specs: ['a.cy.ts'], noArea: { reason: 'no_glob_matched', changed: 1, underRoot: 1 } });
+        });
+
+        it('without a root (or `.`), the repository root, as before', () => {
+            expect(selectPrSpecs({ rule: rooted('.'), specs, changed: ['src/billing/pay.ts'], areaMap: MAP })).toMatchObject({ areas: ['billing'] });
+            expect(selectPrSpecs({ rule: RULE, specs, changed: ['legacy/app/src/billing/pay.ts'], areaMap: MAP })).toMatchObject({ areas: [], noArea: { reason: 'no_glob_matched' } });
+        });
     });
 });

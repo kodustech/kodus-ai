@@ -75,6 +75,13 @@ export class PgSuiteDemand {
         return { otherOrgs: Number(r.rows[0]?.other_orgs ?? 0), ownElsewhere: Number(r.rows[0]?.own_elsewhere ?? 0) };
     }
 
+    async endShard(organizationId: string, suiteRunId: string, shard: number): Promise<void> {
+        await this.pool.query(
+            `UPDATE runtime.runtime_pool_demand SET expires_at = now() WHERE organization_id = $1 AND bound_key = $2 AND expires_at > now()`,
+            [organizationId, boundKeyOfSuite(organizationId, suiteRunId, shard)],
+        );
+    }
+
     /** Ends the run's demand now: the fleet retires its hosts as soon as no claim holds them. */
     async end(organizationId: string, suiteRunId: string): Promise<void> {
         const prefix = `suite:${organizationId}/${suiteRunId}/`;

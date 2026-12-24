@@ -1,5 +1,6 @@
 import { inTransaction, lockKey, lockStatement } from '@libs/runtime/run/adapters/advisory-lock';
 import type { Pool, PoolClient } from 'pg';
+import { applyReaderGrants } from './reader-grants';
 
 import { KEPT_CHECK_RESULTS_RETENTION_DAYS } from '@libs/runtime/contracts/kept-check';
 import { STABILITY_RETENTION_DAYS } from '@libs/runtime/gate/stability';
@@ -147,7 +148,10 @@ export interface ConcurrentIndex {
  * so a large table keeps taking writes while it builds. A build cut half way leaves an INVALID index of that
  * name: the next run drops it (concurrently) and builds it again; the version row is written after the last one.
  */
-export type RuntimeMigration = { version: number; name: string } & ({ sql: string; concurrentIndexes?: never } | { concurrentIndexes: readonly ConcurrentIndex[]; sql?: never });
+export type RuntimeMigration = { version: number; name: string } & (
+    | { sql: string; concurrentIndexes?: never }
+    | { concurrentIndexes: readonly ConcurrentIndex[]; sql?: never }
+);
 
 /**
  * Versioned migrations of the Runtime database. Each runs once, recorded in
@@ -803,7 +807,7 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
     },
     {
         version: 37,
-        name: 'each Run\'s outcome of the repository\'s kept checks',
+        name: "each Run's outcome of the repository's kept checks",
         // docs/runtime/kept-checks.md §4 and §10: one row per Run and kept check, ids, an outcome
         // and a reason code only. Read by (org, kept check, newest) for the list's last outcome and
         // by (org, environment, repository) for the metric. 180 days (KEPT_CHECK_RESULTS_RETENTION_DAYS).
@@ -1288,7 +1292,7 @@ CREATE INDEX IF NOT EXISTS runtime_lessons_org_active_idx ON runtime.runtime_les
     },
     {
         version: 58,
-        name: 'who turned an environment\'s spec selection off',
+        name: "who turned an environment's spec selection off",
         // docs/runtime/e2e-suites.md D14: the shadow check (a brake) or a person. The settings screen shows a brake as "paused" with its
         // way to resume, and a person's choice as the switch it is. Null while selection is on.
         sql: `ALTER TABLE runtime.runtime_suite_selection_state ADD COLUMN IF NOT EXISTS off_by text;
@@ -1603,6 +1607,132 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         // class. Every statement is IF NOT EXISTS: a database that ran them is unchanged.
         sql: RENUMBERED.map((v) => MIGRATIONS_THROUGH_80.find((m) => m.version === v)!.sql).join('\n'),
     },
+    {
+        version: 82,
+        name: 'the source objects a claim downloads from the hub',
+        // repoSource 'hub' (feature hubSource): each repository's staged tarball, by `primary` or member alias:
+        // { "primary": { "key": "<prefix>sources/<org>/<repositoryId>/<sha>.tar.gz", "sha256": "<hex>", "size": <bytes> }, "<alias>": {...} }.
+        // The source relay (/cells/source) serves `key` only to the cell that holds the claim live, on any replica; sha256 and
+        // size are what the cell was told to check. Null: the claim's cell downloads from the forge with a token.
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS source_keys jsonb;`,
+    },
+    {
+        version: 83,
+        name: 'test-scoped suite quarantine and environment policy',
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_suite_test_quarantine (
+            organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL,
+            spec text NOT NULL, title text NOT NULL, state text NOT NULL DEFAULT 'active'
+                CHECK (state IN ('active','quarantined')),
+            signature text, policy text NOT NULL DEFAULT 'automatic'
+                CHECK (policy IN ('automatic','always','never')),
+            reason text, version bigint NOT NULL DEFAULT 0, green_streak integer NOT NULL DEFAULT 0,
+            flaky_observations integer NOT NULL DEFAULT 0,
+            pending_sha text,
+            pending_signature text,
+            verification_sha text, changed_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id,environment_id,repository_id,spec,title),
+            FOREIGN KEY (organization_id,environment_id,repository_id,spec)
+                REFERENCES runtime.runtime_suite_specs ON DELETE CASCADE,
+            CHECK (state='active' OR signature IS NOT NULL));
+        CREATE TABLE IF NOT EXISTS runtime.runtime_suite_quarantine_policy (
+            organization_id text NOT NULL, environment_id text NOT NULL,
+            auto_entry boolean NOT NULL DEFAULT true,
+            recovery_target integer NOT NULL DEFAULT 3 CHECK (recovery_target BETWEEN 1 AND 20),
+            entry_flaky_count integer NOT NULL DEFAULT 1 CHECK (entry_flaky_count BETWEEN 1 AND 20),
+            version bigint NOT NULL DEFAULT 0,
+            PRIMARY KEY (organization_id,environment_id));
+        CREATE TABLE IF NOT EXISTS runtime.runtime_suite_quarantine_policy_events (
+            organization_id text NOT NULL, environment_id text NOT NULL, event_key text NOT NULL,
+            actor text NOT NULL, reason text NOT NULL, previous jsonb NOT NULL, current jsonb NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id,environment_id,event_key));
+        CREATE TABLE IF NOT EXISTS runtime.runtime_suite_test_quarantine_events (
+            organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL,
+            spec text NOT NULL, title text NOT NULL, event_key text NOT NULL, actor text NOT NULL,
+            reason text, from_state text NOT NULL, to_state text NOT NULL, suite_run_id text,
+            sha text, evidence jsonb, created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id,environment_id,repository_id,spec,title,event_key));
+        CREATE INDEX IF NOT EXISTS suite_test_quarantine_active ON runtime.runtime_suite_test_quarantine
+            (organization_id,environment_id,repository_id,spec) WHERE state='quarantined';`,
+    },
+    {
+        version: 84,
+        name: 'distinct flaky heads for test quarantine',
+        // Existing single-head counts cannot establish distinct observations.
+        sql: `ALTER TABLE runtime.runtime_suite_test_quarantine
+            ADD COLUMN IF NOT EXISTS pending_shas text[] NOT NULL DEFAULT '{}';`,
+    },
+    {
+        version: 85,
+        name: 'the saved snapshots a purged organization leaves to runtime-fleet',
+        // The organization purge deletes runtime_env_templates, the only rows that name a provider's saved snapshot, and the
+        // provider cannot list them by organization. Each name the purge still found at the provider goes here first (no
+        // organization column: the name holds hashes only); runtime-fleet's rebuild pass removes it at the provider and then
+        // the row (TemplateStore.strandedSnapshots, markSnapshotGone). again_at: a build of that template was in flight, so
+        // the name is removed once more after the longest a build lives.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_snapshot_removals (
+            snapshot_name text PRIMARY KEY CHECK (snapshot_name ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
+            requested_at timestamptz NOT NULL DEFAULT now(),
+            remove_after timestamptz NOT NULL DEFAULT now(),
+            again_at timestamptz
+        );`,
+    },
+    {
+        version: 86,
+        name: 'executor liveness (worker drain and orphan sweep)',
+        // One row per DBOS executor id (executor-registry.ts). A task writes it at boot and its heartbeat every 15 s; the
+        // sweep reads an executor as live for (executor_id, release) while heartbeat_at is under 3 min old and drained_at is
+        // null. A fixed id is upserted by each release, so the row names the release that holds it now. slot: the group a
+        // newer task drains (the ECS service with RUNTIME_EXECUTOR_ID=@auto, else the id itself). started_at: the first
+        // heartbeat after DBOS launched and the queues were registered (worker/drain); a row counts for a drain only once a
+        // later heartbeat followed it, so a task that wrote its row and died in its launch never makes the older one drain.
+        // Reset on every new launch of the id. The ALTER covers a table an earlier draft created without it. Expand-only.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_executors (
+            executor_id text PRIMARY KEY,
+            app text NOT NULL CHECK (app IN ('worker','fleet')),
+            slot text NOT NULL,
+            release text NOT NULL,
+            launched_at timestamptz NOT NULL,
+            heartbeat_at timestamptz NOT NULL,
+            draining_since timestamptz,
+            drained_at timestamptz,
+            started_at timestamptz);
+        ALTER TABLE runtime.runtime_executors ADD COLUMN IF NOT EXISTS started_at timestamptz;
+        CREATE INDEX IF NOT EXISTS runtime_executors_slot ON runtime.runtime_executors (app, slot, launched_at);`,
+    },
+    {
+        version: 87,
+        name: 'the cell base a fleet host was made from',
+        // Written by the host's per-run workflow when the provider made the machine (the pool's base it read then: a pool
+        // apply between a Run's two hosts can put them on different bases). The worker reads it to never compare two sides
+        // whose cells differ. NULL: a host made before this column, or a provider with no cell base.
+        sql: `ALTER TABLE runtime.runtime_hosts ADD COLUMN IF NOT EXISTS cell_base text;`,
+    },
+    {
+        version: 88,
+        name: 'learned login scripts',
+        // Steps with placeholders only, never a value (docs/runtime/environment-login.md "Learned login"). Written by the worker.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_login_scripts (
+            organization_id text NOT NULL,
+            environment_id text NOT NULL,
+            role text NOT NULL,
+            recipe_digest text NOT NULL,
+            script jsonb,
+            state text NOT NULL CHECK (state IN ('learned', 'failed')),
+            failure_code text,
+            failure_step integer,
+            verified_at timestamptz,
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id, environment_id, role));`,
+    },
+    {
+        version: 89,
+        name: 'the machine size a claim is billed at',
+        // The preset the environment chose (contracts/machine-size.ts). workload_memory_mb is what the host granted, which is
+        // never a preset's nominal memory on a host of the claim's own, and is a larger host's when the chosen shape has no
+        // pool. NULL: a claim recorded before this column, or one that asked no size (a sandbox).
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS machine_size text;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */
@@ -1636,7 +1766,21 @@ async function buildConcurrently(client: Pick<PoolClient, 'query'>, ix: Concurre
     await client.query(ix.sql);
 }
 
+/**
+ * Two migrations of one version: the second would be skipped as applied wherever the first ran, silently (two branches
+ * that each took the next number). Refused before anything connects.
+ */
+export function assertUniqueMigrationVersions(migrations: ReadonlyArray<Pick<RuntimeMigration, 'version' | 'name'>>): void {
+    const seen = new Map<number, string>();
+    for (const m of migrations) {
+        const other = seen.get(m.version);
+        if (other !== undefined) throw new Error(`runtime migrations ${m.version} (${other}) and ${m.version} (${m.name}) share a version: give the newer one the next free number`);
+        seen.set(m.version, m.name);
+    }
+}
+
 export async function ensureRuntimeSchema(pool: Pool, migrations: ReadonlyArray<RuntimeMigration> = RUNTIME_MIGRATIONS, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<number[]> {
+    assertUniqueMigrationVersions(migrations);
     const client = await pool.connect();
     const applied: number[] = [];
     try {
@@ -1661,6 +1805,8 @@ export async function ensureRuntimeSchema(pool: Pool, migrations: ReadonlyArray<
                 throw new Error(`runtime migration ${m.version} (${m.name}) failed: ${(e as Error).message}`, { cause: e });
             }
         }
+        // Under the migration lock: concurrent GRANTs on one table fail ("tuple concurrently updated").
+        await applyReaderGrants(client);
         return applied;
     } finally {
         const unlock = lockStatement('pg_advisory_unlock', MIGRATION_LOCK);
@@ -1730,6 +1876,8 @@ export async function applyRetention(pool: Pick<Pool, 'query'>, days = 30, batch
         ['runtime_stability', older('recorded_at'), STABILITY_RETENTION_DAYS],
         // Kept-check outcomes feed the metric (docs/runtime/kept-checks.md §10): their own 180 days.
         ['runtime_kept_check_results', older('recorded_at'), KEPT_CHECK_RESULTS_RETENTION_DAYS],
+        // A script nobody replayed or relearned for a year belongs to an environment that is gone or no longer logs in.
+        ['runtime_login_scripts', older('updated_at'), 365],
         // A claim that ended (released or terminated; an open one never has released_at), past the report's year.
         // created_at bounds it on runtime_claims_created_brin: a claim never ends before it is made.
         ['runtime_claims', `released_at IS NOT NULL AND ${older('released_at')} AND ${older('created_at')}`, CLAIM_RETENTION_DAYS],

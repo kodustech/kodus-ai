@@ -665,6 +665,12 @@
                   "maxLength": 512,
                   "description": "A JSON file at the pull request head, relative to the repository root: { \"<area>\": [\"<glob>\", ...] }. A changed file that matches a glob touches its area."
                 },
+                "root": {
+                  "description": "The directory the map's globs are relative to, from the repository root (default: the root). Only a changed file inside it can touch an area, matched with this prefix taken off.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
                 "tag": {
                   "type": "string",
                   "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
@@ -710,6 +716,14 @@
           },
           "additionalProperties": false
         },
+        "ci_result": {
+          "description": "tests: in standalone CI, a failed test fails the check before regression analysis. Defaults to classified.",
+          "type": "string",
+          "enum": [
+            "tests",
+            "classified"
+          ]
+        },
         "gate": {
           "description": "strict: any unclassified failure fails the check.",
           "type": "string",
@@ -721,6 +735,26 @@
         "fail_fast": {
           "description": "false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.",
           "type": "boolean"
+        },
+        "batch": {
+          "description": "Optional tuning of how the specs are handed to the runner. Leave it out: Kodus sizes each command from the measured spec and runner start times. Coverage runs keep one spec per command.",
+          "type": "object",
+          "properties": {
+            "specs": {
+              "description": "The most spec files one runner command takes (1 to 50). 1 runs every spec in its own command. Default: sized from measured durations.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "target": {
+              "description": "About how much measured work one runner command takes, from 30s to 30m (a longer spec still goes alone). Default: sized from measured durations.",
+              "type": [
+                "number",
+                "string"
+              ]
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [
@@ -905,6 +939,16 @@
     },
     "expose": {
       "description": "Runo's: how its VM is reached from outside; a cell ignores it."
+    },
+    "submodules": {
+      "description": "Git submodules to fetch into the checkout, by path from the repository root. Each is downloaded at the commit its gitlink pins, from the URL .gitmodules gives that path (its `update` setting is ignored), with a token for that repository only. Kodus's GitHub App must reach the repository, else the setup fails.",
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
     }
   },
   "required": [

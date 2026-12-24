@@ -3,13 +3,15 @@
 The domain layer of the product's Runtime API: the ports every use case depends on, their injection tokens, and the pure rules the product decides by (when a Run starts, what it may spend, what an admin may set). No Nest and no driver. Use cases in `../application/` call it; adapters in `../infrastructure/` implement its ports; `apps/runtime` imports a few files (`runtime-commands`, `run-cost`, `run-token`, `ports`, `external-findings`) and the web imports its types.
 
 ## Owns
-- Ports and tokens: `ports.ts` (Runtime readers, product stores, `RuntimeGitPort`, the repo token issuer, LLM provider and usage store, team and org repositories, clock, config) and the ports of an area in its file: `env-tools.ts`, `external-findings.ts`, `previews.ts`, `pull-request-runs.ts`, `secrets.ts`, `organization-purge.ts`, `setup-calls.ts`, `model-turn.ts`, `webhook-reconciler.ts`, `push-setup.ts` (the push setup ledger, `isSetupInFlight`, the daily limit default).
+- Ports and tokens: `ports.ts` (Runtime readers, product stores, `RuntimeGitPort`, the repo token issuer, the source tarball port, LLM provider and usage store, team and org repositories, clock, config) and the ports of an area in its file: `env-tools.ts`, `external-findings.ts`, `previews.ts`, `pull-request-runs.ts`, `secrets.ts`, `organization-purge.ts`, `setup-calls.ts`, `model-turn.ts`, `webhook-reconciler.ts`, `push-setup.ts` (the push setup ledger, `isSetupInFlight`, the daily limit default).
 - When a Run starts: `trigger-rules.ts` `decideRun`, `parseTriggerRules`, `compileGlob` (linear, no backtracking); forks: `fork-policy.ts` `decideForkRun`, `forkRunMaxTokens`.
 - What a Run may spend: `budget.ts` `planLlmCall`, `decideBudget` (per Run, per PR, per org per day); the Run token: `run-token.ts` `signRunToken`, `verifyRunToken`, and the setup token `signSetupToken`, `verifySetupToken`.
 - Admin settings bounded by the plan: `pool.ts` (`effectivePoolSize`, `parsePoolPolicy`, `desiredPoolSize`), `machine-size-plan.ts` `effectiveMachineSize`, `egress.ts` `normalizeEgressHost`, `deniedBy` (the Kodus denylist wins over an approval).
 - Costs and usage: `run-cost.ts` `estimateRunCost`, `run-cost-summary.ts`, `llm-spend.ts`, `machine-minutes-today.ts`, `usage-report.ts` `buildUsageReport`, `usageReportCsv`; the Health screen: `runtime-health.ts` `buildRuntimeHealth`, and its Speed card: `runtime-speed.ts` `buildRuntimeSpeed` (nearest-rank p50/p95).
 - The e2e suite's stored rows and their reader port: `suite.ts` (`RuntimeSuiteReader`, `RUNTIME_SUITE_READER`), and `suite-view.ts` (`runSuiteView`, `environmentSuiteView`, `suiteUsageView`: stored rows to the views of `contracts/views/suite.ts`; structured fields only, the web writes the sentences, and a field a row does not say is absent).
+- The repair of e2e tests that fail on main: `e2e-repair.ts` (ports, `groupByError`, `proofOf`).
 - Derived Run ids: `deterministic-id.ts` `deterministicUuid`.
+- A setup on its way: `setup-in-flight.ts` `setupRecordAnswering` (which setup record answers the product row's latest request: the environment view's state) and `isSetupInFlight` (a second request answers with the one on its way).
 
 ## Does not own
 - Shared vocabulary and commands: `libs/runtime/contracts` (`cell-token.ts` and `runtime-commands.ts` here are re-exports kept for older callers).
@@ -33,7 +35,7 @@ The domain layer of the product's Runtime API: the ports every use case depends 
 
 ## Module map
 
-Files (34, tests apart): `budget.ts`, `cell-token.ts`, `deterministic-id.ts`, `egress.ts`, `env-tools.ts`, `environment-configuration.ts`, `evidence-object.ts`, `external-findings.ts`, `fork-policy.ts`, `llm-spend.ts`, `machine-minutes-today.ts`, `machine-size-plan.ts`, `model-turn.ts`, `organization-purge.ts`, `pool.ts`, `ports.ts`, `previews.ts`, `provider-quota.ts`, `pull-request-runs.ts`, `push-setup.ts`, `run-cost-summary.ts`, `run-cost.ts`, `run-token.ts`, `runtime-billing.ts`, `runtime-commands.ts`, `runtime-health.ts`, `runtime-speed.ts`, `secrets.ts`, `setup-calls.ts`, `suite-view.ts`, `suite.ts`, `trigger-rules.ts`, `usage-report.ts`, `webhook-reconciler.ts`
+Files (37, tests apart): `budget.ts`, `cell-token.ts`, `deterministic-id.ts`, `e2e-repair.ts`, `egress.ts`, `env-tools.ts`, `environment-configuration.ts`, `environment-scope.ts`, `evidence-object.ts`, `external-findings.ts`, `fork-policy.ts`, `llm-spend.ts`, `machine-minutes-today.ts`, `machine-size-plan.ts`, `model-turn.ts`, `organization-purge.ts`, `pool.ts`, `ports.ts`, `previews.ts`, `provider-quota.ts`, `pull-request-runs.ts`, `push-setup.ts`, `run-cost-summary.ts`, `run-cost.ts`, `run-token.ts`, `runtime-billing.ts`, `runtime-commands.ts`, `runtime-health.ts`, `runtime-speed.ts`, `secrets.ts`, `setup-calls.ts`, `setup-in-flight.ts`, `suite-view.ts`, `suite.ts`, `trigger-rules.ts`, `usage-report.ts`, `webhook-reconciler.ts`
 
 Imports these Runtime modules:
 
@@ -55,6 +57,7 @@ Imported by:
 - [`libs/runtime-publish`](../../../runtime-publish/AGENTS.md)
 - [`libs/runtime/api`](../AGENTS.md)
 - [`libs/runtime/api/application`](../application/AGENTS.md)
+- [`libs/runtime/api/application/e2e-repair`](../application/e2e-repair/AGENTS.md)
 - [`libs/runtime/api/application/recipe-author`](../application/recipe-author/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](../application/use-cases/AGENTS.md)
 - [`libs/runtime/api/infrastructure`](../infrastructure/AGENTS.md)

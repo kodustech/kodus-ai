@@ -69,7 +69,7 @@ export class RuntimeSuiteShadowRequests {
         let skipped = 0;
         let failed = 0;
         for (const p of pending) {
-            if (this.handled.has(p.shadowRunId)) {
+            if ((p.mergeSha && !this.config.revisionCommands) || this.handled.has(p.shadowRunId)) {
                 skipped++;
                 continue;
             }
@@ -88,7 +88,7 @@ export class RuntimeSuiteShadowRequests {
                     skipped++;
                     continue;
                 }
-                const [repoToken, ...moreRepoTokens] = await this.inputs.tokensFor(repo, suite.shards, p.shadowRunId);
+                const [repoToken, ...moreRepoTokens] = await this.inputs.tokensFor(repo, suite.shards, p.shadowRunId, { commits: [p.mainSha, p.prSha], setup });
                 const head = this.bindings ? await this.git.getPullRequestHead?.({ ...repo, prNumber: p.prNumber }) : undefined;
                 const trusted = !!head && head.headSha === p.prSha && !head.fork && !botAuthored(head);
                 const bindings = (await this.bindings?.pin(env, p.shadowRunId, trusted, setup?.configurationRevision))?.suite;
@@ -106,6 +106,7 @@ export class RuntimeSuiteShadowRequests {
                             ...(!trusted && this.bindings ? { prAuthorIsBot: true } : {}),
                             prNumber: p.prNumber,
                             prSha: p.prSha,
+                            ...(p.mergeSha ? { mergeSha: p.mergeSha } : {}),
                             mergeBase: p.mergeBase,
                             mainSha: p.mainSha,
                             requestedAt: this.now().toISOString(),

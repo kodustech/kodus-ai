@@ -67,6 +67,7 @@ import {
     UsageByReviewResponseDto,
     UsageSummaryResponseDto,
 } from '../dtos/token-usage-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Token Usage')
 @ApiBearerAuth('jwt')
@@ -79,6 +80,8 @@ import {
     }),
 )
 @BillingManagersReadEveryConnection()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller({ path: 'usage', scope: Scope.REQUEST })
 export class TokenUsageController {
     constructor(
@@ -125,6 +128,10 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.execute(
             mapped,
             config?.modelPricing,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
@@ -153,6 +160,10 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.executeOverview(
             mapped,
             config?.modelPricing,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
@@ -174,7 +185,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return this.tokenUsageService.getDailyUsage(mapped);
     }
 
@@ -196,7 +207,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByPr(mapped);
     }
 
@@ -218,7 +229,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getDailyUsageByPr(mapped);
     }
 
@@ -241,7 +252,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByReview(mapped);
     }
 
@@ -264,7 +275,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByArea(mapped);
     }
 
@@ -286,7 +297,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokensByDeveloperUseCase.execute(mapped, false);
     }
 
@@ -308,7 +319,7 @@ export class TokenUsageController {
             );
         }
 
-        const mapped = await this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokensByDeveloperUseCase.execute(mapped, true);
     }
 
@@ -385,6 +396,20 @@ export class TokenUsageController {
         }
 
         return await this.costEstimateUseCase.execute(organizationId);
+    }
+
+    private async reportQuery(
+        query: TokenUsageQueryDto,
+        organizationId: string,
+    ) {
+        const mapped = await this.mapDtoToContract(query, organizationId);
+        const { gatewayIds } =
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            });
+        mapped.gatewayIds = gatewayIds;
+        return mapped;
     }
 
     private async mapDtoToContract(

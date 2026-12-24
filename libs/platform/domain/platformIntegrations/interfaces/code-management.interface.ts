@@ -1,4 +1,5 @@
 import { Reaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
+import type { OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
     FileChange,
@@ -7,6 +8,11 @@ import {
 import { Commit } from '@libs/core/infrastructure/config/types/general/commit.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { WebhookSetupResult } from '../types/codeManagement/webhook-setup.type';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
+    RepositoryArchiveRequest,
+} from '../types/codeManagement/repository-archive.type';
 import { TreeItem } from '@libs/core/infrastructure/config/types/general/tree.type';
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
 
@@ -66,6 +72,28 @@ export interface HostAccount {
     node_id: string;
     /** GitHub: `Bot` for an App, `User` for a person. */
     type?: string;
+}
+
+/** Which pull request comment to read back from the provider. */
+export interface ReadCommentParams {
+    organizationAndTeamData: OrganizationAndTeamData;
+    repository: { id: string; name?: string; owner?: string };
+    commentId: string | number;
+    /** A comment on a line of the diff, not on the conversation. */
+    onDiff?: boolean;
+    /** The PR the comment is on, where the provider reads comments per PR. */
+    pullRequestNumber?: number;
+    /** Azure Repos: a comment id is unique only within its thread. */
+    threadId?: string | number;
+}
+
+/** A comment as the provider stores it. */
+export interface StoredComment {
+    login: string;
+    /** The author's id, where the provider names users by one. */
+    authorId?: string;
+    body: string;
+    pullRequestNumber?: number;
 }
 
 export interface ICodeManagementService extends ICommonPlatformIntegrationService {
@@ -161,6 +189,11 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
         includeLabels?: boolean;
+        // Azure agent routing only. Approval snapshots must stay label-independent.
+        includeAgentLabels?: boolean;
+        // Only the state is read: skips extra lookups (Bitbucket Cloud full
+        // commit hashes) that would cost provider calls per PR.
+        stateOnly?: boolean;
     }): Promise<PullRequest | null>;
     getRepositories(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -372,6 +405,7 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
     }): Promise<any[]>;
 
@@ -391,6 +425,14 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
     }): Promise<Set<string> | null>;
+
+    hasCurrentApproval?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        prNumber: number;
+        reviewNodeId: string;
+        headSha: string;
+    }): Promise<boolean | null>;
 
     getListOfValidReviews(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -462,11 +504,19 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     }): Promise<boolean | undefined>;
 
     /**
+     * A pull request comment as the provider stores it: who wrote it, the
+     * text and the PR number. Null when the repository has no such comment,
+     * undefined when the provider could not say.
+     */
+    readComment?(params: ReadCommentParams): Promise<StoredComment | null | undefined>;
+
+    /**
      * The default branch and the commit at its head, read from the Git API.
      * Null when the repository or the branch is not there (empty repo).
      * Optional: a provider without it cannot set up a Kody Runtime environment.
      */
     getDefaultBranchHead?(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null>;
@@ -483,12 +533,33 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     }): Promise<{ mergeBase: string; behindBy: number } | null>;
 
     /**
+     * The commit a submodule's gitlink pins at `path` in an exact commit, or
+     * null when that path is not a submodule there.
+     */
+    getSubmoduleAtRef?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null>;
+
+    /**
      * One file's text at an exact commit (no branch fallback), or null when the
      * file is not there. Larger than maxBytes is an error, never a truncation.
      */
     getFileContentAtRef?(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
         maxBytes: number;
@@ -506,6 +577,36 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         ref: string;
         maxBytes: number;
     }): Promise<Map<string, string | null>>;
+
+    /**
+     * One commit's archive for the Kody Runtime source ticket, downloaded with
+     * the connection's stored credential (never returned, never logged). A
+     * connection the platform cannot download with throws
+     * RepositoryDownloadTokenError('unsupported_auth'). Optional: a provider
+     * without it cannot serve the Runtime a repository.
+     */
+    streamRepositoryArchive?(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer>;
+
+    /**
+     * The connection's API host (lowercase, no scheme), read from the product's
+     * own records without calling the platform: the source scope binds a staged
+     * archive to it, so a reconnection to another server never reuses one.
+     */
+    repositorySourceApiHost?(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string>;
+
+    /**
+     * The forge's own short-lived signed URL for one commit's archive, which
+     * carries no credential of the connection (RepositoryArchiveLinkAnswer).
+     * Optional: a provider without it always serves the archive through
+     * streamRepositoryArchive.
+     */
+    repositoryArchiveLink?(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer>;
 
     diagnoseRepositoryAccess?(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -562,6 +663,20 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
     }): Promise<PullRequestReviewState | null>;
+
+    /**
+     * Where Kody's own approval stands, and whether the host took it away on
+     * its own when the branch moved (#3101). Absent where the host's history
+     * cannot tell an automatic removal from a person's (Bitbucket Data Center).
+     */
+    getOwnApprovalState?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        /** The head Kody last approved by our records, when a host's history
+         *  cannot show an approval Kody's account withdrew (Bitbucket Cloud). */
+        lastApprovedHeadSha?: string;
+    }): Promise<OwnApprovalState | null>;
 
     dismissOwnPullRequestApprovals?(params: {
         organizationAndTeamData: OrganizationAndTeamData;

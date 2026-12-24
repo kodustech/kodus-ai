@@ -58,13 +58,23 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
 
     describe('one suite run', () => {
         it('reads the run with its plan and its results, and nothing of another organization\'s run', async () => {
-            await run('sr-1', { selection: { mode: 'selected', selected: 1, total: 3, reachedBy: { 'src/x.ts': ['a.cy.ts'] } }, first: 660_000, rerun: 180_000 });
+            await run('sr-1', { selection: { mergeSha: 'c'.repeat(40), mode: 'selected', selected: 1, total: 3, reachedBy: { 'src/x.ts': ['a.cy.ts'] } }, first: 660_000, rerun: 180_000 });
             await owner.query(`INSERT INTO runtime.runtime_suite_shards (suite_run_id, shard, organization_id, specs) VALUES ('sr-1', 0, 'org-a', '["a.cy.ts"]'), ('sr-1', 1, 'org-a', '["b.cy.ts"]')`);
             await owner.query(
                 `INSERT INTO runtime.runtime_suite_results (suite_run_id, phase, spec, organization_id, shard, status, duration_ms, error_signature, tests, artifacts)
                  VALUES ('sr-1', 'shard', 'a.cy.ts', 'org-a', 0, 'failed', 4000, 'sig', '[{"title":"t","status":"failed","attempts":[{"status":"failed","ms":10,"error":"boom"}]}]', '[{"name":"trace.zip","key":"k","contentType":"application/zip","bytes":9}]'),
                         ('sr-1', 'rerun_main', 'a.cy.ts', 'org-a', 63, 'passed', 100, NULL, '[]', NULL)`,
             );
+            expect(await reader.exists('org-a', 'sr-1')).toBe(true);
+            await run('manual', { pr: 8, selection: { manualCi: true, mode: 'full', reason: 'shadow', total: 4 } });
+            expect((await reader.get('org-a', 'manual'))?.run.selection).toEqual({ mode: 'full', reason: 'shadow', total: 4 });
+            expect(await reader.hasCiForHead('org-a', 'env-1', 7, SHA)).toBe(true);
+            expect(await reader.hasCiForHead('org-b', 'env-1', 7, SHA)).toBe(false);
+            expect(await reader.hasCiForHead('org-a', 'env-2', 7, SHA)).toBe(false);
+            expect(await reader.hasCiForHead('org-a', 'env-1', 8, SHA)).toBe(false);
+            expect(await reader.hasCiForHead('org-a', 'env-1', 7, 'b'.repeat(40))).toBe(false);
+            expect(await reader.exists('org-b', 'sr-1')).toBe(false);
+            expect(await reader.exists('org-a', 'nope')).toBe(false);
             const got = await reader.get('org-a', 'sr-1');
             expect(got?.run).toMatchObject({ suiteRunId: 'sr-1', environmentId: 'env-1', mode: 'ci', state: 'failed', prNumber: 7, mainSha: SHA, baselineSha: SHA, baseDrift: 2, firstPassMs: 660_000, rerunMs: 180_000 });
             expect(got?.run.selection).toEqual({ mode: 'selected', selected: 1, total: 3, reachedBy: { 'src/x.ts': ['a.cy.ts'] } });
@@ -140,6 +150,20 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
             await owner.query(`INSERT INTO runtime.runtime_suite_selection_state (organization_id, environment_id, off, off_at, off_by, full_prs_left, reenabled_at) VALUES ('org-a', 'env-1', true, now(), 'person', 8, $1)`, [at(9)]);
             expect(await reader.selectionState('org-a', 'env-1')).toEqual({ off: true, offBy: 'person', fullPrsLeft: 8, reenabledAt: at(9).toISOString() });
             expect(await reader.selectionState('org-b', 'env-1')).toEqual({ off: false, fullPrsLeft: 0 });
+        });
+
+        it('sums the measured spec durations of the environment for the tuning hints: specs apart from the engine keys, fresh rows only, nothing of another organization', async () => {
+            await owner.query('TRUNCATE runtime.runtime_suite_spec_stats');
+            expect(await reader.specStatsSummary('org-a', 'env-1')).toBeNull();
+            const stat = (org: string, spec: string, p50: number, age = '0 days') =>
+                owner.query(`INSERT INTO runtime.runtime_suite_spec_stats (organization_id, environment_id, spec, p50_ms, last_ms, samples, updated_at) VALUES ($1, 'env-1', $2, $3, $3, 3, now() - $4::interval)`, [org, spec, p50, age]);
+            await stat('org-a', 'a.cy.ts', 30_000);
+            await stat('org-a', 'b.cy.ts', 90_000);
+            await stat('org-a', 'gone.cy.ts', 999_000, '40 days');
+            await stat('org-a', ':shard-start', 50_000);
+            await stat('org-a', ':pull-start', 12_000);
+            expect(await reader.specStatsSummary('org-a', 'env-1')).toEqual({ specs: 2, totalMs: 120_000, longestMs: 90_000, shardStartMs: 50_000, pullStartMs: 12_000 });
+            expect(await reader.specStatsSummary('org-b', 'env-1')).toBeNull();
         });
 
         it('reads what became of the newest baseline request, with its reason, through the read-only role, and nothing for another organization', async () => {

@@ -30,13 +30,18 @@ export type SetupStepRunner = <T>(name: string, fn: () => Promise<T>) => Promise
 
 export interface SetupEnvFactory {
     /** The repo token stays sealed (bound to the setup key); the environment opens it inside the boot step. */
-    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; sealedRepoToken: string; imageId: string; expose: SetupExpose; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime;
+    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; repositoryId?: string; sealedRepoToken: string; imageId: string; expose: SetupExpose; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime;
 }
 
 export interface SetupExecutionOptions {
     admissionTicket?: PhysicalAdmissionTicket;
     noCapacityWait?: boolean;
-    admissionBlocker?: { kind: 'resources' | 'platform'; signature: string; message: string };
+    admissionBlocker?: { kind: 'resources' | 'platform' | 'capacity'; signature: string; message: string };
+    /**
+     * The setups (keys) this one waited for past its limit: every save of it yields to their records
+     * (SetupSaveOptions), so it ends blocked without replacing them.
+     */
+    yieldTo?: readonly string[];
 }
 
 export interface SetupOptions {
@@ -196,7 +201,7 @@ export function openSetup(
         // The last re-authoring for a new version of the author's instructions: never asked twice for one version.
         ...(previous?.reauthor ? { reauthor: previous.reauthor } : {}),
     };
-    const journal = new SetupJournal(rec, step, { now: deps.now, store: deps.store, metrics: deps.opts.metrics });
+    const journal = new SetupJournal(rec, step, { now: deps.now, store: deps.store, metrics: deps.opts.metrics, ...(execution.yieldTo?.length ? { yieldTo: execution.yieldTo } : {}) });
     return { cmd, deps, step, ...(cancellationSignal ? { cancellationSignal } : {}), execution, previous, rec, journal };
 }
 
@@ -232,6 +237,7 @@ export function envFor(run: SetupRun, repoToken = run.tokens.sealedRepoToken, re
         organizationId: cmd.organizationId,
         setupKey: cmd.key,
         fullName: cmd.repositoryFullName ?? cmd.repositoryName,
+        repositoryId: cmd.repositoryId,
         sealedRepoToken: repoToken,
         imageId: SETUP_IMAGE,
         expose: run.expose,

@@ -11,8 +11,8 @@ import { isUp } from './indicator-status';
 const logger = createLogger('DatabaseHealthIndicator');
 
 /**
- * What a failed ping shows. The health routes are public (`excludePaths` in
- * jwt-auth.guard.ts) and terminus 12 puts the driver error in the body: host,
+ * What a failed ping shows. The health routes are public (`GET /health*` in
+ * session-exempt-routes.ts) and terminus 12 puts the driver error in the body: host,
  * IP, port and database user (`connect ECONNREFUSED 10.0.3.15:5432`,
  * `password authentication failed for user "..."`). The body says only which
  * database is down, or the timeout; the driver error goes to the log.

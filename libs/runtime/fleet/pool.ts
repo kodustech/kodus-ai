@@ -2,6 +2,8 @@ import { createHash } from 'crypto';
 
 import { z } from 'zod';
 
+import type { MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+
 import { ImageStoreConfigSchema } from './image-store';
 
 // Host pools and host classes (docs/runtime/host-providers.md §5.1). A pool is
@@ -44,8 +46,29 @@ const CellBase = z
 /** An agent37 allow entry: a domain or `*.domain` (lowercase), an IPv4 address or an IPv4 CIDR range (agent37 takes no IPv6). */
 export const AGENT37_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)$/;
 
-/** agent37 VM shapes (vCPU x GB of memory), www.agent37.com/docs/agents-api/vm-instances (read 2026-12-03). */
-export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x64'] as const;
+/** agent37 VM shapes (vCPU x GB of memory), www.agent37.com/docs/agents-api/vm-instances (read 2026-12-22). */
+export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x32', '8x64'] as const;
+
+/**
+ * The machine size preset each agent37 VM shape is (contracts/machine-size.ts): the environment's size IS the VM, so a perRun
+ * pool of class 8x32 serves the large environments and only them (placement, `PoolView.serves`). 4x32 is what a large one was
+ * before it had 8 CPUs: an installation whose pool still has that class keeps running its large environments, on 4 cores.
+ */
+export const PRESET_OF_AGENT37_SIZE: Readonly<Record<(typeof AGENT37_SIZES)[number], MachineSizePreset>> = { '4x8': 'small', '4x16': 'medium', '4x32': 'large', '8x32': 'large', '8x64': 'xlarge' };
+
+/** The preset a stored pool's hosts are, from its class (the raw spec JSON, as placement and the API read it); undefined: not an agent37 shape. */
+export function presetOfPoolClass(hostClass: unknown): MachineSizePreset | undefined {
+    const c = hostClass as { provider?: unknown; agent37?: { size?: unknown } } | null | undefined;
+    const size = c?.provider === 'agent37' ? c.agent37?.size : undefined;
+    return typeof size === 'string' && Object.prototype.hasOwnProperty.call(PRESET_OF_AGENT37_SIZE, size) ? PRESET_OF_AGENT37_SIZE[size as (typeof AGENT37_SIZES)[number]] : undefined;
+}
+
+/**
+ * agent37 instance types a host can be (www.agent37.com/docs/agents-api/billing, read 2026-12-10): `vm` (2.5x the
+ * default compute rate; the docs disagree on whether its cores are shared) or `performance` (4x, cores held for the VM
+ * alone, the same CPU in a busy hour as in a quiet one). The disk rate is the same for both. Fixed for a VM's life.
+ */
+export const AGENT37_TYPES = ['vm', 'performance'] as const;
 
 /**
  * An agent37 VM per Run host (docs/runtime/host-providers.md): created from the environment's template, or the class's cell
@@ -55,6 +78,7 @@ export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x64'] as const;
  */
 export const Agent37ClassSchema = z.strictObject({
     size: z.enum(AGENT37_SIZES).default('4x16'),
+    type: z.enum(AGENT37_TYPES).default('vm'),
     /** The data disk (images, build state, the mirror): at least the base's own, at most agent37's 100. */
     diskGb: z.number().int().min(20).max(100).default(100),
     region: z.enum(['us', 'eu']).default('us'),
@@ -173,9 +197,8 @@ export const HostPoolSchema = z
                     })
                     .optional(),
                 /**
-                 * A Run's base and PR always get a host each (`run:<org>/<run>/<side>`), even when the pair fits one host, so
-                 * the PR's code never shares a machine with the base it is compared to. Costs one more host per Run. Absent or
-                 * false: one host for the pair when it fits, as before. Warm hosts serve each side (section 7.0.1).
+                 * Kept so pool files that name it still apply; it changes nothing. A Run's base and PR always get a host each
+                 * (`run:<org>/<run>/<side>`) on a perRun pool: the environment's size is one VM (candidate-pools.ts).
                  */
                 ownHostPerSide: z.boolean().optional(),
             })

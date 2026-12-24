@@ -27,8 +27,9 @@ import { RUNTIME_ENVIRONMENT_REPOSITORY_STORE, RUNTIME_ENVIRONMENT_SETUP_READER 
 import { RUNTIME_PULL_REQUEST_RUNS_READER } from '@libs/runtime/api/domain/pull-request-runs';
 import { RuntimeRunAccessService } from '@libs/runtime/api/application/run-access.service';
 import { RuntimeSuiteRetrier } from '@libs/runtime/api/application/suite-retrier.service';
+import { RuntimeSuiteRequester } from '@libs/runtime/api/application/suite-requester.service';
 import { RuntimeSuiteSelection } from '@libs/runtime/api/application/suite-selection.service';
-import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, RetryRuntimeRunSuiteUseCase } from '@libs/runtime/api/application/use-cases/suite.use-cases';
+import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, SuiteBenchmarkUseCase, RetryRuntimeRunSuiteUseCase } from '@libs/runtime/api/application/use-cases/suite.use-cases';
 import { RUNTIME_SUITE_READER } from '@libs/runtime/api/domain/suite';
 import { suiteRunIdOfRun } from '@libs/runtime/contracts/derive-id';
 import { RuntimeRunRequestBuilder } from '@libs/runtime/api/application/run-request-builder.service';
@@ -222,6 +223,7 @@ describe('Runtime controllers over HTTP', () => {
     const keptChecks = new InMemoryKeptChecks();
     const outbox = new FakeOutbox();
     const audit = { emit: jest.fn() };
+    const requestCi = jest.fn();
     // The org's purge: the vault and the product rows are doubles; the use case has its own spec.
     const purged: { vault: string[]; rows: string[] } = { vault: [], rows: [] };
     const purgeStore = { secretIds: async () => ['db_password'], purgeOrganization: async (org: string) => (purged.rows.push(org), { runtime_environments: 2 }) };
@@ -316,6 +318,8 @@ describe('Runtime controllers over HTTP', () => {
                 GetRuntimeRunSuiteArtifactUseCase,
                 GetRuntimeEnvironmentSuiteUseCase,
                 ResumeSuiteSelectionUseCase,
+                SuiteBenchmarkUseCase,
+                { provide: RuntimeSuiteRequester, useValue: { requestCi } },
                 RuntimeSuiteSelection,
                 { provide: RuntimeSuiteRetrier, useValue: { retryFailed: async () => ({ suiteRunId: 'retry-1' }) } },
                 {
@@ -456,7 +460,7 @@ describe('Runtime controllers over HTTP', () => {
                     // One finished Run of this month in the caller's org; nothing in any other org.
                     provide: RUNTIME_USAGE_REPORT_READER,
                     useValue: {
-                        billingMachineTime: async (org: string) => org === ORG ? [{ memoryMb: 16384, minutes: 5 }] : [],
+                        billingMachineTime: async (org: string) => org === ORG ? [{ size: 'medium', memoryMb: 13803, minutes: 5 }] : [],
                         runsOfMonth: async (org: string) =>
                             org === ORG
                                 ? {
@@ -578,7 +582,7 @@ describe('Runtime controllers over HTTP', () => {
 
     it('billing uses the settings read policy and only counts the caller’s organization', async () => {
         const path = '/runtime/settings/billing';
-        expect((await as('contributor').get(path).expect(200)).body).toMatchObject({ usedStandardMinutes: 10, remainingIncludedMinutes: 490 });
+        expect((await as('contributor').get(path).expect(200)).body).toMatchObject({ usedStandardMinutes: 7.5, remainingIncludedMinutes: 492.5 });
         expect((await as('outsider').get(path).expect(200)).body.usedStandardMinutes).toBe(0);
     });
 
@@ -780,6 +784,20 @@ describe('Runtime controllers over HTTP', () => {
         await as('owner').post('/runtime/environments/env-x/suite/selection/resume').send({}).expect(404);
         await as('owner').patch('/runtime/environments/env-x/settings').send({ suiteCi: 'sometimes' }).expect(400);
         await as('owner').patch('/runtime/environments/env-x/settings').send({ suiteCi: true, suiteSelection: false }).expect(404);
+    });
+
+    it('POST/GET /runtime/environments/:id/suite/benchmarks: only who manages the environment, a pinned head and safe spec paths, an unknown environment is 404 and asks nothing', async () => {
+        const body = { requestId: '0b5c2f6e-6f1d-4c53-9a43-1d1f5f3a9c11', prNumber: 7, headSha: 'a'.repeat(40), maxShards: 4, reuseRunner: true, specs: ['cypress/e2e/a.cy.ts'] };
+        requestCi.mockReset();
+        await as('contributor').post('/runtime/environments/env-1/suite/benchmarks').send(body).expect(403);
+        await as('repo_admin').post('/runtime/environments/env-1/suite/benchmarks').send(body).expect(403);
+        await as('owner').post('/runtime/environments/env-x/suite/benchmarks').send(body).expect(404);
+        for (const bad of [{ headSha: 'main' }, { maxShards: 25 }, { maxShards: 0 }, { specs: ['../etc/passwd'] }, { specs: [] }, { requestId: 'x' }]) {
+            await as('owner').post('/runtime/environments/env-1/suite/benchmarks').send({ ...body, ...bad }).expect(400);
+        }
+        expect(requestCi).not.toHaveBeenCalled();
+        await as('contributor').get('/runtime/environments/env-1/suite/benchmarks/bench-1').expect(403);
+        await as('owner').get('/runtime/environments/env-x/suite/benchmarks/bench-1').expect(404);
     });
 
     it('POST /runtime/environments/:id/simulate: repo admins only, unknown environment is 404', async () => {

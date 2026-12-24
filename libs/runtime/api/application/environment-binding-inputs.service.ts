@@ -1,13 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { ConfiguredRoles, SuiteBindings } from '@libs/runtime/contracts/environment-bindings';
+import type { ConfiguredLogins, ConfiguredRoles, SuiteBindings } from '@libs/runtime/contracts/environment-bindings';
 import {
     ENVIRONMENT_CONFIGURATION_STORE,
+    emailCredentialOf,
     type AccountRecord,
     type BindingOwner,
     type CredentialPointer,
     type EnvironmentConfigurationStore,
 } from '../domain/environment-configuration';
 import { RUNTIME_API_CONFIG, type RuntimeApiConfig } from '../domain/ports';
+import { LOGIN_ROLE_PATTERN } from '@libs/runtime/contracts/login-session';
 import { sealForRuntime } from './secret-sealer';
 
 @Injectable()
@@ -23,6 +25,7 @@ export class EnvironmentBindingInputs {
         const plain: Record<string, string> = {};
         const credentials: Record<string, string> = {};
         const roles: ConfiguredRoles = {};
+        const logins: ConfiguredLogins = {};
         const app: Record<string, string> = {};
         const seal = (
             row: CredentialPointer | undefined,
@@ -45,8 +48,9 @@ export class EnvironmentBindingInputs {
                 runId,
             );
         };
+        const variableById = new Map(variables.map((v) => [v.id, v]));
         const source = (account: AccountRecord) =>
-            account.variableId ? variables.find((v) => v.id === account.variableId) : account;
+            account.variableId ? variableById.get(account.variableId) : account;
         for (const row of variables) {
             if (row.kind === 'plain') {
                 // Both is baked with the app. The suite reads it from the serving recipe.
@@ -65,6 +69,16 @@ export class EnvironmentBindingInputs {
                 if (row.emailEnv && row.email) plain[row.emailEnv] = row.email;
                 const alias = row.passwordEnv ?? row.tokenEnv;
                 if (alias) credentials[alias] = seal(source(row), 'suite', alias);
+                // Learned login: the cell signs in with it; the worker and the model only see the role. The email is read by the cell from the vault, beside the password.
+                if (row.method === 'email_password' && row.email && LOGIN_ROLE_PATTERN.test(row.role)) {
+                    const pointer = source(row);
+                    if (pointer?.secretRef && pointer.secretVersion)
+                        logins[row.role] = {
+                            reference: seal(pointer, 'login', row.role),
+                            emailReference: seal(emailCredentialOf(owner.organizationId, owner.environmentId, row), 'login', row.role + '.email'),
+                            ...(row.loginUrl ? { loginPath: row.loginUrl } : {}),
+                        };
+                }
                 if (row.method === 'header_token' && row.header && row.service) {
                     roles[row.role] = {
                         header: row.header,
@@ -85,6 +99,7 @@ export class EnvironmentBindingInputs {
         return {
             suite,
             roles: Object.keys(roles).length ? roles : undefined,
+            logins: Object.keys(logins).length ? logins : undefined,
             app: Object.keys(app).length ? app : undefined,
         };
     }

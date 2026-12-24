@@ -1,8 +1,8 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
-import { QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries } from '@libs/runtime/suite';
+import { PULL_START_KEY, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries, SHARD_CLAIM_KEY, SHARD_START_KEY } from '@libs/runtime/suite';
 
-import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeSuiteWorld } from './testing';
-import { type SuiteConfig, SuiteEngine } from './suite-engine';
+import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeAttempt, type FakeSuiteWorld } from './testing';
+import { fillSpecs, type SuiteConfig, SuiteEngine } from './suite-engine';
 
 // docs/runtime/e2e-suites.md section 6, dynamic queue: every shard pulls the next spec (or a small batch) from a per-run queue
 // until it is empty, a lost shard's claims go back to the others, and the results model is the one of a fixed plan.
@@ -27,7 +27,7 @@ const request = (over: Partial<RuntimeSuiteRequested> = {}): RuntimeSuiteRequest
 });
 const files = (...paths: string[]) => paths.map((path) => ({ path, sizeBytes: 100 }));
 
-function world(spec: FakeSuiteWorld, o: { queue: boolean; cfg?: Partial<SuiteConfig> }) {
+function world(spec: FakeSuiteWorld, o: { queue: boolean; cfg?: Partial<SuiteConfig>; shortCypressBatches?: boolean }) {
     const clock = new SuiteClock();
     const cell = new FakeSuiteCell(clock, spec);
     const runs = new InMemorySuiteRuns(clock);
@@ -36,7 +36,7 @@ function world(spec: FakeSuiteWorld, o: { queue: boolean; cfg?: Partial<SuiteCon
     const queue = new InMemorySuiteQueue();
     const maps = new InMemorySuiteCoverageMaps();
     const baselines = new InMemorySuiteBaselines();
-    const engine = new SuiteEngine({ env: cell, runs, stats, demand, clock, maps, baselines, ...(o.queue ? { queue } : {}) });
+    const engine = new SuiteEngine({ env: cell, runs, stats, demand, clock, maps, baselines, shortCypressBatches: o.shortCypressBatches ?? false, ...(o.queue ? { queue } : {}) });
     const inputs = (paths: string[], extra: Record<string, unknown> = {}) => ({ config: { ...config, ...o.cfg }, specs: files(...paths), ...extra });
     return { clock, cell, runs, stats, demand, queue, maps, engine, inputs, baselines };
 }
@@ -47,7 +47,262 @@ const wrongStats = async (w: ReturnType<typeof world>, paths: string[]) => {
     for (const spec of paths) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: 4 * MIN }]);
 };
 
+describe('a benchmark that reuses the runner', () => {
+    const paths = Array.from({ length: 32 }, (_, i) => `test-${i}.cy.ts`);
+    const specs = Object.fromEntries(paths.map((s) => [s, { ms: 30_000 }]));
+    const measured = async (w: ReturnType<typeof world>) => {
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const path of paths) await w.stats.record(key, 'x', [{ spec: path, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: 10_000 }]);
+    };
+    const bench = (reuseRunner: boolean) => request({ manualCi: true, benchmark: { maxShards: 8, reuseRunner } });
+
+    it("runs each host's specs in one runner call, never through the queue, and records no spec times", async () => {
+        const w = world({ specs }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w);
+        const before = new Map(w.stats.rows);
+        const out = await w.engine.run(bench(true), w.inputs(paths));
+        expect(w.queue.pulls).toEqual([]);
+        const byClaim = Map.groupBy(w.cell.starts, (x) => x.claimId);
+        expect(byClaim.size).toBeGreaterThan(1);
+        for (const calls of byClaim.values()) expect(calls).toHaveLength(1);
+        expect(w.cell.starts.flatMap((x) => x.specs).sort()).toEqual([...paths].sort());
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(w.stats.rows).toEqual(before);
+    });
+
+    it("without it pulls from the queue as the PR's CI does", async () => {
+        const w = world({ specs }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w);
+        const out = await w.engine.run(bench(false), w.inputs(paths));
+        expect(w.queue.pulls.length).toBeGreaterThan(0);
+        expect(w.cell.starts.length).toBeGreaterThan(new Set(w.cell.starts.map((x) => x.claimId)).size);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+});
+
+describe('short Cypress CI batches', () => {
+    const paths = Array.from({ length: 32 }, (_, i) => `test-${i}.cy.ts`);
+    const specs = Object.fromEntries(paths.map((s) => [s, { ms: 30_000 }]));
+
+    // A run's last six short specs went to the shard that asked first, which ended 85 s after the others (dev 2026-12-22).
+    it('shares the last short specs instead of handing them all to one shard', async () => {
+        const long = Array.from({ length: 8 }, (_, i) => `long-${i}.cy.ts`);
+        const short = Array.from({ length: 8 }, (_, i) => `short-${i}.cy.ts`);
+        const all = Object.fromEntries([...long.map((s) => [s, { ms: 60_000 }]), ...short.map((s) => [s, { ms: 10_000 }])]);
+        const w = world({ specs: all }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        const record = (spec: string, durationMs: number) => w.stats.record(key, 'x', [{ spec, status: 'passed', durationMs }]);
+        for (const [s, v] of Object.entries(all)) await record(s, (v as { ms: number }).ms);
+        await record(SHARD_START_KEY, 30_000);
+        await record(PULL_START_KEY, 10_000);
+        const out = await w.engine.run(request(), w.inputs([...long, ...short]));
+        const tails = w.queue.pulls.filter((p) => p.specs.every((s) => s.startsWith('short')));
+        expect(Math.max(...tails.map((p) => p.specs.length))).toBeLessThanOrEqual(2);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+    const measured = async (w: ReturnType<typeof world>, pullMs?: number) => {
+        const key = { organizationId: ORG, environmentId: ENV };
+        const record = (spec: string, durationMs: number) => w.stats.record(key, 'x', [{ spec, status: 'passed', durationMs }]);
+        for (const path of paths) await record(path, 30_000);
+        await record(SHARD_START_KEY, 30_000);
+        await record(SHARD_CLAIM_KEY, 170_000);
+        if (pullMs !== undefined) await record(PULL_START_KEY, pullMs);
+    };
+
+    it.each([
+        { enabled: true, runner: 'cypress', limit: 20, fair: 20, cost: 10_000, expected: 10 },
+        { enabled: true, runner: 'cypress', limit: 8, fair: 20, cost: 10_000, expected: 8 },
+        { enabled: true, runner: 'cypress', limit: 6, fair: 20, cost: 10_000, expected: 6 },
+        { enabled: true, runner: 'cypress', limit: 20, fair: 5, cost: 10_000, expected: 5 },
+        { enabled: false, runner: 'cypress', limit: 20, fair: 20, cost: 10_000, expected: 3 },
+        { enabled: true, runner: 'playwright', limit: 20, fair: 20, cost: 10_000, expected: 3 },
+        { enabled: true, runner: 'cypress', limit: 20, fair: 20, cost: 30_001, expected: 3 },
+        { enabled: true, runner: 'cypress', limit: 20, fair: 20, cost: undefined, expected: 3 },
+    ] as const)('requests $expected hosts for $runner with limit $limit, fair share $fair and startup $cost (enabled $enabled)', async ({ enabled, runner, limit, fair, cost, expected }) => {
+        const w = world({ specs }, { queue: true, shortCypressBatches: enabled, cfg: { runner, maxShards: limit } });
+        w.demand.fairShare = async () => fair;
+        await measured(w, cost);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(w.demand.requested[0]).toHaveLength(expected);
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual([...paths].sort());
+    });
+
+    it('releases idle hosts before the last batch ends, keeping a runner for recovery', async () => {
+        const w = world({ specs: { ...specs, [paths[0]]: { ms: 6 * MIN } } }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w, 10_000);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        const releases = [...w.cell.claims.values()].map((c) => c.releasedAt!).sort((a, b) => a - b);
+        expect(releases).toHaveLength(8);
+        expect(releases[5] + MIN).toBeLessThan(releases[7]);
+        expect(releases[6] + MIN).toBeGreaterThan(releases[7]);
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual([...paths].sort());
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+
+    it('recovers an omitted spec on the remaining runner after the others retire', async () => {
+        const w = world({ specs: { ...specs, [paths[0]]: { ms: 6 * MIN, pr: ['omit', 'pass'] } } }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w, 10_000);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        const attempts = w.cell.starts.filter((s) => s.specs.includes(paths[0]));
+        expect(attempts).toHaveLength(2);
+        expect(attempts[0].claimId).not.toBe(attempts[1].claimId);
+        expect(w.cell.acquires.some((x) => x.shard === 62)).toBe(false);
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual([...paths].sort());
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+
+    // A host whose CPU the provider gave to others held a 14 s spec for 410 s while its siblings sat done (dev 2026-12-23).
+    it('runs a pull far past its time beside the slow host that holds it, and takes the first result of each spec', async () => {
+        const w = world({ specs, slowdown: (claim) => (claim === 'claim:suite:sr-1:0' ? 20 : 1) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w, 10_000);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual([...paths].sort());
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(w.cell.acquires.some((x) => x.shard === 62)).toBe(false);
+        const slow = w.cell.starts.filter((x) => x.claimId === 'claim:suite:sr-1:0').flatMap((x) => x.specs);
+        const taken = slow.filter((s) => w.cell.starts.some((x) => x.claimId !== 'claim:suite:sr-1:0' && x.specs.includes(s)));
+        expect(slow.length).toBeGreaterThan(0);
+        expect(taken.length).toBeGreaterThan(0);
+        // One spec alone takes 10 min there.
+        const claims = [...w.cell.claims.values()];
+        expect(Math.max(...claims.map((c) => c.releasedAt!)) - Math.min(...claims.map((c) => c.acquiredAt))).toBeLessThan(8 * MIN);
+    });
+
+    it('loses no time on a spec that is slow on every host: the first host to run it reports it', async () => {
+        const w = world({ specs: { ...specs, [paths[0]]: { ms: 12 * MIN } } }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w, 10_000);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        const starts = w.cell.starts.filter((x) => x.specs.includes(paths[0])).map((x) => x.claimId);
+        expect(starts).toHaveLength(2);
+        expect(starts[0]).not.toBe(starts[1]);
+        expect(out.firstPass.filter((r) => r.spec === paths[0])).toHaveLength(1);
+        expect(`claim:suite:sr-1:${out.firstPass.find((r) => r.spec === paths[0])!.shard}`).toBe(starts[0]);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+
+    it('hands the only spec of a pull the runner left out to a sibling, not to a fresh host', async () => {
+        const all = { ...specs, 'long.cy.ts': { ms: 3 * MIN, pr: ['omit', 'pass'] as FakeAttempt[] } };
+        const w = world({ specs: all }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w, 10_000);
+        await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: 'long.cy.ts', status: 'passed', durationMs: 3 * MIN }]);
+        const out = await w.engine.run(request(), w.inputs(Object.keys(all)));
+        const runs = w.cell.starts.filter((x) => x.specs.includes('long.cy.ts'));
+        expect(runs[0].specs).toEqual(['long.cy.ts']);
+        expect(runs).toHaveLength(2);
+        expect(runs[1].claimId).not.toBe(runs[0].claimId);
+        expect(w.cell.acquires.some((x) => x.shard === 62)).toBe(false);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+
+    it('limits a normal Cypress pull to the time left on its shard even when short batches are off', async () => {
+        const w = world({ specs }, { queue: true, cfg: { shardTimeoutMs: 95_000 } });
+        await measured(w, 15_000);
+        const claim = w.queue.claimNext.bind(w.queue);
+        const first: string[][] = [];
+        w.queue.claimNext = async (q) => {
+            const batch = await claim(q);
+            if (q.shard === 0 && batch.length) first.push(batch);
+            return batch;
+        };
+        await w.engine.run(request(), w.inputs(paths.slice(0, 16)));
+        // The queue includes the spec that crosses the target. Leave room for command startup.
+        expect(first[0]).toHaveLength(2);
+    });
+
+    it('leaves the next batch to a newer runner when this shard has less than one pull left', async () => {
+        const w = world({ specs, acquireDelayMs: (r) => r.shard === 1 ? 120_000 : 0 }, { queue: true, shortCypressBatches: true, cfg: { shardTimeoutMs: 8 * MIN } });
+        const starts: number[] = [];
+        const claim = w.queue.claimNext.bind(w.queue);
+        w.queue.claimNext = async (q) => {
+            const batch = await claim(q);
+            if (q.shard === 0 && batch.length) starts.push(q.now.getTime());
+            return batch;
+        };
+        await measured(w, 10_000);
+        const planned = paths.slice(0, 26);
+        const out = await w.engine.run(request(), w.inputs(planned));
+        expect(out.firstPass.filter((r) => r.status === 'passed').map((r) => r.spec).sort()).toEqual([...planned].sort());
+        expect(starts.length).toBeGreaterThan(1);
+        expect(Math.max(...starts) - starts[0]).toBeLessThanOrEqual(7 * MIN);
+    });
+
+    it('gives a late worker one spec, then allows it to pull a normal batch', async () => {
+        const w = world({ specs, acquireDelayMs: (r) => r.shard === 1 ? 85_000 : 0 }, { queue: true, shortCypressBatches: true });
+        const sizes: number[] = [];
+        const claim = w.queue.claimNext.bind(w.queue);
+        w.queue.claimNext = async (q) => {
+            const batch = await claim(q);
+            if (q.shard === 1 && batch.length) sizes.push(batch.length);
+            return batch;
+        };
+        await measured(w, 10_000);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(sizes.slice(0, 2)).toEqual([1, 2]);
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual([...paths].sort());
+    });
+});
+
+describe("a shard's share of the queue", () => {
+    const sixteen = Array.from({ length: 16 }, (_, i) => `s${String(i).padStart(2, '0')}.cy.ts`);
+    const measured = async (w: ReturnType<typeof world>, pullStartMs?: number) => {
+        for (const spec of sixteen) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: MIN }]);
+        await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 2 * MIN }]);
+        if (pullStartMs !== undefined) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: pullStartMs }]);
+    };
+    const commandsPerClaim = (w: ReturnType<typeof world>) => [...new Set(w.cell.starts.map((s) => s.claimId))].map((c) => w.cell.starts.filter((s) => s.claimId === c).length);
+
+    // dev 2026-12-11, suite d1dbe86a: every shard took its whole share in one pull, and the one on a slow host ran 6 minutes while
+    // the others sat idle. Two pulls let a sibling take what the slow one has not started; the later pull's start is learned.
+    it('is taken in two pulls while a later pull starts cheaply, and what that start costs is stored', async () => {
+        const w = world({ startMs: 10_000, specs: Object.fromEntries(sixteen.map((s) => [s, { ms: MIN }])) }, { queue: true });
+        await measured(w);
+        const out = await w.engine.run(request(), w.inputs(sixteen));
+        expect(Object.values(statusOf(out))).toEqual(Array(16).fill('passed'));
+        expect(commandsPerClaim(w)).toEqual([2, 2]);
+        // 10 s, seen at a poll every 5 s.
+        const learned = w.stats.rows.get(`${ORG}|${ENV}|${PULL_START_KEY}`)!.p50Ms;
+        expect(learned).toBeGreaterThanOrEqual(10_000);
+        expect(learned).toBeLessThanOrEqual(15_000);
+    });
+
+    it('is taken in one pull once a later pull is known to start slowly', async () => {
+        const w = world({ startMs: 10_000, specs: Object.fromEntries(sixteen.map((s) => [s, { ms: MIN }])) }, { queue: true });
+        await measured(w, 3 * MIN);
+        await w.engine.run(request(), w.inputs(sixteen));
+        expect(commandsPerClaim(w)).toEqual([1, 1]);
+    });
+});
+
 describe('the dynamic spec queue in the first pass', () => {
+    it.each([false, true])('retires idle baseline hosts but keeps a reserve for abandoned work (omit=%s)', async (omit) => {
+        const specs = Object.fromEntries(six.map((path, i) => [path, {
+            ...sixWorld.specs[path],
+            covers: [`src/${path}`],
+            ...(i === 0 && omit ? { main: ['omit', 'pass'] as FakeAttempt[] } : {}),
+        }]));
+        const w = world({ specs, acquireDelayMs: (r) => r.shard === 2 ? MIN : 0 }, { queue: true, cfg: { maxShards: 3 } });
+        await wrongStats(w, six);
+        const endShard = jest.fn(async (_shard: number) => undefined);
+        Object.assign(w.demand, { endShard });
+        const out = await w.engine.run(request({ mode: 'baseline', prNumber: undefined, prSha: undefined, mergeBase: undefined }), w.inputs(six, { coverage: true }));
+        const releases = [...w.cell.claims.values()].map(c => c.releasedAt!).sort((a, b) => a - b);
+        expect(releases).toHaveLength(3);
+        expect(releases[0] + MIN).toBeLessThan(releases[2]);
+        if (!omit) expect(releases[1] + MIN).toBeGreaterThan(releases[2]);
+        expect(endShard).toHaveBeenCalledTimes(3);
+        expect(out.firstPass.map(s => s.spec).sort()).toEqual([...six].sort());
+        expect(out.firstPass.every(s => s.status === 'passed')).toBe(true);
+        expect(Object.keys((await w.maps.newest(ORG, ENV))!.specs).sort()).toEqual([...six].sort());
+        const attempts = w.cell.starts.filter((s) => s.specs.includes(six[0]));
+        expect(attempts).toHaveLength(omit ? 2 : 1);
+        if (omit) {
+            expect(attempts[1].claimId).not.toBe(attempts[0].claimId);
+            expect(w.cell.claims.get(attempts[1].claimId)?.shard).toBe(2);
+        }
+    });
+
     // A spec whose stored time is wrong (it takes 10 minutes, the stats say 4) makes its shard the tail with a fixed plan; with the queue the other shard takes the rest meanwhile.
     it('does not let a slow shard become the tail: the other shard drains the queue while it runs the slow spec', async () => {
         const fixed = world(sixWorld, { queue: false });
@@ -70,10 +325,10 @@ describe('the dynamic spec queue in the first pass', () => {
         expect(dynamic.cell.starts.filter((s) => s.claimId === slowShard.claimId)).toHaveLength(1);
     });
 
-    // Whatever the shards do, a spec is run once: the commands the cell saw hold every spec exactly one time.
+    // On hosts that keep to the stored times a spec is run once: the commands the cell saw hold every spec exactly one time.
     it('runs every spec exactly once across the shards', async () => {
         const w = world(sixWorld, { queue: true, cfg: { maxShards: 3 } });
-        await wrongStats(w, six);
+        for (const spec of six) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: sixWorld.specs[spec].ms }]);
         await w.engine.run(request(), w.inputs(six));
         expect(w.cell.starts.flatMap((s) => s.specs).sort()).toEqual([...six].sort());
     });
@@ -332,9 +587,50 @@ describe('the dynamic spec queue in the first pass', () => {
             const w = world({ specs: { ...specs, 'a-hang.cy.ts': { ms: 10_000, pr: ['omit', 'pass'] } }, forwardDown: (_c, age) => (age < 60_000 ? ['firebase:5001'] : []) }, { queue: true, cfg: { maxShards: 1, specTimeoutMs: 20_000 } });
             await withStats(w);
             const out = await w.engine.run(request(), w.inputs(names));
-            // The fresh host of 9.2 ran it again (a stuck spec would not have had one) and it passed.
+            // It went back to the queue (a stuck spec would not have) and the shard ran it again: it passed, with no fresh host.
             expect(statusOf(out)['a-hang.cy.ts']).toBe('passed');
-            expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(true);
+            expect(w.cell.acquires.some((a) => a.shard === 62)).toBe(false);
+        });
+
+        it('sends the unstarted tail to a fresh host after the runner crashes twice mid-pull', async () => {
+            const w = world({ specs: { 'a-hang.cy.ts': { ms: 5_000 }, 'b.cy.ts': { pr: ['crash', 'crash', 'pass'] }, 'c.cy.ts': {} } }, { queue: true, cfg: { maxShards: 1 } });
+            await withStats(w);
+            const out = await w.engine.run(request(), w.inputs(names));
+            expect(w.cell.starts.map((s) => s.specs)).toEqual([names, names.slice(1), names.slice(1)]);
+            expect(out.firstPass.map(({ spec, shard, status }) => [spec, shard, status])).toEqual([[names[0], 0, 'passed'], [names[1], 62, 'passed'], [names[2], 62, 'passed']]);
+        });
+
+        // A spec a finished command leaves out on a host that reported the others is not worth a boot and a build: a living shard
+        // runs it again, and only one that is left out on every attempt goes to the fresh host.
+        it('runs a spec the runner left out again on a living shard, and sends it to the fresh host only past its attempts', async () => {
+            const once = world({ specs: { ...specs, 'a-hang.cy.ts': { ms: 10_000, pr: ['omit', 'pass'] } } }, { queue: true, cfg: { maxShards: 1 } });
+            await withStats(once);
+            const a = await once.engine.run(request(), once.inputs(names));
+            expect(statusOf(a)['a-hang.cy.ts']).toBe('passed');
+            expect(a.firstPass.find((x) => x.spec === 'a-hang.cy.ts')?.shard).toBe(0);
+            expect(once.cell.acquires.some((x) => x.shard === 62)).toBe(false);
+
+            const always = world({ specs: { ...specs, 'a-hang.cy.ts': { ms: 10_000, pr: [...Array(QUEUE_MAX_ATTEMPTS).fill('omit'), 'pass'] } } }, { queue: true, cfg: { maxShards: 1 } });
+            await withStats(always);
+            const b = await always.engine.run(request(), always.inputs(names));
+            expect(always.cell.starts.filter((x) => x.claimId === 'claim:suite:sr-1:0' && x.specs.includes('a-hang.cy.ts'))).toHaveLength(QUEUE_MAX_ATTEMPTS);
+            expect(b.firstPass.find((x) => x.spec === 'a-hang.cy.ts')?.shard).toBe(62);
+        });
+
+        it('gives the specs a runner left out to a sibling that is still pulling, and stops the shard that dropped them', async () => {
+            const many: Record<string, { ms: number; pr?: FakeAttempt[] }> = { 'a-hang.cy.ts': { ms: 30_000, pr: ['omit', 'pass'] } };
+            for (let i = 0; i < 19; i++) many[`s${String(i).padStart(2, '0')}.cy.ts`] = { ms: 30_000 };
+            const w = world({ specs: many }, { queue: true, cfg: { maxShards: 2 } });
+            await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', Object.keys(many).map((spec) => ({ spec, status: 'passed' as const, durationMs: MIN })));
+            const out = await w.engine.run(request(), w.inputs(Object.keys(many)));
+            expect(Object.values(statusOf(out))).toEqual(Array(20).fill('passed'));
+            const runs = w.cell.starts.filter((x) => x.specs.includes('a-hang.cy.ts')).map((x) => x.claimId);
+            expect(runs).toHaveLength(2);
+            expect(runs[1]).not.toBe(runs[0]);
+            expect(w.cell.acquires.some((x) => x.shard === 62)).toBe(false);
+            // The claim that dropped it started nothing after that pull.
+            const dropped = w.cell.starts.findIndex((x) => x.specs.includes('a-hang.cy.ts'));
+            expect(w.cell.starts.slice(dropped + 1).some((x) => x.claimId === runs[0])).toBe(false);
         });
 
         // Playwright runs specs in parallel: no culprit can be named, so no spec is skipped or marked; what it never reported is handed out again.
@@ -355,5 +651,140 @@ describe('the dynamic spec queue in the first pass', () => {
             const out = await w.engine.run(request(), w.inputs(names));
             expect(Object.values(statusOf(out))).toEqual(Array(3).fill('passed'));
         });
+    });
+});
+
+describe('overlapping diagnosis with the tail of a CI queue', () => {
+    const paths = Array.from({ length: 24 }, (_, i) => `case-${String(i).padStart(2, '0')}.cy.ts`);
+    const red = paths[5];
+    const slow = paths[0];
+    async function scenario(mode: 'ci' | 'shadow', flaky: boolean, cancelRetry = false) {
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p) => [p, { ms: p === slow ? 8 * MIN : 12_000 }]));
+        specs[red].pr = flaky ? [{ fail: 'bad' }, 'pass'] : [{ fail: 'bad' }];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 5 } });
+        await wrongStats(w, paths);
+        const stop = new AbortController();
+        const sleep = w.clock.sleep.bind(w.clock);
+        if (cancelRetry) w.clock.sleep = async (ms) => {
+            await sleep(ms);
+            if (w.cell.starts.filter((s) => s.specs.includes(red)).length === 2) stop.abort();
+        };
+        const result = await w.engine.run(request({ mode }), { ...w.inputs(paths), signal: stop.signal });
+        const at = (phase: 'shard' | 'rerun_pr', spec: string) => w.runs.recordedAt('sr-1', phase, spec)!;
+        return { ...w, result, retry: at('rerun_pr', red), last: at('shard', slow) };
+    }
+    it.each([true, false])('uses an idle PR host once, before the straggler, flaky=%s', async (flaky) => {
+        const w = await scenario('ci', flaky);
+        expect(w.retry).toBeLessThan(w.last);
+        expect(w.result.firstPass).toHaveLength(paths.length);
+        expect(w.result.classification?.tests[0].class).toBe(flaky ? 'flaky' : 'regression');
+        expect(w.result.state).toBe(flaky ? 'passed' : 'failed');
+        expect(w.cell.starts.filter((s) => s.specs.includes(red) && w.cell.claims.get(s.claimId)?.side === 'pr')).toHaveLength(2);
+        expect([...w.cell.claims.values()].every((c) => c.releasedAt !== undefined)).toBe(true);
+    });
+    it('counts streamed reports from an unfinished batch before giving a clean host back', async () => {
+        // Four batches of six. The slow batch has already reported five green specs.
+        // Only 17 greens are in finished batches, below the required 18.
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p, i) => [p, { ms: i === 23 ? 8 * MIN : i >= 18 ? 5_000 : 15_000 }]));
+        specs[red].pr = [{ fail: 'bad' }, 'pass'];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 4 } });
+        await wrongStats(w, paths);
+        const claim = w.queue.claimNext.bind(w.queue);
+        w.queue.claimNext = (q) => claim({ ...q, targetMs: 30 * MIN, maxSpecs: 6 });
+        const result = await w.engine.run(request(), w.inputs(paths));
+        expect(result.classification?.tests[0].class).toBe('flaky');
+        expect(w.runs.recordedAt('sr-1', 'rerun_pr', red)).toBeLessThan(w.runs.recordedAt('sr-1', 'shard', paths[23])!);
+    });
+
+    it('uses a mixed host for its own failure when the only clean host is still busy', async () => {
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p, i) => [p, { ms: i === 23 ? 8 * MIN : i >= 18 ? 5_000 : 15_000 }]));
+        const reds = [paths[1], paths[7], paths[13]];
+        for (const path of reds) specs[path].pr = [{ fail: 'bad' }, 'pass'];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 4 } });
+        await wrongStats(w, paths);
+        const claim = w.queue.claimNext.bind(w.queue);
+        w.queue.claimNext = (q) => claim({ ...q, targetMs: 30 * MIN, maxSpecs: 6 });
+        const result = await w.engine.run(request(), w.inputs(paths));
+        expect(result.classification?.tests.map((t) => t.class)).toEqual(['flaky', 'flaky', 'flaky']);
+        const last = w.runs.recordedAt('sr-1', 'shard', paths[23])!;
+        expect(reds.filter((p) => w.runs.recordedAt('sr-1', 'rerun_pr', p)! < last)).toHaveLength(2);
+        for (const path of reds) {
+            const starts = w.cell.starts.filter((s) => s.specs.includes(path) && w.cell.claims.get(s.claimId)?.side === 'pr');
+            expect(starts).toHaveLength(2);
+            expect(starts[1].claimId).toBe(starts[0].claimId);
+        }
+    });
+
+    it('cancels a running retry with the first pass, releases all claims and publishes no diagnosis', async () => {
+        const w = await scenario('ci', false, true);
+        expect(w.result.state).toBe('cancelled');
+        expect(w.result.classification).toBeUndefined();
+        expect(w.result.firstPass.find((s) => s.spec === slow)?.status).toBe('not_run');
+        expect([...w.cell.claims.values()].every((c) => c.released)).toBe(true);
+        expect(w.demand.ended).toBe(1);
+    });
+    it('leaves shadow runs sequential', async () => {
+        const w = await scenario('shadow', false);
+        expect(w.retry).toBeGreaterThanOrEqual(w.last);
+    });
+});
+
+describe('the recipe batch (suite.batch)', () => {
+    const paths = Array.from({ length: 12 }, (_, i) => `spec-${String(i).padStart(2, '0')}.cy.ts`);
+    const specs = Object.fromEntries(paths.map((s) => [s, { ms: 20_000 }]));
+    const commandsOf = (w: ReturnType<typeof world>) => w.cell.starts.filter((s) => s.specs.length > 0);
+
+    it('without a batch keeps the engine sizes: unmeasured specs go one per pull, as before', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1 } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).every((c) => c.specs.length === 1)).toBe(true);
+    });
+
+    it('batch.specs caps every command and a target past the specs feeds the queue at that size', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1, batch: { maxSpecs: 3, targetMs: 30 * MIN } } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual(paths);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        const sizes = commandsOf(w).map((c) => c.specs.length);
+        expect(sizes).toEqual([3, 3, 3, 3]);
+    });
+
+    it('batch.specs 1 runs every spec in its own command even when measured durations would group them', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1, batch: { maxSpecs: 1 } } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const p of paths) await w.stats.record(key, 'x', [{ spec: p, status: 'passed', durationMs: 20_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).map((c) => c.specs.length)).toEqual(paths.map(() => 1));
+    });
+
+    it('a batch on a custom runner joins the specs with spaces and still runs them all', async () => {
+        const w = world({ specs }, { queue: true, cfg: { runner: 'custom', command: 'run-e2e --specs "{specs}"', maxShards: 1, batch: { maxSpecs: 4, targetMs: 30 * MIN } } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).map((c) => c.specs.length)).toEqual([4, 4, 4]);
+    });
+
+    it('fills {specs} by the runner capability: a comma list for Cypress, files for Playwright and custom runners', () => {
+        expect(fillSpecs({ runner: 'cypress', command: 'c --spec "{specs}"' }, ['a', 'b'])).toBe('c --spec "a,b"');
+        expect(fillSpecs({ runner: 'playwright', command: 'p {specs}' }, ['a', 'b'])).toBe('p a b');
+        expect(fillSpecs({ runner: 'custom', command: 'x {specs}' }, ['a', 'b'])).toBe('x a b');
+    });
+
+    it('a recipe batch turns the deployment short batches off for that suite', async () => {
+        const many = Array.from({ length: 32 }, (_, i) => `t-${i}.cy.ts`);
+        const w = world({ specs: Object.fromEntries(many.map((s) => [s, { ms: 30_000 }])) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 20, batch: { maxSpecs: 2 } } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const p of many) await w.stats.record(key, 'x', [{ spec: p, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: 170_000 }]);
+        await w.stats.record(key, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: 10_000 }]);
+        const out = await w.engine.run(request(), w.inputs(many));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        // Short batches would have asked 8 hosts (see above); the recipe's batch plans its own count.
+        expect(w.demand.requested[0].length).not.toBe(8);
+        expect(commandsOf(w).every((c) => c.specs.length <= 2)).toBe(true);
     });
 });

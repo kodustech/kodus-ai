@@ -44,9 +44,20 @@ func TestRunBuildMountsThePersistedState(t *testing.T) {
 		t.Fatalf("args: %s", j)
 	}
 	conf, err := os.ReadFile(filepath.Join(out, BuildkitdConfig))
-	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  gckeepstorage = \"20GB\"") {
+	// maxUsedSpace, the cap: gckeepstorage is BuildKit's reservedSpace, a floor
+	// that leaves the state without a cap.
+	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  maxUsedSpace = \"20GB\"") || strings.Contains(string(conf), "gckeepstorage") {
 		t.Fatalf("config %q %v", conf, err)
 	}
+	// A view that goes with its build is never collected.
+	b.StateThrownAway = true
+	if err := c.RunBuild(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if conf, err = os.ReadFile(filepath.Join(out, BuildkitdConfig)); err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = false\n") || strings.Contains(string(conf), "maxUsedSpace") {
+		t.Fatalf("a view's config %q %v", conf, err)
+	}
+	b.StateThrownAway = false
 	b.GCKeepStorage = "20GB\"\n[x]"
 	if err := c.RunBuild(context.Background(), b); err == nil {
 		t.Fatal("a bad keep storage reached the config")
@@ -154,7 +165,7 @@ func TestRunBuildGivesTheBuilderTheCellTrustBundle(t *testing.T) {
 		t.Fatalf("args: %s", j)
 	}
 	conf, err := os.ReadFile(filepath.Join(out, BuildkitdConfig))
-	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  gckeepstorage = \"20GB\"\n  execCABundle = \""+BuilderCABundle+"\"\n") || strings.Count(string(conf), "[worker.oci]") != 1 {
+	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  maxUsedSpace = \"20GB\"\n  execCABundle = \""+BuilderCABundle+"\"\n") || strings.Count(string(conf), "[worker.oci]") != 1 {
 		t.Fatalf("config %q %v", conf, err)
 	}
 	b.CABundle, b.StateDir = "", ""
@@ -247,6 +258,41 @@ func TestRunBuildUnderRuncLeavesTheAppArmorProfileOnly(t *testing.T) {
 	}
 }
 
+// The threat: a RUN step of a pull request's build under runc sees and can signal or ptrace buildkitd and the other
+// steps (it used to: BuildKit's process sandbox was off on every runtime). Under runc every step now gets a PID
+// namespace of its own (the sandbox on, /proc unmasked for it); under runsc BuildKit cannot mount /proc, so it stays
+// off and nothing is unmasked.
+func TestRunBuildUnderRuncSandboxesEachStepsProcesses(t *testing.T) {
+	for _, rt := range []string{"runsc", "runc"} {
+		for _, mirror := range []string{"", "mirror.cell.internal:5000"} {
+			var got []string
+			c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+				got = args
+				return nil, nil
+			}}
+			b := BuildRun{Image: "buildkit", Runtime: rt, Network: "n", Address: "10.0.0.9", Resolv: "/r", Context: "/c", Dockerfile: "Dockerfile", Tag: "t", Out: t.TempDir(), RegistryMirror: mirror}
+			if err := c.RunBuild(context.Background(), b); err != nil {
+				t.Fatal(err)
+			}
+			j := strings.Join(got, " ")
+			var flags string
+			for i, a := range got {
+				if a == "-e" && i+1 < len(got) && strings.HasPrefix(got[i+1], "BUILDKITD_FLAGS=") {
+					flags = strings.TrimPrefix(got[i+1], "BUILDKITD_FLAGS=")
+				}
+			}
+			off := strings.Contains(flags, "--oci-worker-no-process-sandbox")
+			unmasked := strings.Contains(j, "--security-opt systempaths=unconfined")
+			if off != (rt == "runsc") || unmasked != (rt == "runc") {
+				t.Fatalf("runtime %s, mirror %q: sandbox off %v, /proc unmasked %v: %s", rt, mirror, off, unmasked, j)
+			}
+			if flags != strings.TrimSpace(flags) || (mirror != "" && !strings.Contains(flags, "--config /out/"+BuildkitdConfig)) {
+				t.Fatalf("runtime %s, mirror %q: flags %q", rt, mirror, flags)
+			}
+		}
+	}
+}
+
 // The goal: a build with registry cache refs imports and exports them as BuildKit registry caches, reads the registry's
 // token from a read-only docker config directory (and says nothing of the token itself), and an export failure never
 // fails the build; a ref that could add an attribute is refused before any container starts.
@@ -299,5 +345,22 @@ func TestRunBuildRaisesTheBuildersOpenFileLimit(t *testing.T) {
 		if !strings.Contains(strings.Join(got, " "), "--ulimit nofile="+BuilderNofile+":"+BuilderNofile) {
 			t.Fatalf("%s: the builder keeps dockerd's open-file limit: %s", rt, strings.Join(got, " "))
 		}
+	}
+}
+
+// buildctl-daemonless.sh gives buildkitd about 2 s to open its socket by
+// default; one that took longer was killed before the build's first step.
+func TestRunBuildWaitsForASlowBuildkitd(t *testing.T) {
+	var got []string
+	c := CLI{Run: func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+		got = args
+		return nil, nil
+	}}
+	b := BuildRun{Image: "buildkit", Runtime: "runsc", Network: "n", Address: "10.0.0.9", Resolv: "/r", Context: "/c", Dockerfile: "Dockerfile", Tag: "t", Out: t.TempDir()}
+	if err := c.RunBuild(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if j := strings.Join(got, " "); !strings.Contains(j, "-e BUILDCTL_CONNECT_RETRIES_MAX=120 ") {
+		t.Fatalf("args: %s", j)
 	}
 }

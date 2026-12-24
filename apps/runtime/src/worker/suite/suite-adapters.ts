@@ -1,3 +1,4 @@
+import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import { candidatePools } from '@libs/runtime/placement/candidate-pools';
 
 import type { HostPoolReader } from '../../shared/persistence/host-pools';
@@ -7,31 +8,37 @@ import type { SuiteHostDemand } from './suite-engine';
 /**
  * The engine's host demand (`SuiteHostDemand`) over `PgSuiteDemand` for one suite run: the pool a demand row names is the
  * perRun pool placement chooses for a claim of the suite's shards (the first candidate, as the cell directory reads it), so
- * the host the fleet starts is the one the claim is reserved on. No perRun pool admits the org: nothing is written and every
+ * the host the fleet starts is the one the claim is reserved on. The environment's size goes with it: without it the demand
+ * would land on the default shape's pool while the claim, which asks the size, is reserved on its own shape's pool. No perRun pool admits the org: nothing is written and every
  * asked shard reads `failed`, because a host that cannot come is not waited for.
  */
 export class PlacementSuiteDemand implements SuiteHostDemand {
+    private readonly retired = new Set<number>();
     private noPool: number[] | undefined;
 
     constructor(
-        private readonly demand: Pick<PgSuiteDemand, 'request' | 'status' | 'end' | 'orgLoad'>,
+        private readonly demand: Pick<PgSuiteDemand, 'request' | 'status' | 'end' | 'endShard' | 'orgLoad'>,
         private readonly pools: Pick<HostPoolReader, 'list'>,
-        private readonly scope: { organizationId: string; suiteRunId: string },
+        /** `size`: the environment's machine size (its setup's), so the demand lands on the pool of the shape the shard's claim is placed on. */
+        private readonly scope: { organizationId: string; suiteRunId: string; size?: MachineSize },
     ) {}
 
     async request(d: { organizationId: string; environmentId: string; suiteRunId: string; shards: readonly number[] }): Promise<void> {
-        const placement = candidatePools(await this.pools.list(), { organizationId: d.organizationId, consumer: 'suite', suiteRunId: d.suiteRunId, shard: d.shards[0] ?? 0 });
+        const placement = candidatePools(await this.pools.list(), { organizationId: d.organizationId, consumer: 'suite', suiteRunId: d.suiteRunId, shard: d.shards[0] ?? 0, ...this.sized() });
         const first = placement?.pools[0];
         if (!first || !placement.perRun.includes(first)) {
             this.noPool = [...new Set([...(this.noPool ?? []), ...d.shards])].sort((a, b) => a - b);
             return;
         }
-        await this.demand.request({ poolId: first, ...d });
+        const shards = d.shards.filter((shard) => !this.retired.has(shard));
+        await this.demand.request({ poolId: first, ...d, shards });
+        // A refresh in flight can renew a shard while it is being retired.
+        for (const shard of shards) if (this.retired.has(shard)) await this.endShard(shard);
     }
 
-    /** The account ceiling of the pool the shards' demand goes to (`maxHosts` on its status); undefined: none known or no such pool. */
+    /** The account ceiling of the pool the shards' demand goes to (`maxHosts` on its status); undefined: none known, 0, or no such pool. */
     async maxHosts(): Promise<number | undefined> {
-        return (await this.shardPool())?.maxHosts;
+        return (await this.shardPool())?.maxHosts || undefined;
     }
 
     /**
@@ -46,10 +53,15 @@ export class PlacementSuiteDemand implements SuiteHostDemand {
         return Math.max(1, Math.floor(pool.maxHosts / (load.otherOrgs + 1)) - load.ownElsewhere);
     }
 
+    /** The size the shards' claims ask (suite-service reads it from the setup), as placement takes it. */
+    private sized(): { size?: { memoryMb: number; cpus: number } } {
+        return this.scope.size ? { size: { memoryMb: this.scope.size.memoryMb, cpus: this.scope.size.cpus } } : {};
+    }
+
     /** The perRun pool a claim of this run's shards goes to (placement's first candidate); none: undefined. */
     private async shardPool() {
         const pools = await this.pools.list();
-        const placement = candidatePools(pools, { organizationId: this.scope.organizationId, consumer: 'suite', suiteRunId: this.scope.suiteRunId, shard: 0 });
+        const placement = candidatePools(pools, { organizationId: this.scope.organizationId, consumer: 'suite', suiteRunId: this.scope.suiteRunId, shard: 0, ...this.sized() });
         const first = placement?.pools[0];
         if (!first || !placement.perRun.includes(first)) return undefined;
         return pools.find((p) => p.poolId === first);
@@ -58,6 +70,11 @@ export class PlacementSuiteDemand implements SuiteHostDemand {
     async status(): Promise<SuiteShardHost[]> {
         if (this.noPool) return this.noPool.map((shard) => ({ shard, state: 'failed' as const, failure: 'no_pool' }));
         return this.demand.status(this.scope.organizationId, this.scope.suiteRunId);
+    }
+
+    async endShard(shard: number): Promise<void> {
+        this.retired.add(shard);
+        await this.demand.endShard(this.scope.organizationId, this.scope.suiteRunId, shard);
     }
 
     async end(): Promise<void> {

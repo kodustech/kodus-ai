@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import NextLink from "next/link";
-import { BlockerCard } from "@components/runtime/blocker-card";
+import {
+    BlockerCard,
+    type MachineSizeStep,
+} from "@components/runtime/blocker-card";
 import { flash, RuntimeDisclosure } from "@components/runtime/disclosure";
 import { EgressApprovalsList } from "@components/runtime/egress-access";
 import {
@@ -27,7 +30,6 @@ import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
-import { toast } from "@components/ui/toaster/use-toast";
 import {
     Table,
     TableBody,
@@ -35,11 +37,13 @@ import {
     TableContainer,
     TableRow,
 } from "@components/ui/table";
+import { toast } from "@components/ui/toaster/use-toast";
 import {
     usePermission,
     usePermissionOnEvery,
 } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import type { RuntimeEnvironment } from "@services/runtime/contracts";
 import { shortRepositoryName, shortSha } from "@services/runtime/format";
 import {
     blockerAnchorId,
@@ -58,6 +62,7 @@ import {
     repositoryIdsOfEnvironment,
 } from "@services/runtime/model/environment-repositories";
 import { setupTakeaway } from "@services/runtime/model/environment-sections";
+import { machineSizeStepOf } from "@services/runtime/model/machine-size";
 import {
     useEnvironmentBlockers,
     useEnvironmentLessons,
@@ -66,7 +71,6 @@ import {
     useRuntimeSettings,
     useUpdateEnvironmentRepository,
 } from "@services/runtime/queries";
-import { isSelfHosted } from "src/core/utils/self-hosted";
 import { decodeRouteParam } from "@services/runtime/route-params";
 import {
     ActivityIcon,
@@ -77,14 +81,16 @@ import {
     ServerIcon,
 } from "lucide-react";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { isSelfHosted } from "src/core/utils/self-hosted";
 
+import { EnvironmentConfigurationPanels } from "./_components/configuration";
 import { ApproveHostForm } from "./_components/egress-approval";
 import { EnvironmentPreviewSection } from "./_components/environment-preview";
 import { ForkPullRequestsSetting } from "./_components/fork-pull-requests";
+import { PullRequestScopeSetting } from "./_components/pull-request-scope";
 import { EnvironmentLessons } from "./_components/lessons";
 import { MachineSizeSetting } from "./_components/machine-size";
 import { EnvironmentNextStep } from "./_components/next-step";
-import { EnvironmentConfigurationPanels } from "./_components/configuration";
 import { EnvironmentRecipeEditor } from "./_components/recipe-editor";
 import { EnvironmentRepositories } from "./_components/repositories";
 import { WarmPool } from "./_components/warm-pool";
@@ -170,12 +176,18 @@ const BlockersSummary = ({
     healthHref,
     canApply,
     blocked,
+    setupInFlight = false,
+    machineSize,
 }: {
     environmentId: string;
     healthHref: string;
     canApply: boolean;
+    /** The environment's size and the next one offered, for a fix that asks for a larger machine. */
+    machineSize?: MachineSizeStep;
     /** The environment is blocked: the section stays, even empty, since the next step points here. */
     blocked: boolean;
+    /** A setup is requested or running: a fix that asks for another one waits for it. */
+    setupInFlight?: boolean;
 }) => {
     const blockers = useEnvironmentBlockers(environmentId);
     const groups = useMemo(
@@ -240,6 +252,8 @@ const BlockersSummary = ({
                                             environmentId={environmentId}
                                             group={g}
                                             canApply={canApply}
+                                            setupInFlight={setupInFlight}
+                                            machineSize={machineSize}
                                             detailsHref={`${healthHref}#${blockerAnchorId(g.signature)}`}
                                         />
                                     ))}
@@ -338,7 +352,7 @@ export const EnvironmentDetailPage = ({
     // The other systems a repository is part of, and the repositories that
     // can join: the same two lists the environments page reads, once each.
     const environments = useRuntimeEnvironments();
-    // The connected repositories serve only "Add repository": the owner's.
+    // The owner may add workspace members or select a Git configuration source.
     const settings = useRuntimeSettings(canManageRuntime);
     const healthHref = `/runtime/environments/${encodeURIComponent(environmentId)}/health`;
     const loaded = !!env;
@@ -406,6 +420,14 @@ export const EnvironmentDetailPage = ({
     // Known only from earlier Runs: no product row, so no setup, settings,
     // repositories or simulation (their routes answer 404).
     const runOnly = isRunOnlyEnvironment(env);
+    // The next-step card shows whenever its step carries the setup: the header's button steps aside only then, so a
+    // setup the API no longer waits for (with a record already) still has its "Set up again".
+    const showNextStep =
+        runOnly ||
+        env.state === "blocked" ||
+        isEnvironmentBusy(env) ||
+        !env.setup ||
+        step.action?.kind === "setup";
     const repositories = environmentRepositoriesOf(env);
     const setupRecipe = env.setup?.recipe;
     const primary = repositories.find((repo) => repo.role === "primary");
@@ -468,7 +490,7 @@ export const EnvironmentDetailPage = ({
                             Health
                         </Button>
                     </Link>
-                    {/* The next step carries the setup when it is the thing to do: one amber button, not two. */}
+                    {/* The next step carries the setup when it is the thing to do (its card then shows: showNextStep): one amber button, not two. */}
                     {!runOnly && step.action?.kind !== "setup" && (
                         <SetupEnvironmentButton
                             env={env}
@@ -480,10 +502,7 @@ export const EnvironmentDetailPage = ({
             </Page.Header>
 
             <Page.Content>
-                {(runOnly ||
-                    env.state === "blocked" ||
-                    isEnvironmentBusy(env) ||
-                    !env.setup) && (
+                {showNextStep && (
                     <EnvironmentNextStep
                         env={env}
                         canSetUp={canEdit}
@@ -497,6 +516,11 @@ export const EnvironmentDetailPage = ({
                             healthHref={healthHref}
                             canApply={canManageRuntime && !runOnly}
                             blocked={env.state === "blocked"}
+                            setupInFlight={isEnvironmentBusy(env)}
+                            machineSize={machineSizeStepOf(
+                                env.machineSize,
+                                env.machineSizeOffer,
+                            )}
                         />
                         <LinkTabs
                             aria-label="Environment settings"
@@ -557,36 +581,45 @@ export const EnvironmentDetailPage = ({
                                             canManage={canManageRuntime}
                                         />
                                     )}
-                                    <EnvironmentConfigurationPanels id={env.environmentId} canEdit={canUpdateEnvironment} />
-                                    <details className="bg-card-lv1 rounded-xl p-4">
-                                        <summary className="cursor-pointer font-medium">Build &amp; topology recipe</summary>
-                                    <EnvironmentRecipeEditor
-                                        key={
-                                            env.recipe?.updatedAt ??
-                                            env.setup?.recipe?.digest ??
-                                            "empty"
-                                        }
-                                        env={env}
+                                    <EnvironmentConfigurationPanels
+                                        id={env.environmentId}
                                         canEdit={canUpdateEnvironment}
                                     />
+                                    <details className="bg-card-lv1 rounded-xl p-4">
+                                        <summary className="cursor-pointer font-medium">
+                                            Environment configuration source
+                                        </summary>
+                                        <EnvironmentRecipeEditor
+                                            key={
+                                                env.recipe?.updatedAt ??
+                                                env.setup?.recipe?.digest ??
+                                                "empty"
+                                            }
+                                            env={env}
+                                            canEdit={canUpdateEnvironment}
+                                            canManage={canManageRuntime}
+                                            connected={
+                                                settings.data?.repositories
+                                            }
+                                        />
                                     </details>
                                 </div>
                                 {env.machineSize !== undefined && (
                                     <RuntimeSection
                                         id={MACHINE_SIZE_SECTION_ID}
                                         title="Machine size"
-                                        description="Applies to the environment on its next setup.">
+                                        description="Saving a new size sets the environment up on it.">
                                         <MachineSizeSetting
                                             key={env.machineSize ?? "default"}
                                             environmentId={env.environmentId}
                                             setting={env.machineSize}
-                                            bootedAt={env.setup?.machineSize}
-                                            hasSetup={!!env.setup}
+                                            {...machineSizeState(env)}
                                             canEdit={canManageRuntime}
                                             saveTarget={machineSaveTarget}
                                             selfHosted={
                                                 env.cellOwner === "customer"
                                             }
+                                            offer={env.machineSizeOffer}
                                             setupAction={
                                                 <SetupEnvironmentButton
                                                     env={env}
@@ -684,6 +717,23 @@ export const EnvironmentDetailPage = ({
                                         )}
                                     </RuntimeDisclosure>
                                 )}
+                                {env.scope !== undefined && (
+                                    <RuntimeDisclosure
+                                        title="Which pull requests"
+                                        summary={
+                                            env.scope
+                                                ? "Only the pull requests its scope covers"
+                                                : "Every pull request of the repository"
+                                        }>
+                                        <PullRequestScopeSetting
+                                            key={JSON.stringify(env.scope)}
+                                            environmentId={env.environmentId}
+                                            environmentName={env.name ?? ""}
+                                            scope={env.scope}
+                                            canEdit={canManageRuntime}
+                                        />
+                                    </RuntimeDisclosure>
+                                )}
                                 {env.forkPullRequests !== undefined && (
                                     <RuntimeDisclosure
                                         title="Pull requests from forks"
@@ -765,3 +815,24 @@ export const EnvironmentDetailPage = ({
         </Page.Root>
     );
 };
+
+/**
+ * What the Machine size card says about the setups: the size Runs use now (the last active setup's: this one when it is
+ * active, else the one it replaces), whether a setup is on its way and the size it boots at. `hasSetup` only once a setup
+ * was active, so a first setup never reads as "runs on".
+ */
+function machineSizeState(env: RuntimeEnvironment) {
+    const setup = env.setup;
+    const runningAt =
+        setup?.state === "active"
+            ? (setup.machineSize ?? null)
+            : setup?.servingMachineSize;
+    return {
+        runningAt,
+        hasSetup: runningAt !== undefined,
+        setupRunning: isEnvironmentBusy(env),
+        ...(setup?.state === "setting_up"
+            ? { setupTarget: setup.machineSize ?? null }
+            : {}),
+    };
+}

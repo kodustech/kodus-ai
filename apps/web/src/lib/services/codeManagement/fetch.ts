@@ -35,6 +35,17 @@ export const getRepositories = async (
     return data;
 };
 
+export const removeRepository = (
+    teamId: string,
+    connectionId: string,
+    repositoryId: string,
+) =>
+    axiosAuthorized.post(CODE_MANAGEMENT_API_PATHS.REMOVE_REPOSITORY, {
+        teamId,
+        connectionId,
+        repositoryId,
+    });
+
 export const createOrUpdateRepositories = (
     repositories: Repository[],
     teamId: string,
@@ -93,24 +104,78 @@ export const createOrUpdateRepositoriesInChunks = async (
     };
     const refusals = new Set<string>();
 
-    for (let i = 0; i < chunks.length; i++) {
-        const type = i === 0 ? "replace" : "append";
-        const isLastChunk = i === chunks.length - 1;
+    const fail = (error: unknown, label: string, count: number) => {
+        results.failed += count;
+        results.errors.push(label);
+        const refusal = extractRejectionMessage(error);
+        if (refusal) refusals.add(refusal);
+    };
+
+    if (chunks.length === 0) return results;
+
+    if (chunks.length === 1) {
         try {
-            // Webhooks are set up once, by the last chunk, against the
-            // complete selection.
-            await createOrUpdateRepositories(chunks[i], teamId, type, {
-                deferWebhooks: !isLastChunk,
+            await createOrUpdateRepositories(repositories, teamId, "replace", {
+                connectionId,
+            });
+            results.success += repositories.length;
+        } catch (error) {
+            fail(error, "Chunk 1 failed", repositories.length);
+        }
+        onProgress?.(repositories.length, repositories.length);
+        results.refusals = [...refusals];
+        return results;
+    }
+
+    // A larger selection first adds each chunk to what is stored, so every
+    // chunk is checked against the selection as it was before this save:
+    // nothing stored is dropped while a later chunk is still pending, and a
+    // chunk that fails leaves the stored selection whole. Only when every
+    // chunk is stored does one `replace` of the whole selection drop what was
+    // deselected and set up the webhooks against it.
+    let lastStored = -1;
+    for (let i = 0; i < chunks.length; i++) {
+        try {
+            await createOrUpdateRepositories(chunks[i], teamId, "append", {
+                deferWebhooks: true,
                 connectionId,
             });
             results.success += chunks[i].length;
+            lastStored = i;
         } catch (error) {
-            results.failed += chunks[i].length;
-            results.errors.push(`Chunk ${i + 1} failed`);
-            const refusal = extractRejectionMessage(error);
-            if (refusal) refusals.add(refusal);
+            fail(error, `Chunk ${i + 1} failed`, chunks[i].length);
         }
         onProgress?.(results.success + results.failed, repositories.length);
+    }
+
+    let webhooksSetUp = false;
+    if (results.failed === 0) {
+        try {
+            await createOrUpdateRepositories(repositories, teamId, "replace", {
+                connectionId,
+            });
+            webhooksSetUp = true;
+        } catch (error) {
+            results.success = 0;
+            results.failed = repositories.length;
+            fail(error, "Saving the selection failed", 0);
+        }
+    }
+    if (!webhooksSetUp && lastStored >= 0) {
+        // Some chunks were stored, deferred. Adding a stored chunk again
+        // without deferring changes nothing stored and sets the webhooks up
+        // against what is stored, so the repositories saved keep their PR
+        // events while the user retries the rest.
+        try {
+            await createOrUpdateRepositories(
+                chunks[lastStored],
+                teamId,
+                "append",
+                { connectionId },
+            );
+        } catch (error) {
+            fail(error, "Setting up webhooks failed", 0);
+        }
     }
 
     results.refusals = [...refusals];

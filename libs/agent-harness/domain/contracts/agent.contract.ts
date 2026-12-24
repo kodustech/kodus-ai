@@ -49,6 +49,12 @@ export interface AgentSpec {
      *  by a policy (e.g. CompletionGatePolicy.doneToolName) — same tool,
      *  distinct roles. */
     readonly resultToolName?: string;
+    /** The model rejects a history that is not append-only (preserved
+     *  thinking: each thinking block is bound to the tools and messages that
+     *  preceded it). The runner then ignores `activeTools` directives, so every
+     *  step sends the same tools. Injected notes already stay in the history:
+     *  the messages a step is sent carry on to the next. */
+    readonly appendOnlyHistory?: boolean;
 }
 
 /** The single agent loop. The ENTIRE harness has exactly one of these.

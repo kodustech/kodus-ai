@@ -101,8 +101,12 @@ export function setupRepoTokensRunOut(issuedAt: string, at: string): boolean {
  * issued at `issuedAt` that had outlived SETUP_REPO_TOKEN_LIFE_MS by `at`:
  * an expired token, which new ones fix. A 401 of tokens still in their life
  * (revoked, an installation removed) is not one, nor any other status.
+ * `platform/source_expired` (the worker's staging of a source ticket, which
+ * the product answered expired with 410) is one whatever the tokens' age:
+ * the product decided it.
  */
 export function isExpiredTokenDownload(b: { kind: string; signature: string; message: string } | undefined, issuedAt: string, at: string): boolean {
+    if (b?.kind === 'platform' && b.signature === 'source_expired') return true;
     // The cell's blocker carries no HTTP status field, only its message (tarball/fetch.go), so the status is read from it.
     if (!b || b.kind !== 'platform' || b.signature !== 'repo_fetch' || !/\bdownload status 401\b/.test(b.message)) return false;
     return ageMs(issuedAt, at) >= SETUP_REPO_TOKEN_LIFE_MS;

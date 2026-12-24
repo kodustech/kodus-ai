@@ -5,8 +5,10 @@ import type {
     EnvironmentSetupStep,
     RuntimeEnvironment,
 } from "../contracts";
+import { hostFailureWordsOf } from "@libs/runtime/run/host-failure-words";
 import { runStateLabel, setupStepLabel, type Tone } from "../labels";
-import { CELLS_SECTION_ID } from "./blockers";
+import { CELLS_SECTION_ID, MACHINE_SIZE_SECTION_ID } from "./blockers";
+import { CAPACITY_SIGNATURES } from "./boot-failure";
 import { machineMinutesBlockerWords } from "./machine-minutes";
 
 // The status of an environment, as screens 2, 3 and 4 say it.
@@ -20,7 +22,9 @@ import { machineMinutesBlockerWords } from "./machine-minutes";
 export type EnvironmentStatus = { label: string; tone: Tone; detail?: string };
 
 type EnvironmentLike = Pick<RuntimeEnvironment, "state" | "setup" | "managed"> &
-    Partial<Pick<RuntimeEnvironment, "buildCache" | "template">>;
+    Partial<
+        Pick<RuntimeEnvironment, "buildCache" | "template" | "setupRequestedAt">
+    >;
 
 /** When the cell removed the build cache, as the screen says it (UTC day and minute). */
 const evictedAtWords = (at: string) => {
@@ -109,9 +113,35 @@ export const managedEnvironmentOf = <E extends EnvironmentRef>(
             !isRunOnlyEnvironment(e),
     );
 
-/** A setup is requested or running: the screens poll and the set-up action waits. */
-export const isEnvironmentBusy = (env: EnvironmentLike | undefined) =>
-    env?.state === "setup_requested" || env?.state === "setting_up";
+/** The API's SETUP_IN_FLIGHT_MAX_MS (libs/runtime/api/domain/setup-in-flight.ts); environment.spec.ts pins the copy. */
+export const SETUP_IN_FLIGHT_MAX_MS = 3 * 60 * 60 * 1_000;
+
+/**
+ * A setup is requested or running: the screens poll and the set-up action waits. As long as the API holds a new
+ * request back (its isSetupInFlight, the same rule): past SETUP_IN_FLIGHT_MAX_MS the API takes a new one, so the
+ * button does too. With no request time the API takes a new one at once (a row created `setup_requested` whose
+ * request never followed), and so does the button.
+ */
+export const isEnvironmentBusy = (
+    env:
+        | (Pick<EnvironmentLike, "state" | "setupRequestedAt"> & {
+              setup?: { requestedAt: string } | null;
+          })
+        | undefined,
+    now: number = Date.now(),
+) => {
+    if (env?.state !== "setup_requested" && env?.state !== "setting_up")
+        return false;
+    // The state is already the API's merged one: `setup_requested` is the product row's request (no record answers it
+    // yet), `setting_up` the record's own.
+    const requestedAt =
+        env.state === "setup_requested"
+            ? env.setupRequestedAt
+            : (env.setup?.requestedAt ?? env.setupRequestedAt);
+    if (!requestedAt) return false;
+    const age = now - Date.parse(requestedAt);
+    return Number.isFinite(age) && age < SETUP_IN_FLIGHT_MAX_MS;
+};
 
 /** A product row that is "active" with no setup recorded was never set up. */
 const neverSetUp = (env: EnvironmentLike) =>
@@ -136,6 +166,38 @@ const NOT_A_SETUP_BOOT: ReadonlySet<string> = new Set([
     "isolation_unavailable",
 ]);
 
+/**
+ * A setup whose boot is only waiting for a machine: the cell's live progress
+ * says room was refused (the hub's `capacity` phase, ADR-070) and nothing came
+ * after it. Nothing is booting yet; the steps say "boot" from the moment the
+ * acquire was sent.
+ */
+const setupWaitsForMachine = (env: {
+    state?: string;
+    setup?: {
+        progress?: {
+            phases?: ReadonlyArray<{ phase: string; state: string }>;
+        };
+    };
+}) => {
+    if (env.state !== "setting_up") return false;
+    const phases = env.setup?.progress?.phases;
+    const last = phases?.[phases.length - 1];
+    return last?.phase === "capacity" && last.state === "started";
+};
+
+/**
+ * A setup that waited for a machine the whole wait and never got one (the
+ * runtime-worker's capacityTimedOut): nothing booted, so no boot failure.
+ */
+const machineWaitBlocker = (
+    b: { kind: string; signature: string } | undefined,
+) =>
+    b?.kind === "resources" && CAPACITY_SIGNATURES.has(b.signature);
+
+const NO_MACHINE_FREE =
+    "Nothing booted and your repository is not the cause: no machine was free for the whole wait. Set up again when fewer setups and Runs are active.";
+
 /** Setup blockers the product raises before it asks for a machine (signature `setup:<kind>`). */
 const NOT_STARTED_KINDS: ReadonlySet<string> = new Set([
     "resources",
@@ -148,6 +210,40 @@ const NOT_STARTED_KINDS: ReadonlySet<string> = new Set([
 /** A capacity blocker: the claim asks an isolation no connected cell gives, so nothing was sent. */
 const NO_SUITABLE_CELL =
     "Nothing booted and your repository is not the cause: no connected machine gives the isolation this environment asks for. Connect one that does, then set up again.";
+
+/**
+ * A capacity blocker in the words of its cause, and whose move it is. Only
+ * `isolation_unavailable` asks the user to connect a machine; a machine the
+ * fleet could not start (`host_unavailable`) says it the way the blocker card
+ * does (libs/runtime/run/host-failure-words.ts), so the status and the card
+ * never disagree: Kodus's own failures offer nothing to do, a temporary one
+ * offers a new setup, a size the account cannot hold points at the size.
+ */
+const capacityWords = (b: { signature: string; message?: string }) => {
+    if (b.signature === "host_unavailable") {
+        const words = hostFailureWordsOf(b.message ?? "");
+        return {
+            label:
+                words.side === "kodus"
+                    ? "Kodus could not start a machine"
+                    : "Machine did not start",
+            detail: `Nothing booted and your repository is not the cause. ${words.said} ${words.fix}`,
+            move:
+                words.reason === "account_too_small"
+                    ? ("size" as const)
+                    : words.side === "kodus"
+                      ? ("wait" as const)
+                      : ("setup" as const),
+        };
+    }
+    if (b.signature === "backend_unavailable")
+        return {
+            label: "No suitable machine",
+            detail: "Nothing booted and your repository is not the cause: no machine connected now runs the backend this needs. Set up again.",
+            move: "setup" as const,
+        };
+    return { label: "No suitable machine", detail: NO_SUITABLE_CELL, move: "hosts" as const };
+};
 
 /**
  * Whether a blocked setup's first blocker is a failure of its recipe, the
@@ -215,12 +311,17 @@ const waitsForAnotherSetup = (
             e.environmentId !== env.environmentId && e.state === "setting_up",
     );
 
+/** A setup requested or running past the time the API waits for it (isEnvironmentBusy false): the badge and the next step. */
+const SETUP_DID_NOT_FINISH =
+    "The last setup did not finish, or its request was lost. Set up again.";
+
 /** `organization`: the organization's environments, when the screen has them, to tell a setup waiting its turn. */
 export const environmentStatus = (
     env: (EnvironmentLike & { environmentId?: string }) | undefined,
     organization: ReadonlyArray<
         Pick<RuntimeEnvironment, "environmentId" | "state">
     > = [],
+    now: number = Date.now(),
 ): EnvironmentStatus => {
     if (!env) return { label: "No environment", tone: "neutral" };
     if (isRunOnlyEnvironment(env))
@@ -244,13 +345,28 @@ export const environmentStatus = (
         }
         case "setup_requested":
         case "setting_up":
-            return waitsForAnotherSetup(env, organization)
-                ? {
-                      label: "Waiting",
-                      tone: "info",
-                      detail: "Waiting for another setup of this organization",
-                  }
-                : { label: "Setting up", tone: "info" };
+            // The same order as environmentNextStep: a setup waiting for a machine, then one the API no longer waits for.
+            if (setupWaitsForMachine(env))
+                return {
+                    label: "Waiting for a machine",
+                    tone: "info",
+                    detail: "Nothing is booting yet: every machine that can take this setup is busy.",
+                };
+            // Past the time the API waits for it (or with no request time), a new setup is taken and offered: never
+            // "Setting up" beside an enabled Set up button and a next step that says it did not finish.
+            if (!isEnvironmentBusy(env, now))
+                return {
+                    label: "Setup did not finish",
+                    tone: "warning",
+                    detail: SETUP_DID_NOT_FINISH,
+                };
+            if (waitsForAnotherSetup(env, organization))
+                return {
+                    label: "Waiting",
+                    tone: "info",
+                    detail: "Waiting for another setup of this organization",
+                };
+            return { label: "Setting up", tone: "info" };
         case "blocked": {
             const blockers = env.setup?.blockers ?? [];
             const missing = blockers.filter(
@@ -281,11 +397,15 @@ export const environmentStatus = (
                     tone: "warning",
                     detail: "Nothing booted: no machine was connected to take the setup.",
                 };
-            if (first?.kind === "capacity")
+            if (first?.kind === "capacity") {
+                const words = capacityWords(first);
+                return { label: words.label, tone: "warning", detail: words.detail };
+            }
+            if (machineWaitBlocker(first))
                 return {
-                    label: "No suitable machine",
+                    label: "No machine free",
                     tone: "warning",
-                    detail: NO_SUITABLE_CELL,
+                    detail: NO_MACHINE_FREE,
                 };
             if (first?.kind === "recipe_invalid")
                 return {
@@ -399,11 +519,17 @@ const stepMs = (s: {
     durationMs?: number;
     startedAt: string;
     finishedAt?: string;
-}) =>
-    s.durationMs ??
-    (s.finishedAt
-        ? Math.max(0, Date.parse(s.finishedAt) - Date.parse(s.startedAt)) || 0
-        : 0);
+    capacityWaitMs?: number;
+}) => {
+    const raw =
+        s.durationMs ??
+        (s.finishedAt
+            ? Math.max(0, Date.parse(s.finishedAt) - Date.parse(s.startedAt)) ||
+              0
+            : 0);
+    // The boot step's wait for a machine is no boot time (QA: "Boot 27 min 22 s" was 27 min of queue).
+    return Math.max(0, raw - Math.max(0, s.capacityWaitMs ?? 0));
+};
 
 /** The boot of the last setup: the boot and ready steps, when recorded. */
 export const environmentBootMs = (
@@ -533,7 +659,7 @@ type NextStepEnvironment = Pick<
     RuntimeEnvironment,
     "environmentId" | "state" | "setup" | "managed"
 > &
-    Partial<Pick<RuntimeEnvironment, "repositoryId">>;
+    Partial<Pick<RuntimeEnvironment, "repositoryId" | "setupRequestedAt">>;
 
 /** A recipe Kodus inferred, Kody wrote or a developer's agent sent: it lives here until a PR adds it to the repository. */
 const generatedRecipe = (env: NextStepEnvironment) => {
@@ -594,12 +720,30 @@ export const environmentNextStep = (
         };
     }
 
+    if (setupWaitsForMachine(env))
+        return {
+            tone: "info",
+            title: "Waiting for a machine",
+            detail: "Nothing is booting yet: every machine that can take this setup is busy. The setup starts as soon as one is free; this page updates by itself.",
+            action: link("Watch the steps", ENVIRONMENT_SECTION.setup),
+        };
+
     if (isEnvironmentBusy(env))
         return {
             tone: "info",
             title: "Setting up",
             detail: "Kody is booting the app on a clean machine. It takes a few minutes; this page updates by itself.",
             action: link("Watch the steps", ENVIRONMENT_SECTION.setup),
+        };
+
+    // Requested or running, but past the time the API waits for it (or with no request time): a new setup is taken.
+    // Never "Ready": the request may have been lost before anything booted.
+    if (env.state === "setup_requested" || env.state === "setting_up")
+        return {
+            tone: "warning",
+            title: "The setup did not finish",
+            detail: SETUP_DID_NOT_FINISH,
+            action: { kind: "setup" },
         };
 
     if (isNotSetUp(env))
@@ -652,16 +796,37 @@ export const environmentNextStep = (
                     href: `/runtime/environments#${CELLS_SECTION_ID}`,
                 },
             };
-        if (first?.kind === "capacity")
+        if (first?.kind === "capacity") {
+            const words = capacityWords(first);
+            const action: NextStepAction | undefined =
+                words.move === "hosts"
+                    ? {
+                          kind: "link",
+                          label: "Go to hosts",
+                          href: `/runtime/environments#${CELLS_SECTION_ID}`,
+                      }
+                    : words.move === "size"
+                      ? {
+                            kind: "link",
+                            label: "Choose a machine size",
+                            href: `#${MACHINE_SIZE_SECTION_ID}`,
+                        }
+                      : words.move === "setup"
+                        ? { kind: "setup" }
+                        : undefined;
             return {
                 tone: "warning",
-                title: "No suitable machine",
-                detail: NO_SUITABLE_CELL,
-                action: {
-                    kind: "link",
-                    label: "Go to hosts",
-                    href: `/runtime/environments#${CELLS_SECTION_ID}`,
-                },
+                title: words.label,
+                detail: words.detail,
+                ...(action ? { action } : {}),
+            };
+        }
+        if (machineWaitBlocker(first))
+            return {
+                tone: "warning",
+                title: "No machine free",
+                detail: NO_MACHINE_FREE,
+                action: { kind: "setup" },
             };
         const proven = setup?.learn?.proven;
         if (

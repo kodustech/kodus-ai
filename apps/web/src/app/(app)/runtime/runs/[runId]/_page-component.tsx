@@ -17,6 +17,7 @@ import {
     RunCoverageList,
 } from "@components/runtime/run-coverage";
 import { RunLogView } from "@components/runtime/run-log";
+import { RunLargerMachine } from "@components/runtime/run-larger-machine";
 import { RunPreviewCard } from "@components/runtime/run-preview";
 import { RunSuiteTab } from "@components/runtime/run-suite";
 import { RunDiagnosisCard } from "@components/runtime/run-diagnosis";
@@ -39,13 +40,14 @@ import {
 import {
     cellOwnerLabel,
     isTerminalRunState,
-    runStateLabel,
-    runStateTone,
+    runOutcomeLabel,
+    runOutcomeTone,
 } from "@services/runtime/labels";
 import { cn } from "src/core/utils/components";
 import { baseVersionLabel } from "@services/runtime/model/base-version";
 import {
     bootFailureOf,
+    wantsLargerMachine,
     workloadReports,
 } from "@services/runtime/model/boot-failure";
 import { coverageRows } from "@services/runtime/model/coverage";
@@ -96,6 +98,7 @@ const PLATFORM: Record<string, string> = {
     GITLAB: "GitLab",
     BITBUCKET: "Bitbucket",
     AZURE_REPOS: "Azure Repos",
+    FORGEJO: "Forgejo",
 };
 
 /**
@@ -194,7 +197,7 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
         const findings = buildFindings(run, view.steps);
         const timing = runTiming(run, view);
         return {
-            diagnosis: runDiagnosisOf(run),
+            diagnosis: runDiagnosisOf(run, runPaths.testedCount),
             runPaths,
             findings,
             timing,
@@ -296,11 +299,11 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                             tone={
                                 run.state === "regression"
                                     ? "alert"
-                                    : runStateTone(run.state)
+                                    : runOutcomeTone(run)
                             }>
                             {run.state === "regression" && regressions > 0
                                 ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
-                                : runStateLabel(run.state)}
+                                : runOutcomeLabel(run)}
                         </StatusChip>
                         <span className="text-text-tertiary text-xs">
                             {runStatusLine(
@@ -415,7 +418,15 @@ export const RunDetailPage = ({ runId }: { runId: string }) => {
                                         </NextLink>
                                     )
                                 }>
-                                <BootFailurePanel failure={bootFailure} />
+                                <div className="flex flex-col gap-3">
+                                    <BootFailurePanel failure={bootFailure} />
+                                    {wantsLargerMachine(bootFailure) && (
+                                        <RunLargerMachine
+                                            environmentId={run.environmentId}
+                                            runEndedAt={run.finishedAt}
+                                        />
+                                    )}
+                                </div>
                             </RuntimeSection>
                         )}
 

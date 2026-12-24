@@ -1,8 +1,10 @@
+import type { SessionOpenRequest, SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import type { BrowserExploreRequest, BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import type { BakeOutcome, BakeRequest, Blocked, Claim, Consumer, EnvError, ExecRequest, LeaseRenewal, ProbeOutcome, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
-import { cellProtocolOf, decodeFrame, Envelope, type EvidenceRequest, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
-import type { RunStreamEvent, RunStreamStore } from '@libs/runtime/run';
+import { cellProtocolOf, decodeFrame, Envelope, MAX_BAKE_FAILURE_DETAIL, type EvidenceRequest, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { redactedOneLine } from '@libs/runtime/redaction';
+import type { RunStreamEvent, RunStreamFiles, RunStreamStore } from '@libs/runtime/run';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { RuntimeLogger } from '../shared/observability/logger';
@@ -70,6 +72,11 @@ export interface CellHubOptions {
     /** What a sandbox that asks no size is admitted at on a cell whose hello names no sandboxSize (RUNTIME_SANDBOX_MEMORY_MB; default DEFAULT_SANDBOX_MEMORY_MB). */
     sandboxMemoryMb?: number;
     /**
+     * The Runtime bucket the source relay reads staged repository tarballs from (RUNTIME_EVIDENCE_STORE=s3, its prefix
+     * scopes a staged key). Absent: a claim whose repository comes from the hub (repoSource) is refused source_unavailable.
+     */
+    sourceStore?: { prefix: string };
+    /**
      * The shared image store (docs/runtime/shared-image-store.md): the grants and PR image rows, where a pool's store is
      * configured, and the provider for a config (undefined: this hub cannot serve it, so its pool's claims build as before).
      * Absent: no claim gets a grant.
@@ -83,6 +90,11 @@ export interface CellHubOptions {
     log?: (line: HubLogLine) => void;
     /** Where the hub's own lines go when `log` is not given. */
     logger?: RuntimeLogger;
+    /**
+     * The Run streams kept as files under RUNTIME_STREAM_DIR (RUNTIME_STREAM_STORE=file, or the ones written before a
+     * switch to Postgres): the organization purge removes them through the hub, the one process that holds the directory.
+     */
+    streamFiles?: RunStreamFiles;
     now?: () => Date;
 }
 
@@ -113,6 +125,10 @@ export class CellHub {
     cellHoldsSecretClaim(cellId: string): Promise<boolean> {
         return this.store.cellHoldsSecretClaim(cellId);
     }
+    /** The source relay's admission: the object key of a repository of a claim this cell holds live, or null. */
+    claimSourceKey(cellId: string, claimId: string, repo: string): Promise<string | null> {
+        return this.store.claimSourceKey(cellId, claimId, repo);
+    }
 
     constructor(
         private readonly store: HubStore,
@@ -134,7 +150,7 @@ export class CellHub {
         this.imageStore = opts.imageStore
             ? new ImageStoreService({ ...opts.imageStore, claimState: async (id) => (await store.claim(id))?.state ?? null, claimOf: (id) => store.claim(id), sessionOf: (cellId) => store.session(cellId), metrics: this.hubMetrics, log: this.log, now })
             : undefined;
-        this.claims = new ClaimService(store, this.connections, metrics, this.hubMetrics, this.log, { readyTimeoutMs: opts.readyTimeoutMs, now, machineMinutes: opts.machineMinutes, secrets: opts.secrets, secretTokens: opts.secretTokens, sandboxMemoryMb: opts.sandboxMemoryMb, imageStore: this.imageStore, bootPhasesOf: (claimId, orgId) => this.progress.get(claimId, orgId)?.bootPhases });
+        this.claims = new ClaimService(store, this.connections, metrics, this.hubMetrics, this.log, { readyTimeoutMs: opts.readyTimeoutMs, now, machineMinutes: opts.machineMinutes, secrets: opts.secrets, secretTokens: opts.secretTokens, sandboxMemoryMb: opts.sandboxMemoryMb, imageStore: this.imageStore, bootPhasesOf: (claimId, orgId) => this.progress.get(claimId, orgId)?.bootPhases, ...(opts.sourceStore ? { sourceStore: opts.sourceStore } : {}) });
         this.images = new ClaimImageService(store, this.connections, metrics, now);
         if (opts.admission) {
             this.tickets = new TicketService(
@@ -307,7 +323,7 @@ export class CellHub {
                 if (conn.closed || !this.connections.isCurrent(conn)) return;
                 await this.syncEvictedBuildStates(conn, body);
                 // Only a cell whose hello this hub accepted hostHardening from sends it.
-                if (body.host) this.reportHost(conn, body.host);
+                if (body.host) await this.reportHost(conn, body.host);
                 // Only a cell whose hello this hub accepted cellMemory from sends it (ADR-070).
                 this.claims.memory.report(conn.cred.cellId, body.memory, body.claims.map((c) => c.claimId), (this.opts.now?.() ?? new Date()).getTime(),
                     body.freeSlots,
@@ -378,7 +394,9 @@ export class CellHub {
                 // A bake the hub accepted ended with no image: said at the hub, where the cell's own log is lost with its host.
                 const body = msg.body as MessageBody<'image.bake_failed'>;
                 const refused = this.images.recordBakeFailed({ cellId: conn.cred.cellId, owner: conn.cred.owner, orgId: conn.cred.orgId, features: conn.features }, body);
-                const fields = { cellId: conn.cred.cellId, orgId: body.orgId, environmentId: body.environmentId, sha: body.sha, reason: body.reason };
+                // detail (feature bakeFailureDetail): the bake's error text, redacted by the cell; redacted and folded again here.
+                const detail = redactedOneLine(body.detail, MAX_BAKE_FAILURE_DETAIL);
+                const fields = { cellId: conn.cred.cellId, orgId: body.orgId, environmentId: body.environmentId, sha: body.sha, reason: body.reason, ...(detail ? { detail } : {}) };
                 if (refused) {
                     this.log('warn', 'image.bake_failed.refused', { ...fields, code: refused.code });
                     return this.connections.nack(conn, msg.id, refused.code, refused.message);
@@ -471,16 +489,30 @@ export class CellHub {
 
     /**
      * A microVM cell's host (SMT, KSM, swap, unmitigated CPU vulnerabilities, microcode, its policy), logged when it
-     * changes. A Kodus-owned cell mixes orgs on its host: one that reports a dedicated policy with any of them on is an
-     * alarm, since a shared cell refuses that host at start.
+     * changes. A Kodus-owned cell that is not bound to one key can mix orgs on its host: one that reports a dedicated
+     * policy with any of them on is an alarm, since a shared cell refuses that host at start. A bound cell (a fleet
+     * host made for one Run, setup, template or suite shard of one org) only takes claims of its key, so the same
+     * report is info. The binding is the hub's, read from the cell's row at its hello, never the cell's word.
      */
-    private reportHost(conn: CellConnection, host: NonNullable<MessageBody<'heartbeat'>['host']>): void {
+    private async reportHost(conn: CellConnection, host: NonNullable<MessageBody<'heartbeat'>['host']>): Promise<void> {
         const key = JSON.stringify(host);
         if (this.hosts.get(conn) === key) return;
         this.hosts.set(conn, key);
         const unsafe = host.smt !== 'off' || host.ksm !== 'off' || host.swap !== 'off' || host.vulnerable.length > 0;
-        const shared = conn.cred.owner === 'kodus' && host.policy === 'dedicated' && unsafe;
-        this.log(shared ? 'warn' : 'info', shared ? 'cell.host.unsafe_shared' : 'cell.host', { cellId: conn.cred.cellId, owner: conn.cred.owner, ...host, ...(shared ? { alarm: true } : {}) });
+        const exposed = conn.cred.owner === 'kodus' && host.policy === 'dedicated' && unsafe;
+        // A failed read never costs the heartbeat its ack or memory report: the host counts as unbound, so the report still alarms.
+        const bound = exposed && !!(await this.store.session(conn.cred.cellId).catch((e: unknown) => {
+            this.log('warn', 'cell.host.binding_unread', { cellId: conn.cred.cellId, error: (e as Error).message });
+            return null;
+        }))?.boundKey;
+        const shared = exposed && !bound;
+        this.log(shared ? 'warn' : 'info', shared ? 'cell.host.unsafe_shared' : 'cell.host', {
+            cellId: conn.cred.cellId,
+            owner: conn.cred.owner,
+            ...host,
+            ...(bound ? { bound: true } : {}),
+            ...(shared ? { alarm: true } : {}),
+        });
     }
 
     private onHello(conn: CellConnection, msg: Envelope<'hello'>): Promise<void> {
@@ -556,7 +588,7 @@ export class CellHub {
             protocol: version,
             driver: body.driver,
             isolation: body.isolation,
-            features: caps.features.join(','),
+            ...featureLogFields(caps.features),
             ...(caps.maxClaimSize ? { maxClaimMemoryMb: caps.maxClaimSize.memoryMb, maxClaimCpus: caps.maxClaimSize.cpus } : {}),
             ...(caps.sandboxClaimSize ? { sandboxMemoryMb: caps.sandboxClaimSize.memoryMb, sandboxCpus: caps.sandboxClaimSize.cpus } : {}),
             // What its machines can be (hello capabilities); placement reads isolation alone.
@@ -624,6 +656,13 @@ export class CellHub {
         await (this.streams as KeyedRunStreamStore).append(orgId, runId, event, key);
     }
 
+    /** The organization purge's stream leg: the stream files of the org on this hub's directory go; how many there were (0 with none kept). */
+    async purgeRunStreams(orgId: string): Promise<number> {
+        const deleted = (await this.opts.streamFiles?.deleteOrganization(orgId)) ?? 0;
+        if (deleted) this.log('info', 'org.run_streams_purged', { orgId, deleted });
+        return deleted;
+    }
+
     // ---- claims and steps ----
 
     async acquire(cellId: string, req: AcquireInput): Promise<Claim | Blocked> {
@@ -664,6 +703,9 @@ export class CellHub {
     }
     exploreBrowser(ref: ClaimRef, request: BrowserExploreRequest, stepId: string): Promise<BrowserExploreResult | EnvError> {
         return this.steps.exploreBrowser(ref, request, stepId);
+    }
+    openSession(ref: ClaimRef, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError> {
+        return this.steps.openSession(ref, request, stepId);
     }
     exec(ref: ClaimRef, req: ExecRequest): Promise<StepResult | EnvError> {
         return this.steps.exec(ref, req);
@@ -734,4 +776,28 @@ export class CellHub {
     reset(ref: ClaimRef, imageId: string, stepId?: string, roundSnapshotId?: string, timeoutMs?: number): Promise<{ ok: true; durationMs?: number } | EnvError> {
         return this.steps.reset(ref, imageId, stepId, roundSnapshotId, timeoutMs);
     }
+}
+
+/** The log keeps at most 512 characters of one string (diagnostic-fields.ts MAX_STRING). */
+const FEATURE_FIELD_CHARS = 500;
+
+/**
+ * A cell's features as log fields: the count, then the list in pieces of whole names that each fit the logger's
+ * string cap. One joined field was cut at 512 characters, and the features past it (hubSource, linkSource) never
+ * showed in `cell.hello` (QA, 2026-12-10).
+ */
+export function featureLogFields(features: readonly string[]): Record<string, string | number> {
+    const pieces: string[] = [];
+    let current = '';
+    for (const name of features) {
+        const next = current ? `${current},${name}` : name;
+        if (current && next.length > FEATURE_FIELD_CHARS) {
+            pieces.push(current);
+            current = name;
+        } else current = next;
+    }
+    if (current) pieces.push(current);
+    const out: Record<string, string | number> = { featureCount: features.length };
+    pieces.forEach((piece, i) => (out[i === 0 ? 'features' : `features${i + 1}`] = piece));
+    return out;
 }

@@ -21,6 +21,8 @@ export interface ChangedSource {
 
 /** Files people read and no app serves: what a project's docs change touches. */
 const DOC_NAME = /^(readme|changelog|changes|contributing|code_of_conduct|security|authors|maintainers|license|licence|notice|copying)(\.(md|markdown|rst|txt|adoc))?$/i;
+/** Instructions for coding agents, read by tools and never served: documentation wherever they sit, `src/` included. */
+const AGENT_NOTES = /^(agents|claude|gemini)\.md$/i;
 /** Directories an app serves or bundles files from: a doc there may be content, not documentation. */
 const SERVED_DIR = /(^|\/)(public|static|assets|content|pages|app|src|www|site|templates|views)\//i;
 const GITHUB_META = /^\.github\/(ISSUE_TEMPLATE\/|PULL_REQUEST_TEMPLATE|pull_request_template|CODEOWNERS|FUNDING\.yml|SECURITY\.md|CONTRIBUTING\.md|SUPPORT\.md|dependabot\.yml$)/;
@@ -32,10 +34,66 @@ export const isTestFile = (path: string): boolean => TEST_FILE.some((r) => r.tes
 /** Whether a path sits under a directory an app serves or bundles files from. */
 export const isServedPath = (path: string): boolean => SERVED_DIR.test(path);
 
-/** A documentation file by its name: a README, a changelog, a license, a GitHub template. Never a file under a served directory. */
+const SQL_FILE = /\.sql$/i;
+/** Directories of migrations and seeds, wherever they sit: `migrations/`, `db/migrate/`, `prisma/migrations/`, `supabase/migrations/`, `db/seeds/`. */
+const SQL_SCRIPT_DIRS: ReadonlySet<string> = new Set(['migrations', 'migrate', 'seeds', 'seed']);
+/** A `scripts/` directory at the repository root or at a package root (`apps/api/scripts/`, `packages/db/scripts/`). */
+const ROOT_SCRIPTS_DIR = /^(?:(?:apps|packages|services)\/[^/]+\/)?scripts\//i;
+/**
+ * Directories where a .sql file is typically a query the app embeds or loads (sqlc and go:embed, aiosql, yesql,
+ * HugSQL, pg-promise QueryFile, Java resources): a .sql file under one never qualifies, even in a migration directory.
+ */
+const APP_SQL_DIRS: ReadonlySet<string> = new Set(['queries', 'query', 'sql', 'internal', 'lib', 'cmd', 'resources']);
+
+/**
+ * A migration, seed or repository script in SQL, by a positive path allowlist: a .sql file under a migration or seed
+ * directory, or under `scripts/` at the repository or a package root, and under no directory an app serves
+ * (isServedPath) or keeps its queries in (APP_SQL_DIRS). Any other .sql file may be a query the app runs.
+ */
+export function isSqlScript(path: string): boolean {
+    if (!SQL_FILE.test(path) || isServedPath(path)) return false;
+    const dirs = path.toLowerCase().split('/').slice(0, -1);
+    if (dirs.some((d) => APP_SQL_DIRS.has(d))) return false;
+    return dirs.some((d) => SQL_SCRIPT_DIRS.has(d)) || ROOT_SCRIPTS_DIR.test(path);
+}
+/**
+ * Repository files under `.github/` that only GitHub reads (owners, templates, labeler and dependabot settings): never
+ * a workflow, a composite action (`action.yml` anywhere, or anything under `actions/`) or an executable script.
+ */
+const GITHUB_TOOLING = /^\.github\/(?!workflows\/|actions\/)(?!(?:.*\/)?action\.ya?ml$)(?:.*\/)?(?:CODEOWNERS|[^/]+\.(?:md|ya?ml))$/;
+/** Editor settings and linter or formatter configs, which never ship. */
+const EDITOR_OR_LINTER = /^\.(vscode|idea)\/|(^|\/)\.(editorconfig|prettierrc[^/]*|eslintrc[^/]*|markdownlint[^/]*)$/;
+
+/**
+ * Whether a changed file is one no request can reach, decided by its path alone and by an allowlist, never a
+ * denylist: a migration, seed or repository script in SQL (isSqlScript: a .sql file anywhere else may be a query the
+ * app embeds or loads), GitHub-only repository files, editor settings and linter or formatter configs.
+ * Documentation and tests are not listed: the extractor drops them (extract.ts entryPointsOfFile, isIgnored and
+ * isDocumentation) before any `unmapped:` entry point is made, so none can reach this check. Nothing else
+ * qualifies, wherever it sits: code, and any config or data file (JSON, YAML, TOML, INI, XML, conf...), may be read
+ * by the app, its server or its build. The caller excludes manifests and the cut-diff marker as well.
+ */
+export function isNonServableFile(path: string): boolean {
+    return isSqlScript(path) || GITHUB_TOOLING.test(path) || EDITOR_OR_LINTER.test(path);
+}
+
+/**
+ * Whether a changed file keeps its path and its head side, read from the diff alone: not renamed (`previousPath`),
+ * not deleted or emptied (a hunk whose new side is `+0,0`), and with a patch whose changed rows can be read. A file
+ * with no patch (too large or binary for the platform to show) cannot be told apart from a deleted one, so it does
+ * not. Only such a file may count as one no request reaches: a moved or deleted file can change what the app loads.
+ */
+export function keepsItsPathAndContent(file: Pick<ChangedSource, 'patch' | 'previousPath'>): boolean {
+    if (file.previousPath || !file.patch) return false;
+    if (/^@@ -\d+(?:,\d+)? \+0,0 @@/m.test(file.patch)) return false;
+    return !!patchRowsOf(file.patch)?.some((r) => r.kind !== ' ');
+}
+
+/** A documentation file by its name: a README, a changelog, a license, a GitHub template, an agent's notes. Never a file under a served directory, except an agent's notes. */
 export function isDocumentation(path: string): boolean {
     if (GITHUB_META.test(path)) return true;
     const name = path.split('/').pop() ?? '';
+    if (AGENT_NOTES.test(name)) return true;
     return DOC_NAME.test(name) && !SERVED_DIR.test(path);
 }
 

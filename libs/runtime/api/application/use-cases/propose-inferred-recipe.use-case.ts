@@ -58,6 +58,9 @@ export class ProposeInferredRecipeUseCase {
             repoIds: await environmentRepositoryIds(this.members, product),
         });
 
+        if (product.submittedRecipe?.followDefaultBranch || product.submittedRecipe?.gitSource) {
+            throw new ConflictException(product.submittedRecipe?.gitSource ? 'Edit the YAML in the configured Git repository.' : 'The YAML already follows the default branch. Build files stay in Kodus.');
+        }
         const setup = await this.environment.setup(env);
         const recipe = setup?.recipe;
         if (!setup || !recipeOutsideRepository(recipe?.origin) || recipe?.state !== 'found' || !recipe.content || !recipe.digest) {

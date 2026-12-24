@@ -252,7 +252,7 @@ func newSpikeRun(t *testing.T, hardExpiry time.Time) *spikeRun {
 func (r *spikeRun) acquire(ctx context.Context, claim string, side protocol.Side, consumer protocol.Consumer, sha string) (*protocol.ClaimReadyBody, time.Duration, error) {
 	body := &protocol.ClaimAcquireBody{
 		Repo:  protocol.RepoRef{Provider: protocol.GitProviderGithub, FullName: "o/demo-shop", APIBase: r.gitURL},
-		OrgID: r.orgID, EnvironmentID: r.envID, ImageID: "latest", Side: side, Sha: sha, Consumer: consumer, RepoToken: "ghs_e2e",
+		OrgID: r.orgID, EnvironmentID: r.envID, ImageID: "latest", Side: side, Sha: sha, Consumer: consumer, RepoToken: ptr("ghs_e2e"),
 		Expose:        []protocol.Expose{{Service: "app", Port: 3000, Kind: protocol.ExposeKindHTTP}},
 		HardExpiresAt: protocol.FormatTime(hardFor(consumer, r.hardExpiry)), EgressAllow: krShopHosts,
 		Size: &protocol.MachineSize{MemoryMb: 4096, Cpus: 2},

@@ -1,5 +1,5 @@
 import { nulJoinedDigest, uuidV5From } from '@libs/runtime/contracts/derive-id';
-import type { ConfiguredRoles } from '@libs/runtime/contracts/environment-bindings';
+import type { ConfiguredLogins, ConfiguredRoles } from '@libs/runtime/contracts/environment-bindings';
 import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import { parseRecipe, type RecipeLogin, type RecipeRole } from '@libs/runtime/protocol/recipe';
@@ -36,9 +36,12 @@ export type RolePrepared =
     /** The probe to send: no `role`, the header set (or the probe itself when it names no role). */
     | { probe: Probe }
     /** The role could not be resolved: the probe is not sent. `failure` names the role and the reason, never the value. */
-    | { failure: string }
+    | { failure: string; /** The role's login session could not open: the Run withholds the role on both sides (never the PR's data). */ withheld?: true }
     /** The machine or the link failed: the round ends as that error. */
     | { error: EnvError };
+
+/** The sign-in step that failed, as a person counts it: the cell numbers the script's steps from 0, the account screen and this text from 1. */
+const atStep = (step: number | undefined): string => (step !== undefined ? ` at step ${step + 1}` : '');
 
 const forms = (value: string): string[] => {
     const b64 = Buffer.from(value).toString('base64');
@@ -54,18 +57,69 @@ export class RunRoles {
     private readonly cellRoles: Set<string>;
     readonly roles: Record<string, RecipeRole>;
     private readonly login: RecipeLogin | undefined;
-    constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}, login?: RecipeLogin) {
+    /** Learned-login roles (kind 'session'): the cell holds the session, the worker holds no value and no header. */
+    private readonly sessionRoles: Set<string>;
+    /** Role names defined both as a configured login and as a recipe or header role: the login won. */
+    readonly loginOverrides: string[];
+    private readonly sessionFailures = new Map<string, { code: string; step?: number }>();
+    constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}, login?: RecipeLogin, logins: ConfiguredLogins = {}) {
         this.login = login;
+        // A role name in both the environment's configured logins and the recipe's `roles:` (or the configured header roles) is a
+        // conflict: the configured login wins, explicitly. The other definition is dropped for this Run, so a probe of the role signs
+        // in through the cell's session and never through the recipe's printenv path (`loginOverrides` lists the names, for the log).
+        this.sessionRoles = new Set(Object.keys(logins));
+        this.loginOverrides = Object.keys(logins).filter((n) => Object.hasOwn(yaml, n) || Object.hasOwn(configured, n));
         // A literal email is known from the start: it is masked like any value read from a service.
         if (login && 'value' in login.email && login.email.value.length >= ROLE_VALUE_MIN_CHARS) {
             this.values.add(login.email.value);
             this.envOf.set(login.email.value, 'E2E_EMAIL');
         }
-        this.cellRoles = new Set(Object.keys(configured));
-        this.roles = { ...yaml };
-        for (const [name, { service, header, scheme }] of Object.entries(configured)) {
+        this.cellRoles = new Set(Object.keys(configured).filter((n) => !this.sessionRoles.has(n)));
+        this.roles = Object.fromEntries(Object.entries(yaml).filter(([n]) => !this.sessionRoles.has(n)));
+        for (const [name, { service, header, scheme }] of Object.entries(configured).filter(([n]) => !this.sessionRoles.has(n))) {
             this.roles[name] = { service, header, ...(scheme ? { scheme } : {}), env: 'CELL_MANAGED' };
         }
+    }
+
+    /** The roles the planner may name that the cell signs in (no header, no env). */
+    sessionRoleNames(): string[] {
+        return [...this.sessionRoles];
+    }
+
+    private sessionOpener?: (env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string) => Promise<{ ok: true } | { ok: false; code: string; step?: number }>;
+    private readonly openedSessions = new Set<string>();
+
+    /** How a login role's session opens on a claim (the stored script; login-sessions.ts). */
+    attachSessions(opener: NonNullable<RunRoles['sessionOpener']>): void {
+        this.sessionOpener = opener;
+    }
+
+    /** machine.reset drops a claim's sessions in the cell: the next probe of a login role opens it again. */
+    invalidateSessions(claimId: string): void {
+        for (const k of [...this.openedSessions]) if (k.startsWith(`${claimId}\0`)) this.openedSessions.delete(k);
+    }
+
+    /** Opens the role's session on the claim unless it is open; a failure withholds the role (both sides, as the caller decides). */
+    async ensureSession(env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string): Promise<{ ok: true } | { ok: false; code: string; step?: number }> {
+        const key = `${claimId}\0${role}`;
+        if (this.openedSessions.has(key)) return { ok: true };
+        const r = this.sessionOpener ? await this.sessionOpener(env, claimId, role, stepId) : { ok: false as const, code: 'unavailable' };
+        if (r.ok) this.openedSessions.add(key);
+        return r;
+    }
+
+    /** A login role whose session did not open on a side: withheld on both sides, with the closed code and the step. */
+    withholdSession(role: string, failure: { code: string; step?: number }): void {
+        this.sessionFailures.set(role, failure);
+    }
+
+    /** The role signed in on both claims (the precheck, after learning): a withhold recorded before its script existed no longer holds. */
+    liftSession(role: string): void {
+        this.sessionFailures.delete(role);
+    }
+
+    sessionFailureOf(role: string): { code: string; step?: number } | undefined {
+        return this.sessionFailures.get(role);
     }
 
     /** What the planner is told of the recipe's login: where it signs in and what shows once signed in. Undefined: none declared. */
@@ -198,15 +252,35 @@ export class RunRoles {
         return { probe: { ...args.probe, spec: { ...spec, login: { path, emailSelector, passwordSelector, submitSelector, signedInSelector, email: got.email, password: got.password } } } };
     }
 
+    private async prepareSessionRole(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }, name: string): Promise<RolePrepared> {
+        const failed = this.sessionFailures.get(name);
+        if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${atStep(failed.step)}): its probes were not sent on either side`, withheld: true };
+        // The cell applies the open session of this role to the request; the worker holds nothing. Each side opens the session on
+        // its OWN claim only (after a machine.reset, or for a role first used by a kept check or an intent probe): the other side's
+        // round runs beside this one and may be resetting its machine, so opening it from here would sign in against a machine
+        // about to be wiped. A failure on either side withholds the role on both for the rest of the Run; the side that failed
+        // sends no probe, so no answer signed in on one side meets a signed-out one on the other.
+        const env = args.env as Pick<EnvironmentRuntime, 'openSession'>;
+        const opened = await this.ensureSession(env, args.claimId, name, args.stepId);
+        if ('code' in opened) {
+            this.withholdSession(name, opened);
+            return { failure: `the login of role "${name}" failed (${opened.code}${atStep(opened.step)}): its probes were not sent`, withheld: true };
+        }
+        return { probe: args.probe };
+    }
+
     /**
      * The probe as the claim's cell may receive it. `stepId` is the exec's: derived by the caller from the round's, so a
      * resumed workflow reuses it. A probe that names no role is returned as it is.
      */
     async prepare(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }): Promise<RolePrepared> {
         const spec = args.probe.spec;
+        // A browser probe of a login role starts from that role's session in the cell, like an HTTP probe.
+        if (spec.kind === 'browser' && spec.role !== undefined && this.sessionRoles.has(spec.role)) return this.prepareSessionRole(args, spec.role);
         if (spec.kind === 'browser') return this.prepareBrowser(args);
         if (spec.kind !== 'http' || spec.role === undefined) return { probe: args.probe };
         const name = spec.role;
+        if (this.sessionRoles.has(name)) return this.prepareSessionRole(args, name);
         const role = this.roles[name];
         if (!role) return { failure: `role "${name}" is not declared in the recipe` };
         if (this.cellRoles.has(name)) {
@@ -225,8 +299,8 @@ export class RunRoles {
 }
 
 /** The Run's roles, or undefined when the recipe declares none. */
-export const runRolesOf = (roles: Record<string, RecipeRole> | undefined, configured?: ConfiguredRoles, login?: RecipeLogin): RunRoles | undefined =>
-    Object.keys(roles ?? {}).length || Object.keys(configured ?? {}).length || login ? new RunRoles(roles ?? {}, configured, login) : undefined;
+export const runRolesOf = (roles: Record<string, RecipeRole> | undefined, configured?: ConfiguredRoles, login?: RecipeLogin, logins?: ConfiguredLogins): RunRoles | undefined =>
+    Object.keys(roles ?? {}).length || Object.keys(configured ?? {}).length || Object.keys(logins ?? {}).length || login ? new RunRoles(roles ?? {}, configured, login, logins) : undefined;
 
 /**
  * The probe as the claim's cell may receive it, whether the Run has roles or not: without them a probe that names one

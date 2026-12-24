@@ -113,6 +113,17 @@ render() { # template out  (placeholders @@NAME@@ from the variables below)
   printf '%s\n' "$c" >"$2"
 }
 
+# The pool file: the template rendered, then its first document (the 4x32 class) appended once per other agent37 shape
+# with only its name and size changed, so each shape's pool has its class and the network list is written once.
+render_pools() { # template out
+  render "$1" "$2"
+  local cls shape; cls="$(awk '/^---$/{exit} {print}' "$2")"
+  grep -q '^name: agent37-4x32-cell$' <<<"$cls" || die "the first document of $1 is not the agent37-4x32-cell class"
+  for shape in 4x8 4x16 8x64; do
+    printf -- '---\n%s\n' "$(sed -e "s/^name: agent37-4x32-cell\$/name: agent37-$shape-cell/" -e "s/^  size: 4x32\$/  size: $shape/" <<<"$cls")" >>"$2"
+  done
+}
+
 # 1. Orgs ---------------------------------------------------------------------------------------
 if [[ -z "$ORGS" ]]; then
   if [[ $DRY -eq 1 ]]; then ORGS="00000000-0000-0000-0000-000000000000"; step "orgs: would list them from the dev DB (placeholder in the dry run)"
@@ -144,6 +155,16 @@ if [[ -z "$IMAGE_STORE" && $NO_IMAGE_STORE -eq 0 && $DRY -eq 0 ]]; then
     step "db_postgres is not running: the applied pool's image store cannot be read; pass --image-store to keep one"
   fi
 fi
+# The store by name: a seeding setup's builder reaches it through the cell's egress proxy, which refuses an IP address,
+# so an IP endpoint never gets the build cache (each export spent minutes and failed unseen). Checked after the keep
+# above, so a kept IP endpoint is caught too.
+if [[ -n "$IMAGE_STORE" ]]; then
+  STORE_NAME="${IMAGE_STORE#https://}"; STORE_NAME="${STORE_NAME%%/*}"
+  STORE_ADDR="${STORE_NAME%%:*}"
+  if [[ "$STORE_ADDR" =~ ^[0-9]+(\.[0-9]+){3}$ || "$STORE_NAME" == \[* ]]; then
+    die "--image-store must name its host, not an IP (for example https://store.${STORE_ADDR//./-}.sslip.io behind the same registry): the builder reaches the store through the cell egress proxy, which refuses IP addresses"
+  fi
+fi
 IMAGE_STORE_BLOCK=""
 if [[ -n "$IMAGE_STORE" ]]; then
   IMAGE_STORE_BLOCK="imageStore:
@@ -172,6 +193,12 @@ if [[ -n "$IMAGE_STORE" ]]; then
   [[ -n "$STORE_HOST" ]] || die "--image-store has no host"
   IMAGE_STORE_ALLOW="      # The image store (--image-store): the cell pulls and pushes the build cache there.
       - $STORE_HOST"
+  # Its address too, as for the hub above (agent37's fence matches it), unless the hub's entries already hold it.
+  STORE_IP="$(getent ahostsv4 "$STORE_HOST" 2>/dev/null | awk 'NR==1{print $1}')"
+  if [[ "$STORE_IP" =~ ^[0-9]+(\.[0-9]+){3}$ && "$STORE_IP" != "$HUB_HOST" && "      - $STORE_IP" != "$HUB_IP_ALLOW" ]]; then
+    IMAGE_STORE_ALLOW="$IMAGE_STORE_ALLOW
+      - $STORE_IP"
+  fi
 fi
 
 # 2. Dry run: render to a temp dir and stop ------------------------------------------------------
@@ -179,7 +206,7 @@ if [[ $DRY -eq 1 ]]; then
   OUT="$(mktemp -d)"
   render "$TPL/compose.fleet.yml.tmpl" "$OUT/compose.fleet.yml"
   render "$TPL/compose.web-origin.yml.tmpl" "$OUT/compose.web-origin.yml"
-  render "$TPL/$POOL_TPL" "$OUT/$POOL_NAME.yaml"
+  render_pools "$TPL/$POOL_TPL" "$OUT/$POOL_NAME.yaml"
   step "dry run: rendered to $OUT (compose.fleet.yml, compose.web-origin.yml, $POOL_NAME.yaml); nothing else was touched"
   echo "would: 1. write $FLEET_DIR/provider.env (mode 600) with the agent37 key from ${A37_KEY_FILE:-AGENT37_API_KEY}"
   echo "would: 2. run scripts/runtime/dev-ca.sh .runtime-certs (hub SAN $PUBLIC_HOST) if the certs are missing or the host changed"
@@ -230,7 +257,8 @@ fi
 # is encrypted under the unseal key it holds).
 # Rerun as well when the server half is missing: an earlier layout kept it (the ops-admin AppRole included) under .runtime-certs,
 # and when api.env still names the API's variables RUNTIME_OPENBAO_* (they are API_RUNTIME_OPENBAO_* now).
-if [[ -f "$CERTS/openbao/api.env" && -f "$ROOT/.runtime-openbao/unseal.key" ]] && grep -q '^API_RUNTIME_OPENBAO_ADDR=' "$CERTS/openbao/api.env"; then step "OpenBao material already present"
+# And when the hub's AppRole is still in the directory every service mounts (it is in .runtime-openbao/hub now, runtime-hub's alone).
+if [[ -f "$CERTS/openbao/api.env" && -f "$ROOT/.runtime-openbao/unseal.key" && -f "$ROOT/.runtime-openbao/hub/hub-secret-id" && ! -e "$CERTS/openbao/hub-secret-id" ]] && grep -q '^API_RUNTIME_OPENBAO_ADDR=' "$CERTS/openbao/api.env"; then step "OpenBao material already present"
 else step "generating the OpenBao material"; "$ROOT/scripts/runtime/dev-openbao.sh" "$CERTS"; fi
 
 # 5. Compose overrides and pool file ----------------------------------------------------------------
@@ -238,7 +266,7 @@ step "writing the compose overrides and the pool file (agent37, base $CELL_BASE)
 render "$TPL/compose.fleet.yml.tmpl" "$FLEET_DIR/compose.fleet.yml"
 render "$TPL/compose.web-origin.yml.tmpl" "$FLEET_DIR/compose.web-origin.yml"
 mkdir -p "$CERTS/pools"
-render "$TPL/$POOL_TPL" "$CERTS/pools/$POOL_NAME.yaml"
+render_pools "$TPL/$POOL_TPL" "$CERTS/pools/$POOL_NAME.yaml"
 [[ -f .env ]] || { [[ -f .env.example ]] && cp .env.example .env && step "created .env from .env.example"; }
 if [[ $SKIP_LLM -eq 1 ]]; then step "LLM preflight skipped: the org needs a working BYOK model"; else llm_preflight; fi
 

@@ -1,0 +1,21 @@
+{
+  "source": "a github.com test repository, PR #2 (2026-12-17): the lower stacked branch was rewritten under an approved PR",
+  "reviews": [
+    {
+      "id": 6391899949,
+      "state": "DISMISSED",
+      "submitted_at": "2026-12-17T13:13:38Z",
+      "commit_id": "c0490436f6e250f5063b6e10ffe7fc88e6b6b637"
+    }
+  ],
+  "timeline": [
+    {
+      "event": "review_dismissed",
+      "dismissed_review": {
+        "state": "approved",
+        "review_id": 6391899949,
+        "dismissal_message": "The merge-base changed after approval."
+      }
+    }
+  ]
+}

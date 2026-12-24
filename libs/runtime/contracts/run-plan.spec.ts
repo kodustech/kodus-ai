@@ -1,4 +1,4 @@
-import { checkPlanSubmission, validUnreachableTargets } from './run-plan';
+import { checkPlanSubmission, RUN_PLAN_LIMITS, RunPlanRequestSchema, RunPlanResponseSchema, validUnreachableTargets } from './run-plan';
 
 const scope = { mapped: ['POST /orders'], unmappedFiles: [] };
 const probe = {
@@ -344,5 +344,78 @@ describe('a probe whose labels were written inside it', () => {
         const plan = checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', probe: { ...declared, owner: 'x' } }] }, viaScope);
         expect(plan.probes).toEqual([]);
         expect(plan.rejected[0].reason).toContain('Unrecognized key');
+    });
+});
+
+describe('the closed cause of a cannotProve entry', () => {
+    const scoped = { mapped: ['POST /orders'], unmappedFiles: ['scripts/grants.sql'] };
+
+    it('keeps job_only, the cause for code only a queue, webhook, scheduled job or LLM call reaches', () => {
+        const plan = checkPlanSubmission(
+            { probes: [], cannotProve: ['POST /orders: only the queue consumer runs it'], cannotProveCauses: [{ entryPoint: 'POST /orders', cause: 'job_only' }] },
+            scoped,
+        );
+        expect(plan.declinedCauses).toEqual([{ entryPoint: 'POST /orders', cause: 'job_only' }]);
+    });
+
+    it('keeps a known cause for an entry point or unmapped file of the diff, once each (any cause but no_request_reaches wins), and drops anything else', () => {
+        const plan = checkPlanSubmission(
+            {
+                probes: [],
+                cannotProve: ['scripts/grants.sql: a SQL script no request runs', 'POST /orders: no test login'],
+                cannotProveCauses: [
+                    { file: 'scripts/grants.sql', cause: 'no_request_reaches' },
+                    { file: 'scripts/grants.sql', cause: 'other' },
+                    { entryPoint: 'POST /orders', cause: 'needs_login' },
+                    { file: 'scripts/other.sql', cause: 'no_request_reaches' },
+                    { file: 'scripts/grants.sql', cause: 'harmless' },
+                ],
+            },
+            scoped,
+        );
+        expect(plan.declinedCauses).toEqual([
+            { entryPoint: 'unmapped:scripts/grants.sql', cause: 'other' },
+            { entryPoint: 'POST /orders', cause: 'needs_login' },
+        ]);
+        // The free text stays for the comment.
+        expect(plan.cannotProve).toEqual(['scripts/grants.sql: a SQL script no request runs', 'POST /orders: no test login']);
+    });
+
+    it('reads the causes back from the plan the API shows the worker', () => {
+        const plan = checkPlanSubmission({ probes: [], cannotProve: ['scripts/grants.sql: no request'], declinedCauses: [{ entryPoint: 'unmapped:scripts/grants.sql', cause: 'no_request_reaches' }] }, scoped);
+        expect(plan.declinedCauses).toEqual([{ entryPoint: 'unmapped:scripts/grants.sql', cause: 'no_request_reaches' }]);
+    });
+
+    it('is none when the planner gave none', () => {
+        expect(checkPlanSubmission({ probes: [], cannotProve: ['scripts/grants.sql: no request'] }, scoped).declinedCauses).toEqual([]);
+    });
+
+    it.each([
+        ['after', [{ file: 'scripts/grants.sql', cause: 'no_request_reaches' }, { entryPoint: 'unmapped:scripts/grants.sql', cause: 'could_not_trace' }]],
+        ['before', [{ file: 'scripts/grants.sql', cause: 'could_not_trace' }, { file: 'scripts/grants.sql', cause: 'no_request_reaches' }]],
+    ])('a conflicting cause given %s no_request_reaches wins: the planner was not sure no request reaches it', (_order, causes) => {
+        const plan = checkPlanSubmission({ probes: [], cannotProve: ['scripts/grants.sql: no request'], cannotProveCauses: causes }, scoped);
+        expect(plan.declinedCauses).toEqual([{ entryPoint: 'unmapped:scripts/grants.sql', cause: 'could_not_trace' }]);
+    });
+
+    it('a conflicting cause still counts after the list is full', () => {
+        const files = Array.from({ length: 60 }, (_, i) => `scripts/s${i}.sql`);
+        const causes = [...files.map((file) => ({ file, cause: 'no_request_reaches' })), { file: 'scripts/s0.sql', cause: 'other' }];
+        const plan = checkPlanSubmission({ probes: [], cannotProve: files.map((f) => `${f}: no request`), cannotProveCauses: causes }, { mapped: [], unmappedFiles: files });
+        expect(plan.declinedCauses).toHaveLength(50);
+        expect(plan.declinedCauses[0]).toEqual({ entryPoint: 'unmapped:scripts/s0.sql', cause: 'other' });
+    });
+});
+
+describe('commands on the base machine a plan may run', () => {
+    const body = (execLeft: number) => ({ runId: '11111111-1111-4111-8111-111111111111', round: 0, entryPoints: [], changedPaths: [], diff: '', targets: [], execLeft, observations: [] });
+    const explore = (n: number) => ({ status: 'explore', commands: Array.from({ length: n }, (_, i) => `wget -qO- http://localhost:3000/r${i}`), usage: { inputTokens: 0, outputTokens: 0 }, steps: 1 });
+
+    it('allows 8 over the plan (5 left too few to try the route that runs the change), never more', () => {
+        expect(RUN_PLAN_LIMITS.maxExplore).toBe(8);
+        expect(RunPlanRequestSchema.safeParse(body(8)).success).toBe(true);
+        expect(RunPlanRequestSchema.safeParse(body(9)).success).toBe(false);
+        expect(RunPlanResponseSchema.safeParse(explore(8)).success).toBe(true);
+        expect(RunPlanResponseSchema.safeParse(explore(9)).success).toBe(false);
     });
 });

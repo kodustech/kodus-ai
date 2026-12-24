@@ -41,12 +41,17 @@ type boundSecret struct {
 // review). See readHostSecrets for a secret the store cannot read.
 //
 // Residual risk, not closed here:
-//   - the mask covers the spellings redact.Variants knows (plain, base64 at
-//     any alignment, percent, hex, JSON escapes). A value the host transforms
-//     otherwise (hashed, encrypted, compressed in a format the transport does
-//     not undo, reversed, split across fields or across encodings) reaches
-//     the VM as the host returns it;
+//   - the mask covers the spellings package redact knows (plain, one case,
+//     base64 at any alignment, hex, the common percent encoders with a
+//     space as %20 or as a plus sign, the common JSON writers). A value the
+//     host transforms
+//     otherwise (HTML entities, mixed case, hashed, encrypted, compressed in
+//     a format the transport does not undo, reversed, split across fields or
+//     across encodings) reaches the VM as the host returns it;
 //   - a deleted secret (ErrVaultDenied) has no value to mask with;
+//   - a value cut in pieces cannot be matched, so a request to a host with
+//     a readable secret goes out without Range or If-Range, and a 206 the
+//     host answers anyway is refused (relay);
 //   - the swap goes into any header, not only Authorization: the policy's
 //     Secret carries no header name to restrict it to, so a placeholder in a
 //     header the host stores is the way a value gets stored at all;
@@ -94,6 +99,9 @@ func (in *Injector) proxyWithSecrets(w http.ResponseWriter, r *http.Request, inf
 	for k, vs := range r.Header {
 		if hopByHop[http.CanonicalHeaderKey(k)] || strings.EqualFold(k, "Accept-Encoding") {
 			continue // the mask reads plain bytes: the transport picks the encoding
+		}
+		if len(values) > 0 && (strings.EqualFold(k, "Range") || strings.EqualFold(k, "If-Range")) {
+			continue // the mask matches a whole value: a host that echoes one is never asked for a piece of it
 		}
 		swapped := make([]string, 0, len(vs))
 		for _, v := range vs {

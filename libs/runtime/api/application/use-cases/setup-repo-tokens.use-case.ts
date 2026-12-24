@@ -23,6 +23,7 @@ import {
     type ProductEnvironmentStore,
     type RuntimeApiConfig,
     type RuntimeEnvironmentSetupReader,
+    type RepoCheckout,
     type RuntimeRepoTokenIssuer,
 } from '../../domain/ports';
 import { RUNTIME_SETUP_CALL_COUNTER, type SetupCallCounter } from '../../domain/setup-calls';
@@ -126,9 +127,9 @@ export class RuntimeSetupRepoTokensUseCase {
         }
 
         const orgTeam = { organizationId: claims.organizationId, teamId: claims.teamId };
-        const mint = async (repositoryId: string, repositoryName: string) => {
+        const mint = async (repositoryId: string, repositoryName: string, checkout?: RepoCheckout) => {
             try {
-                return sealForRuntime(this.config, await this.repoTokens.issue({ ...orgTeam, repositoryId, repositoryName }), claims.setupKey);
+                return sealForRuntime(this.config, await this.repoTokens.issue({ ...orgTeam, repositoryId, repositoryName, ...(checkout ? { checkout } : {}) }), claims.setupKey);
             } catch (e) {
                 // The issuer's own refusals are product-authored; anything else may carry request details, so only its name rides along.
                 const context = { ...meta, repositoryId, errorName: errorNameOf(e) };
@@ -137,7 +138,10 @@ export class RuntimeSetupRepoTokensUseCase {
             }
         };
 
-        const repoToken = await mint(product.repositoryId, product.repositoryName);
+        // The environment's own repository, with the submodules its recipe lists at the setup's commit. The setup is still
+        // running (setupCanBoot), so its commit and recipe are handed over without its state: the issuer reads a record that
+        // carries a state as a serving one, active only, as the setup requester's `{ sha }` for the first boot.
+        const repoToken = await mint(product.repositoryId, product.repositoryName, setup.sha ? { commits: [setup.sha], setup: { sha: setup.sha, recipe: setup.recipe } } : undefined);
         // The members this setup boots that are still in the environment; one removed since gets none (its claim is refused, naming it).
         const booted = (setup.workspace ?? []).filter((r) => r.role === 'member' && r.repositoryId !== product.repositoryId);
         const workspace: NonNullable<SetupRepoTokensResponse['workspace']> = [];

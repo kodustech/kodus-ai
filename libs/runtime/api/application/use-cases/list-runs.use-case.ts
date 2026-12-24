@@ -4,8 +4,9 @@ import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/pe
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import type { RuntimeRunProjection } from '@libs/runtime/run';
+import { testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 
-import { listRunSummaries, RUNTIME_RUN_PROJECTION_STORE, type RunSummaryReader } from '../../domain/ports';
+import { listRunSummaries, RUNTIME_RUN_PROJECTION_STORE, type RunReportEachFields, type RunSummaryReader } from '../../domain/ports';
 import type { RuntimeRunCost } from '../../domain/run-cost';
 import { RuntimeEnvironmentMembers } from '../environment-members.service';
 import { RuntimeRunCostService } from '../run-cost.service';
@@ -26,6 +27,11 @@ export interface RuntimeRunSummary {
     verdictState?: RuntimeRunProjection['verdictState'];
     phase?: string;
     check: { conclusion: string; title: string };
+    /**
+     * The PR's entry points a probe compared on both versions (testedEntryPointCount), as the Run page and the
+     * pull requests list count them: a partly tested Run at 0 reads "Nothing tested".
+     */
+    tested: number;
     cellOwner?: RuntimeRunProjection['cellOwner'];
     requestedAt: string;
     finishedAt?: string;
@@ -46,6 +52,7 @@ export const toRunSummary = (r: RuntimeRunProjection, cost?: RuntimeRunCost): Ru
     verdictState: r.verdictState,
     phase: r.phase,
     check: publicRunCheck(r),
+    tested: testedEntryPointCount([...(r.findings ?? []), ...(r.probes ?? [])]),
     cellOwner: r.cellOwner,
     requestedAt: r.requestedAt,
     finishedAt: r.finishedAt,
@@ -56,6 +63,8 @@ const MAX_LIMIT = 200;
 
 /** The fields of the report a summary and its cost read: the rest (findings, probes, steps) stays in the store. */
 export const RUN_SUMMARY_REPORT_FIELDS = ['prTitle', 'check', 'reason', 'cellOwner', 'bootingAt'] as const;
+/** Of each finding and probe, the two keys the tested count reads: their evidence stays in the store. */
+export const RUN_SUMMARY_EACH_FIELDS: RunReportEachFields = { findings: ['entryPoint', 'verdict'], probes: ['entryPoint', 'verdict'] };
 
 /** GET /runtime/runs?repositoryId=&prNumber= — Runs of the caller's org, cut to the repos the caller can read. */
 @Injectable()
@@ -107,7 +116,7 @@ export class ListRuntimeRunsUseCase {
                 resource: ResourceType.RuntimeRun,
                 repoIds: [input.repositoryId],
             });
-            const runs = await listRunSummaries(this.runs, { organizationId, repositoryId: input.repositoryId, prNumber, limit }, RUN_SUMMARY_REPORT_FIELDS);
+            const runs = await listRunSummaries(this.runs, { organizationId, repositoryId: input.repositoryId, prNumber, limit }, RUN_SUMMARY_REPORT_FIELDS, RUN_SUMMARY_EACH_FIELDS);
             const scope = this.members ? await this.authorization.getRepositoryScope({ user: input.user, action: Action.Read, resource: ResourceType.RuntimeRun }) : null;
             return this.withCost(await this.readable(organizationId, runs, scope));
         }
@@ -119,7 +128,7 @@ export class ListRuntimeRunsUseCase {
         });
         if (scope !== null && scope.length === 0) return [];
         // The repository scope goes into the query: cutting the org's latest Runs would hide a scoped user's own.
-        const runs = await listRunSummaries(this.runs, { organizationId, limit, ...(scope === null ? {} : { repositoryIds: scope }) }, RUN_SUMMARY_REPORT_FIELDS);
+        const runs = await listRunSummaries(this.runs, { organizationId, limit, ...(scope === null ? {} : { repositoryIds: scope }) }, RUN_SUMMARY_REPORT_FIELDS, RUN_SUMMARY_EACH_FIELDS);
         return this.withCost(await this.readable(organizationId, runs, scope));
     }
 }

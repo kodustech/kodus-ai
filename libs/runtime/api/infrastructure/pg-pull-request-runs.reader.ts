@@ -19,10 +19,11 @@ export const PULL_REQUEST_REPORT_FIELDS = {
     probes: ['probeId', 'entryPoint', 'verdict', 'intent', 'findingKind'],
     reproductionProbes: ['probeId', 'purpose'],
     bootFailure: ['side'],
+    check: ['conclusion', 'title'],
 } as const;
 
-/** These keys of each object of the jsonb array at `path`, in order; null when it is not an array. */
-const pickEach = (path: string, keys: readonly string[]) =>
+/** These keys of each object of the jsonb array at `path`, in order; null when it is not an array. `path` and `keys` are code, never input. */
+export const pickEach = (path: string, keys: readonly string[]) =>
     `CASE WHEN jsonb_typeof(${path}) = 'array' THEN (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(${keys
         .map((k) => `'${k}', e.v->'${k}'`)
         .join(', ')})) ORDER BY e.n), '[]'::jsonb) FROM jsonb_array_elements(${path}) WITH ORDINALITY AS e(v, n)) END`;
@@ -37,6 +38,7 @@ const SELECT = [
     `${pickEach(`report->'probes'`, F.probes)} AS probes`,
     `${pickEach(`report->'reproduction'->'probes'`, F.reproductionProbes)} AS reproduction_probes`,
     `${pickOne(`report->'bootFailure'`, F.bootFailure)} AS boot_failure`,
+    `${pickOne(`report->'check'`, F.check)} AS run_check`,
 ].join(',\n       ');
 
 /** Reads runtime.runtime_runs and runtime.runtime_environment_setups for the pull requests screens; never writes. */
@@ -72,7 +74,7 @@ export class PgPullRequestRunsReader implements PullRequestRunsReader {
             { timeoutMs: READ_TIMEOUT_MS },
         );
         return res.rows.map((row) => {
-            const { findings, probes, reproduction_probes, boot_failure, ...columns } = row;
+            const { findings, probes, reproduction_probes, boot_failure, run_check, ...columns } = row;
             const run = RUN_COLUMNS.read({ ...columns, report: null }) as unknown as PullRequestRunRecord;
             return {
                 ...run,
@@ -80,6 +82,7 @@ export class PgPullRequestRunsReader implements PullRequestRunsReader {
                 ...(probes ? { probes } : {}),
                 ...(reproduction_probes ? { reproduction: { probes: reproduction_probes } } : {}),
                 ...(boot_failure ? { bootFailure: boot_failure } : {}),
+                ...(run_check ? { check: run_check } : {}),
             };
         });
     }

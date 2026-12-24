@@ -20,6 +20,7 @@ The one adapter to the `docker` binary on the cell's host. `drivers/dockergvisor
 - Which compose file is allowed: `internal/compose/sandbox`. What a driver does with these calls: `internal/drivers/*`.
 
 ## Rules and limits
+- A service image is pulled only from a registry whose host answers at public addresses (`registryIsPublic`, `ErrRegistryInside`; `netguard.RefusedDestination` judges each answer, Docker Hub is not looked up). The daemon resolves the name again, so a name that changes its answer between the two lookups is not covered, nor where a registry redirects the daemon.
 - A command never inherits the cell's environment unless the caller hands one: compose would interpolate `${VAR}` from it (`TestCommandsDoNotSeeTheCellsEnvironment`).
 - Output read into memory is bounded (`maxStdout`); an error carries only a redacted tail of stderr (`redact`, `TestErrorsCarryARedactedTailOfStderr`).
 - What a build leaves is untrusted: a tarball naming another image is refused before `docker load`, and a built digest is parsed as untrusted text.
@@ -47,6 +48,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/composecmd`](../composecmd/AGENTS.md)
 - [`apps/runtime-cell/internal/driver`](../driver/AGENTS.md)
 - [`apps/runtime-cell/internal/kodyexec`](../kodyexec/AGENTS.md)
+- [`apps/runtime-cell/internal/netguard`](../netguard/AGENTS.md)
 - [`apps/runtime-cell/internal/redact`](../redact/AGENTS.md)
 
 Imported by:

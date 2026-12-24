@@ -355,3 +355,12 @@ describe("RepositoryRecipe", () => {
         expect(container).toBeEmptyDOMElement();
     });
 });
+
+it("does not offer a PR to publish a tracked recipe and managed files", () => {
+    const tracked = {
+        ...env(setup({}, { origin: "submitted" })),
+        recipe: { content: CONTENT, followDefaultBranch: true },
+    };
+    const { container } = render(<InferredRecipe env={tracked} canPropose />);
+    expect(container).toBeEmptyDOMElement();
+});

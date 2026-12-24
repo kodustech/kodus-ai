@@ -12,6 +12,7 @@ import { SSOConfigModel } from './repositories/ssoConfig.model';
 import { SSOConfigRepository } from './repositories/ssoConfig.repository';
 import { SSOTestSessionModel } from './repositories/ssoTestSession.model';
 import { SSOTestSessionRepository } from './repositories/ssoTestSession.repository';
+import { SamlAssertionLedgerService } from './services/saml-assertion-ledger.service';
 import { SSODomainVerificationService } from './services/sso-domain-verification.service';
 import { SSOConfigService } from './services/ssoConfig.service';
 import { SSOTestSessionService } from './services/sso-test-session.service';
@@ -30,6 +31,7 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
     ],
     providers: [
         SamlStrategy,
+        SamlAssertionLedgerService,
         SamlAuthGuard,
         SSOTestSessionService,
         SSODomainVerificationService,

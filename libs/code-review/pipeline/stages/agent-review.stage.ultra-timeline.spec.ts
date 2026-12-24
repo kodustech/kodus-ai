@@ -10,7 +10,7 @@ jest.mock('@libs/llm/managed-slot', () => {
 const makeStage = (automationExecutionService: any) =>
     new AgentReviewStage(
         automationExecutionService,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         { execute: jest.fn() } as any,
         { runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()) } as any,
         { generateContext: jest.fn(), generateContextLegacy: jest.fn() } as any,

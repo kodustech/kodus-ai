@@ -44,6 +44,98 @@ func TestABuildIsStoppedOnceTheDiskIsUnderTheMarginAboveTheFloor(t *testing.T) {
 	}
 }
 
+// An incremental setup on a host made from a template went under the margin
+// and was stopped within one tick, while the fstrim the agent's watchdog ran
+// seconds later gave Docker's disk 15-20 GB back (what the build had deleted
+// inside the work file): every push setup of a busy main died at
+// disk_capacity and the template stopped following main. Now the watch trims
+// first, and a build whose disk the trim frees runs on without a reclaim.
+func TestABuildUnderTheMarginRunsOnWhenTheTrimFreesTheDisk(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	var free, reclaims, trims atomic.Int64
+	free.Store(100 << 30)
+	d.hooksForTest().freeBytes = func(string) (int64, error) { return free.Load(), nil }
+	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
+	d.hooksForTest().reclaimDisk = func() error { reclaims.Add(1); return nil }
+	d.cfg.DiskTrim = func(context.Context) (uint64, error) {
+		trims.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		free.Store(30 << 30)
+		return 20 << 30, nil
+	}
+	f := &fillingBuilder{memDocker: docker, fill: func(b dockercli.BuildRun) string {
+		free.Store(9 << 30)
+		return filepath.Join(b.Out, "small")
+	}}
+	d.d = f
+	_, _, err := d.runBuild(context.Background(), machine("claim-fill", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}, "kodus-build/m-api:claim", "net", "resolv", bakeSubnet, nil)
+	if errors.Is(err, driver.ErrDiskCapacity) || f.stopped {
+		t.Fatalf("err %v, stopped while it ran %v", err, f.stopped)
+	}
+	if trims.Load() != 1 || reclaims.Load() != 0 {
+		t.Fatalf("trims %d, reclaims %d, want 1 and 0", trims.Load(), reclaims.Load())
+	}
+}
+
+// What the trim does not give back, the reclaim may: the template's tarballs
+// of images Docker already loaded, exported caches, idle states.
+func TestABuildUnderTheMarginRunsOnWhenTheReclaimFreesTheDisk(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	var free, reclaims, trims atomic.Int64
+	free.Store(100 << 30)
+	d.hooksForTest().freeBytes = func(string) (int64, error) { return free.Load(), nil }
+	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
+	d.cfg.DiskTrim = func(context.Context) (uint64, error) { trims.Add(1); return 0, nil }
+	d.hooksForTest().reclaimDisk = func() error {
+		if trims.Load() != 1 {
+			t.Errorf("reclaim ran after %d trims, want after the first", trims.Load())
+		}
+		reclaims.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		free.Store(40 << 30)
+		return nil
+	}
+	f := &fillingBuilder{memDocker: docker, fill: func(b dockercli.BuildRun) string {
+		free.Store(9 << 30)
+		return filepath.Join(b.Out, "small")
+	}}
+	d.d = f
+	_, _, err := d.runBuild(context.Background(), machine("claim-fill", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}, "kodus-build/m-api:claim", "net", "resolv", bakeSubnet, nil)
+	if errors.Is(err, driver.ErrDiskCapacity) || f.stopped {
+		t.Fatalf("err %v, stopped while it ran %v", err, f.stopped)
+	}
+	if reclaims.Load() != 1 {
+		t.Fatalf("reclaims %d, want 1", reclaims.Load())
+	}
+}
+
+// Under halfway between the floor and the margin there is no time to wait for
+// a reclaim: the build that wrote the most is stopped at once, so its claim
+// takes the disk_capacity and the agent's floor watchdog stops no other one.
+func TestABuildNearTheFloorIsStoppedWithoutWaitingForAReclaim(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	var free, reclaims atomic.Int64
+	free.Store(100 << 30)
+	d.hooksForTest().freeBytes = func(string) (int64, error) { return free.Load(), nil }
+	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
+	d.hooksForTest().reclaimDisk = func() error { reclaims.Add(1); return nil }
+	f := &fillingBuilder{memDocker: docker, fill: func(b dockercli.BuildRun) string {
+		free.Store(7 << 30)
+		return filepath.Join(b.Out, "small")
+	}}
+	d.d = f
+	_, _, err := d.runBuild(context.Background(), machine("claim-fill", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}, "kodus-build/m-api:claim", "net", "resolv", bakeSubnet, nil)
+	if !errors.Is(err, driver.ErrDiskCapacity) || !f.stopped {
+		t.Fatalf("err %v, stopped while it ran %v", err, f.stopped)
+	}
+	if reclaims.Load() != 0 {
+		t.Fatalf("reclaims %d, want none", reclaims.Load())
+	}
+}
+
 // A claim is not created on a disk under the margin: microvm refused one its
 // disk could not hold, docker-gvisor admitted every claim.
 func TestAWorkloadIsNotCreatedOnADiskUnderTheMargin(t *testing.T) {
@@ -193,6 +285,9 @@ func TestUnderTheMarginOnlyTheBuildThatWroteTheMostIsStopped(t *testing.T) {
 	d, docker := bakeDriver(t)
 	d.cfg.DiskMinFreeBytes = 5 << 30
 	d.cfg.MaxBuilds = 2
+	// Simulate an admission reclaim that cannot finish until both builds return.
+	d.bakeCleanup.done = make(chan struct{})
+	defer close(d.bakeCleanup.done)
 	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
 	work := d.workDir()
 	// The disk is short while the big build's fill is on it.
@@ -257,4 +352,63 @@ func TestTheDiskWatchdogNeverPrunesTheHostsBuildCacheItDoesNotOwn(t *testing.T) 
 	if n != 1 {
 		t.Fatalf("a host the operator gave the cell alone: %d prunes, want 1", n)
 	}
+}
+
+func TestAdmissionsShareReclaimBeyondTheFirstClaimsDeadline(t *testing.T) {
+	d, _ := bakeDriver(t)
+	started, resume := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		first <- d.waitForBakeReclaim(ctx, func() bool {
+			close(started)
+			<-resume
+			return false
+		})
+	}()
+	<-started
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		close(resume)
+		t.Fatalf("first admission: %v", err)
+	}
+	var free atomic.Bool
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	d.hooksForTest().freeBytes = func(string) (int64, error) {
+		if free.Load() {
+			return 50 << 30, nil
+		}
+		return 9 << 30, nil
+	}
+	// The second admission must wait on the existing driver task. Signal
+	// when it enters the select so the test needs no scheduler sleeps.
+	joined := make(chan struct{})
+	second := make(chan error, 1)
+	go func() { second <- d.diskShort(&admissionWaitContext{Context: context.Background(), joined: joined}) }()
+	select {
+	case <-joined:
+	case err := <-second:
+		close(resume)
+		t.Fatalf("second returned before cleanup: %v", err)
+	case <-time.After(5 * time.Second):
+		close(resume)
+		t.Fatal("second admission stalled")
+	}
+	free.Store(true)
+	close(resume)
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type admissionWaitContext struct {
+	context.Context
+	joined chan struct{}
+	once   sync.Once
+}
+
+func (c *admissionWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.joined) })
+	return c.Context.Done()
 }

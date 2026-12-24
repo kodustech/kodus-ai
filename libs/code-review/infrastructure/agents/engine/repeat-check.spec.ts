@@ -1,3 +1,4 @@
+import { KodusCompletionUnconfirmed } from '@libs/llm/providers/kodus/route-error';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { LLM } from '@libs/llm/llm';
@@ -47,6 +48,116 @@ jest.mock('@libs/llm/managed-slot', () => ({
 const hasManagedModelKeyMock = hasManagedModelKey as jest.Mock;
 
 const slot = { provider: 'openai', model: 'm' } as unknown as NormalizedModel;
+
+it.each([502, 503, 'reset', 'outage'])(
+    'suppresses a rephrased duplicate through the real gateway after %s',
+    async (failure) => {
+        const env = process.env;
+        const original = global.fetch;
+        const model = 'deepseek-v4.1-flash-1214';
+        process.env = {
+            ...env,
+            API_KODUS_PROVIDER_MODELS: model,
+            API_KODUS_PROVIDER_SILK_API_KEY: 'fixture',
+            API_KODUS_PROVIDER_REFUSELESS_API_KEY: '',
+        };
+        const completions: string[] = [];
+        const outage = failure === 'outage';
+        if (outage)
+            jest.useFakeTimers({
+                doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+            });
+        try {
+            global.fetch = async (url, init) => {
+                if (String(url).endsWith('/models'))
+                    return Response.json({
+                        data: [
+                            {
+                                id: model,
+                                pricing: {
+                                    prompt: '0.00000008',
+                                    completion: '0.00000024',
+                                    input_cache_read: '0.000000006',
+                                },
+                            },
+                        ],
+                    });
+                completions.push(String(url));
+                if (outage && completions.length <= 5)
+                    return new Response(null, { status: 503 });
+                if (completions.length === 1) {
+                    if (failure === 'reset')
+                        throw Object.assign(new Error('reset'), {
+                            code: 'ECONNRESET',
+                        });
+                    return new Response(null, { status: Number(failure) });
+                }
+                if (outage)
+                    await new Promise((resolve) => setTimeout(resolve, 20000));
+                const messages = JSON.parse(String(init?.body)).messages;
+                const prompt = messages.at(-1).content as string;
+                const verdicts = Array.from(
+                    prompt.matchAll(/<Finding n="(\d+)">/g),
+                    ([, n]) => ({
+                        finding: Number(n),
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    }),
+                );
+                return Response.json({
+                    id: 'retry',
+                    object: 'chat.completion',
+                    created: 1,
+                    model,
+                    choices: [
+                        {
+                            index: 0,
+                            message: {
+                                role: 'assistant',
+                                content: JSON.stringify({ verdicts }),
+                            },
+                            finish_reason: 'stop',
+                        },
+                    ],
+                    usage: {
+                        prompt_tokens: 10,
+                        completion_tokens: 5,
+                        total_tokens: 15,
+                    },
+                });
+            };
+            const finding = {
+                label: 'bug',
+                relevantFile: 'src/retry.ts',
+                suggestionContent: 'Retries never execute.',
+            };
+            const findings = Array.from(
+                { length: outage ? 25 : 1 },
+                (_, n) => ({
+                    ...finding,
+                    suggestionContent: finding.suggestionContent + ' Case ' + n,
+                }),
+            );
+            const pending = checkRepeats(findings, [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: { provider: 'kodus', model } as NormalizedModel,
+            });
+            if (outage) await jest.advanceTimersByTimeAsync(210000);
+            const result = await pending;
+            expect(completions).toEqual(
+                Array(outage ? 14 : 2).fill(
+                    'https://api.silkcompute.com/chat/completions',
+                ),
+            );
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual(findings);
+        } finally {
+            if (outage) jest.useRealTimers();
+            global.fetch = original;
+            process.env = env;
+        }
+    },
+);
 
 describe('repeatCandidates', () => {
     it('offers earlier comments on the same file, of the same rule anywhere, and with the same code anywhere', () => {
@@ -386,6 +497,91 @@ describe('occurrenceKeys', () => {
                 bugComment,
             ),
         ).toBe(false);
+    });
+});
+
+describe('repeat check: places listed under "Also found in"', () => {
+    const grouped = earlier({
+        suggestionId: 'grouped',
+        relevantFile: 'src/a.ts',
+        label: 'kody_rules',
+        brokenKodyRulesIds: ['rule-x'],
+        suggestionContent:
+            'Validate the input.\n\n**Also found in:**\n- `src/b.ts:76-76`\n',
+    });
+    const finding: RepeatCheckFinding = {
+        label: 'kody_rules',
+        brokenKodyRulesIds: ['rule-x'],
+        relevantFile: 'src/b.ts',
+        relevantLinesStart: 76,
+        relevantLinesEnd: 76,
+        suggestionContent: 'Validate the input.',
+    };
+
+    it('ranks a comment that listed the finding file ahead of the same rule elsewhere', () => {
+        const others = Array.from({ length: 14 }, (_, i) =>
+            earlier({
+                suggestionId: `rule-${i}`,
+                relevantFile: `src/x${i}.ts`,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-x'],
+            }),
+        );
+        const ids = repeatCandidates(finding, [...others, grouped]).map(
+            (c) => c.suggestionId,
+        );
+        expect(ids[0]).toBe('grouped');
+    });
+
+    const earlierBlock = (prompt: string) =>
+        prompt
+            .slice(
+                prompt.indexOf('  <Earlier id="grouped">'),
+                prompt.indexOf('  </Earlier>'),
+            )
+            .split('\n');
+
+    it('shows the listed places as part of where the earlier comment is', () => {
+        const prompt = buildRepeatCheckPrompt([
+            { finding, candidates: [grouped] },
+        ]);
+        const block = earlierBlock(prompt);
+        expect(block.slice(1, 3)).toEqual([
+            '  Where: src/a.ts:10-10',
+            '  Also covers: src/b.ts:76-76',
+        ]);
+        expect(block.find((line) => line.startsWith('  Comment:'))).toBe(
+            '  Comment: Validate the input.',
+        );
+    });
+
+    // A finding with no line is listed by its file alone (kody-rules-merge).
+    it('keeps a place listed by its file alone', () => {
+        const fileOnly = earlier({
+            ...grouped,
+            suggestionContent:
+                'Validate the input.\n\n**Also found in:**\n- `src/b.ts`\n',
+        });
+        const ids = repeatCandidates(
+            { ...finding, relevantLinesStart: undefined },
+            [
+                ...Array.from({ length: 14 }, (_, i) =>
+                    earlier({
+                        suggestionId: `rule-${i}`,
+                        relevantFile: `src/x${i}.ts`,
+                        label: 'kody_rules',
+                        brokenKodyRulesIds: ['rule-x'],
+                    }),
+                ),
+                fileOnly,
+            ],
+        ).map((c) => c.suggestionId);
+        expect(ids[0]).toBe('grouped');
+        expect(
+            earlierBlock(
+                buildRepeatCheckPrompt([{ finding, candidates: [fileOnly] }]),
+            )[2],
+        ).toBe('  Also covers: src/b.ts');
     });
 });
 
@@ -961,6 +1157,44 @@ describe('checkRepeats', () => {
             expect(result.kept).toEqual([finding]);
         });
 
+        // The answered comment listed the finding's file under "Also found in".
+        const listing = {
+            ...answered,
+            suggestionContent: `${answered.suggestionContent}\n\n**Also found in:**\n- \`src/gitlab-config.ts:100-104\`\n`,
+        };
+
+        it('turns a new_place into a repeat near a place the answered comment listed', async () => {
+            const finding = reraise({
+                relevantFile: 'src/gitlab-config.ts',
+                relevantLinesEnd: 112,
+            });
+            answer('new_place', 'answered');
+            const result = await checkRepeats([finding], [listing], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.repeats).toEqual([
+                { finding, earlier: listing, by: 'code' },
+            ]);
+        });
+
+        it('holds the answered point raised again at a listed place when the model fails', async () => {
+            const finding = reraise({
+                relevantFile: 'src/gitlab-config.ts',
+                relevantLinesEnd: 102,
+                suggestionContent: answered.suggestionContent,
+            });
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const result = await checkRepeats([finding], [listing], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.model).toBe('failed');
+            expect(result.withheld).toEqual([finding]);
+        });
+
         it('keeps a new_place when the thread was not answered, its suggestion was applied, more than 20 lines away, about something else, linked by the finder, or another rule', async () => {
             const notAnswered = { ...answered, answered: false };
             const appliedAnswered = {
@@ -1006,6 +1240,126 @@ describe('checkRepeats', () => {
             expect(applied.kept).toHaveLength(1);
             expect(rest.kept).toEqual([far, other, linked]);
             expect(rule.kept).toEqual([otherRule]);
+        });
+    });
+
+    describe('another rule against a change the developer applied', () => {
+        const appliedRule = earlier({
+            suggestionId: 'rule-a',
+            label: 'kody_rules',
+            brokenKodyRulesIds: ['rule-prefer-map'],
+            outcome: 'implemented',
+            existingCode: 'const order = orders.find((o) => o.id === id);',
+            improvedCode:
+                'const ordersById = new Map(orders.map((o) => [o.id, o]));',
+            suggestionContent: 'Use a Map for lookups inside the loop.',
+        });
+        const revert: RepeatCheckFinding = {
+            label: 'kody_rules',
+            brokenKodyRulesIds: ['rule-no-premature-index'],
+            relevantFile: 'src/orders.ts',
+            relevantLinesStart: 10,
+            relevantLinesEnd: 10,
+            existingCode:
+                'const ordersById = new Map(orders.map((o) => [o.id, o]));',
+            suggestionContent:
+                'Do not build `ordersById` for a single lookup; find the order directly.',
+        };
+        const answer = (verdict: string) =>
+            runSpy.mockResolvedValue({
+                verdicts: [{ finding: 0, verdict, earlierId: 'rule-a' }],
+            });
+        const run = () =>
+            checkRepeats([revert], [appliedRule], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+        it('is offered, and the prompt says only a reversal or a consequence applies', () => {
+            expect(
+                repeatCandidates(revert, [appliedRule]).map(
+                    (c) => c.suggestionId,
+                ),
+            ).toEqual(['rule-a']);
+            const prompt = buildRepeatCheckPrompt([
+                { finding: revert, candidates: [appliedRule] },
+            ]);
+            expect(
+                prompt
+                    .split('\n')
+                    .filter((line) => line.startsWith('  Another rule')),
+            ).toEqual([
+                '  Another rule than the finding: reverses_earlier or caused_by_earlier when the finding undoes or follows from its change, otherwise different_problem',
+            ]);
+        });
+
+        it('is offered on its lines when the change added no name, and not elsewhere', () => {
+            const removal = earlier({
+                suggestionId: 'rule-removal',
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-console'],
+                outcome: 'implemented',
+                existingCode: "console.log('order', order);",
+                improvedCode: '',
+                suggestionContent: 'Remove the console.log.',
+            });
+            const addLogging: RepeatCheckFinding = {
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-log-order-events'],
+                relevantFile: 'src/orders.ts',
+                relevantLinesStart: 10,
+                relevantLinesEnd: 10,
+                suggestionContent: 'Log the order when it is created.',
+            };
+            expect(
+                repeatCandidates(addLogging, [removal]).map(
+                    (c) => c.suggestionId,
+                ),
+            ).toEqual(['rule-removal']);
+            expect(
+                repeatCandidates(
+                    {
+                        ...addLogging,
+                        relevantLinesStart: 80,
+                        relevantLinesEnd: 80,
+                    },
+                    [removal],
+                ),
+            ).toEqual([]);
+            expect(
+                repeatCandidates(addLogging, [
+                    { ...removal, outcome: 'pending' },
+                ]),
+            ).toEqual([]);
+        });
+
+        it('drops a reversal and links a consequence', async () => {
+            answer('reverses_earlier');
+            const reversed = await run();
+            answer('caused_by_earlier');
+            const caused = await run();
+            expect(reversed.reversals).toEqual([
+                { finding: revert, earlier: appliedRule, by: 'model' },
+            ]);
+            expect(reversed.kept).toEqual([]);
+            expect(caused.kept).toEqual([revert]);
+            expect(caused.revisions).toEqual([
+                { finding: revert, earlier: appliedRule },
+            ]);
+        });
+
+        it('never takes it as the same occurrence, and posts the finding when the model fails', async () => {
+            answer('same_occurrence');
+            const same = await run();
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const failed = await run();
+            expect(same.repeats).toEqual([]);
+            expect(same.kept).toEqual([revert]);
+            expect(failed.model).toBe('failed');
+            expect(failed.withheld).toEqual([]);
+            expect(failed.kept).toEqual([revert]);
         });
     });
 
@@ -1492,6 +1846,32 @@ describe('checkRepeats', () => {
         expect(result.kept).toEqual([bug]);
         expect(result.repeats).toEqual([]);
     });
+
+    it.each([
+        new KodusCompletionUnconfirmed('Unconfirmed Kodus completion HTTP 503'),
+        Object.assign(new Error('503'), { name: 'KodusRouteUnavailable' }),
+    ])(
+        'rechecks a failed duplicate verdict once before posting (%s)',
+        async (error) => {
+            const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
+            runSpy.mockRejectedValueOnce(error).mockResolvedValueOnce({
+                verdicts: [
+                    {
+                        finding: 0,
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    },
+                ],
+            });
+            const result = await checkRepeats([finding], [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(runSpy).toHaveBeenCalledTimes(2);
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
+        },
+    );
 
     it('does not retry an invalid API key', async () => {
         runSpy.mockRejectedValue(

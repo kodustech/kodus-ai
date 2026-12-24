@@ -456,13 +456,16 @@ func (d *Driver) builderRuntime() string {
 	return d.cfg.Runtime
 }
 
-// builderRuntimeFor is the runtime of one machine's build sections. The builder runs with seccomp (and, under runc,
-// AppArmor) unconfined and BuildKit's process sandbox off, which only gVisor makes safe: runc (a template host's, or
-// a bound host's workload runtime) is for a setup machine alone (MachineSpec.Setup: no PR code). Any other machine's
+// builderRuntimeFor is the runtime of one machine's build sections. A runc builder runs a setup machine's build
+// (MachineSpec.Setup: no PR code) on any host that gave one, and a pull request's only on a fleet host bound to one
+// org (BakeAdoptOrg): that VM serves the org alone and holds nothing of another (PrepareClaim refuses another org's
+// claim), its workload already runs under runc, and under runc the builder is rootless (a RUN step's root is an
+// unprivileged uid of the VM) with BuildKit's process sandbox on (dockercli.RunBuild), so a step sees no process but
+// its own. Gating it under gVisor cost a pull request 4 to 9 minutes of build (dev 2026-12-10). Anywhere else a PR
 // build runs under the machines' runtime, and is refused when that is runc too.
 func (d *Driver) builderRuntimeFor(machine string) (string, error) {
 	rt := d.builderRuntime()
-	if rt != "runc" || d.peek(machine).setup {
+	if rt != "runc" || d.peek(machine).setup || d.cfg.BakeAdoptOrg != "" {
 		return rt, nil
 	}
 	if d.cfg.Runtime != "runc" {
@@ -494,13 +497,14 @@ func (d *Driver) builderTrusted() bool {
 // limit, for the error of a build that passed it.
 func (d *Driver) buildRun(ctx context.Context, ref driver.MachineRef, b sandbox.Build, tag, network, resolv string, subnet netip.Prefix, secrets map[string]string, out string, push *dockercli.BuildPush) (dockercli.BuildRun, string, error) {
 	args := mirrorBuildArgs(b.Args, d.cfg)
-	parent, err := d.parentFor(ctx, ref)
+	group, err := d.groupFromHolder(ctx, ref)
 	if err != nil {
 		return dockercli.BuildRun{}, "", err
 	}
+	parent := group.parent
 	mem, cpus := d.limits(ref.MachineID)
 	lane, lanes := buildLane(ctx)
-	mem = laneMemory(mem, lanes)
+	mem = laneMemory(mem, lanes, parentMemMB(group))
 	dockerfileDir, err := declaredDockerfile(b, args, out)
 	if err != nil {
 		return dockercli.BuildRun{}, "", err
@@ -552,6 +556,12 @@ func declaredDockerfile(b sandbox.Build, args map[string]string, out string) (st
 	if err != nil {
 		return "", nil //nolint:nilerr // best effort, as above
 	}
+	// "<Dockerfile>.dockerignore" is read from the Dockerfile's own directory: a copy without it sends the whole context, and a
+	// change to any ignored file then rebuilds every layer that copies the tree (prod 2026-12-22: a unit test rebuilt a PR's image).
+	ignore, err := dockerfileIgnore(src)
+	if err != nil {
+		return "", nil //nolint:nilerr // an ignore file that is no plain file: BuildKit reads both where they are
+	}
 	dir := out + dockerfileSuffix
 	if err := os.RemoveAll(dir); err != nil {
 		return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
@@ -562,7 +572,35 @@ func declaredDockerfile(b sandbox.Build, args map[string]string, out string) (st
 	if err := os.WriteFile(filepath.Join(dir, filepath.Base(b.Dockerfile)), buildmirror.DeclareArgs(text, names), 0o644); err != nil { //nolint:gosec // G306: the builder runs as another uid and must read the Dockerfile
 		return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
 	}
+	if ignore != nil {
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(b.Dockerfile)+ignoreSuffix), ignore, 0o644); err != nil { //nolint:gosec // G306: the builder runs as another uid
+			return "", fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
+		}
+	}
 	return dir, nil
+}
+
+// ignoreSuffix names the ignore file of one Dockerfile, beside it.
+const ignoreSuffix = ".dockerignore"
+
+// dockerfileIgnore is the ignore file of the Dockerfile at src: nil when it
+// has none, an error when it is not a plain file of at most 1 MiB.
+func dockerfileIgnore(src string) ([]byte, error) {
+	fi, err := os.Lstat(src + ignoreSuffix)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
+		return nil, fmt.Errorf("dockergvisor: %s is not a plain file", filepath.Base(src)+ignoreSuffix)
+	}
+	b, err := os.ReadFile(src + ignoreSuffix) //nolint:gosec // G304: beside a Dockerfile of the claim's checkout, checked by the caller
+	if b == nil && err == nil {
+		b = []byte{}
+	}
+	return b, err
 }
 
 // askedSecrets are the claim's secrets a build asked for (sandbox.Build
@@ -613,7 +651,7 @@ func (d *Driver) buildCacheInput(ctx context.Context, ref driver.MachineRef, b s
 	cacheDir := d.envCacheDir(ctx, org, env, b.Service)
 	if held {
 		release = func() { d.states.Release(st) }
-		run.StateDir, run.GCKeepStorage = st.Dir, d.cfg.BuildStateKeep
+		run.StateDir, run.GCKeepStorage, run.StateThrownAway = st.Dir, d.cfg.BuildStateKeep, st.Mode == buildstate.ModeOverlay
 		cacheInput = stateOverlay
 		if st.Mode == buildstate.ModeSeed {
 			cacheInput = "state_seed"
@@ -815,9 +853,12 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 		} else {
 			// The error itself starts with the docker command; what failed is
 			// the step BuildKit named and the lines it printed (redacted).
-			step, lines := "", []string(nil)
+			var step string
+			var lines []string
 			if f, failed := a.steps.Failure(); failed {
 				step, lines = f.Step, f.Lines
+			} else {
+				lines = builderErrorTail(a.err)
 			}
 			d.log().Warn("build.state.fallback", "machine", ref.MachineID, "service", b.Service, "reason", why,
 				"step", step, "lines", lines, "err", firstLine(a.err))
@@ -970,7 +1011,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 	timing = append(timing, facts.layerAttrs()...)
 	d.log().Info("build.timing", append(timing, facts.attrs()...)...)
 	if a.oom {
-		return "", ran, fmt.Errorf("%w: build %s passed %s (%w)", driver.ErrOutOfMemory, b.Service, a.mem, err)
+		return "", ran, &driver.BuildOOMError{Service: b.Service, Limit: a.mem, Err: err}
 	}
 	if err != nil {
 		return "", ran, fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
@@ -1096,7 +1137,22 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	// line: the time to the first one is the builder's start.
 	var firstLine atomic.Int64
 	bootAt := d.clock.Now()
-	mark := func(string) { firstLine.CompareAndSwap(0, d.clock.Now().UnixNano()) }
+	exporting := false
+	pausing := d.cfg.DiskRecorder != nil && d.peek(ref.MachineID).setup
+	if pausing {
+		d.cfg.DiskRecorder.Pause(false)
+	} else if d.cfg.DiskRecorder != nil {
+		go d.cfg.DiskRecorder.ReadBuild(bctx)
+	}
+	mark := func(string) {
+		firstLine.CompareAndSwap(0, d.clock.Now().UnixNano())
+		// A setup's export reads every layer whole: none of it is what a build needs of the disk. What follows (the
+		// image's pull) is left out too, until the app starts (recordDisk).
+		if pausing && !exporting && a.steps.ExportRunning() {
+			exporting = true
+			d.cfg.DiskRecorder.Pause(true)
+		}
+	}
 	// The registry cache the claim's grant allows: main's cache when no local one starts the build, and
 	// the seeding setup's export (cache_grant.go).
 	stopGrant := d.attachRemoteCache(ctx, ref, b.Service, &a.run, importsRemoteCache(a.cacheInput, d.peek(ref.MachineID).setup))
@@ -1122,7 +1178,7 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	d.logCacheReport(ref, b.Service, a.ran.Cache, a.steps.CacheImportError())
 	d.logBuildSteps(ref.MachineID, b.Service, a.ran, a.err)
 	a.daemon = d.logBuilderLog(ref.MachineID, b.Service, out, a.err)
-	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && killedAtMemoryLimit(a.err)
+	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && (killedAtMemoryLimit(a.err) || (!a.stalled && stepKilledForMemory(a.steps)))
 	return a, nil
 }
 
@@ -1226,7 +1282,8 @@ const defaultBuildDiskEvery = 2 * time.Second
 // once the build ends; measured only then, a build could fill the host's disk
 // first. Past the bound the build is stopped (its context canceled: RunBuild
 // removes the builder) with driver.ErrImageTooLarge. Once the cell's disks
-// are under the margin above their floor (diskShort), the running build that
+// are under the margin above their floor (diskShort) and a reclaim did not
+// bring them back over it (reclaimFirst), the running build that
 // wrote the most is stopped with driver.ErrDiskCapacity, one at a time
 // (buildWriters, F1-01): what a build writes into its BuildKit state view is
 // measured by no image bound, and the other claims' builds run on. view is
@@ -1249,6 +1306,7 @@ func (d *Driver) watchBuildDisk(ctx context.Context, out string, reg *registry.R
 		defer close(finished)
 		tick := time.NewTicker(every)
 		defer tick.Stop()
+		var rescue diskRescue
 		for {
 			select {
 			case <-done:
@@ -1261,9 +1319,15 @@ func (d *Driver) watchBuildDisk(ctx context.Context, out string, reg *registry.R
 				cancel(over)
 				return
 			}
-			if short := d.diskShort(ctx); short != nil {
-				d.writers.stopLargest(short, d.clock.Now(), 5*every)
+			short := d.checkDiskMargin(ctx, false)
+			if short == nil {
+				rescue = diskRescue{}
+				continue
 			}
+			if d.reclaimFirst(ctx, &rescue) {
+				continue
+			}
+			d.writers.stopLargest(short, d.clock.Now(), 5*every)
 		}
 	}()
 	return ctx, func() error {
@@ -1666,6 +1730,23 @@ func importsRemoteCache(cacheInput string, setup bool) bool {
 // BuildKit state through a disposable overlay.
 const stateOverlay = "state_overlay"
 
+// builderErrorTail is the last lines a builder that named no failed step
+// printed (its daemon never answered, or died): why it failed. ExitError masks
+// only the secrets the cell knows; these go to the log, so whatever looks like
+// one is masked too.
+func builderErrorTail(err error) []string {
+	var exit *dockercli.ExitError
+	if !errors.As(err, &exit) {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(exit.Stderr), "\n")
+	lines = lines[max(0, len(lines)-builderLogLines):]
+	for i, l := range lines {
+		lines[i] = dockercli.CleanLogLine(l)
+	}
+	return lines
+}
+
 // firstLine is an error's first line, bounded, for a log field.
 func firstLine(err error) string {
 	s := err.Error()
@@ -1744,6 +1825,20 @@ func alsoTo(next, also func(string)) func(string) {
 func killedAtMemoryLimit(err error) bool {
 	code, ok := dockercli.ExitCode(err)
 	return ok && code == dockercli.ExitKilled
+}
+
+// stepKilledForMemory reports whether the step that failed had a process of
+// its command SIGKILLed while the builder itself lived on (prod 2026-12-16: a
+// webpack child under pnpm printed "Killed", the RUN exited 1, and the build
+// read as the project's own failure). The caller rules out the cell's own
+// stops (its context, the disk and stall watchers), so what is left is the
+// kernel's OOM killer at the builder's memory.
+func stepKilledForMemory(steps *buildprogress.Tracker) bool {
+	if steps == nil {
+		return false
+	}
+	f, failed := steps.Failure()
+	return failed && f.ProcessExit && (f.Killed || f.ExitCode == dockercli.ExitKilled)
 }
 
 // output is what a machine holds beyond its containers.

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -239,6 +240,10 @@ type CLI struct {
 	// Stream runs the binary with its stdout written to w as it is produced (a `docker save` of a
 	// base image is read as it goes, never held); nil: the docker binary. Tests write a tar.
 	Stream func(ctx context.Context, w io.Writer, name string, args ...string) error
+	// LookupRegistry answers the addresses of a registry's host before a
+	// service image is pulled from it (PullServiceImage); nil: the host's
+	// resolver. Tests answer.
+	LookupRegistry func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 func (c CLI) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -889,7 +894,7 @@ func (c CLI) ExecInput(ctx context.Context, container string, stdin []byte, argv
 // ComposePort is the host address a service's container port is published
 // on ("127.0.0.1:55001").
 func (c CLI) ComposePort(ctx context.Context, project, service string, port int) (string, error) {
-	out, err := c.run(ctx, nil, "compose", "-p", project, "port", service, strconv.Itoa(port))
+	out, err := c.run(ctx, nil, composecmd.Port(project, service, port)...)
 	if err != nil {
 		return "", err
 	}
@@ -907,7 +912,7 @@ func (c CLI) ContainerLogs(ctx context.Context, name string, lines int) ([]byte,
 }
 
 func (c CLI) ComposeLogs(ctx context.Context, project, service string, lines int) ([]byte, error) {
-	return c.run(ctx, nil, "compose", "-p", project, "logs", "--no-color", "--no-log-prefix", "--tail", strconv.Itoa(lines), service)
+	return c.run(ctx, nil, composecmd.Logs(project, service, lines)...)
 }
 
 // ComposeLogsWindow is what a service logged in [since, until], each line
@@ -984,8 +989,18 @@ type BuildRun struct {
 	// root, so a later build finds them; uid 1000 must be able to write it.
 	// Empty: the state lives and dies with the builder container.
 	StateDir string
-	// GCKeepStorage bounds the state BuildKit keeps ("20GB"); empty: its default.
+	// GCKeepStorage bounds the state BuildKit keeps ("20GB"), as its GC's
+	// maxUsedSpace; empty: its default. Not gckeepstorage: since BuildKit 0.17
+	// that is reservedSpace, what the GC always leaves, and with it set BuildKit
+	// drops its default cap, so the state grew without bound (about 3 GB a
+	// template generation, measured on the dev stack 2026-12-19).
 	GCKeepStorage string
+	// StateThrownAway says StateDir is a view this build alone uses and that is
+	// deleted after it: BuildKit's GC is off. Over a state past its cap it
+	// deleted gigabytes of layers in every pull request's build (14 GB and 40 s
+	// on a fast disk, minutes on a slow one; dev 2026-12-22), out of a copy
+	// about to go. The setup's build, which owns the state, collects it.
+	StateThrownAway bool
 	// DiskSize caps the builder's writable layer (ValidDiskSize), where
 	// BuildKit keeps its state when StateDir is empty; empty: none.
 	DiskSize string
@@ -1076,6 +1091,15 @@ func registryCacheSpec(ref string, insecure bool, rest string) string {
 // default fs.nr_open, and kodus-cell.service's LimitNOFILE.
 const BuilderNofile = "1048576"
 
+// BuilderConnectRetries is how many times buildctl-daemonless.sh polls for
+// buildkitd's socket before it gives up and kills it. Its default, 10, waits
+// about 2 s (100 ms plus 20 ms per try): a buildkitd slower than that was
+// killed while it started, and the build failed before its first step with
+// "could not connect to ... after 10 trials" (12 template builds in 24 h,
+// 2026-12-21). On hosts just restored from a snapshot it took 16 to 107 s
+// (buildstate's Warm reads ahead for it): 120 tries wait about 156 s.
+const BuilderConnectRetries = "120"
+
 func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	if err := ValidateCgroupParent(b.CgroupParent); err != nil {
 		return err
@@ -1090,7 +1114,15 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	// Named, so it can be removed: a canceled docker CLI leaves its
 	// container running (a build that outlived its claim's ceiling).
 	name := "kodus-build-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatInt(builderSeq.Add(1), 36)
-	flags := "--oci-worker-no-process-sandbox"
+	// BuildKit's process sandbox puts every RUN step in a PID namespace of its own, where it cannot see, signal or
+	// ptrace buildkitd or another step. Under runc it is on (it needs /proc unmasked, systempaths below; measured
+	// 2026-12-10: a step saw 10 processes, buildkitd's among them, with it off and only its own 4 with it on). Under
+	// runsc BuildKit cannot mount a /proc of its own, so it stays off there and gVisor is the wall.
+	sandboxed := b.Runtime == "runc"
+	flags := ""
+	if !sandboxed {
+		flags = "--oci-worker-no-process-sandbox"
+	}
 	var conf []byte
 	if b.RegistryMirror != "" {
 		var err error
@@ -1105,11 +1137,14 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		conf = append(conf, buildkitdHTTPRegistry(b.Push.Registry)...)
 	}
 	var workerOCI string
-	if b.StateDir != "" && b.GCKeepStorage != "" {
+	switch {
+	case b.StateDir != "" && b.StateThrownAway:
+		workerOCI += "  gc = false\n"
+	case b.StateDir != "" && b.GCKeepStorage != "":
 		if !keepStorage.MatchString(b.GCKeepStorage) {
 			return fmt.Errorf("dockercli: gc keep storage %q is not <n>MB|GB|TB", b.GCKeepStorage)
 		}
-		workerOCI += fmt.Sprintf("  gc = true\n  gckeepstorage = %q\n", b.GCKeepStorage)
+		workerOCI += fmt.Sprintf("  gc = true\n  maxUsedSpace = %q\n", b.GCKeepStorage)
 	}
 	if b.CABundle != "" {
 		workerOCI += fmt.Sprintf("  execCABundle = %q\n", BuilderCABundle)
@@ -1133,7 +1168,7 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		if err := os.WriteFile(filepath.Join(b.Out, BuildkitdConfig), conf, 0o644); err != nil { //nolint:gosec // G306: read by the rootless builder at /out under another uid; holds no secret
 			return err
 		}
-		flags += " --config /out/" + BuildkitdConfig
+		flags = strings.TrimSpace(flags + " --config /out/" + BuildkitdConfig)
 	}
 	args := []string{
 		"run", "--rm", "--name", name, "--runtime", b.Runtime, "--network", b.Network, "--ip", b.Address,
@@ -1142,21 +1177,25 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 		// runsc applies a container's seccomp profile (--oci-seccomp, which the
 		// cell requires for the sandboxes): buildkitd mounts and unshares, which
 		// Docker's default profile refuses, so the builder asks for none, as it
-		// had before runsc applied profiles. gVisor and the capability drops
-		// below still hold it.
+		// had before runsc applied profiles. Only runsc provides gVisor.
+		// Under runc the builder relies on rootless user namespaces, capability
+		// drops and BuildKit's per-step process sandbox inside the fleet VM.
 		"--security-opt", "seccomp=unconfined",
 		// Its own open-file limit: a container inherits dockerd's, and a host
 		// may keep that low (an agent37 host's init and dockerd run with 4096,
 		// measured 2026-12-09), which a large build context's load exceeds
 		// ("lstat ...: too many open files").
 		"--ulimit", "nofile=" + BuilderNofile + ":" + BuilderNofile,
+		"-e", "BUILDCTL_CONNECT_RETRIES_MAX=" + BuilderConnectRetries,
 	}
 	if b.Runtime == "runc" {
-		// A builder outside gVisor (a template host's, -gvisor-template-build-runtime):
+		// A runc builder on a setup or an org-bound fleet host:
 		// rootlesskit makes / a shared mount, which Docker's default AppArmor profile
 		// refuses ("failed to share mount point: /: permission denied", measured
 		// 2026-12-02). The rootless user namespace and the capability drops still hold it.
-		args = append(args, "--security-opt", "apparmor=unconfined")
+		// systempaths: /proc unmasked, so BuildKit can mount each RUN step's own /proc
+		// (its process sandbox, flags above); only the builder's processes see it.
+		args = append(args, "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined")
 	}
 	// buildkitd's own log (builder_log.go), through a wrapper that
 	// buildctl-daemonless.sh starts in buildkitd's place. A diagnostic: a build

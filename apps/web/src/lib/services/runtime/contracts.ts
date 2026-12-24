@@ -134,6 +134,7 @@ import type {
 import type {
     ExploredCommand as LibExploredCommand,
     RunBuildSteps as LibRunBuildSteps,
+    RunQueueWait as LibRunQueueWait,
 } from "@libs/runtime/run/run-projection";
 import type { Uncovered } from "@libs/runtime/run/run-report";
 import type {
@@ -191,6 +192,9 @@ export type RunCapacityWait = {
     nextFreeAt?: string;
 };
 
+/** Why a queued Run waits for a slot: its organization's limit, or the limit across Kodus (libs/runtime/run RunQueueWait). */
+export type RunQueueWait = LibRunQueueWait;
+
 export type RunBootFailure = {
     side: "base" | "pr";
     /** A blocker kind (`toolchain`, `external_service`…). */
@@ -201,6 +205,8 @@ export type RunBootFailure = {
     errorLine?: string;
     logTail: string[];
     at: string;
+    /** A PR side the egress proxy stopped: the hosts it denied (libs/runtime/run/boot-failure.ts). */
+    deniedHosts?: string[];
 };
 
 export const RUN_STATES = [
@@ -253,6 +259,8 @@ export type RuntimeRun = {
     phase?: string;
     /** While a side waits for room on a host (phase `capacity`), and kept when the wait ended the Run; older Runs omit the numbers. */
     capacityWait?: RunCapacityWait | null;
+    /** While queued: the queue limit that holds the Run; null once the queue released it; absent on older Runs. */
+    queueWait?: RunQueueWait | null;
     reason?: string;
     /** An errored Run stopped by a spent LLM budget: which one (libs/runtime/contracts/enums.ts BUDGET_CAUSES). */
     budgetCause?: "run" | "pull_request" | "org_day";
@@ -503,7 +511,10 @@ export type RuntimeRunSummary = Pick<
             | "updatedAt"
             | "cost"
         >
-    >;
+    > & {
+        /** The PR's entry points a probe compared on both versions (the Run page's tested count); absent from an older API. */
+        tested?: number;
+    };
 
 /** Closed sets of the evidence key {orgId}/{runId}/{side}/{stepId}/{type}. */
 export type EvidenceSide = "base" | "pr" | "setup";
@@ -581,6 +592,11 @@ export type EnvironmentRepositoriesResult = {
     setupRequestedAt?: string;
 };
 
+/** What the API offers of the machine sizes: the unset default, why a preset is not offered, the larger one a preset runs on. */
+export type MachineSizeOffer = NonNullable<
+    RuntimeEnvironmentView["machineSizeOffer"]
+>;
+
 export type RuntimeEnvironment = Omit<
     RuntimeEnvironmentView,
     "managed" | "metrics" | "egressApprovals" | "pool"
@@ -606,6 +622,7 @@ export type RuntimeEnvironment = Omit<
 export type RuntimeEnvironmentStatus = {
     environmentId: string;
     state?: RuntimeEnvironment["state"];
+    setupRequestedAt?: string;
     setup?: {
         state: NonNullable<RuntimeEnvironment["setup"]>["state"];
         requestedAt: string;

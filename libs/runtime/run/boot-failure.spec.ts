@@ -33,6 +33,15 @@ describe('bootFailureOf', () => {
         expect(f.kind).toBe('unknown');
     });
 
+    it("shows an app crash's first exception line and keeps it in the tail, not only the stack's end (dev 2026-12-16)", () => {
+        const stack = Array.from({ length: 60 }, (_, i) => `    at Module._compile (/app/node_modules/webpack/lib/m${i}.js:1:1)`);
+        const out = bootOutputOf({ message: ['compose up: exit 1', 'Error: Cannot find module ./config', ...stack].join('\n') }, none);
+        expect(out.errorLine).toBe('Error: Cannot find module ./config');
+        expect(out.logTail).toHaveLength(BOOT_FAILURE_TAIL_LINES);
+        expect(out.logTail[0]).toBe('Error: Cannot find module ./config');
+        expect(out.logTail.at(-1)).toBe(stack.at(-1)!.trimEnd());
+    });
+
     it('has no error line when nothing reads as one', () => {
         expect(bootOutputOf({ message: 'one\ntwo' }, none)).toEqual({ logTail: ['one', 'two'] });
     });

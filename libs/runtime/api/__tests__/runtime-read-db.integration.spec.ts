@@ -132,7 +132,7 @@ const READER_PASSWORD = `it-${randomUUID()}`;
         const probe = { probeId: 'p1', entryPoint: 'GET /orders', verdict: 'regression', intent: 'changed', baseStepIds: ['b'], prStepIds: ['p'], lanes: { base: {} } };
         // PR 1: commits a, c and b, b run again last; PR 2: one commit. A re-run never pushes an older commit out.
         for (const [pr, min, sha] of [[1, 1, 'a'], [1, 3, 'c'], [1, 2, 'b'], [1, 4, 'b'], [2, 5, 'a']] as const) {
-            await writer().upsert(randomUUID(), run(o, { prNumber: pr, headSha: sha.repeat(40), requestedAt: at(min), findings: [probe as never], probes: [probe as never], reproduction: { probes: [{ probeId: 'p1', purpose: 'Orders list the quantity', spec: { kind: 'sql' } }] } as never }));
+            await writer().upsert(randomUUID(), run(o, { prNumber: pr, headSha: sha.repeat(40), requestedAt: at(min), findings: [probe as never], probes: [probe as never], check: { conclusion: 'neutral', title: 'Partly tested' }, reproduction: { probes: [{ probeId: 'p1', purpose: 'Orders list the quantity', spec: { kind: 'sql' } }] } as never }));
         }
         await writer().upsert(randomUUID(), run(org(), { prNumber: 1, requestedAt: at(9) }));
 
@@ -141,6 +141,8 @@ const READER_PASSWORD = `it-${randomUUID()}`;
         expect(got[0].probes).toEqual([{ probeId: 'p1', entryPoint: 'GET /orders', verdict: 'regression', intent: 'changed' }]);
         expect(got[0].findings).toEqual([{ probeId: 'p1', entryPoint: 'GET /orders', verdict: 'regression', intent: 'changed' }]);
         expect(got[0].reproduction).toEqual({ probes: [{ probeId: 'p1', purpose: 'Orders list the quantity' }] });
+        // The published check, which the list reads for "Review as code" as the Run page does.
+        expect(got[0].check).toEqual({ conclusion: 'neutral', title: 'Partly tested' });
         expect(got[0]).not.toHaveProperty('correlationId');
     });
 
@@ -167,6 +169,11 @@ const READER_PASSWORD = `it-${randomUUID()}`;
         expect(summaries[1]).not.toHaveProperty('findings');
         expect(summaries[1]).not.toHaveProperty('absent');
         expect(summaries[0]).toEqual(pick(whole[0]));
+        // Only the keys asked of each probe and finding (what the list's tested count reads), never their evidence.
+        const keys = { findings: ['entryPoint', 'verdict'], probes: ['entryPoint', 'verdict'] };
+        const each = await projection.listSummaries({ organizationId: o, limit: 10 }, ['prTitle'], keys);
+        expect(each[1]).toEqual({ ...pick(whole[1]), prTitle: 'Fix orders', findings: [{ entryPoint: 'GET /orders', verdict: 'regression' }], probes: [{ entryPoint: 'GET /orders', verdict: 'regression' }] });
+        expect(each[0]).toEqual(pick(whole[0]));
         // One Run, as the access check reads it: its columns only, and nothing of another org.
         expect(await projection.getSummary(whole[1].runId, { organizationId: o }, [])).toEqual(pick(whole[1]));
         expect(await projection.getSummary(whole[1].runId, { organizationId: org() }, [])).toBeNull();

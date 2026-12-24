@@ -7,7 +7,7 @@ import { RuntimeRunRequestedSchema, type RuntimePullRequestObserved } from '@lib
 
 import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
 import { RuntimeRunAccessService } from '../application/run-access.service';
-import { RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
+import { BasePredatesRecipeException, RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
 import { CreateRuntimeEnvironmentUseCase } from '../application/use-cases/create-environment.use-case';
@@ -131,6 +131,7 @@ function fakeGit(head: Partial<PullRequestHead> = {}) {
         readFileAtCommit: jest.fn(async (i: { path: string }) => (i.path === '.kodus/workspace.yaml' ? 'version: 1\nservices:\n  expose:\n    - { service: app, port: 3000, kind: http }\n' : null)),
         userCanWrite: async () => true,
         isOrganizationMember: async () => true,
+        isCommandByIdentity: async () => true,
         resolveGitIdentity: async () => null,
     };
     return git;
@@ -262,7 +263,7 @@ describe('the commits a Run pins at enqueue', () => {
         const w = await builderOf();
         const first = await w.builder.build({ env: env(), prNumber: 7, head, trigger: 'pull_request' });
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, new FakeOutbox() as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, new FakeOutbox() as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         await enqueuer.enqueue(first);
         const stored = (await targets.get(first.runId))!;
         expect(stored.workspace).toEqual([
@@ -329,7 +330,7 @@ describe('the PR trigger through membership', () => {
         const git = fakeGit();
         const outbox = new FakeOutbox();
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const useCase = new RuntimePullRequestTriggerUseCase(
             { listRepositories: async () => opts.settings ?? [REPO, BILLING, ADMIN].map(onRules) },
@@ -480,7 +481,7 @@ describe('access over every repository', () => {
         const w = await world();
         const git = fakeGit();
         const outbox = new FakeOutbox();
-        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const simulate = async (assigned: string[]) => new SimulateRuntimeRunUseCase(w.environments, realAuthorization(assigned), await storeWith(), git as any, builder, enqueuer, w.members);
 
@@ -671,7 +672,7 @@ describe('the pull requests screens through membership', () => {
 
         const git = fakeGit();
         const outbox = new FakeOutbox();
-        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(new InMemoryRunTargetStore(), outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const uc = new RequestPullRequestRunUseCase(realAuthorization(), w.environments, { get: async () => ({ state: 'active' }) as any }, settings, await storeWith(), git as any, builder, enqueuer, config(), w.members);
         await expect(uc.execute({ user: user(Role.OWNER), body: { repositoryId: BILLING, prNumber: 3 } })).rejects.toThrow(
@@ -698,11 +699,11 @@ describe('the pull requests screens through membership', () => {
         const git = fakeGit();
         const outbox = new FakeOutbox();
         const targets = new InMemoryRunTargetStore();
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
         const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens(), imageReader, config({ runTokenSecret: SECRET }), clock, w.members);
         const runs = await storeWith();
         const uc = new RequestPullRequestRunUseCase(realAuthorization(assigned), w.environments, { get: async () => ({ state: 'active' }) as any }, repoSettings, runs, git as any, builder, enqueuer, config(), w.members);
-        return { ...w, git, outbox, targets, runs, uc };
+        return { ...w, git, outbox, targets, runs, uc, builder };
     };
 
     it("Run on this PR needs every repository of the environment: a repo admin of the PR's repository alone starts nothing", async () => {
@@ -733,6 +734,24 @@ describe('the pull requests screens through membership', () => {
         expect(one.runId).toBe(deterministicUuid('dashboard', ORG, REPO, 7, SHA, 1, 'env-1'));
         expect(three.runId).toBe(deterministicUuid('dashboard', ORG, REPO, 7, SHA, 1, 'env-3'));
         expect(t.outbox.rows).toHaveLength(2);
+    });
+
+    it('Run on this PR in two environments skips the one whose recipe the base predates, after the other was enqueued, instead of answering a conflict', async () => {
+        const t = await requestOf();
+        t.environments.rows.push(env({ environmentId: 'env-3' }));
+        await t.rows.add(member('env-3', REPO, 'acme/shop', { role: 'primary', triggers: false }));
+        const build = t.builder.build.bind(t.builder);
+        let calls = 0;
+        jest.spyOn(t.builder, 'build').mockImplementation(async (input) => {
+            calls += 1;
+            if (calls === 2) throw new BasePredatesRecipeException();
+            return build(input);
+        });
+        const out = await t.uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7 } });
+        expect(out.state).toBe('queued');
+        expect(out.runs).toBeUndefined();
+        expect(t.outbox.rows).toHaveLength(1);
+        expect(calls).toBe(2);
     });
 
     it("Run on this PR in an environment follows that environment's mode (its primary's), never a member's own", async () => {

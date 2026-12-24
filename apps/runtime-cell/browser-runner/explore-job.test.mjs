@@ -9,7 +9,7 @@ function fake({failure,deny,via,redirect=false,frames=1,targets=1,huge=false,con
  const context=new EventEmitter();let route;
  context.route=async(_pattern,handler)=>{route=handler;calls.push(['route'])};context.routeWebSocket=async()=>calls.push(['websocket.guard']);
  context.newCDPSession=async()=>({send:async(method,params)=>{calls.push(['css',method,params]);if(method==='DOM.getDocument')return {root:{nodeId:1}};if(params.selector==='['||params.selector.includes(':text('))throw new Error('invalid standard CSS');return {nodeId:0};},detach:async()=>calls.push(['css.detach'])});
- context.newPage=async()=>{calls.push(['page']);return page};context.close=async()=>calls.push(['context.close']);
+ context.addInitScript=async(fn,arg)=>calls.push(['init',typeof fn,arg]);context.newPage=async()=>{calls.push(['page']);return page};context.close=async()=>calls.push(['context.close']);
  const browser={newContext:async options=>{calls.push(['context',options]);return context},close:async()=>calls.push(['browser.close']),newBrowserCDPSession:async()=>({send:async method=>method==='Target.getBrowserContexts'?{browserContextIds:['ctx']}:{targetInfos:Array.from({length:targets},(_,n)=>({type:'page',targetId:'page'+n,browserContextId:'ctx'}))},detach:async()=>{}})};
  let requestCount=0;
  const client={command:async tokens=>{
@@ -151,4 +151,54 @@ test('without time for it the content part is skipped and flagged rather than ri
  const result=await run(f,req(),{now:()=>clock});
  assert.equal(result.status,'observed');assert.deepEqual(result.content,{text:'',truncated:true});
  assert.ok(!f.calls.some(x=>x[0]==='cli'&&x[1][0]==='snapshot'&&x[1][1]==='-c'));
+});
+
+test('exploration masks the account email in every page it opens, before the page exists',async()=>{
+ const values=['QA.Synthetic@Example.test','qa.synthetic@example.test','QA.SYNTHETIC@EXAMPLE.TEST','QA.Synthetic','qa.synthetic','QA.SYNTHETIC'];
+ const f=fake();const result=await run(f,req(),{privacyMask:values});
+ assert.equal(result.status,'observed');
+ const init=f.calls.find(x=>x[0]==='init');
+ assert.equal(init[1],'function');assert.deepEqual(init[2].values,values);assert.equal(init[2].text,'••••••');
+ assert.ok(f.calls.findIndex(x=>x[0]==='init')<f.calls.findIndex(x=>x[0]==='page'));
+ assert.ok(f.calls.findIndex(x=>x[0]==='init')<f.calls.findIndex(x=>x[0]==='route'),'before the guard routes and the first navigation');
+});
+test('exploration without a privacy mask installs no init script, and refuses a malformed one',async()=>{
+ const f=fake();assert.equal((await run(f)).status,'observed');assert.ok(!f.calls.some(x=>x[0]==='init'));
+ const g=fake();assert.notEqual((await run(g,req(),{privacyMask:['a\nb']})).status,'observed');assert.ok(!g.calls.some(x=>x[0]==='page'));
+});
+// The text is masked before it is cut to its bound: a cut never splits an email the mask would no longer match, and the
+// longer marker never pushes a field past the bound the cell's schema holds it to.
+test('exploration masks before it cuts the snapshot, the content and a name to their bounds',async()=>{
+ const email='qa.synthetic@example.test',values=[email,'qa.synthetic'];
+ const near=(n)=>'x'.repeat(n)+' '+email+' tail';
+ const f=fake({content:near(8000-1-12)});
+ const original=f.client.command;
+ f.client.command=async tokens=>{
+  if(tokens[0]==='snapshot'&&tokens.includes('-i')){await original(tokens);return {snapshot:near(8000-1-12),refs:{e1:{role:'link',name:'y'.repeat(256-1-6)+' '+email}}};}
+  if(tokens[0]==='get'&&tokens[1]==='attr'){await original(tokens);return {value:tokens[3]==='data-testid'?'profile':null};}
+  return original(tokens);
+ };
+ const result=await run(f,req(),{privacyMask:values});
+ assert.equal(result.status,'observed');
+ assert.ok(!/qa\.s|qa\.synthetic|example\.t/i.test(JSON.stringify(result)),JSON.stringify(result).slice(-400));
+ assert.ok(result.snapshot.length<=8000&&result.content.text.length<=8000&&result.candidates[0].name.length<=256,
+  JSON.stringify([result.snapshot.length,result.content.text.length,result.candidates[0].name.length]));
+ assert.equal(result.truncated,true);assert.equal(result.content.truncated,true);
+});
+// The page mask covers what paints, not what the page holds: what the CLI reads back is masked before it leaves.
+test('exploration masks the account values in the text it reads back, and drops a candidate whose selector holds the email',async()=>{
+ const values=['QA.Synthetic@Example.test','qa.synthetic@example.test','QA.SYNTHETIC@EXAMPLE.TEST','QA.Synthetic','qa.synthetic','QA.SYNTHETIC'];
+ const f=fake({content:'- main\n  - StaticText "Signed in as qa.synthetic@example.test"\n  - StaticText "Hello QA.Synthetic"'});
+ const original=f.client.command;
+ f.client.command=async tokens=>{
+  if(tokens[0]==='snapshot'&&tokens.includes('-i')){await original(tokens);return {snapshot:'- link "QA.Synthetic@Example.test" [ref=e1]\n- button "Hello QA.Synthetic" [ref=e2]',refs:{e1:{role:'link',name:'QA.Synthetic@Example.test'},e2:{role:'button',name:'Hello QA.Synthetic'}}};}
+  if(tokens[0]==='get'&&tokens[1]==='attr'){await original(tokens);return {value:tokens[3]==='data-testid'?(tokens[2]==='@e1'?'user-qa.synthetic@example.test':'greet'):null};}
+  return original(tokens);
+ };
+ const result=await run(f,req(),{privacyMask:values});
+ assert.equal(result.status,'observed');
+ assert.ok(!/qa\.synthetic/i.test(JSON.stringify(result)),JSON.stringify(result));
+ assert.deepEqual(result.candidates.map(c=>c.selector),['[data-testid="greet"]']);
+ assert.equal(result.candidates[0].name,'Hello [redacted:login]');
+ assert.equal(result.truncated,true);
 });

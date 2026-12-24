@@ -12,6 +12,7 @@ describe('Runtime product cron schedules', () => {
             poolScheduler: '*/5 * * * *',
             publicationRedrive: '* * * * *',
             pushSetupDrain: '*/2 * * * *',
+            e2eRepair: '*/10 * * * *',
         });
     });
 

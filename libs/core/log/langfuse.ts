@@ -170,6 +170,9 @@ export interface LangfuseTraceAttributes {
      *  — see `withLangfuseTrace`. */
     metadata?: Record<string, string | undefined>;
     tags?: string[];
+    /** What the run was asked. Langfuse v4 reads a trace's input from its
+     *  root observation, which `withLangfuseTrace` opens. */
+    input?: unknown;
 }
 
 /**
@@ -193,8 +196,13 @@ export function pullRequestSessionId(meta: {
 }
 
 /**
- * Run `fn` with Langfuse trace-level attributes propagated to every span it
- * opens — including the AI SDK spans the agent runner produces downstream.
+ * Run `fn` as one Langfuse trace: trace-level attributes propagated to every
+ * span it opens — including the AI SDK spans the agent runner produces
+ * downstream — under one root observation named `traceName`.
+ *
+ * The root is what Langfuse v4 needs: it has no trace-level input/output and
+ * reads both from the root observation, and without a shared parent every
+ * model call inside `fn` starts a trace of its own.
  *
  * Pass-through no-op when tracing is disabled, so callers wrap unconditionally
  * and pay nothing when Langfuse is off.
@@ -202,11 +210,13 @@ export function pullRequestSessionId(meta: {
 export function withLangfuseTrace<T>(
     attrs: LangfuseTraceAttributes,
     fn: () => Promise<T>,
+    /** What of `fn`'s result the trace records as its output. */
+    output?: (result: T) => unknown,
 ): Promise<T> {
     if (!shouldTrace()) {
         return fn();
     }
-    const { metadata, ...rest } = attrs;
+    const { metadata, input, ...rest } = attrs;
     return propagateAttributes(
         {
             ...rest,
@@ -221,7 +231,21 @@ export function withLangfuseTrace<T>(
                   }
                 : {}),
         },
-        fn,
+        () =>
+            startActiveObservation(attrs.traceName, async (root) => {
+                if (input !== undefined) {
+                    updateObservation(root, attrs.traceName, () => ({
+                        input,
+                    }));
+                }
+                const result = await fn();
+                if (output) {
+                    updateObservation(root, attrs.traceName, () => ({
+                        output: output(result),
+                    }));
+                }
+                return result;
+            }),
     );
 }
 

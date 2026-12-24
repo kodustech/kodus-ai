@@ -1,3 +1,4 @@
+import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
 import type { EnvironmentRepositoryRole, ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
@@ -6,6 +7,7 @@ import type { KeptCheckProbe } from '@libs/runtime/contracts/kept-check';
 import type { PreviewSecrets } from '@libs/runtime/contracts/preview';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 
+import type { EnvironmentScope } from '../domain/environment-scope';
 import type { PoolPolicy, PoolUsage } from '../domain/pool';
 import type { SubmittedRecipe } from '../domain/ports';
 
@@ -74,13 +76,23 @@ export class RuntimeEnvironmentModel extends CoreModel {
     @Column({ name: 'preview_secrets', type: 'varchar', length: 8, default: 'none' })
     previewSecrets: PreviewSecrets;
 
-    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null: the deployment's default (API_RUNTIME_SUITE_CI). */
+    /** Run the e2e suite on selected PR events as a CI check (docs/runtime/e2e-suites.md section 11); null: the deployment's default (API_RUNTIME_SUITE_CI). */
     @Column({ name: 'suite_ci', type: 'boolean', nullable: true })
     suiteCi: boolean | null;
+
+    @Column({ name: 'suite_ci_events', type: 'jsonb', nullable: true })
+    suiteCiEvents: SuiteCiEvent[] | null;
+
+    @Column({ name: 'suite_ci_policy', type: 'jsonb', nullable: true })
+    suiteCiPolicy: SuiteCiPolicy | null;
 
     /** The recipe a developer's agent sent through a team key (env_recipe_submit); null: none. */
     @Column({ name: 'submitted_recipe', type: 'jsonb', nullable: true })
     submittedRecipe: SubmittedRecipe | null;
+
+    /** Which PRs of its repository need this environment (domain/environment-scope.ts); null: every PR. */
+    @Column({ name: 'scope', type: 'jsonb', nullable: true })
+    scope: EnvironmentScope | null;
 }
 
 /**

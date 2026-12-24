@@ -14,7 +14,7 @@ describe("onboardingState", () => {
     });
 
     it("watches the setup still moving, and says when the first one is blocked", () => {
-        const busy = env("a", "setting_up", { state: "setting_up" });
+        const busy = env("a", "setting_up", { state: "setting_up", requestedAt: new Date().toISOString() });
         const blocked = env("b", "blocked", { state: "blocked" });
         expect(onboardingState([blocked, busy])).toMatchObject({
             step: "watch",

@@ -1,9 +1,10 @@
+import { LOGIN_SESSION_LIMITS, SessionOpenRequestSchema, SessionOpenResultSchema, type SessionOpenRequest, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, type BrowserExploreRequest, type BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import { createHash, randomUUID } from 'crypto';
 import { SpanStatusCode } from '@opentelemetry/api';
 
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
-import type { EnvError, ExecRequest, ProbeOutcome, StepResult } from '@libs/runtime/environment';
+import type { EnvError, ExecRequest, ProbeOutcome, SnapshotRefusal, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import { type Envelope, type EvidenceRequest, evidenceRequestFor, type MessageBody, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ExercisedRequest, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
@@ -30,16 +31,18 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 /** The longest a step's result is awaited (6 h): far past every step's own timeout, far below setTimeout's 2^31-1 ms. */
 const MAX_STEP_WAIT_MS = 6 * 60 * 60_000;
 
-type StepKind = 'probe.run' | 'exec' | 'machine.reset' | 'browser.explore' | 'sandbox.op' | 'claim.snapshot' | 'claim.exercised' | 'upload';
+type StepKind = 'probe.run' | 'exec' | 'machine.reset' | 'browser.explore' | 'session.open' | 'sandbox.op' | 'claim.snapshot' | 'claim.exercised' | 'upload';
 // Known cell admission failures only. A customer's arbitrary nack code is not
 // diagnostic data and must not reach a stream, span or structured log.
 const STEP_REFUSALS = new Set([
     'unknown_claim', 'claim_compromised', 'diagnostic_hold', 'not_accepting',
     'step_conflict', 'step_capacity', 'browser_explore_unavailable', 'invalid_body',
     'exploration_scope', 'invalid_envelope', 'not_implemented', 'unexpected_type', 'not_supported',
-    // claim.snapshot (snapshots.go claimSnapshot): the worker still reads both as "no round snapshot".
-    'snapshot_unsupported', 'not_template_source',
+    // claim.snapshot (snapshots.go claimSnapshot; snapshot_refused: a claim with environment credentials): answered snapshot_unavailable, the worker reads "no round snapshot".
+    'snapshot_unsupported', 'not_template_source', 'snapshot_refused',
 ]);
+/** The nacks of claim.snapshot that mean the cell keeps no snapshot of this claim (EnvError snapshot_unavailable, cause refused). */
+const SNAPSHOT_REFUSALS: ReadonlySet<string> = new Set<SnapshotRefusal>(['snapshot_unsupported', 'not_template_source', 'snapshot_refused', 'not_implemented', 'not_supported']);
 
 export class StepDispatcher {
     constructor(
@@ -56,7 +59,7 @@ export class StepDispatcher {
     ) {}
 
     /** The cell's session; a read that fails is logged and answers as no session, so each caller refuses the feature or sends no evidence. */
-    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
+    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'login_session' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
         if (!this.sessionOf) return null;
         try {
             return await this.sessionOf(cellId);
@@ -87,7 +90,7 @@ export class StepDispatcher {
         const stepId = (body as { stepId: string }).stepId;
         const conn = this.connections.get(claim.cellId);
         if (!conn || (expectedConnection && conn !== expectedConnection)) return { code: 'cell_unavailable', cellId: claim.cellId };
-        const fresh = await this.steps.insertStep({ stepId, cellId: claim.cellId, claimId: claim.claimId, orgId: claim.orgId, runId: claim.runId, commandHash: hash(commandForHash) }, type === 'browser.explore' ? { requireFresh: true } : undefined);
+        const fresh = await this.steps.insertStep({ stepId, cellId: claim.cellId, claimId: claim.claimId, orgId: claim.orgId, runId: claim.runId, commandHash: hash(commandForHash) }, (type === 'browser.explore' || type === 'session.open') ? { requireFresh: true } : undefined);
         if (!fresh) {
             this.metrics.recordProtocolViolation({ cellId: claim.cellId, code: 'step_reused' });
             return { code: 'transport_lost', stepId };
@@ -127,6 +130,8 @@ export class StepDispatcher {
                 await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'refused', transport: 'ok', code, durationMs } }, `step:${stepId}:finished`);
                 // A cell that cannot take files said so: the caller can tell it from a lost connection.
                 if (type === 'upload' && (result.code === 'not_implemented' || result.code === 'not_supported')) return { code: 'upload_unavailable' };
+                // A cell that keeps no snapshot of this claim said so: no round snapshot, never a lost connection.
+                if (type === 'claim.snapshot' && SNAPSHOT_REFUSALS.has(result.code)) return { code: 'snapshot_unavailable', cause: 'refused', refusal: result.code as SnapshotRefusal };
                 switch (result.code) {
                     case 'claim_compromised':
                         return { code: 'security_violation', claimId: claim.claimId, signature: (await this.claims.violationOf(claim.claimId)) ?? 'unknown' };
@@ -268,6 +273,28 @@ export class StepDispatcher {
         if ('code' in result) return result;
         if (result.body.executor !== 'observer' || result.body.exec || result.body.probe) return unavailable();
         const body = BrowserExploreResultSchema.safeParse(result.body.browserExploration);
+        return body.success ? body.data : unavailable();
+    }
+
+    /**
+     * session.open: sign a runtime claim in as a role (docs/runtime/environment-login.md). Both sides, since the PR side only
+     * replays the saved script. A cell that does not name loginSessions answers `unavailable`; the answer never carries the session.
+     */
+    async openSession(ref: ClaimRef, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError> {
+        const unavailable = (): SessionOpenResult => ({ status: 'failed', code: 'unavailable', durationMs: 0 });
+        const claim = await this.claims.findActiveClaim(ref);
+        if (!claim) return { code: 'lease_expired' };
+        const parsed = SessionOpenRequestSchema.safeParse(request);
+        if ((claim.side !== 'base' && claim.side !== 'pr') || !parsed.success) return unavailable();
+        const connection = this.connections.get(claim.cellId);
+        if (!connection) return { code: 'cell_unavailable', cellId: claim.cellId };
+        const session = await this.sessionFor(claim.cellId, 'login_session');
+        if (!this.connections.isCurrent(connection) || !connection.helloDone || connection.closed) return { code: 'cell_unavailable', cellId: claim.cellId };
+        if (session?.sessionEpoch !== connection.sessionEpoch || !session.features?.includes('loginSessions')) return unavailable();
+        const result = await this.sendStep(ref, 'session.open', { stepId, request: parsed.data }, JSON.stringify({ kind: 'session.open', role: parsed.data.role }), parsed.data.timeoutMs + LOGIN_SESSION_LIMITS.runnerGraceMs + 10_000, connection);
+        if ('code' in result) return result;
+        if (result.body.executor !== 'observer' || result.body.exec || result.body.probe) return unavailable();
+        const body = SessionOpenResultSchema.safeParse(result.body.session);
         return body.success ? body.data : unavailable();
     }
 
@@ -415,12 +442,15 @@ export class StepDispatcher {
         const claim = await this.claims.findActiveClaim(ref, { allowHeld: true });
         if (claim && this.sessionOf) {
             const session = await this.sessionFor(claim.cellId, 'snapshots');
-            if (session && !session.features?.includes('snapshots')) return { code: 'transport_lost', stepId };
+            if (session && !session.features?.includes('snapshots')) return { code: 'snapshot_unavailable', cause: 'no_feature' };
         }
         const r = await this.sendStep(ref, 'claim.snapshot', { stepId, purpose }, `snapshot:${purpose}`, 10 * 60_000);
         if ('code' in r) return r;
         const s = r.body.snapshot;
-        if (!s || s.purpose !== purpose || r.body.executor !== 'vm') return { code: 'transport_lost', stepId };
+        if (!s || s.purpose !== purpose || r.body.executor !== 'vm') {
+            // A machine that did not answer is a lost step, as for every other kind; a healthy answer without the snapshot asked for is no snapshot.
+            return r.body.vmHealth !== 'ok' ? { code: 'transport_lost', stepId } : { code: 'snapshot_unavailable', cause: 'no_snapshot' };
+        }
         // cellId: the only cell that holds it (a snapshot never leaves its cell); the worker prefers it for a restore.
         return { id: s.id, purpose: s.purpose, ms: s.ms, cellId: r.cellId };
     }

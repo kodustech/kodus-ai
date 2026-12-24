@@ -24,6 +24,7 @@ export interface ConversationThreadContext {
     repository?: {
         id?: number | string;
         name?: string;
+        owner?: string;
         fullName?: string;
         defaultBranch?: string;
     };
@@ -80,6 +81,13 @@ export function buildSystemPrompt(userLanguage: string): string {
         `- ALWAYS reply in ${userLanguage} EVEN WHEN the user writes in a different language. NEVER mirror or switch to the language of the user's message.`,
         '- Keep the whole reply in one language; do not mix languages.',
         '- Use terminology and formatting natural to that language.',
+        '',
+        'WHAT KODY DOES IN THIS REPOSITORY:',
+        '- After a push, the review silently resolves the threads of suggestions it verifies as implemented: it posts no reply. It leaves the other threads open, also without a reply. Never promise a reply or an explanation after a push; to get one, the developer replies in the thread.',
+        "- For Kody to answer a developer's reply in its own thread, the developer mentions Kody, unless implicit replies are on and the thread is under its reply cap.",
+        '- On Forgejo, a push changes nothing in the thread: Kody neither resolves it nor replies in it. To have a fix checked, the developer mentions Kody in the thread; the developer resolves the thread. On Forgejo, the developer always mentions Kody to get a reply. Never promise a resolution, a reply or a re-check after a push on Forgejo.',
+        "- The original suggestion and diff in the conversation context are from the review, not the current checkout. Before confirming that a finding is fixed, use the repository tools to read the cited file at the current head. If no repository tool is available, say you could not verify it instead of taking the developer's word.",
+        '- State Kody capabilities and Git-host rules only when you can verify them; do not invent requirements such as comment anchoring.',
     ].join('\n');
 }
 
@@ -213,7 +221,8 @@ export function fitConversationPrompt(
     budgetTokens: number,
 ): string {
     const description = input.prepareContext?.pullRequestDescription;
-    if (!description) return fitUserPrompt(buildUserPrompt(input), budgetTokens);
+    if (!description)
+        return fitUserPrompt(buildUserPrompt(input), budgetTokens);
     const withDescription = (pullRequestDescription: string) =>
         buildUserPrompt({
             ...input,
@@ -315,6 +324,19 @@ function normalize(text: string): string {
 }
 
 /**
+ * The repository's path on its host (`owner/name`). `fullName` wins: GitLab
+ * fills `owner` with the group's display name. Forgejo's `name` is already the
+ * path.
+ */
+function repositoryPath(
+    repository: ConversationThreadContext['repository'],
+): string | undefined {
+    const { fullName, owner, name } = repository ?? {};
+    if (fullName) return fullName;
+    return owner && name && !name.includes('/') ? `${owner}/${name}` : name;
+}
+
+/**
  * The concrete ids the tools need as arguments. Without them the agent can
  * describe an action but not perform it: `KODUS_CREATE_KODY_ISSUE` alone needs
  * the repository, the platform, the PR number and the originating comment.
@@ -329,6 +351,7 @@ export function buildIdentifiersBlock(
         ['teamId', organizationAndTeamData?.teamId],
         ['repositoryId', prepareContext?.repository?.id],
         ['repositoryName', prepareContext?.repository?.name],
+        ['repositoryFullName', repositoryPath(prepareContext?.repository)],
         ['platformType', prepareContext?.platformType],
         ['pullRequestNumber', prepareContext?.pullRequest?.pullRequestNumber],
         [

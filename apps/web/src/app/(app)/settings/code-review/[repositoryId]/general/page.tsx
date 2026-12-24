@@ -25,6 +25,7 @@ import GeneratingConfig from "../../_components/generating-config";
 import { useCodeReviewSettingsMutation } from "../../_hooks/use-code-review-settings-mutation";
 import { FormattedConfigLevel, type CodeReviewFormType } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import {
     useCodeReviewRouteParams,
     useCurrentConfigLevel,
@@ -93,16 +94,20 @@ export default function General() {
         try {
             const saveResult = await saveSettings(formData, {
                 prepare: async () => {
-                    const languageResult = await createOrUpdateParameter(
-                        ParametersConfigKey.LANGUAGE_CONFIG,
-                        language,
-                        teamId,
-                    );
-
-                    if (languageResult.error) {
-                        throw new Error(
-                            `Failed to save settings: ${languageResult.error}`,
+                    // The language is the workspace's: it is shown and
+                    // saved on the global settings only.
+                    if (repositoryId === "global") {
+                        const languageResult = await createOrUpdateParameter(
+                            ParametersConfigKey.LANGUAGE_CONFIG,
+                            language,
+                            teamId,
                         );
+
+                        if (languageResult.error) {
+                            throw new Error(
+                                `Failed to save settings: ${languageResult.error}`,
+                            );
+                        }
                     }
 
                     return {
@@ -132,6 +137,7 @@ export default function General() {
             toast({
                 title: "Error",
                 description:
+                    reviewSettingsSaveErrorMessage(error) ??
                     "An error occurred while saving the settings. Please try again.",
                 variant: "danger",
             });

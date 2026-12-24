@@ -20,10 +20,13 @@ import {
 import {
     evaluateApprovalPolicies,
     approvalPoliciesFromConfig,
+    eligibilityReusable,
+    policyResultsNotEvaluated,
     type PolicyEligibility,
 } from '@libs/code-review/domain/approval/approval-policies';
 import {
     assessPolicyEligibility,
+    loggableErrorName,
     policyEligibilityKey,
     type PolicyEligibilityInput,
 } from '@libs/code-review/domain/approval/assess-policy-eligibility';
@@ -103,10 +106,29 @@ export class ApprovalPoliciesService {
                 },
                 eligibility,
             };
+        // A hold before any policy was judged still lists them, as not checked.
+        // Plain hold when the policy config itself cannot be read.
+        const holdUnjudged = (reason: string) => {
+            const held = hold(reason);
+            try {
+                return {
+                    ...held,
+                    decision: {
+                        ...held.decision,
+                        policies: policyResultsNotEvaluated(
+                            approvalPoliciesFromConfig(input.config),
+                            'unjudged',
+                        ),
+                    },
+                };
+            } catch {
+                return held;
+            }
+        };
         if (input.config.reviewSettingsError)
             return hold(REVIEW_SETTINGS_HOLD_REASON);
         if (!input.reviewClean)
-            return hold('The review is not clean or did not complete.');
+            return holdUnjudged('The review is not clean or did not complete.');
         if (
             !headSha ||
             !baseSha ||
@@ -161,7 +183,7 @@ export class ApprovalPoliciesService {
                 headSha,
                 baseSha,
             });
-            if (snapshotHold) return hold(snapshotHold);
+            if (snapshotHold) return holdUnjudged(snapshotHold);
             const riskEnabled =
                 !input.fixedConditionsOnly &&
                 input.config.riskAssessmentActive === true;
@@ -171,7 +193,7 @@ export class ApprovalPoliciesService {
                 description: live,
             });
             if (currentRiskVeto) {
-                const held = hold(currentRiskVeto);
+                const held = holdUnjudged(currentRiskVeto);
                 if (
                     input.risk?.status === 'assessed' &&
                     input.risk.riskIdentified &&
@@ -218,11 +240,41 @@ export class ApprovalPoliciesService {
                 needsFiles &&
                 !hasCompletePrFileList(files, live.changedFilesCount)
             )
-                return hold('The complete PR file list could not be verified.');
+                return holdUnjudged(
+                    'The complete PR file list could not be verified.',
+                );
             let modelLoaded = false;
             let modelSlot: NormalizedModel | undefined;
             let modelAvailable = true;
-            const judgeEligibility = async (
+            const where = (policy: PolicyEligibilityInput['policy']) => ({
+                organizationId: input.organizationAndTeamData.organizationId,
+                teamId: input.organizationAndTeamData.teamId,
+                repositoryId: input.repository.id,
+                prNumber: input.pullRequest.number,
+                policyId: policy.id,
+                headSha,
+            });
+            // One line per result that was not reused: the cron re-checks
+            // every two minutes, and a reused verdict says nothing new.
+            const reportUndecided = (
+                policy: PolicyEligibilityInput['policy'],
+                result: PolicyEligibility,
+            ) => {
+                // A failed model call is logged where it failed, with its category.
+                if (result.status !== 'unavailable' || result.cause === 'error')
+                    return result;
+                const settled =
+                    result.cause === 'insufficient-context' ||
+                    result.cause === 'evidence-too-large' ||
+                    result.cause === 'evidence-incomplete';
+                this.logger[settled ? 'log' : 'warn']({
+                    message: 'Approval eligibility instruction left undecided',
+                    context: ApprovalPoliciesService.name,
+                    metadata: { ...where(policy), cause: result.cause },
+                });
+                return result;
+            };
+            const judge = async (
                 policy: PolicyEligibilityInput['policy'],
             ): Promise<PolicyEligibility> => {
                 if (input.fixedConditionsOnly) return { status: 'eligible' };
@@ -245,7 +297,11 @@ export class ApprovalPoliciesService {
                     }
                     modelLoaded = true;
                 }
-                if (!modelAvailable) return { status: 'unavailable' };
+                if (!modelAvailable)
+                    return reportUndecided(policy, {
+                        status: 'unavailable',
+                        cause: 'model-unavailable',
+                    });
                 const judgmentInput: PolicyEligibilityInput = {
                     organizationId:
                         input.organizationAndTeamData.organizationId,
@@ -263,10 +319,7 @@ export class ApprovalPoliciesService {
                 };
                 const key = policyEligibilityKey(judgmentInput);
                 const cached = input.previousEligibility?.[key];
-                if (
-                    cached?.key === key &&
-                    ['eligible', 'ineligible'].includes(cached.status)
-                ) {
+                if (eligibilityReusable(cached, key)) {
                     eligibility[key] = cached;
                     return cached;
                 }
@@ -277,10 +330,34 @@ export class ApprovalPoliciesService {
                         'ApprovalPoliciesService',
                     )
                 )
-                    return { status: 'unavailable', key };
+                    return reportUndecided(policy, {
+                        status: 'unavailable',
+                        key,
+                        cause: 'credits',
+                    });
                 const result = await assessPolicyEligibility(judgmentInput);
                 eligibility[key] = result;
-                return result;
+                return reportUndecided(policy, result);
+            };
+            const judgeEligibility = async (
+                policy: PolicyEligibilityInput['policy'],
+            ): Promise<PolicyEligibility> => {
+                try {
+                    return await judge(policy);
+                } catch (error) {
+                    // The evaluation swallows a throw as "no verdict"; say why here.
+                    this.logger.warn({
+                        message:
+                            'Approval eligibility instruction left undecided',
+                        context: ApprovalPoliciesService.name,
+                        metadata: {
+                            ...where(policy),
+                            cause: 'error',
+                            errorType: loggableErrorName(error),
+                        },
+                    });
+                    return { status: 'unavailable', cause: 'error' };
+                }
             };
             phase = 'policy-evaluation';
             const decision = await evaluateApprovalPolicies({
@@ -313,15 +390,29 @@ export class ApprovalPoliciesService {
                     ...request,
                     includeLabels: true,
                 });
+                // A read that returned nothing is unknown, not "the PR changed".
+                const unreadable = !current?.head?.sha || !current?.base?.sha;
                 if (
-                    current?.head?.sha !== headSha ||
-                    current?.base?.sha !== baseSha ||
+                    unreadable ||
+                    current.head.sha !== headSha ||
+                    current.base.sha !== baseSha ||
                     approvalPrMetadataKey(current) !==
                         approvalPrMetadataKey(live)
-                )
-                    return hold(
-                        'The PR changed while approval conditions were evaluated.',
+                ) {
+                    // Policies were judged: keep their results beside the hold.
+                    const held = hold(
+                        unreadable
+                            ? 'Kody could not read the current PR from the Git provider.'
+                            : 'The PR changed while approval conditions were evaluated.',
                     );
+                    return {
+                        ...held,
+                        decision: {
+                            ...held.decision,
+                            policies: decision.policies,
+                        },
+                    };
+                }
             }
             return {
                 decision: {
@@ -379,7 +470,7 @@ export class ApprovalPoliciesService {
                             : undefined,
                 },
             });
-            return hold('Approval conditions could not be verified.');
+            return holdUnjudged('Approval conditions could not be verified.');
         }
     }
 }

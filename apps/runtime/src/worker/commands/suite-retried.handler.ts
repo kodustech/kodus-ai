@@ -41,7 +41,10 @@ export class SuiteRetriedHandler implements CommandHandler {
             repositoryId: original.repositoryId,
             ...(r.repositoryFullName ? { repositoryFullName: r.repositoryFullName } : {}),
             mode: original.mode,
+            ...(original.benchmark ? { benchmark: original.benchmark } : {}),
+            ...(original.mode === 'ci' ? { manualCi: true as const } : {}),
             ...(original.prNumber !== undefined ? { prNumber: original.prNumber } : {}),
+            ...(original.mergeSha ? { mergeSha: original.mergeSha } : {}),
             ...(original.prSha ? { prSha: original.prSha } : {}),
             ...(original.mergeBase ? { mergeBase: original.mergeBase } : {}),
             // The drift the original was judged with (cut at the contract's bound): the retry reads the same history of main.

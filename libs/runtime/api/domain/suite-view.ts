@@ -1,6 +1,8 @@
+import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import type { ClassifiedTest } from '@libs/runtime/suite';
+import type { SuiteTuningHint } from '@libs/runtime/suite/tuning';
 
-import type { RuntimeEnvironmentSuiteView, RuntimeSuiteFailureGroup, RuntimeSuiteFailureView, RuntimeSuiteHostTimeView, RuntimeSuiteRunView, RuntimeSuiteSpecView, RuntimeSuiteUsage, RuntimeSuiteUsageLine } from '@libs/runtime/contracts/views/suite';
+import type { RuntimeEnvironmentSuiteView, RuntimeSuiteTuningHintView, RuntimeSuiteFailureGroup, RuntimeSuiteFailureView, RuntimeSuiteHostTimeView, RuntimeSuiteRunView, RuntimeSuiteSpecView, RuntimeSuiteUsage, RuntimeSuiteUsageLine } from '@libs/runtime/contracts/views/suite';
 
 import type { StoredBaselineRequest, StoredBaselineSummary, StoredSelectionMiss, StoredSelectionState, StoredSuiteResultRecord, StoredSuiteRun, StoredSuiteSavings, StoredSuiteUsageRow } from './suite';
 
@@ -157,15 +159,35 @@ export function runSuiteView(s: StoredSuiteRun): RuntimeSuiteRunView {
     };
 }
 
+/** The view's copy of the tuning hint union, held to the suite's own: a hint kind or field added there fails to compile here. */
+const hintViews = (hints: readonly SuiteTuningHint[]): RuntimeSuiteTuningHintView[] => hints.map((h) => ({ ...h }));
+
 export function environmentSuiteView(i: {
     environmentId: string;
-    recipe?: { runner: string; specs: string; command: string; cwd?: string; results?: { junit?: string }; shards?: number; gate: 'default' | 'strict'; baseline: boolean };
+    recipe?: {
+        runner: string;
+        specs: string;
+        command: string;
+        cwd?: string;
+        results?: { junit?: string };
+        shards?: number;
+        gate: 'default' | 'strict';
+        baseline: boolean;
+        source?: 'repository' | 'environment';
+        origin?: 'repository' | 'inferred' | 'submitted' | 'authored';
+        tuning?: 'declared' | 'automatic';
+        maxHosts?: number;
+        batch?: { specs?: number; targetSeconds?: number };
+        specTimeoutSeconds?: number;
+        shardTimeoutSeconds?: number;
+    };
+    hints?: readonly SuiteTuningHint[];
     lastBaseline?: StoredBaselineSummary | null;
     baselineRequest?: StoredBaselineRequest | null;
     selection: StoredSelectionState;
     miss: StoredSelectionMiss | null;
     /** The environment's own switch (null: not set) and the deployment's default. */
-    ci: { setting: boolean | null; deployment: boolean };
+    ci: { github?: boolean; policy?: SuiteCiPolicy | null; events?: SuiteCiEvent[] | null; setting: boolean | null; deployment: boolean };
 }): RuntimeEnvironmentSuiteView {
     const byPerson = i.selection.off && i.selection.offBy === 'person';
     const braked = (i.selection.off && !byPerson) || i.selection.fullPrsLeft > 0;
@@ -182,16 +204,24 @@ export function environmentSuiteView(i: {
                       ...(i.recipe.shards !== undefined ? { shards: i.recipe.shards } : {}),
                       gate: i.recipe.gate,
                       baseline: i.recipe.baseline,
+                      ...(i.recipe.source ? { source: i.recipe.source } : {}),
+                      ...(i.recipe.origin ? { origin: i.recipe.origin } : {}),
+                      ...(i.recipe.tuning ? { tuning: i.recipe.tuning } : {}),
+                      ...(i.recipe.maxHosts !== undefined ? { maxHosts: i.recipe.maxHosts } : {}),
+                      ...(i.recipe.batch ? { batch: { ...i.recipe.batch } } : {}),
+                      ...(i.recipe.specTimeoutSeconds !== undefined ? { specTimeoutSeconds: i.recipe.specTimeoutSeconds } : {}),
+                      ...(i.recipe.shardTimeoutSeconds !== undefined ? { shardTimeoutSeconds: i.recipe.shardTimeoutSeconds } : {}),
                   },
               }
             : {}),
+        ...(i.recipe && i.hints?.length ? { hints: hintViews(i.hints) } : {}),
         ...(i.lastBaseline ? { lastBaseline: { ...i.lastBaseline } } : {}),
         ...(i.baselineRequest ? { baselineRequest: { ...i.baselineRequest } } : {}),
         selection: {
             enabled: !byPerson,
             ...(braked ? { brake: { off: i.selection.off && !byPerson, fullPrsLeft: i.selection.fullPrsLeft, ...(i.miss ? { miss: { prNumber: i.miss.prNumber, specs: [...i.miss.specs] } } : {}) } } : {}),
         },
-        ci: i.ci.setting === null ? { enabled: i.ci.deployment, source: 'deployment' } : { enabled: i.ci.setting, source: 'environment' },
+        ci: { github: i.ci.github, enabled: i.ci.setting ?? i.ci.deployment, source: i.ci.setting === null ? 'deployment' : 'environment', ...(i.ci.policy ? { policy: i.ci.policy } : {}), ...(i.ci.events ? { events: i.ci.events } : {}) },
     };
 }
 

@@ -75,10 +75,13 @@ features:
     deep-scan:
         name: "Deep scan"
         stage: alpha
-        audience: [cloud]
+        audience: [cloud, self-hosted]
         description: >-
             Scan a whole repository for exploitable vulnerabilities on demand,
             with findings, attack paths and reproduction tests in Kody Issues.
+            Reproduction tests run only on an E2B sandbox
+            (SANDBOX_PROVIDER=e2b); on another sandbox they are written, not
+            run.
 
     kodus-provider:
         name: "Kodus as a provider (prepaid credits)"

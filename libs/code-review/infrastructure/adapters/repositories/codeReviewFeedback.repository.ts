@@ -35,7 +35,11 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
                 CodeReviewFeedbackEntity,
             );
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'create failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
         }
     }
 
@@ -50,7 +54,11 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
                 mapSimpleModelToEntity(feedback, CodeReviewFeedbackEntity),
             );
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'bulkCreate failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
             throw error;
         }
     }
@@ -139,7 +147,11 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
                   )
                 : null;
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'findById failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
         }
     }
 
@@ -156,8 +168,24 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
                 CodeReviewFeedbackEntity,
             );
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'findOne failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
         }
+    }
+
+    async findReactionCounts(organizationId: string, suggestionIds: string[]) {
+        if (!suggestionIds.length) return [];
+        return this.codeReviewFeedbackModel
+            .find(
+                { organizationId, suggestionId: { $in: suggestionIds } },
+                { _id: 0, suggestionId: 1, reactions: 1 },
+            )
+            .maxTimeMS(15000)
+            .lean<Pick<ICollectedReaction, 'suggestionId' | 'reactions'>[]>()
+            .exec();
     }
 
     async find(
@@ -173,7 +201,11 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
                 CodeReviewFeedbackEntity,
             );
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'find failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
         }
     }
 
@@ -201,7 +233,11 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
 
             return mapSimpleModelsToEntities(docs, CodeReviewFeedbackEntity);
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'findByOrganizationAndSyncedFlag failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
         }
     }
 
@@ -229,7 +265,11 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
 
             await this.codeReviewFeedbackModel.updateMany(filter, update);
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'updateSyncedSuggestionsFlag failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
         }
     }
 
@@ -242,7 +282,11 @@ export class CodeReviewFeedbackRepository implements ICodeReviewFeedbackReposito
 
             return nativeConnection;
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'getNativeCollection failed',
+                context: 'CodeReviewFeedbackRepository',
+                error,
+            });
         }
     }
 }

@@ -349,7 +349,7 @@ describe('Check from the report (screen 9)', () => {
                 conclusion: CheckConclusion.NEUTRAL,
                 output: {
                     title: 'Could not boot',
-                    summary: `Fails on main too: the recipe is outdated. This is not a bug in the pull request. The review is not affected. · [View run](${DASHBOARD}/runtime/runs/${RUN_ID})`,
+                    summary: `Fails on this pull request's base too: the recipe is outdated. This is not a bug in the pull request. The review is not affected. · [View run](${DASHBOARD}/runtime/runs/${RUN_ID})`,
                 },
             }),
         );
@@ -370,7 +370,7 @@ describe('Check from the report (screen 9)', () => {
         const summary = (t.adapter.updateCheckRun as jest.Mock).mock.calls.at(-1)![0].output.summary as string;
         expect(summary).toContain('The cell that ran this has no prepared image of the environment, so nothing was tested.');
         expect(summary).toContain('Set it up again');
-        expect(summary).not.toContain('Fails on main too');
+        expect(summary).not.toContain('Fails on');
         expect(summary).not.toContain('the platform failed');
     });
 });

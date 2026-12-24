@@ -275,3 +275,39 @@ func TestASpareOlderThanTheStateIsNotSealed(t *testing.T) {
 		t.Fatalf("sealed %d spares while a seed held the state: %v", n, err)
 	}
 }
+
+// A setup does not keep the previous spare on the disk while it runs: the
+// spare is a reflink clone of the state, so what the setup rewrites and what
+// BuildKit's GC deletes stayed allocated until the spare went. It is gone,
+// trash included, once the setup holds the state.
+func TestASetupLetsGoOfTheSpareWhenItTakesTheState(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "buildkit")
+	st := newSpareStore(t, root, &copyMounter{})
+	seedWith(t, st, "layer-v1")
+	st.WaitSpares()
+	if !st.hasSpares() {
+		t.Fatal("no spare after the first setup")
+	}
+
+	s, ok := st.Acquire(context.Background(), seed("m-setup-2"))
+	if !ok {
+		t.Fatal("seed refused")
+	}
+	st.WaitRemovals()
+	left := func(dir string) []string {
+		entries, _ := os.ReadDir(filepath.Join(root, dir))
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	if spares, trash := left("spare"), left("trash"); st.hasSpares() || len(spares) > 0 || len(trash) > 0 {
+		t.Fatalf("the setup runs beside the previous spare: spares %v, trash %v", spares, trash)
+	}
+	st.Release(s)
+	st.WaitSpares()
+	if !st.hasSpares() {
+		t.Fatal("no spare after the second setup")
+	}
+}

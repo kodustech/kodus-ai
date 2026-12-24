@@ -1,6 +1,7 @@
+import { SuiteReportSchema } from '@libs/runtime/run/suite-publish';
 import { FULL_REASONS, type SuiteReport } from '@libs/runtime/suite';
 
-import { KODY_RUNTIME_E2E_CHECK_NAME, renderSuiteCheckOutput, SUITE_INFRA_RERUN_INSTRUCTION, suiteCheckNameOf } from './render-suite-check';
+import { KODY_RUNTIME_E2E_CHECK_NAME, renderSuiteCheckOutput, SUITE_CHECK_SUMMARY_MAX_CHARS, SUITE_INFRA_RERUN_INSTRUCTION, SUITE_SUMMARY_AREAS_SHORT, suiteCheckNameOf } from './render-suite-check';
 
 const base: SuiteReport = {
     state: 'passed',
@@ -213,7 +214,7 @@ it('publishes the effective conclusion and highlights a new quarantined failure'
     const result = renderSuiteCheckOutput(report({quarantineDecisions:[{spec:'a',version:1,reason:'flaky',executed:true,suppressedTitles:['checkout'],newTitles:['checkout']}]}),{});
     expect(result.conclusion).toBe('success');
     expect(result.summary).toContain('Suppressed failures: 1');
-    expect(result.summary).toContain('Newly failing');
+    expect(result.summary).toContain('Other failures');
     expect(result.summary).toContain('checkout');
 });
 
@@ -237,5 +238,94 @@ describe('the suite check when it says why specs did not run', () => {
         );
         expect(out.title).toBe('No host came: no spec ran');
         expect(out.summary).toContain('No host came: no host was ready within 10 min. No spec ran');
+    });
+});
+
+// The summary fits what a forge takes for a check, whatever a report the publish schema admits holds: the lists the suite and
+// the recipe size are shortened and say so, and every count stays. Synthetic values only.
+describe('the size of the suite check summary', () => {
+    const links = { run: 'https://app.kodus.test/runtime/runs/run-1', settings: 'https://app.kodus.test/settings/runtime' };
+    const NEWLY = /^- Other failures in `[^`]+`: `[^`]+`$/;
+    const MORE = /^- (\d+) more other failures? (?:is|are) not listed here\.$/;
+    const NOTE = 'This summary was shortened to fit the check.';
+    const decisions = (specs: number, titles: number, title: (i: number) => string) =>
+        Array.from({ length: specs }, (_, s) => {
+            const newTitles = Array.from({ length: titles }, (_, i) => title(s * titles + i));
+            return { spec: `cypress/e2e/${'area/'.repeat(20)}spec-${s}.cy.ts`, version: 1, reason: 'flaky', executed: true, suppressedTitles: newTitles, newTitles };
+        });
+    /** A report the publish schema takes, so the sizes below are ones a delivery can carry. */
+    const valid = (over: Partial<SuiteReport>): SuiteReport => {
+        const r = report({ state: 'failed', totals: { passed: 10, failed: 4, skipped: 0, notRun: 0 }, classes: { regression: 1, preExisting: 1, flaky: 1, unclassified: 0, infra: 0 }, baseline: { sha: 'c'.repeat(40) }, baseDrift: 3, annotationsOmitted: 7, ...over });
+        expect(SuiteReportSchema.safeParse(r).error?.message).toBeUndefined();
+        return r;
+    };
+    const listedOf = (summary: string) => summary.split('\n').filter((l) => l.startsWith('- Other failures'));
+    const moreOf = (summary: string) => Number(summary.split('\n').map((l) => MORE.exec(l)?.[1]).find(Boolean) ?? 0);
+
+    it('lists every newly failing test and every area of a report that fits, with no note', () => {
+        const r = valid({ quarantineDecisions: decisions(3, 10, (i) => `adds item ${i} to the cart`), selection: { mode: 'selected', selected: 26, total: 74, by: 'pr_selection', always: '@tier critical', areas: Array.from({ length: 30 }, (_, i) => `area-${i}`) } });
+        const { summary } = renderSuiteCheckOutput(r, links);
+        expect(listedOf(summary)).toHaveLength(30);
+        expect(summary).toContain('`area-29`.');
+        expect(summary).not.toMatch(/\+\d+ more|not listed here/);
+        expect(summary).not.toContain(NOTE);
+    });
+
+    it('keeps a spec of 500 newly failing tests within the bound: whole lines from the first one, the rest counted, every other line as it was', () => {
+        const r = valid({ quarantineDecisions: decisions(1, 500, (i) => `test ${i} ${'of a long describe block '.repeat(20)}`) });
+        const { summary, title, conclusion } = renderSuiteCheckOutput(r, links);
+        expect(summary.length).toBeLessThanOrEqual(SUITE_CHECK_SUMMARY_MAX_CHARS);
+        const listed = listedOf(summary);
+        expect(listed.length).toBeGreaterThan(50);
+        for (const line of listed) expect(line).toMatch(NEWLY);
+        expect(listed[0]).toContain('test 0 ');
+        expect(listed.length + moreOf(summary)).toBe(500);
+        // The note sits right before the link; every other line outside the list is the one the same report has with a single test.
+        const others = (text: string) => text.split('\n').filter((l) => !l.startsWith('- '));
+        const big = others(summary);
+        const at = big.indexOf(NOTE);
+        expect(big.slice(at - 1)).toEqual(['', NOTE, '', '[Open the Run](https://app.kodus.test/runtime/runs/run-1)']);
+        const one = renderSuiteCheckOutput(valid({ quarantineDecisions: decisions(1, 1, () => 't') }), links).summary;
+        expect([...big.slice(0, at - 1), ...big.slice(at + 1)].join('\n').replace('Suppressed failures: 500.', 'Suppressed failures: 1.')).toBe(others(one).join('\n'));
+        expect(title).toBe('1 regression · 10 specs passed');
+        expect(conclusion).toBe('failure');
+    });
+
+    it('counts what it cannot list of a report with a hundred thousand newly failing tests', () => {
+        const r = report({ state: 'failed', quarantineDecisions: decisions(200, 500, (i) => `test ${i}`) });
+        const { summary } = renderSuiteCheckOutput(r, links);
+        expect(summary.length).toBeLessThanOrEqual(SUITE_CHECK_SUMMARY_MAX_CHARS);
+        expect(listedOf(summary).length + moreOf(summary)).toBe(100_000);
+        expect(summary).toContain('Suppressed failures: 100000.');
+    });
+
+    it('stays under the bytes a check summary takes when every title is made of three-byte characters', () => {
+        const { summary } = renderSuiteCheckOutput(valid({ quarantineDecisions: decisions(2, 500, (i) => `${i} ${'試験'.repeat(250)}`) }), links);
+        expect(summary.length).toBeLessThanOrEqual(SUITE_CHECK_SUMMARY_MAX_CHARS);
+        expect(Buffer.byteLength(summary, 'utf8')).toBeLessThan(65_535);
+    });
+
+    it('names the first areas and counts the rest when the selection line alone is over the bound, and keeps the newly failing tests', () => {
+        const areas = Array.from({ length: 500 }, (_, i) => `area-${i}-${'a'.repeat(248)}`.slice(0, 256));
+        const r = valid({ quarantineDecisions: decisions(1, 10, (i) => `adds item ${i}`), selection: { mode: 'selected', selected: 26, total: 74, by: 'pr_selection', always: '@tier critical', areas } });
+        const { summary, title } = renderSuiteCheckOutput(r, links);
+        expect(summary.length).toBeLessThanOrEqual(SUITE_CHECK_SUMMARY_MAX_CHARS);
+        const line = summary.split('\n').find((l) => l.startsWith('Ran 26 of 74 specs'))!;
+        expect(line.match(/`area-\d+-a+`/g)).toHaveLength(SUITE_SUMMARY_AREAS_SHORT);
+        expect(line).toMatch(new RegExp(`\\+${500 - SUITE_SUMMARY_AREAS_SHORT} more\\.$`));
+        expect(listedOf(summary)).toHaveLength(10);
+        expect(summary).toContain(NOTE);
+        expect(title.length).toBeLessThanOrEqual(140);
+    });
+
+    it('holds the bound with the largest of both lists at once', () => {
+        const areas = Array.from({ length: 500 }, (_, i) => `area-${i}-${'a'.repeat(248)}`.slice(0, 256));
+        const r = valid({ quarantineDecisions: decisions(4, 500, (i) => `test ${i} ${'x'.repeat(480)}`), selection: { mode: 'selected', selected: 26, total: 74, by: 'pr_selection', always: '@tier critical', areas }, infraFailures: { count: 9, specs: Array.from({ length: 5 }, (_, i) => `e2e/${'s'.repeat(500)}${i}.ts`), errorSignature: 'e'.repeat(400) }, diagnosis: { specsTotal: 74, specsRan: 24, shardCapMs: 1_500_000, hostWaitMs: 120_000 }, notRun: { count: 50, cause: 'shard_timeout' }, source: 'environment' });
+        const { summary } = renderSuiteCheckOutput(r, links);
+        expect(summary.length).toBeLessThanOrEqual(SUITE_CHECK_SUMMARY_MAX_CHARS);
+        for (const line of listedOf(summary)) expect(line).toMatch(NEWLY);
+        expect(listedOf(summary).length + moreOf(summary)).toBe(2_000);
+        for (const kept of ['| Passed | 10 |', '| Regression | 1 |', 'Suppressed failures: 2000.', '9 tests failed on infrastructure', SUITE_INFRA_RERUN_INSTRUCTION, '50 specs did not run', 'Ran 26 of 74 specs', 'Baseline: `ccccccc` on main.', '7 more failures are not annotated.', NOTE]) expect(summary).toContain(kept);
+        expect(summary.endsWith('[Open the Run](https://app.kodus.test/runtime/runs/run-1)')).toBe(true);
     });
 });

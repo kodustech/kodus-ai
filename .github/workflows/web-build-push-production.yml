@@ -13,6 +13,10 @@ on:
                 description: "Docker image tag to build/push (default: github.sha)"
                 required: false
 
+# Least privilege by default; each job declares what it needs.
+permissions:
+    contents: read
+
 jobs:
     build-and-push:
         name: Build and Push Web Docker Image for Production (Cloud)

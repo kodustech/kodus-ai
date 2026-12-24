@@ -237,6 +237,19 @@ initialize "runtime" {
     }
   }
 
+  # One version per secret: a replaced value (or a narrowed host list) is not kept behind the new one. Late, and
+  # allowed to fail: a KV v2 mount answers "invalid request" until its upgrade ends (a moment after mount-kv), and
+  # a first start must not fail on that. scripts/runtime/openbao-apply-roles.sh sets the same and says if it did not.
+  request "kv-versions" {
+    operation     = "update"
+    path          = "runtime-kv/config"
+    allow_failure = true
+    data = {
+      max_versions = 1
+    }
+  }
+
+  # The hub's login stays the last request: a hub login that works means the whole init ran.
   request "role-hub-secret" {
     operation = "update"
     path      = "auth/approle/role/kodus-runtime-hub/custom-secret-id"

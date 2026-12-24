@@ -34,6 +34,7 @@ import {
     TeamCliKeyListResponseDto,
     TeamCliKeyUpdateResponseDto,
 } from '../dtos/team-cli-key-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 /**
  * Controller for Team CLI Key management
@@ -42,6 +43,8 @@ import {
 @ApiTags('Team CLI Key')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('teams/:teamId/cli-keys')
 @UseGuards(PolicyGuard)
 export class TeamCliKeyController {

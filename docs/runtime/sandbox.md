@@ -161,6 +161,8 @@ How a secret reaches a request, and only that request:
    falls back to a static identity once a claim has a token, and a claim with neither is refused
    `no_claim_token`), in any header, Authorization Bearer and Basic included, and
    goes on over its own verified TLS to the address the proxy validated. The URI and the body are sent as written.
+   A request to a host with a readable secret goes out without `Range` and `If-Range`, and a `206` from it is refused
+   (502): the mask matches a whole value, never a piece of one.
 4. A placeholder of a secret not allowed for that host, or a real value the machine should never have known, raises
    `credential_exfiltration` and the request stops. A deleted secret, or one whose host was removed, is refused on
    the next request.
@@ -203,7 +205,9 @@ and the hub's roles, rewrite their policies and the two claim policies and the `
 legacy `runtime-org-*`/`runtime-binding-*` policies and the shared injector AppRole, and revoke a token by accessor.
 Because it can rewrite the hub's policy, whoever holds it can reach every org's secrets: keep it offline and rotate it
 after each use. In dev, `scripts/runtime/dev-openbao.sh` writes it to `.runtime-openbao/`, the directory only the
-OpenBao containers mount, never to `.runtime-certs/`, which the API, hub and worker mount.
+OpenBao containers mount, never to `.runtime-certs/`, which the API, hub and worker mount. Both directories sit in the
+checkout, which every dev service mounts as its code: the compose files cover them there with an empty tmpfs, so a
+service reads only the mounts that name them (`/certs`; `/openbao-hub` in the hub alone).
 
 The operator scripts take `<https://addr:8200> <ca.pem>` and log in as ops-admin from `BAO_OPS_ADMIN_DIR` (or use an
 admin token in `BAO_TOKEN`); they print no token or secret id, and revoke their own token when they end:
@@ -215,6 +219,13 @@ admin token in `BAO_TOKEN`); they print no token or secret id, and revoke their 
 | One secret id leaked and its accessor is known | `openbao-revoke.sh <addr> <ca> secret-id <api\|hub\|ops-admin> <accessor>` |
 | A token leaked (a claim token, a hub or API session) | `openbao-revoke.sh <addr> <ca> token <accessor>` (the audit log names accessors) |
 | After using ops-admin | `openbao-rotate-secret-id.sh <addr> <ca> ops-admin <dir> start`, then `finish` with the new file in place |
+
+The secrets mount keeps one version per secret (`runtime-kv/config`, `max_versions: 1`), so a value an owner replaced, or
+the host list before it was narrowed, is gone at that secret's next write instead of staying readable as an earlier
+version. A new store gets it from the self-initialization (a late request that is allowed to fail: a KV v2 mount refuses
+requests for a moment after it is mounted) and `openbao-apply-roles.sh` sets it again as ops-admin. A store initialized
+before the ops-admin policy named `runtime-kv/config` answers that script 403: the script says so and applies the rest,
+and that store keeps OpenBao's 10 versions per secret (its ops-admin policy is set at the first start and nothing changes it).
 
 `openbao-apply-roles.sh` brings a store on the old per-org model to the current one (static claim policies, the token
 role's glob emptied, the `runtime-org-*`/`runtime-binding-*` policies removed). ops-admin cannot widen its own policy:

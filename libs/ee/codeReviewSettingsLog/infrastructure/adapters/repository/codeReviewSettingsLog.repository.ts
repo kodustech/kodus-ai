@@ -41,4 +41,45 @@ export class CodeReviewSettingsLogRepository implements ICodeReviewSettingsLogRe
             CodeReviewSettingsLogEntity
         >(codeReviewSettingsLog, CodeReviewSettingsLogEntity);
     }
+
+    async findPage(
+        filter: Record<string, unknown>,
+        { skip, limit }: { skip: number; limit: number },
+    ): Promise<{ logs: CodeReviewSettingsLogEntity[]; total: number }> {
+        // Only `createdAt` in the sort: idx_org_createdAt serves it.
+        const [docs, total] = await Promise.all([
+            this.codeReviewSettingsLogModel
+                .find(filter)
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .exec(),
+            this.codeReviewSettingsLogModel.countDocuments(filter).exec(),
+        ]);
+
+        return {
+            logs: mapSimpleModelsToEntities<
+                CodeReviewSettingsLogModel,
+                CodeReviewSettingsLogEntity
+            >(docs, CodeReviewSettingsLogEntity),
+            total,
+        };
+    }
+
+    async findByOrganizationInRange(
+        organizationId: string,
+        from: Date,
+        to: Date,
+    ): Promise<CodeReviewSettingsLogEntity[]> {
+        // Served by idx_org_createdAt.
+        const docs = await this.codeReviewSettingsLogModel
+            .find({ organizationId, createdAt: { $gte: from, $lte: to } })
+            .sort({ createdAt: 1 })
+            .exec();
+
+        return mapSimpleModelsToEntities<
+            CodeReviewSettingsLogModel,
+            CodeReviewSettingsLogEntity
+        >(docs, CodeReviewSettingsLogEntity);
+    }
 }

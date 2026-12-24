@@ -15,6 +15,7 @@ import {
     CLI_AUTH_SESSION_REPOSITORY_TOKEN,
     ICliAuthSessionRepository,
 } from '@libs/identity/domain/cli-auth/contracts/cli-auth-session.repository';
+import { mintAuthCode } from '@libs/identity/domain/cli-auth/cli-login-proof';
 import { UserEntity } from '@libs/identity/domain/user/entities/user.entity';
 
 import { InitiateCliLoginUseCase } from './initiate-cli-login.use-case';
@@ -29,13 +30,16 @@ export interface CompleteCliLoginInput {
 export interface CompleteCliLoginResult {
     redirectUri?: string | null;
     state: string;
+    /** One-time code for the loopback redirect; the CLI must present it to get the tokens. */
+    code?: string;
     mode: 'loopback' | 'device';
 }
 
 @Injectable()
-export class CompleteCliLoginUseCase
-    implements IUseCase<CompleteCliLoginInput, CompleteCliLoginResult>
-{
+export class CompleteCliLoginUseCase implements IUseCase<
+    CompleteCliLoginInput,
+    CompleteCliLoginResult
+> {
     constructor(
         @Inject(CLI_AUTH_SESSION_REPOSITORY_TOKEN)
         private readonly sessionRepository: ICliAuthSessionRepository,
@@ -79,6 +83,13 @@ export class CompleteCliLoginUseCase
             );
         }
 
+        // Loopback: the tokens are released only against this code, which
+        // reaches the CLI solely through the redirect to its own loopback
+        // server. The session is redeemed only on the machine of the person
+        // who authorized.
+        const authCode =
+            session.mode === 'loopback' ? mintAuthCode() : undefined;
+
         const tokens = await this.authService.login(
             input.user,
             AuthProvider.CREDENTIALS,
@@ -89,11 +100,13 @@ export class CompleteCliLoginUseCase
             refreshToken: tokens.refreshToken,
             userId: input.user.uuid,
             userEmail: input.user.email ?? null,
+            authCodeHash: authCode?.hash ?? null,
         });
 
         return {
             redirectUri: session.redirectUri,
             state: session.state,
+            code: authCode?.code,
             mode: session.mode,
         };
     }

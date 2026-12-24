@@ -92,6 +92,15 @@ export interface UpdateCheckRunParams {
     };
 }
 
+export interface GetCheckRunParams {
+    organizationAndTeamData: OrganizationAndTeamData;
+    repository: {
+        owner: string;
+        name: string;
+    };
+    checkRunId: string | number;
+}
+
 /**
  * A commit status on `sha`: the check's lifecycle and conclusion, posted
  * under `context`. Each post replaces the previous state of that context.
@@ -120,6 +129,19 @@ export interface CreateCommitStatusParams {
  */
 export type CommitStatusOutcome = 'posted' | 'permission_missing' | 'failed';
 
+/**
+ * The platform refused a comment because the token connected to Kodus may not
+ * write comments on the repository (a GitHub personal access token without
+ * write access). Thrown only to a caller that asked for it (`refusal: 'throw'`):
+ * only the customer can fix it, so it is never retried.
+ */
+export class CommentPermissionRefusedError extends Error {
+    constructor() {
+        super('the token connected to Kodus cannot write comments on this repository');
+        this.name = 'CommentPermissionRefusedError';
+    }
+}
+
 export interface IChecksAdapter {
     createCheckRun(
         params: CreateCheckRunParams,
@@ -144,4 +166,10 @@ export interface IChecksAdapter {
     createCommitStatus?(
         params: CreateCommitStatusParams,
     ): Promise<CommitStatusOutcome>;
+    /**
+     * Whether the check still waits for a conclusion. Null when that cannot
+     * be told: no checks API, or the platform did not answer. An adapter
+     * without it cannot tell either.
+     */
+    isCheckRunOpen?(params: GetCheckRunParams): Promise<boolean | null>;
 }

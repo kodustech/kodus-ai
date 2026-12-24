@@ -10,6 +10,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/checkout"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/hubsource"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/lease"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/tarball"
@@ -27,10 +28,12 @@ func (a *Agent) prepare(ctx context.Context, c *claims.Claim, hard time.Time) er
 		return a.prepareSandbox(ctx, c, hard)
 	}
 	p := &preparation{a: a, ctx: ctx, c: c, acq: c.Acquire, hard: hard, phases: newPhases(a, c)}
-	// A claim of several repositories revokes every download token it was
-	// given, whichever step it stops at (revokeUnfetched).
+	// A claim revokes every download token it was given, whichever step it
+	// stops at (revokeUnfetched).
 	p.after = append(p.after, p.revokeUnfetched)
 	defer p.finish()
+	// A link (repoSource "link") lives minutes: its download starts now, beside the network and the machines.
+	p.startLinkFetches(ctx)
 	for _, step := range []func() error{
 		p.network,     // the claim's network, or a warm pool machine's
 		p.machines,    // the workload and the observer, under the claim's lease
@@ -75,6 +78,8 @@ type preparation struct {
 	// others of a claim of several repositories are revoked when the
 	// preparation ends (revokeUnfetched).
 	fetched map[string]bool
+	// links are the claim's downloads from the forge's signed URLs (linksource.go), by fetch name.
+	links map[string]*linkFetch
 	// after runs when the preparation ends, whatever its outcome.
 	after []func()
 }
@@ -237,13 +242,31 @@ func (p *preparation) code() error {
 		if err := p.fetchWorkspace(dir, url); err != nil {
 			return err
 		}
+		if err := p.fetchSubmodules(dir); err != nil {
+			return err
+		}
 		return p.checkout()
 	}
 	p.repo = filepath.Join(dir, "repo")
 	p.root = p.repo
 	p.phases.started("fetch")
-	p.markFetched(acq.RepoToken)
-	st, err := tarball.FetchExtractRevoke(p.ctx, tarball.FetchOptions{URL: url, Token: acq.RepoToken, Dest: p.repo, WorkDir: dir, Extractor: a.cfg.Extractor, Revoker: a.cfg.Revoker})
+	token := ""
+	if acq.RepoToken != nil {
+		token = *acq.RepoToken
+	}
+	var hub *hubRepo
+	if checkout.LinkOf(acq.RepoSource, acq.RepoSourceURL) != "" {
+		hub = &hubRepo{name: hubsource.PrimaryRepo, link: true}
+	} else if checkout.FromHub(acq.RepoSource) {
+		hub = &hubRepo{name: hubsource.PrimaryRepo}
+		if acq.RepoSourceSha256 != nil {
+			hub.sha256 = *acq.RepoSourceSha256
+		}
+		if acq.RepoSourceSize != nil {
+			hub.size = *acq.RepoSourceSize
+		}
+	}
+	st, err := p.fetchRepo(repoAt{acq.Repo, acq.Sha}, url, token, hub, p.repo, dir)
 	if err != nil {
 		// The extractor refused an entry of the repository (a link out of it, a
 		// .git entry): the repository's to change, not a retry.
@@ -253,6 +276,9 @@ func (p *preparation) code() error {
 		return blockerErr(protocol.BlockerKindPlatform, "repo_fetch", err)
 	}
 	p.logSkippedLinks(st, "")
+	if err := p.fetchSubmodules(dir); err != nil {
+		return err
+	}
 	return p.checkout()
 }
 

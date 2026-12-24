@@ -59,6 +59,11 @@ const (
 	FeatureClaimMemoryPeak       = "claimMemoryPeak"
 	FeatureVaultRelay            = "vaultRelay"
 	FeatureUploadForm            = "uploadForm"
+	FeatureHubSource             = "hubSource"
+	FeatureLinkSource            = "linkSource"
+	FeatureBakeFailureDetail     = "bakeFailureDetail"
+	FeatureSubmodules            = "submodules"
+	FeatureLoginSessions         = "loginSessions"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -117,6 +122,11 @@ var CellFeatures = []string{
 	FeatureClaimMemoryPeak,
 	FeatureVaultRelay,
 	FeatureUploadForm,
+	FeatureHubSource,
+	FeatureLinkSource,
+	FeatureBakeFailureDetail,
+	FeatureSubmodules,
+	FeatureLoginSessions,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -147,6 +157,8 @@ var HubAcceptedFeatures = []string{
 	FeatureBuildManifests,
 	FeatureBrowserRefusal,
 	FeatureClaimMemoryPeak,
+	FeatureBakeFailureDetail,
+	FeatureLoginSessions,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).
@@ -171,6 +183,7 @@ var ClaimScopedTypeNames = []string{
 	"probe.run",
 	"sandbox.acquire",
 	"sandbox.op",
+	"session.open",
 	"step.result",
 	"step.stream",
 	"toollayer.built",
@@ -265,6 +278,9 @@ const MaxExercisedLinesPerFile = 2000
 // MaxClaimSecrets is MAX_CLAIM_SECRETS (libs/runtime/protocol/messages.ts): the most org secrets one claim carries.
 const MaxClaimSecrets = 100
 
+// MaxBakeFailureDetail is MAX_BAKE_FAILURE_DETAIL (libs/runtime/protocol/messages.ts): the most characters of a failed bake's error text (image.bake_failed detail, the cell.seal nack message).
+const MaxBakeFailureDetail = 512
+
 // MaxSharedImages is MAX_SHARED_IMAGES (libs/runtime/protocol/messages.ts): the most images one image.shared or claim.acquire sharedImages names.
 const MaxSharedImages = 64
 
@@ -276,6 +292,9 @@ const ToolLayerIDPattern = `^[a-z][a-z0-9-]{0,31}$`
 
 // ToolLayerKeyPattern is TOOL_LAYER_KEY_PATTERN (libs/runtime/protocol/messages.ts): a tool layer key or digest, sha256 in hex.
 const ToolLayerKeyPattern = `^[a-f0-9]{64}$`
+
+// SourceLinkHost is SOURCE_LINK_HOST (libs/runtime/protocol/messages.ts): the only host a claim's link source (repoSource link) may name.
+const SourceLinkHost = "codeload.github.com"
 
 // MaxHealthTimeoutSeconds is MAX_HEALTH_TIMEOUT_SECONDS (libs/runtime/protocol/recipe.ts): the most a boot waits for the app, in seconds.
 const MaxHealthTimeoutSeconds = 900

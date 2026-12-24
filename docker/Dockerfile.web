@@ -12,11 +12,8 @@
 # 1) Builder stage: install all deps and build
 # Both stages Alpine: the standalone bundle carries native modules traced in
 # the builder (sharp), so the builder's libc must match the runtime's.
-FROM docker.io/library/node:24.23.0-alpine3.24 AS builder
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS builder
 WORKDIR /usr/src/app
-
-ARG RELEASE_VERSION=local
-ENV RELEASE_VERSION=${RELEASE_VERSION}
 
 # pnpm via corepack — a versão é pinada pelo campo `packageManager` em
 # apps/web/package.json.
@@ -64,7 +61,21 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     is copied.
 #   - libs/runtime/run/run-diagnosis.ts and browser-refusal-words.ts — a Run's
 #     page explains why it stopped with the same diagnosis the hub records. Their
-#     other imports are type-only, so only the two files are copied.
+#     other imports are type-only or copied files, so only those files are copied.
+#   - libs/runtime/run/failure-cause.ts — the environment page names a failed
+#     step's cause with the worker's own rule. It imports nothing.
+#   - libs/runtime/run/host-failure-words.ts — the environment page reads a
+#     host failure back from the words the worker wrote. It imports nothing.
+#   - libs/runtime/run/tested-entry-points.ts — the Runs list and the PR list count
+#     the entry points a Run compared. It imports types only.
+#   - libs/runtime/contracts/suite-ci-events.ts — shared event defaults and path validation.
+#   - libs/runtime/contracts/blocker-signatures.ts — the Run page offers the next
+#     machine size for the same memory failures the blocker catalog does, and the
+#     diagnosis names them. It imports nothing.
+#   - libs/identity/domain/account-password.ts — the screens that set a
+#     password check it with the API's own rule. It imports nothing.
+#   - libs/organization/domain/organization/organization-name.ts — the General
+#     settings page checks a rename with the API's own rule. It imports nothing.
 # docker/dockerfile-web.spec.ts fails when the web imports a lib not copied here.
 # Anything else in the repo (apps/api, libs/code-review, etc.) would just
 # bloat the build context without being touched by Next.
@@ -78,10 +89,20 @@ COPY libs/common/utils/glob-pattern-validation.ts ./libs/common/utils/glob-patte
 COPY libs/common/utils/csv.ts ./libs/common/utils/csv.ts
 COPY libs/core/infrastructure/config/types/general/risk-rule-ids.ts ./libs/core/infrastructure/config/types/general/risk-rule-ids.ts
 COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan-schedule.ts
+COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci-events.ts
+COPY libs/runtime/contracts/blocker-signatures.ts ./libs/runtime/contracts/blocker-signatures.ts
 COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts
 COPY libs/runtime/run/browser-refusal-words.ts ./libs/runtime/run/browser-refusal-words.ts
+COPY libs/runtime/run/failure-cause.ts ./libs/runtime/run/failure-cause.ts
+COPY libs/runtime/run/host-failure-words.ts ./libs/runtime/run/host-failure-words.ts
+COPY libs/runtime/run/tested-entry-points.ts ./libs/runtime/run/tested-entry-points.ts
+COPY libs/identity/domain/account-password.ts ./libs/identity/domain/account-password.ts
+COPY libs/organization/domain/organization/organization-name.ts ./libs/organization/domain/organization/organization-name.ts
 
 WORKDIR /usr/src/app/apps/web
+ARG RELEASE_VERSION=local
+ENV RELEASE_VERSION=${RELEASE_VERSION}
+
 # Turbopack persists its compiler artifacts to .next/cache, and since Next 16.3
 # that filesystem cache is on by default for `next build` too. Reusing it takes
 # the compile step from ~57s cold to ~9s after a source change (measured on this
@@ -100,11 +121,14 @@ RUN --mount=type=cache,target=/usr/src/app/apps/web/.next/cache,sharing=private 
     pnpm build
 
 # 2) Production stage: only the final artifacts
-FROM docker.io/library/node:24.23.0-alpine3.24 AS production
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS production
 
 # `apk upgrade` takes the distro's security fixes released after the base
 # image was built.
-RUN apk upgrade --no-cache && apk add --no-cache curl
+# npm is removed: nothing in this image runs it (the entrypoints call node
+# directly), and the tar it bundles has unfixed flaws no npm release has taken.
+RUN apk upgrade --no-cache && apk add --no-cache curl \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 WORKDIR /usr/src/app
 

@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"regexp"
+	"strings"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
@@ -100,16 +103,41 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}
+	// A probe of a role runs from that role's open session, opened on this same target, and never otherwise.
+	var state json.RawMessage
+	if role := b.Probe.Spec.Browser.Role; role != nil {
+		s, open := c.SessionOf(*role)
+		if _, bound := loginBindingOf(c, *role); !bound || !open || s.Service != target.Service {
+			c.Log.Info("probe.refused", "step", b.StepID, "reason", "role_unavailable: no open login session for the role on this service")
+			a.refuseBrowser(res, protocol.StepResultBodyBrowserRefusalProbeRefused)
+			a.sendStepResult(ctx, c, "probe.run", res)
+			return
+		}
+		// A session whose Authorization header the browser cannot restore (an app that keeps its token in sessionStorage)
+		// would play signed out on both sides and compare the login page with itself.
+		if !browserStateCarriesSession(s.StorageState, s.Authorization) {
+			c.Log.Info("probe.refused", "step", b.StepID, "reason", "role_unavailable: the role's session holds no browser state")
+			a.refuseBrowser(res, protocol.StepResultBodyBrowserRefusalProbeRefused)
+			a.sendStepResult(ctx, c, "probe.run", res)
+			return
+		}
+		state = s.StorageState
+	}
 	// The round, its back-end lanes and its artifacts all end inside the hub's wait.
 	evidenceDeadline := a.evidenceDeadline(b)
 	capture := browser.Capture{Runner: a.cfg.Browser, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Baseline: a.cfg.EvidenceHTTP}
+	if b.Probe.Spec.Browser.Role != nil {
+		capture.Rotated = a.rotatedRedactor(c)
+	}
 	t0 := a.clock.Now()
 	out, err := capture.Run(ctx, browser.Request{
-		Evidence: b.Probe.Evidence,
-		Probe:    *b.Probe.Spec.Browser,
-		Spec:     browserSpec(c, m.Workload.MachineID, target),
-		Baseline: b.Evidence.Baseline,
-		T0:       t0,
+		Evidence:     b.Probe.Evidence,
+		Probe:        *b.Probe.Spec.Browser,
+		Spec:         browserSpec(c, m.Workload.MachineID, target),
+		Baseline:     b.Evidence.Baseline,
+		T0:           t0,
+		StorageState: state,
+		PrivacyMask:  c.PrivacyMask(),
 	})
 	t1 := a.clock.Now()
 	if a.stepCancelled(ctx, c, "probe.run", b.StepID, err) {
@@ -167,4 +195,64 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	}
 	res.Probe = p
 	a.sendStepResult(ctx, c, "probe.run", res)
+}
+
+// sessionCookieName is a cookie name that says it holds a session (sessionid, PHPSESSID, connect.sid, _app_session,
+// remember_token); csrfCookieName is a CSRF token's, which signs no one in.
+var (
+	sessionCookieName = regexp.MustCompile(`(?i)sess|sid|auth|token|jwt|remember|login`)
+	csrfCookieName    = regexp.MustCompile(`(?i)csrf|xsrf`)
+)
+
+// browserStateCarriesSession says whether a browser context restored from the storage state is signed in as the
+// session is. A cookie session (no Authorization) is any cookie, localStorage item or IndexedDB database, as before.
+// When the frontend sent an Authorization header, the state must hold what it is sent from: the token itself, a
+// stored token (a refresh token the app trades on load), or a session cookie (httpOnly, or named as one, never a CSRF
+// cookie). A language preference, a CSRF cookie or an offline cache alone is not a session.
+func browserStateCarriesSession(raw []byte, authorization string) bool {
+	var state struct {
+		Cookies []struct {
+			Name     string `json:"name"`
+			HTTPOnly bool   `json:"httpOnly"`
+		} `json:"cookies"`
+		Origins []struct {
+			LocalStorage []json.RawMessage `json:"localStorage"`
+			IndexedDB    []json.RawMessage `json:"indexedDB"`
+		} `json:"origins"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &state) != nil {
+		return false
+	}
+	if authorization == "" {
+		if len(state.Cookies) > 0 {
+			return true
+		}
+		for _, o := range state.Origins {
+			if len(o.LocalStorage) > 0 || len(o.IndexedDB) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	token := strings.TrimSpace(authorization)
+	if _, after, found := strings.Cut(token, " "); found {
+		token = strings.TrimSpace(after)
+	}
+	if len(token) >= browser.MinSessionValue && strings.Contains(string(raw), token) {
+		return true
+	}
+	for _, ck := range state.Cookies {
+		if csrfCookieName.MatchString(ck.Name) {
+			continue
+		}
+		if ck.HTTPOnly || sessionCookieName.MatchString(ck.Name) {
+			return true
+		}
+	}
+	for _, v := range browser.StoredTokens(raw) {
+		if len(v) >= browser.MinSessionValue {
+			return true
+		}
+	}
+	return false
 }

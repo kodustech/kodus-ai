@@ -8,7 +8,7 @@
 # — afterwards the volume persists across container restarts. That's why
 # there's no `COPY . .` (the bind mount would overwrite it anyway).
 
-FROM docker.io/library/node:24.23.0-bookworm-slim
+FROM docker.io/library/node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 WORKDIR /usr/src/app
 

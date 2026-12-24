@@ -1,3 +1,12 @@
+import { IndexRuntimeGitSource2026121500000002 } from '@libs/core/infrastructure/database/typeorm/migrations/2026121500000002-IndexRuntimeGitSource';
+import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
+import { GetRuntimeEnvironmentSuiteUseCase } from '../application/use-cases/suite.use-cases';
+import type { RuntimeSuiteReader } from '../domain/suite';
+import { RuntimePoolController } from '../application/pool-controller.service';
+import { UpdateEnvironmentSettingsUseCase } from '../application/use-cases/update-environment-settings.use-case';
+import { clock, config, FakeOutbox, realAuthorization, user } from './fixtures';
+import { MembershipPullRequestGate } from '../infrastructure/membership-pull-request.gate';
 import { randomUUID } from 'crypto';
 
 import { Pool } from 'pg';
@@ -62,8 +71,47 @@ const ORG_B = 'org-b';
         }
     });
 
+    it('applies and reverts the Git source index through the production transaction mode', async () => {
+        const migrations = new DataSource({
+            type: 'postgres', url, schema, migrationsTransactionMode: 'each',
+            migrations: [IndexRuntimeGitSource2026121500000002],
+            extra: { options: `-c search_path=${schema}`, max: 2 },
+        });
+        await migrations.initialize();
+        try {
+            const indexes = () => migrations.query("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'runtime_git_source_branch_idx'");
+            const expected = [{ indexname: 'runtime_git_source_branch_idx' }];
+            await migrations.runMigrations();
+            expect(await indexes()).toEqual(expected);
+            await migrations.undoLastMigration();
+            expect(await indexes()).toEqual([]);
+            await migrations.runMigrations();
+            expect(await indexes()).toEqual(expected);
+            await migrations.undoLastMigration({ transaction: 'none' });
+            expect(await indexes()).toEqual([]);
+        } finally {
+            await migrations.destroy();
+        }
+    });
+
     describe('TypeOrmProductEnvironmentStore', () => {
         const store = () => new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+        it('allows only the chosen configuration branch to rebuild the owning environment, never PR events', async () => {
+            const env = await store().create({ organizationId: ORG_A, teamId: 'a', repositoryId: 'checkout', repositoryName: 'org/checkout' });
+            const gitSource = { repositoryId: 'infra', repositoryName: 'org/infra', branch: 'release', path: 'shop.yaml' };
+            await store().setSubmittedRecipe(ORG_A, env.environmentId, { gitSource, content: 'version: 1', submittedAt: new Date().toISOString(), keyId: 'owner' });
+            const gate = new MembershipPullRequestGate(source.getRepository(RuntimeEnvironmentRepositoryModel), source.getRepository(RuntimeEnvironmentModel));
+            const push = { organizationId: ORG_A, repositoryId: 'infra', branch: 'release', defaultBranch: false };
+            expect(await gate.shouldRecord(push)).toBe(false);
+            expect(await gate.shouldRecordPush(push)).toBe(true);
+            expect(await gate.shouldRecordPush({ ...push, organizationId: ORG_B })).toBe(false);
+            expect(await gate.shouldRecordPush({ ...push, branch: 'main', defaultBranch: true })).toBe(false);
+            expect((await store().listByRecipeRepository(ORG_A, 'infra')).map(e => e.environmentId)).toEqual([env.environmentId]);
+            expect(await store().listByRecipeRepository(ORG_B, 'infra')).toEqual([]);
+            await store().setSubmittedRecipe(ORG_A, env.environmentId, { content: 'version: 1', submittedAt: new Date().toISOString(), keyId: 'owner' });
+            expect(await gate.shouldRecordPush(push)).toBe(false);
+        });
+
         const create = (organizationId: string, repositoryId = randomUUID()) =>
             store().create({ organizationId, teamId: `team-${organizationId}`, repositoryId, repositoryName: 'acme/shop' });
 
@@ -178,6 +226,77 @@ const ORG_B = 'org-b';
             await store().upsertRepository(org, { repositoryId: '42', pilot: true, whoCanAsk: 'maintainers' });
             await store().upsertRepository(other, { repositoryId: '42', pilot: false, whoCanAsk: 'writers' });
             expect(await store().listRepositories(org)).toEqual([expect.objectContaining({ pilot: true, whoCanAsk: 'maintainers' })]);
+        });
+
+        it('the reconciler discovers explicitly enabled CI with on-request Proofs and respects the organization and off switch', async () => {
+            const org = randomUUID();
+            const environments = new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+            const rows = async () => (await store().listAutomaticAcrossOrganizations(1000)).filter((r) => r.organizationId === org);
+            for (const mode of ['on_request', 'off'] as const) {
+                await store().upsertRepository(org, { repositoryId: mode, pilot: true, whoCanAsk: 'writers', mode });
+                const e = await environments.create({ organizationId: mode === 'off' ? org : randomUUID(), teamId: 'a', repositoryId: mode, repositoryName: 'acme/shop' });
+                await environments.updateSettings(e.organizationId, e.environmentId, { suiteCi: true });
+            }
+            expect(await rows()).toHaveLength(0);
+            const e = await environments.create({ organizationId: org, teamId: 'a', repositoryId: 'on_request', repositoryName: 'acme/shop' });
+            await environments.updateSettings(org, e.environmentId, { suiteCi: true });
+            expect(await rows()).toEqual([expect.objectContaining({ suiteOnlyEnvironmentId: e.environmentId, repositoryId: 'on_request' })]);
+            const suiteCiPolicy = { merge: true, paths: ['src/**'] };
+            const catalog = { list: async () => ({ teamId: e.teamId, repositories: [{ repositoryId: e.repositoryId, repositoryName: e.repositoryName, github: true }] }) };
+            const update = new UpdateEnvironmentSettingsUseCase(
+                environments, realAuthorization([e.repositoryId]), config(),
+                new RuntimePoolController(environments, config(), new FakeOutbox(), clock), undefined, undefined, catalog,
+            );
+            await update.execute({
+                user: user(Role.OWNER, { org }), environmentId: e.environmentId,
+                body: { suiteCiPolicy, suiteCiEvents: ['synchronize', 'approved'] },
+            });
+            const reader = new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+            const saved = await reader.get(org, e.environmentId);
+            expect(saved?.suiteCiPolicy).toEqual(suiteCiPolicy);
+            expect(saved?.suiteCiEvents).toEqual(['synchronize', 'approved']);
+            const suite = new GetRuntimeEnvironmentSuiteUseCase(
+                reader, realAuthorization([e.repositoryId]), RuntimeEnvironmentMembers.primaryOnly(reader),
+                {
+                    selectionState: async () => ({ off: false, fullPrsLeft: 0 }),
+                    lastBaseline: async () => null,
+                    lastBaselineRequest: async () => null,
+                } as RuntimeSuiteReader,
+                { readFileAtCommit: async () => null }, { get: async () => null }, config(), catalog,
+            );
+            const reloaded = await suite.execute({ user: user(Role.OWNER, { org }), environmentId: e.environmentId });
+            expect(reloaded.ci.events).toEqual(['synchronize', 'approved']);
+            await environments.updateSettings(org, e.environmentId, { suiteCiEvents: null });
+            expect((await environments.get(org, e.environmentId))?.suiteCiEvents).toBeNull();
+            await environments.updateSettings(org, e.environmentId, { suiteCi: false });
+            expect(await rows()).toHaveLength(0);
+        });
+
+        it('reserves space for suite-only recovery and selects the same oldest enabled primary as normal CI', async () => {
+            const org = randomUUID();
+            const environments = new TypeOrmProductEnvironmentStore(source.getRepository(RuntimeEnvironmentModel));
+            for (const repositoryId of ['a', 'b', 'c']) {
+                await store().upsertRepository(org, { repositoryId, pilot: true, whoCanAsk: 'writers', mode: repositoryId === 'c' ? 'on_request' : 'rules' });
+            }
+            const create = async () => {
+                const e = await environments.create({ organizationId: org, teamId: 'a', repositoryId: 'c', repositoryName: 'acme/shop' });
+                await environments.updateSettings(org, e.environmentId, { suiteCi: true });
+                return e;
+            };
+            const first = await create();
+            const second = await create();
+            const rows = await store().listAutomaticAcrossOrganizations(2);
+            expect(rows).toHaveLength(2);
+            expect(rows[0].suiteOnlyEnvironmentId).toBeUndefined();
+            expect(rows[1]).toMatchObject({ organizationId: org, repositoryId: 'c', suiteOnlyEnvironmentId: first.environmentId });
+            const next = await store().listAutomaticAcrossOrganizations(2, {
+                rules: { organizationId: rows[0].organizationId, repositoryId: rows[0].repositoryId },
+                suites: { organizationId: org, repositoryId: 'c' },
+            });
+            expect(next).toEqual([{ organizationId: org, repositoryId: 'b', updatedAt: expect.any(String) }]);
+            await environments.updateSettings(org, first.environmentId, { suiteCi: false });
+            expect((await store().listAutomaticAcrossOrganizations(2))[1].suiteOnlyEnvironmentId).toBe(second.environmentId);
+            await environments.updateSettings(org, second.environmentId, { suiteCi: false });
         });
 
         it('the reconciler reads only repositories in mode rules, of every org, with when their settings last changed', async () => {

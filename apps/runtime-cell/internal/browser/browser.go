@@ -138,8 +138,9 @@ func Check(p protocol.BrowserProbe) error {
 	if p.Viewport.Width < 200 || p.Viewport.Width > 4096 || p.Viewport.Height < 200 || p.Viewport.Height > 4096 {
 		return refuse("invalid_probe", "viewport %dx%d is out of bounds", p.Viewport.Width, p.Viewport.Height)
 	}
-	if p.Role != nil {
-		return refuse("role_unavailable", "browser probes log in by no role yet")
+	if p.Role != nil && (p.Login != nil || !protocol.ValidLoginRole(*p.Role)) {
+		// A role is an open session of the claim (agent.runBrowser checks it); it is never combined with a login.
+		return refuse("role_unavailable", "a browser probe signs in by a role or a login, not both")
 	}
 	if p.Login != nil {
 		if err := checkLogin(p.Login); err != nil {
@@ -256,22 +257,30 @@ type job struct {
 	// Login is the environment's test user (docs/runtime/environment-login.md): the runner signs in with it on a
 	// context nothing records before it plays the steps. Its values are masked in every artifact of the round.
 	Login *protocol.BrowserProbeLogin `json:"login,omitempty"`
+	// StorageState is an open session's (agent login_session.go): the recorded context starts from it. Never logged.
+	StorageState json.RawMessage `json:"storageState,omitempty"`
+	// PrivacyMask is what no recorded page may show: the emails of the accounts the claim opened and their local parts
+	// (claims.PrivacyMask), each once, in the case it was saved in. The runner masks an email everywhere it shows and a
+	// local part as a whole token in text and display attributes, before paint, on base and PR alike. Never logged.
+	PrivacyMask []string `json:"privacyMask,omitempty"`
 }
 
 // Job is the runner's stdin for a probe whose app listens on port.
 func Job(p protocol.BrowserProbe, port int) ([]byte, error) {
-	return jobFor(p, port, protocol.EvidenceLevelFull, nil)
+	return jobFor(p, port, protocol.EvidenceLevelFull, nil, nil, nil)
 }
 
-func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, network *Network) ([]byte, error) {
+func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, network *Network, state json.RawMessage, mask []string) ([]byte, error) {
 	return json.Marshal(job{
-		Evidence:  evidence,
-		Steps:     p.Steps,
-		Viewport:  p.Viewport,
-		Origin:    appScheme + "://" + AppHost + ":" + strconv.Itoa(port),
-		TimeoutMs: Session(p).Milliseconds(),
-		Clock:     p.Clock,
-		Network:   network,
-		Login:     p.Login,
+		Evidence:     evidence,
+		Steps:        p.Steps,
+		Viewport:     p.Viewport,
+		Origin:       appScheme + "://" + AppHost + ":" + strconv.Itoa(port),
+		TimeoutMs:    Session(p).Milliseconds(),
+		Clock:        p.Clock,
+		Network:      network,
+		Login:        p.Login,
+		StorageState: state,
+		PrivacyMask:  mask,
 	})
 }

@@ -11,8 +11,11 @@ export interface PrSelectionRule {
     headerLines: number;
     /** A spec whose first value of `tag` is `value` always runs. */
     always?: { tag: string; value: string };
-    /** A spec runs when one of its `tag` values names an area the change touches (and, with `when`, its first `when.tag` value is `when.value`). */
-    areas?: { file: string; tag: string; when?: { tag: string; value: string } };
+    /**
+     * A spec runs when one of its `tag` values names an area the change touches (and, with `when`, its first `when.tag` value is
+     * `when.value`). `root`: the directory the map's globs are relative to, from the repository root; absent is the root.
+     */
+    areas?: { file: string; tag: string; when?: { tag: string; value: string }; root?: string };
 }
 
 export const PR_SELECTION_LIMITS = {
@@ -93,6 +96,17 @@ export function parseAreaMap(text: string): { ok: true; areas: Map<string, RegEx
     return { ok: true, areas };
 }
 
+/**
+ * The changed files as the map's globs see them: with a `root`, only the files inside it, with its prefix taken off; without one
+ * (or `.`), every file as is. A file outside the root never touches an area.
+ */
+export function changedUnderRoot(changed: readonly string[], root: string | undefined): string[] {
+    const dir = (root ?? '').replace(/^\.\/+/, '').replace(/\/+$/, '');
+    if (dir === '' || dir === '.') return [...changed];
+    const prefix = `${dir}/`;
+    return changed.filter((f) => f.startsWith(prefix) && f.length > prefix.length).map((f) => f.slice(prefix.length));
+}
+
 /** The areas whose globs match one of the changed files, in the map's order. */
 export function touchedAreasOf(areas: ReadonlyMap<string, readonly RegExp[]>, changed: readonly string[]): string[] {
     return [...areas].filter(([, globs]) => changed.some((f) => globs.some((g) => g.test(f)))).map(([area]) => area);
@@ -102,15 +116,21 @@ export interface PrSelectionInput {
     rule: PrSelectionRule;
     /** Every spec of the suite at the PR head with its file's text, in the suite's order. */
     specs: ReadonlyArray<{ path: string; source: string }>;
-    /** The PR's changed files, relative to the repository root. */
+    /** The PR's changed files, relative to the repository root (`rule.areas.root` decides which of them the map sees). */
     changed: readonly string[];
     /** The area map's text at the PR head; needed when the rule has `areas`. */
     areaMap?: string;
 }
 
+/**
+ * Why no area was touched, when the rule has areas and none was: every changed file is outside `areas.root`, or none matched a
+ * glob of the map.
+ */
+export type NoAreaReason = 'no_changed_file_under_root' | 'no_glob_matched';
+
 export type PrSelectionResult =
-    | { ok: true; specs: string[]; total: number; always?: string; areas: string[] }
-    | { ok: false; error: string };
+    | { ok: true; specs: string[]; total: number; always?: string; areas: string[]; noArea?: { reason: NoAreaReason; changed: number; underRoot: number } }
+    | { ok: false; error: string; noArea?: { reason: NoAreaReason; changed: number; underRoot: number } };
 
 /**
  * The specs a pull request runs under its recipe's PR selection: a spec whose first `always.tag` is `always.value`, or (when its
@@ -121,13 +141,19 @@ export function selectPrSpecs(i: PrSelectionInput): PrSelectionResult {
     const { rule } = i;
     if (!rule.always && !rule.areas) return { ok: false, error: 'no_rule' };
     let touched: string[] = [];
+    let noArea: { reason: NoAreaReason; changed: number; underRoot: number } | undefined;
     if (rule.areas) {
         if (i.areaMap === undefined) return { ok: false, error: 'map_missing' };
         const map = parseAreaMap(i.areaMap);
         if ('error' in map) return { ok: false, error: map.error };
-        touched = touchedAreasOf(map.areas, i.changed);
+        const under = changedUnderRoot(i.changed, rule.areas.root);
+        touched = touchedAreasOf(map.areas, under);
+        if (touched.length === 0) noArea = { reason: under.length === 0 ? 'no_changed_file_under_root' : 'no_glob_matched', changed: i.changed.length, underRoot: under.length };
     }
+    // Shared entry points affect every tagged area, even one not yet in the path map.
+    // Keep the tier filter below so a shared change cannot opt a quarantined spec back in.
     const reached = new Set(touched);
+    const allAreas = reached.has('*');
     const specs = i.specs
         .filter(({ source }) => {
             const tags = specTagsOf(source, rule);
@@ -135,9 +161,9 @@ export function selectPrSpecs(i: PrSelectionInput): PrSelectionResult {
             if (!rule.areas) return false;
             const when = rule.areas.when;
             if (when && tags.first[when.tag] !== when.value) return false;
-            return tags.areas.some((a) => reached.has(a));
+            return tags.areas.some((a) => allAreas || reached.has(a));
         })
         .map((s) => s.path);
-    if (specs.length === 0) return { ok: false, error: 'none_selected' };
-    return { ok: true, specs, total: i.specs.length, ...(rule.always ? { always: `@${rule.always.tag} ${rule.always.value}` } : {}), areas: touched };
+    if (specs.length === 0) return { ok: false, error: 'none_selected', ...(noArea ? { noArea } : {}) };
+    return { ok: true, specs, total: i.specs.length, ...(rule.always ? { always: `@${rule.always.tag} ${rule.always.value}` } : {}), areas: touched, ...(noArea ? { noArea } : {}) };
 }

@@ -1,5 +1,6 @@
 import { getBYOK } from "@services/organizationParameters/fetch";
 import { getSummaryTokenUsage } from "@services/usage/fetch";
+import { validateOrganizationLicense } from "src/features/ee/subscription/_services/billing/fetch";
 
 import { LegacyRoutingRedirect } from "./_components/legacy-routing-redirect";
 import ByokPage from "./page";
@@ -32,7 +33,9 @@ jest.mock("src/features/ee/cockpit/_helpers/get-selected-date-range", () => ({
     }),
 }));
 jest.mock("src/features/ee/subscription/_services/billing/fetch", () => ({
-    validateOrganizationLicense: jest.fn().mockResolvedValue(null),
+    validateOrganizationLicense: jest
+        .fn()
+        .mockResolvedValue({ subscriptionStatus: "self-hosted" }),
 }));
 jest.mock("./_components/page.client", () => ({
     ByokPageClient: () => null,
@@ -50,6 +53,22 @@ describe("ByokPage", () => {
         expect((getBYOK as jest.Mock).mock.calls.length).toBe(prior);
     });
     afterEach(() => jest.restoreAllMocks());
+
+    it("aborts a slow license lookup without guessing the usage bucket", async () => {
+        jest.useFakeTimers();
+        try {
+            const license = jest.mocked(validateOrganizationLicense);
+            license.mockImplementationOnce(() => new Promise(() => {}));
+            summaryMock.mockClear();
+            const page = ByokPage();
+            await jest.advanceTimersByTimeAsync(2000);
+            expect((await page).props.costByModelId).toEqual({});
+            expect(license.mock.calls.at(-1)?.[0].signal?.aborted).toBe(true);
+            expect(summaryMock).not.toHaveBeenCalled();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 
     it("renders without cost chips when the usage summary never answers", async () => {
         // The reported case: a high-volume org's summary aggregation runs for

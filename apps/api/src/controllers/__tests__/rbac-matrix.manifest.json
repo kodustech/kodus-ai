@@ -1,5 +1,16 @@
 [
   {
+    "key": "agent.controller.ts#conversation",
+    "httpMethod": "POST",
+    "urlPath": "/agent/conversation",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "businessLogic.controller.ts#intent",
     "httpMethod": "GET",
     "urlPath": "/business-logic/intent",
@@ -242,6 +253,17 @@
     }
   },
   {
+    "key": "cockpit.controller.ts#implementationRateByCustomAgent",
+    "httpMethod": "GET",
+    "urlPath": "/review-analytics/charts/implementation-rate-by-custom-agent",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "cockpit.controller.ts#implementationRateBySeverity",
     "httpMethod": "GET",
     "urlPath": "/review-analytics/charts/implementation-rate-by-severity",
@@ -451,6 +473,28 @@
     }
   },
   {
+    "key": "cockpit.controller.ts#suggestionsCustomAgents",
+    "httpMethod": "GET",
+    "urlPath": "/review-analytics/suggestions/custom-agents",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "cockpit.controller.ts#timelineMarkers",
+    "httpMethod": "GET",
+    "urlPath": "/review-analytics/charts/timeline-markers",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "cockpit.controller.ts#validate",
     "httpMethod": "GET",
     "urlPath": "/cockpit/validate",
@@ -479,7 +523,7 @@
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
-      "repo_admin": "allow",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -671,6 +715,17 @@
     }
   },
   {
+    "key": "codeManagement.controller.ts#removeRepository",
+    "httpMethod": "POST",
+    "urlPath": "/code-management/repositories/remove",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "codeManagement.controller.ts#searchUsers",
     "httpMethod": "GET",
     "urlPath": "/code-management/search-users",
@@ -696,6 +751,17 @@
     "key": "codeReviewSettingLog.controller.ts#findCodeReviewSettingsLogs",
     "httpMethod": "GET",
     "urlPath": "/user-log/code-review-settings",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "codeReviewSettingLog.controller.ts#searchCodeReviewSettingsLogs",
+    "httpMethod": "POST",
+    "urlPath": "/user-log/code-review-settings/search",
     "expected": {
       "owner": "allow",
       "billing_manager": "allow",
@@ -1122,6 +1188,17 @@
     }
   },
   {
+    "key": "kodyRules.controller.ts#getAutoPauseHistory",
+    "httpMethod": "GET",
+    "urlPath": "/kody-rules/auto-pause-history",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "kodyRules.controller.ts#getGlobalRulesImportStatus",
     "httpMethod": "GET",
     "urlPath": "/kody-rules/global-source-repositories/import-status",
@@ -1227,7 +1304,7 @@
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
-      "repo_admin": "allow",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -1249,7 +1326,7 @@
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
-      "repo_admin": "allow",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -1375,6 +1452,17 @@
     }
   },
   {
+    "key": "organization.controller.ts#updateOrganizationName",
+    "httpMethod": "PATCH",
+    "urlPath": "/organization/name",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "organizationParameters.controller.ts#clearModelOverrides",
     "httpMethod": "POST",
     "urlPath": "/organization-parameters/model-overrides/clear",
@@ -1485,6 +1573,17 @@
     }
   },
   {
+    "key": "organizationParameters.controller.ts#listModels",
+    "httpMethod": "GET",
+    "urlPath": "/organization-parameters/list-models",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "organizationParameters.controller.ts#listModelsWithKey",
     "httpMethod": "POST",
     "urlPath": "/organization-parameters/list-models",
@@ -1579,7 +1678,7 @@
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
-      "repo_admin": "allow",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -1678,7 +1777,7 @@
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
-      "repo_admin": "allow",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -1711,7 +1810,7 @@
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
-      "repo_admin": "allow",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -1785,6 +1884,17 @@
     "key": "pullRequest.controller.ts#getPullRequestAuthors",
     "httpMethod": "GET",
     "urlPath": "/pull-requests/authors",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "pullRequest.controller.ts#getPullRequestDecision",
+    "httpMethod": "GET",
+    "urlPath": "/pull-requests/decision",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
@@ -2057,6 +2167,28 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#getSuiteBenchmark",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/suite/benchmarks/:suiteRunId",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#getSuiteQuarantinePolicy",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/suite/quarantine-policy",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#listBlockers",
     "httpMethod": "GET",
     "urlPath": "/runtime/environments/:id/blockers",
@@ -2255,6 +2387,28 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#setSuiteQuarantinePolicy",
+    "httpMethod": "PUT",
+    "urlPath": "/runtime/environments/:id/suite/quarantine-policy",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#setSuiteTestPolicy",
+    "httpMethod": "PUT",
+    "urlPath": "/runtime/environments/:id/suite/tests/policy",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#simulateRun",
     "httpMethod": "POST",
     "urlPath": "/runtime/environments/:id/simulate",
@@ -2262,6 +2416,17 @@
       "owner": "allow",
       "billing_manager": "deny",
       "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#startSuiteBenchmark",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/suite/benchmarks",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },
@@ -2280,6 +2445,17 @@
     "key": "runtime-environments.controller.ts#toggleSuiteQuarantine",
     "httpMethod": "POST",
     "urlPath": "/runtime/environments/:id/suite/specs/quarantine",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#toggleSuiteTestQuarantine",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/suite/tests/quarantine",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
@@ -3098,6 +3274,17 @@
       "owner": "allow",
       "billing_manager": "deny",
       "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "ssoConfig.controller.ts#checkDomainVerification",
+    "httpMethod": "POST",
+    "urlPath": "/sso-config/domain-verification/check",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
       "contributor": "deny"
     }
   },

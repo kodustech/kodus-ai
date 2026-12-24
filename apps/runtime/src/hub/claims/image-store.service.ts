@@ -195,7 +195,11 @@ export class ImageStoreService {
         const log = (level: 'info' | 'warn', msg: string, extra: Record<string, unknown> = {}) => this.deps.log(level, msg, { ...ids, orgId: req.organizationId, environmentId: req.environmentId, ...extra });
         try {
             const config = await this.deps.pools.imageStoreOf(session.poolId);
-            if (!config) return undefined;
+            if (!config) {
+                // Said once per claim: without it a setup's "build cache not saved" had no cause in the hub's logs.
+                log('info', 'image_store.none_on_pool', { poolId: session.poolId });
+                return undefined;
+            }
             const provider = this.deps.providerFor(config);
             if (!provider) {
                 log('warn', 'image_store.no_provider', { provider: config.provider });

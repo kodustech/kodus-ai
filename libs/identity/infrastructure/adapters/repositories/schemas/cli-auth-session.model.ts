@@ -5,17 +5,13 @@ import { UserModel } from './user.model';
 
 export type CliAuthSessionMode = 'loopback' | 'device';
 export type CliAuthSessionStatus =
-    | 'pending'
-    | 'completed'
-    | 'consumed'
-    | 'denied'
-    | 'expired';
+    'pending' | 'completed' | 'consumed' | 'denied' | 'expired';
 
 @Entity('cli_auth_sessions')
 @Index('UQ_cli_auth_sessions_state', ['state'], { unique: true })
 @Index('UQ_cli_auth_sessions_device_code', ['deviceCode'], {
     unique: true,
-    where: "device_code IS NOT NULL ",
+    where: 'device_code IS NOT NULL ',
 })
 @Index('UQ_cli_auth_sessions_user_code', ['userCode'], {
     unique: true,
@@ -26,14 +22,42 @@ export class CliAuthSessionModel extends CoreModel {
     @Column({ type: 'varchar', length: 64 })
     state: string;
 
-    @Column({ type: 'varchar', length: 64, nullable: true, name: 'device_code' })
+    @Column({
+        type: 'varchar',
+        length: 64,
+        nullable: true,
+        name: 'device_code',
+    })
     deviceCode?: string | null;
 
     @Column({ type: 'varchar', length: 16, nullable: true, name: 'user_code' })
     userCode?: string | null;
 
-    @Column({ type: 'varchar', length: 255, nullable: true, name: 'redirect_uri' })
+    @Column({
+        type: 'varchar',
+        length: 255,
+        nullable: true,
+        name: 'redirect_uri',
+    })
     redirectUri?: string | null;
+
+    /** S256 challenge of the verifier the CLI keeps (loopback only). */
+    @Column({
+        type: 'varchar',
+        length: 64,
+        nullable: true,
+        name: 'code_challenge',
+    })
+    codeChallenge?: string | null;
+
+    /** SHA-256 of the one-time code minted on authorize (loopback only). */
+    @Column({
+        type: 'varchar',
+        length: 64,
+        nullable: true,
+        name: 'auth_code_hash',
+    })
+    authCodeHash?: string | null;
 
     @Column({ type: 'varchar', length: 16, default: 'loopback' })
     mode: CliAuthSessionMode;
@@ -47,10 +71,20 @@ export class CliAuthSessionModel extends CoreModel {
     @Column({ type: 'text', nullable: true, name: 'refresh_token' })
     refreshToken?: string | null;
 
-    @Column({ type: 'varchar', length: 255, nullable: true, name: 'user_email' })
+    @Column({
+        type: 'varchar',
+        length: 255,
+        nullable: true,
+        name: 'user_email',
+    })
     userEmail?: string | null;
 
-    @Column({ type: 'varchar', length: 255, nullable: true, name: 'user_agent' })
+    @Column({
+        type: 'varchar',
+        length: 255,
+        nullable: true,
+        name: 'user_agent',
+    })
     userAgent?: string | null;
 
     @Column({ type: 'timestamp', name: 'expires_at' })

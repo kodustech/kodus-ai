@@ -1,6 +1,41 @@
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 
-import { CodeManagementRuntimeGitAdapter } from '../infrastructure/code-management-git.adapter';
+import { CodeManagementRuntimeGitAdapter, IntegrationConfigOrgRepositories } from '../infrastructure/code-management-git.adapter';
+
+it('keeps repositories and cached recipe reads scoped to the connected Git server', async () => {
+    const catalog = new IntegrationConfigOrgRepositories(
+        { findFirstCreatedTeam: async () => ({ uuid: 'team' }) } as any,
+        { findAllOfTeamByConfigKey: async () => ['first', 'second'].map(uuid => ({
+            integration: { uuid }, configValue: [{ id: 7, full_name: 'owner/app' }],
+        })) } as any,
+    );
+    const { teamId, repositories } = await catalog.list('org');
+    expect(repositories.map(r => r.integrationId)).toEqual(['first', 'second']);
+    const adapter = new CodeManagementRuntimeGitAdapter({
+        getFileContentAtRef: async ({ organizationAndTeamData }: any) => [organizationAndTeamData.teamId, organizationAndTeamData.integrationId].join('/'),
+    } as any);
+    const read = (index: number, team = teamId) => adapter.readFileAtCommit({
+        organizationId: 'org', teamId: team, ...repositories[index], path: 'ci.yml', sha: 'f'.repeat(40), maxBytes: 100,
+    });
+    expect(await read(0)).toBe('team/first');
+    expect(await read(1)).toBe('team/second');
+    expect(await read(0, 'other')).toBe('other/first');
+});
+
+it("lists the repositories of the org's active team, not of a removed one", async () => {
+    const catalog = new IntegrationConfigOrgRepositories(
+        {
+            findOneByOrganizationId: async () => ({ uuid: 'removed', status: 'removed' }),
+            findFirstCreatedTeam: async () => ({ uuid: 'active', status: 'active' }),
+        } as any,
+        { findAllOfTeamByConfigKey: async (_key: unknown, { teamId }: { teamId: string }) => teamId === 'active'
+            ? [{ integration: { uuid: 'gh' }, configValue: [{ id: 7, full_name: 'owner/app' }] }]
+            : [] } as any,
+    );
+    const { teamId, repositories } = await catalog.list('org');
+    expect(teamId).toBe('active');
+    expect(repositories.map(r => r.repositoryName)).toEqual(['owner/app']);
+});
 
 // Environments store the repository as owner/repo (the integration's
 // full_name); the platform calls take the repo name, owner apart. Passing the
@@ -78,6 +113,17 @@ describe('CodeManagementRuntimeGitAdapter: facts from the Git API (ADR-057)', ()
         expect(await adapter.getPullRequestHead(input)).toMatchObject({ authorIsBot: true, authorLogin: 'Copilot' });
         const person = new CodeManagementRuntimeGitAdapter({ getPullRequest: async () => pr({ user: { id: 3, login: 'maria', type: 'User' } }) } as any);
         expect(await person.getPullRequestHead(input)).not.toHaveProperty('authorIsBot');
+    });
+
+    it('passes both refs to the diff cache only when the caller knows the base', async () => {
+        const getFilesByPullRequestId = jest.fn().mockResolvedValue([]);
+        const adapter = new CodeManagementRuntimeGitAdapter({ getFilesByPullRequestId } as any);
+        const headSha = 'a'.repeat(40);
+        const baseSha = 'b'.repeat(40);
+        await adapter.getPullRequestDiff({ ...input, headSha, baseSha });
+        await adapter.getPullRequestDiff({ ...input, headSha });
+        expect(getFilesByPullRequestId.mock.calls[0][0]).toMatchObject({ headSha, baseSha });
+        expect(getFilesByPullRequestId.mock.calls[1][0]).not.toHaveProperty('baseSha');
     });
 
     it('says when the diff was cut (too many files or a patch too big), never hides it', async () => {
@@ -202,12 +248,16 @@ describe('CodeManagementRuntimeGitAdapter: open pull requests (the lost-webhook 
             },
         };
         const adapter = new CodeManagementRuntimeGitAdapter(codeManagement as any);
-        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', repositoryId: '42', repositoryName: 'acme/shop' });
+        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', integrationId: 'installation-a', repositoryId: '42', repositoryName: 'acme/shop' });
         expect(listed).toEqual([
             { number: 7, headSha: 'a'.repeat(40), draft: false, updatedAt: '2026-11-13T10:00:00.000Z' },
             { number: 8, headSha: 'b'.repeat(40), draft: true },
         ]);
-        expect(asked[0]).toMatchObject({ organizationAndTeamData: { organizationId: 'o', teamId: 't' }, repository: { id: '42', name: 'acme/shop' }, filters: { state: PullRequestState.OPENED } });
+        expect(asked).toStrictEqual([{
+            organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'installation-a' },
+            repository: { id: '42', name: 'acme/shop' },
+            filters: { state: PullRequestState.OPENED },
+        }]);
     });
 });
 
@@ -292,5 +342,48 @@ describe('CodeManagementRuntimeGitAdapter: file reads per commit (Git API call c
     it('says unsupported_platform when the platform reads no file at a commit', async () => {
         const adapter = new CodeManagementRuntimeGitAdapter({ getFilesContentAtRef: async () => undefined, getFileContentAtRef: async () => undefined } as any);
         expect(await adapter.readFilesAtCommit({ ...repo, paths: ['a.ts'], maxBytes: 1024 })).toBe('unsupported_platform');
+    });
+});
+
+describe('CodeManagementRuntimeGitAdapter.isCommandByIdentity', () => {
+    const input = (identity: { id?: string; login?: string }) => ({
+        organizationId: 'org',
+        teamId: 'team',
+        repositoryId: 'repo-1',
+        repositoryName: 'acme/shop',
+        prNumber: 7,
+        commentId: '901',
+        identity,
+    });
+    const reading = (stored: unknown) => {
+        const readComment = jest.fn(async () => stored);
+        return { readComment, adapter: new CodeManagementRuntimeGitAdapter({ readComment } as any) };
+    };
+
+    it('reads the comment back by its id, on the PR the event names', async () => {
+        const { readComment, adapter } = reading({ login: 'maria', authorId: '42', body: '@kody proof', pullRequestNumber: 7 });
+        expect(await adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(true);
+        expect(readComment).toHaveBeenCalledWith(
+            expect.objectContaining({ commentId: '901', pullRequestNumber: 7, repository: expect.objectContaining({ id: 'repo-1', name: 'shop', owner: 'acme' }) }),
+        );
+    });
+
+    it('tells the author by id where both name one, and by login otherwise', async () => {
+        // A login can be a display name another user takes: the id decides.
+        expect(await reading({ login: 'maria', authorId: '99', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(false);
+        expect(await reading({ login: 'Maria', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(true);
+        expect(await reading({ login: 'mallory', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ login: 'maria' }))).toBe(false);
+        // Bitbucket Cloud uuids come with or without braces.
+        expect(await reading({ login: 'x', authorId: '{ABC-1}', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: 'abc-1' }))).toBe(true);
+    });
+
+    it('denies a comment that is not a Runtime command, on another PR, or not there', async () => {
+        expect(await reading({ login: 'maria', authorId: '42', body: 'LGTM', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+        expect(await reading({ login: 'maria', authorId: '42', body: '@kody proof', pullRequestNumber: 8 }).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+        expect(await reading(null).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+    });
+
+    it('is unknown when the platform cannot say', async () => {
+        expect(await reading(undefined).adapter.isCommandByIdentity(input({ id: '42' }))).toBeUndefined();
     });
 });

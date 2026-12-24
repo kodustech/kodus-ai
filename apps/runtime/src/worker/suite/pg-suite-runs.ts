@@ -1,7 +1,7 @@
 import type { QuarantineDecision } from '@libs/runtime/suite';
 import type { Pool } from 'pg';
 
-import type { SuiteMode } from '@libs/runtime/contracts/runtime-commands';
+import type { RuntimeSuiteRequested, SuiteMode } from '@libs/runtime/contracts/runtime-commands';
 import type { Classification, SuiteSelectionReport } from '@libs/runtime/suite';
 
 import type { ServiceDiagnostics } from './suite-forward';
@@ -26,6 +26,9 @@ export interface SuiteRunRecord {
     mode: SuiteMode;
     prNumber?: number;
     prSha?: string;
+    mergeSha?: string;
+    manualCi?: boolean;
+    benchmark?: RuntimeSuiteRequested['benchmark'];
     mergeBase?: string;
     mainSha: string;
     requestedAt: Date;
@@ -109,6 +112,13 @@ export interface StoredSuiteResult extends SuiteResultRow {
     artifactsDropped?: SuiteArtifactsDropped;
 }
 
+// The stored checkout revision belongs to the run, never to the strict selection report.
+function reportOf(selection?: SuiteSelectionReport & { mergeSha?: string; manualCi?: boolean; benchmark?: RuntimeSuiteRequested['benchmark'] }) {
+    if (!selection?.mode) return {};
+    const { mergeSha: _checkout, manualCi: _manual, benchmark: _benchmark, ...report } = selection;
+    return { selection: report };
+}
+
 const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     suiteRunId: x.suite_run_id,
     organizationId: x.organization_id,
@@ -117,6 +127,9 @@ const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     mode: x.mode,
     state: x.state,
     ...(x.pr_number !== null ? { prNumber: x.pr_number } : {}),
+    ...(x.selection?.benchmark ? { benchmark: x.selection.benchmark } : {}),
+    ...(x.selection?.manualCi ? { manualCi: true } : {}),
+    ...(x.selection?.mergeSha ? { mergeSha: x.selection.mergeSha } : {}),
     ...(x.pr_sha ? { prSha: x.pr_sha } : {}),
     ...(x.merge_base ? { mergeBase: x.merge_base } : {}),
     mainSha: x.main_sha,
@@ -125,7 +138,7 @@ const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     ...(x.finished_at ? { finishedAt: x.finished_at } : {}),
     ...(x.quarantine_decisions ? { quarantineDecisions: x.quarantine_decisions } : {}),
     ...(x.classification ? { classification: x.classification } : {}),
-    ...(x.selection && Object.keys(x.selection).length ? { selection: x.selection } : {}),
+    ...reportOf(x.selection),
     ...(x.baseline_sha ? { baselineSha: x.baseline_sha } : {}),
     ...(x.base_drift !== null && x.base_drift !== undefined ? { baseDrift: x.base_drift } : {}),
     ...(x.first_pass_ms !== null && x.first_pass_ms !== undefined ? { firstPassMs: Number(x.first_pass_ms) } : {}),
@@ -139,7 +152,7 @@ export class PgSuiteRuns {
         const out = await this.pool.query(
             `INSERT INTO runtime.runtime_suite_runs (suite_run_id, organization_id, environment_id, repository_id, mode, pr_number, pr_sha, merge_base, main_sha, requested_at, selection)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb) ON CONFLICT (suite_run_id) DO NOTHING`,
-            [r.suiteRunId, r.organizationId, r.environmentId, r.repositoryId, r.mode, r.prNumber ?? null, r.prSha ?? null, r.mergeBase ?? null, r.mainSha, r.requestedAt, JSON.stringify(r.selection ?? {})],
+            [r.suiteRunId, r.organizationId, r.environmentId, r.repositoryId, r.mode, r.prNumber ?? null, r.prSha ?? null, r.mergeBase ?? null, r.mainSha, r.requestedAt, JSON.stringify({ ...r.selection, ...(r.benchmark ? { benchmark: r.benchmark } : {}), ...(r.manualCi ? { manualCi: true } : {}), ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) })],
         );
         return { created: (out.rowCount ?? 0) > 0 };
     }
@@ -152,17 +165,17 @@ export class PgSuiteRuns {
     /** The newest run of a PR in the environment (a shadow is no run of the PR: it never feeds the re-push rule), from before `before` when given (a run never reads itself as its previous): what the re-push rule reads. */
     async latestForPr(organizationId: string, environmentId: string, prNumber: number, before?: Date): Promise<StoredSuiteRun | null> {
         const r = await this.pool.query(
-            `SELECT * FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND environment_id = $2 AND pr_number = $3 AND mode <> 'shadow' AND ($4::timestamptz IS NULL OR requested_at < $4) ORDER BY requested_at DESC LIMIT 1`,
+            `SELECT * FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND environment_id = $2 AND pr_number = $3 AND mode <> 'shadow' AND selection->'benchmark' IS NULL AND ($4::timestamptz IS NULL OR requested_at < $4) ORDER BY requested_at DESC LIMIT 1`,
             [organizationId, environmentId, prNumber, before ?? null],
         );
         return r.rows[0] ? runOf(r.rows[0]) : null;
     }
 
-    /** The PR's suite runs that have not ended (a baseline is no PR's, and a shadow is background work that a new push does not cancel), except those of `keepHead`: what a newer push or a closed PR cancels. */
+    /** The PR's suite runs that have not ended (a baseline is no PR's, a shadow is background work that a new push does not cancel, and a benchmark measures its pinned head to the end), except those of `keepHead`: what a newer push or a closed PR cancels. */
     async livePullRequestRuns(organizationId: string, repositoryId: string, prNumber: number, keepHead?: string): Promise<Array<{ suiteRunId: string; mode: SuiteMode }>> {
         const r = await this.pool.query(
             `SELECT suite_run_id, mode FROM runtime.runtime_suite_runs
-             WHERE organization_id = $1 AND repository_id = $2 AND pr_number = $3 AND finished_at IS NULL AND mode NOT IN ('baseline', 'shadow') AND ($4::text IS NULL OR pr_sha IS DISTINCT FROM $4)
+             WHERE organization_id = $1 AND repository_id = $2 AND pr_number = $3 AND finished_at IS NULL AND mode NOT IN ('baseline', 'shadow') AND selection->'benchmark' IS NULL AND ($4::text IS NULL OR pr_sha IS DISTINCT FROM $4)
              ORDER BY requested_at`,
             [organizationId, repositoryId, prNumber, keepHead ?? null],
         );

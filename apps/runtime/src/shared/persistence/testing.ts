@@ -288,6 +288,7 @@ export class InMemoryOrganizationPurgeStore implements OrganizationPurgeStore {
     readonly claims = new Map<string, Array<{ claimId: string; runId: string | null }>>();
     readonly cordoned: string[] = [];
     hostsKept = 0;
+    snapshotsQueued = 0;
     deleteCalls = 0;
 
     async liveClaims(organizationId: string) {
@@ -304,6 +305,6 @@ export class InMemoryOrganizationPurgeStore implements OrganizationPurgeStore {
         this.deleteCalls++;
         const deleted = this.rows.get(organizationId) ?? {};
         this.rows.delete(organizationId);
-        return { deleted, hostsKept: this.hostsKept };
+        return { deleted, hostsKept: this.hostsKept, snapshotsQueued: this.snapshotsQueued };
     }
 }

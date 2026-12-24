@@ -19,6 +19,7 @@ import {
     filesInAgentScope,
     ignoredFilesInAgentScope,
     selectCustomAgents,
+    type CustomAgentPullRequest,
 } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import type { RiskAssessmentResult } from '@libs/code-review/domain/risk/risk-assessment';
 import type {
@@ -170,11 +171,14 @@ function cliCandidates(params: {
     ignoredFiles?: readonly string[];
     onlyCustomAgent?: string;
     riskAssessment?: RiskAssessmentResult;
+    /** Matched against the agents' `prConditions`. */
+    pullRequest?: CustomAgentPullRequest;
 }): CustomAgentConfig[] {
     return selectCustomAgents(
         params.agents,
         params.onlyCustomAgent,
         params.riskAssessment,
+        params.pullRequest,
     ).filter(
         (agent) =>
             agent?.tools?.cli?.length &&
@@ -193,6 +197,8 @@ export function planRuntimeCliInstalls(params: {
     ignoredFiles?: readonly string[];
     onlyCustomAgent?: string;
     riskAssessment?: RiskAssessmentResult;
+    /** Matched against the agents' `prConditions`. */
+    pullRequest?: CustomAgentPullRequest;
 }): PreSealCliInstall[] {
     return cliCandidates(params).flatMap((agent) =>
         (agent.tools.cli ?? []).flatMap((cli) => {
@@ -213,6 +219,8 @@ export async function provisionCustomAgentClis(params: {
     /** `@kody -v <slug>`: only that agent runs, enabled or not. */
     onlyCustomAgent?: string;
     riskAssessment?: RiskAssessmentResult;
+    /** Matched against the agents' `prConditions`. */
+    pullRequest?: CustomAgentPullRequest;
     /** Set when this review must not run CLIs at all; each skipped CLI gets
      *  a warning with this reason. */
     skipReason?: string;

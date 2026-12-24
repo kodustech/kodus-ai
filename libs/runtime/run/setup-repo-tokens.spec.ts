@@ -19,6 +19,11 @@ describe("a boot's download tokens", () => {
         expect(setupRepoTokensRunOut('not a time', after(77))).toBe(false);
     });
 
+    it('are expired when the product answered their source ticket expired (source_expired), whatever their age', () => {
+        expect(isExpiredTokenDownload({ kind: 'platform', signature: 'source_expired', message: 'the source ticket expired' }, ISSUED, after(5))).toBe(true);
+        expect(isExpiredTokenDownload({ kind: 'platform', signature: 'source_unavailable', message: 'the product answered 502' }, ISSUED, after(77))).toBe(false);
+    });
+
     it("are expired when the cell's download was refused with 401 past their hour, and only then", () => {
         const refused = { kind: 'platform', signature: 'repo_fetch', message: 'repo_fetch: tarball: download status 401' };
         expect(isExpiredTokenDownload(refused, ISSUED, after(60))).toBe(true);

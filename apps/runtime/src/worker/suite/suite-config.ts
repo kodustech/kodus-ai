@@ -1,4 +1,4 @@
-import { DEFAULT_SUITE_RESULTS_GLOB, FALLBACK_SUITE_ARTIFACT_DIRS, suiteShardCeiling, type Recipe, type RecipePrSelection } from '@libs/runtime/protocol/recipe';
+import { DEFAULT_SUITE_RESULTS_GLOB, FALLBACK_SUITE_ARTIFACT_DIRS, suiteBatchOf, suiteShardCeiling, type Recipe, type RecipePrSelection } from '@libs/runtime/protocol/recipe';
 
 import type { SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
 
@@ -27,12 +27,14 @@ export interface ResolvedSuite {
 }
 
 /**
- * Undefined when the recipe declares no suite: the feature is off for that environment. `origin` is the setup recipe's: only a
- * recipe the repository holds (`repository`, or none recorded) sets `shards` as a ceiling; an authored or inferred one gets the limit.
+ * Undefined when the recipe declares no suite: the feature is off for that environment. `origin` is the setup recipe's: committed and
+ * submitted recipes set the shard ceiling and the batch. Authored and inferred recipes get the suite limit and the engine's own batches.
  */
 export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: SetupRecipeOrigin } = {}): ResolvedSuite | undefined {
     const s = recipe.suite;
     if (!s) return undefined;
+    const declaredByCustomer = opts.origin !== 'authored' && opts.origin !== 'inferred';
+    const batch = suiteBatchOf(s.batch, declaredByCustomer);
     return {
         config: {
             runner: s.runner,
@@ -43,11 +45,13 @@ export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: Se
             resultsGlob: s.results?.junit ?? DEFAULT_RESULTS_GLOB,
             shardTimeoutMs: s.timeoutSeconds?.shard !== undefined ? s.timeoutSeconds.shard * 1000 : DEFAULT_SHARD_TIMEOUT_MS,
             ...(s.timeoutSeconds?.spec !== undefined ? { specTimeoutMs: s.timeoutSeconds.spec * 1000 } : {}),
-            maxShards: suiteShardCeiling(s.shards, opts.origin !== 'authored' && opts.origin !== 'inferred'),
+            maxShards: suiteShardCeiling(s.shards, declaredByCustomer),
             // A recipe that names no artifact directory still keeps its runner's screenshots (never videos: e2e-suites.md section 13).
             ...artifactsOf(s),
             gate: s.gate,
+            ...(s.ciResult === 'tests' ? { ciTests: true } : {}),
             failFast: s.failFast,
+            ...(batch ? { batch: { ...(batch.specs !== undefined ? { maxSpecs: batch.specs } : {}), ...(batch.targetSeconds !== undefined ? { targetMs: batch.targetSeconds * 1000 } : {}) } } : {}),
         },
         specsGlob: s.specs,
         ignore: s.ignore,

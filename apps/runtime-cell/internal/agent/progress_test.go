@@ -84,8 +84,8 @@ func TestProgressDuringPreparationMasksTheDownloadTokens(t *testing.T) {
 	const own, other = "tok-own-5f1c9a7e", "tok-api-77d0b2c4"
 	h := newHarness(t)
 	c := claims.New("claim-1", protocol.ClaimAcquireBody{
-		ImageID: "img", Expose: []protocol.Expose{}, RepoToken: own,
-		Repos: []protocol.ClaimAcquireBodyReposItem{{Alias: "api", Repo: protocol.RepoRef{FullName: "acme/api"}, Sha: strings.Repeat("a", 40), RepoToken: other}},
+		ImageID: "img", Expose: []protocol.Expose{}, RepoToken: ptr(own),
+		Repos: []protocol.ClaimAcquireBodyReposItem{{Alias: "api", Repo: protocol.RepoRef{FullName: "acme/api"}, Sha: strings.Repeat("a", 40), RepoToken: ptr(other)}},
 	}, h.a.log, h.clk.Now())
 	h.a.progress(c, "fetch", protocol.ClaimProgressBodyStateDone, nil, []string{"git clone https://x:" + own + "@h/r", "and " + other})
 	f := h.conn.next(t, isProgress).(*protocol.ClaimProgressBody)

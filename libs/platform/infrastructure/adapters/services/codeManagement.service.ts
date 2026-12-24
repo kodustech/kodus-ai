@@ -1,3 +1,10 @@
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveLinkAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import { type OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
+import { RepositoryDownloadTokenError } from './github/repository-download-token';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable, forwardRef } from '@nestjs/common';
 
@@ -25,6 +32,10 @@ import {
     type HostAccount,
     ICodeManagementService,
     PullRequestFileChange,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import {
     CheckEvidence,
@@ -1063,6 +1074,10 @@ export class CodeManagementService implements ICodeManagementService {
             prNumber: number;
             body: string;
             suggestion?: ISuggestionByPR;
+            /** Azure Repos opens the thread closed; others ignore it. */
+            resolved?: boolean;
+            /** 'throw': a refused permission (GitHub) throws CommentPermissionRefusedError instead of answering null. */
+            refusal?: 'throw';
         },
         type?: PlatformType,
     ) {
@@ -1187,6 +1202,9 @@ export class CodeManagementService implements ICodeManagementService {
             repository: Partial<Repository>;
             prNumber: number;
             includeLabels?: boolean;
+            // Azure agent routing only. Approval snapshots must stay label-independent.
+            includeAgentLabels?: boolean;
+            stateOnly?: boolean;
         },
         type?: PlatformType,
     ): Promise<PullRequest | null> {
@@ -1231,7 +1249,10 @@ export class CodeManagementService implements ICodeManagementService {
 
     async countReactions(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
+            prLevel?: boolean;
+            summaryIds?: (number | string)[];
             comments: any[];
             pr: any;
         },
@@ -1395,6 +1416,7 @@ export class CodeManagementService implements ICodeManagementService {
 
     async getAllCommentsInPullRequest(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
             repository: { name: string; id: string; fullName?: string };
             prNumber: number;
@@ -1523,7 +1545,12 @@ export class CodeManagementService implements ICodeManagementService {
     async getPullRequestsByRepository(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
-            repository: { id: string; name: string; fullName?: string };
+            repository: {
+                id: string;
+                name: string;
+                fullName?: string;
+                project?: { id?: string; name?: string };
+            };
             filters?: {
                 startDate: string;
                 endDate: string;
@@ -1618,6 +1645,24 @@ export class CodeManagementService implements ICodeManagementService {
         return codeManagementService.getPullRequestsWithChangesRequested(
             params,
         );
+    }
+
+    async hasCurrentApproval(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: { id: string; name: string; fullName?: string };
+            prNumber: number;
+            reviewNodeId: string;
+            headSha: string;
+        },
+        type?: PlatformType,
+    ): Promise<boolean | null> {
+        const routed = await this.route(params, type);
+        const provider =
+            this.platformIntegrationFactory.getCodeManagementService(
+                routed.type,
+            );
+        return (await provider.hasCurrentApproval?.(routed.params)) ?? null;
     }
 
     async getListOfValidReviews(
@@ -1726,11 +1771,25 @@ export class CodeManagementService implements ICodeManagementService {
             .userCanWrite?.(params);
     }
 
+    async readComment(
+        params: ReadCommentParams,
+        type?: PlatformType,
+    ): Promise<StoredComment | null | undefined> {
+        ({ type, params } = await this.route(params, type));
+        if (!type) {
+            return undefined;
+        }
+        return this.platformIntegrationFactory
+            .getCodeManagementService(type)
+            .readComment?.(params);
+    }
+
     /**
      * The default branch head, or `undefined` when the platform has no way to
      * read it here (the caller reports that as unsupported, not as missing).
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null | undefined> {
@@ -1769,10 +1828,41 @@ export class CodeManagementService implements ICodeManagementService {
         return service.compareCommits(params);
     }
 
+    /** The commit a submodule's gitlink pins at an exact commit; `undefined` when the platform cannot read it here. */
+    async getSubmoduleAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null | undefined> {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.getSubmoduleAtRef) {
+            return undefined;
+        }
+        return service.getSubmoduleAtRef(params);
+    }
+
     /** A file at an exact commit; `undefined` when the platform cannot read it here. */
     async getFileContentAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
         maxBytes: number;
@@ -1816,6 +1906,84 @@ export class CodeManagementService implements ICodeManagementService {
             return undefined;
         }
         return service.getFilesContentAtRef(params);
+    }
+
+    /**
+     * One commit's archive for the Kody Runtime source ticket, from the
+     * connection's own platform. A platform without it, or no connection,
+     * throws RepositoryDownloadTokenError('unsupported_auth'): an admin's
+     * problem, never retried.
+     */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const routed = await this.route(params);
+        const service = routed.type
+            ? this.platformIntegrationFactory.getCodeManagementService(
+                  routed.type,
+              )
+            : undefined;
+        if (
+            !service?.streamRepositoryArchive ||
+            !routed.params.organizationAndTeamData.integrationId
+        ) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                `The repository archive is not available for ${routed.type ?? 'an organization without a Git integration'}`,
+            );
+        }
+        return service.streamRepositoryArchive(routed.params);
+    }
+
+    /**
+     * The forge's own short-lived signed archive URL of one commit, for the
+     * Kody Runtime cell to download from the forge directly; `none` for a
+     * platform that has none (the archive is then streamed through the
+     * product as before). Never throws for a platform without it.
+     */
+    async repositoryArchiveLink(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveLinkAnswer> {
+        const routed = await this.route(params);
+        const service = routed.type
+            ? this.platformIntegrationFactory.getCodeManagementService(
+                  routed.type,
+              )
+            : undefined;
+        if (
+            !service?.repositoryArchiveLink ||
+            !routed.params.organizationAndTeamData.integrationId
+        ) {
+            return {
+                kind: 'none',
+                reason: 'platform_has_no_signed_archive_url',
+            };
+        }
+        return service.repositoryArchiveLink(routed.params);
+    }
+
+    /** The connection's API host for the Runtime source scope; same refusal as streamRepositoryArchive. */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const routed = await this.route({ organizationAndTeamData });
+        const service = routed.type
+            ? this.platformIntegrationFactory.getCodeManagementService(
+                  routed.type,
+              )
+            : undefined;
+        if (
+            !service?.repositorySourceApiHost ||
+            !routed.params.organizationAndTeamData.integrationId
+        ) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                `The repository archive is not available for ${routed.type ?? 'an organization without a Git integration'}`,
+            );
+        }
+        return service.repositorySourceApiHost(
+            routed.params.organizationAndTeamData,
+        );
     }
 
     async diagnoseRepositoryAccess(params: {
@@ -1989,6 +2157,26 @@ export class CodeManagementService implements ICodeManagementService {
             this.platformIntegrationFactory.getCodeManagementService(type);
 
         return codeManagementService.getReviewStatusByPullRequest(params);
+    }
+
+    /** Null where the host cannot tell (no reader) or the read failed. */
+    async getOwnApprovalState(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: Partial<Repository>;
+            prNumber: number;
+            lastApprovedHeadSha?: string;
+        },
+        platform?: PlatformType,
+    ): Promise<OwnApprovalState | null> {
+        const routed = await this.route(params, platform);
+        if (!routed.type) return null;
+        const provider =
+            this.platformIntegrationFactory.getCodeManagementService(
+                routed.type,
+            );
+        if (!provider?.getOwnApprovalState) return null;
+        return provider.getOwnApprovalState(routed.params);
     }
 
     async dismissOwnPullRequestApprovals(params: {

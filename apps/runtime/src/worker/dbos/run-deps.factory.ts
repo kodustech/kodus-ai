@@ -1,3 +1,4 @@
+import type { SourceStager } from '../env/source-stager';
 import type { SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { randomUUID } from 'crypto';
@@ -9,7 +10,7 @@ import type { KeptCheckResults, StabilityHistory } from '../run/ports';
 import type { Claim, EnvironmentHealthInput, EnvironmentRuntime } from '@libs/runtime/environment';
 import { environmentHealthOf } from '@libs/runtime/environment';
 import type { RepoRef } from '@libs/runtime/protocol';
-import { type ClaimWorkspace, memberPullRequestAliasOf, type RunProjectionStore, runClaimWorkspace, type RuntimeRunRequested } from '@libs/runtime/run';
+import { type ClaimWorkspace, memberPullRequestAliasOf, type RunProjectionStore, runClaimWorkspace, type RuntimeRunRequested, withMemberTokens } from '@libs/runtime/run';
 import type { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import type { EvidenceStore } from '../../shared/evidence/file-evidence-store';
@@ -20,7 +21,8 @@ import { CanaryGuardedRunPlanClient, type RunPlanClient } from '../agent/http-ru
 import { RuntimeAgent } from '../agent/runtime-agent';
 import { CanaryGuardedLlmGateway, CanaryVault, HmacCanaryVault, isCanaryLeak } from '../canary/canary';
 import shopTurns from '../agent/fixtures/shop-orders.json';
-import { HubClient, HubEnvironmentClient } from '../env/hub-environment-runtime';
+import { HubClient, HubEnvironmentClient, type HubRunContext } from '../env/hub-environment-runtime';
+import type { RunRepoTokensClient } from '../agent/http-run-repo-tokens';
 import { resetTimeoutMs } from '../env/ready-check';
 import { IntentAuthor } from '../intent/intent-author';
 import { IntentClassifier } from '../intent/intent-classifier';
@@ -60,6 +62,9 @@ export interface RunDependenciesOptions {
     stability?: StabilityHistory;
     /** Each Run's kept-check outcomes (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
+    loginScripts?: RunDeps['loginScripts'];
+    loginModel?: RunDeps['loginModel'];
+    loginLoop?: RunDeps['loginLoop'];
     /** Whether an environment has a ready template (the build cache alarm of a Run's boot); absent: no alarm. */
     templates?: RunDeps['templates'];
     /** The EnvironmentRuntime of a Run or a setup: the hub client in production, a fake in tests. */
@@ -95,6 +100,8 @@ export interface RunDependenciesOptions {
     queueTimeoutMs?: number;
     /** RunDeps.exercisedLinesThresholdPercent (RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT). */
     exercisedLinesThresholdPercent?: number;
+    /** Fresh download tokens for a Run whose source ticket expired while it waited (run-repo-tokens.ts); absent: none are asked. */
+    runRepoTokens?: RunRepoTokensClient;
 }
 
 /** What an environment client is built for: one Run, or one setup (no Run). */
@@ -105,6 +112,8 @@ export interface EnvironmentContext {
     organizationId: string;
     runId?: string;
     fullName: string;
+    /** The repository's id (the key of a staged source); absent (a preview, a session): one of its name. */
+    repositoryId?: string;
     /** Sealed. */
     sealedRepoToken: string;
     /** Sealed: the PR side's own download token (each claim revokes the one it fetched with). */
@@ -118,6 +127,8 @@ export interface EnvironmentContext {
     execRepository?: string;
     /** How long a round's machine.reset may take: the recipe's health wait, never under the default. */
     resetTimeoutMs?: number;
+    /** HubRunContext.refreshTokens: a Run's fresh tokens after an expired source ticket. */
+    refreshTokens?: HubRunContext['refreshTokens'];
 }
 
 /**
@@ -143,6 +154,8 @@ export function hubEnvironments(
     isolationMinimum?: IsolationMinimum,
     /** Lowercase `owner/repo` names whose claims ask `vm` isolation (RUNTIME_MICROVM_REPOS). */
     microvmRepos: readonly string[] = [],
+    /** Where a repository whose token is a source ticket is staged for the hub (absent: such a claim is blocked). */
+    sources?: SourceStager,
 ) {
     const health = setups ? healthOfSetup(setups) : undefined;
     return (ctx: EnvironmentContext): EnvironmentRuntime =>
@@ -152,6 +165,7 @@ export function hubEnvironments(
             organizationId: ctx.organizationId,
             ...(ctx.runId ? { runId: ctx.runId } : {}),
             repo: { provider: git.provider, fullName: ctx.fullName, apiBase: git.apiBase },
+            ...(ctx.repositoryId ? { repositoryId: ctx.repositoryId } : {}),
             sealedRepoToken: ctx.sealedRepoToken,
             ...(ctx.sealedPrRepoToken ? { sealedPrRepoToken: ctx.sealedPrRepoToken } : {}),
             tokenBinding: ctx.tokenBinding,
@@ -165,6 +179,8 @@ export function hubEnvironments(
             ...(preferCell ? { preferCell } : {}),
             ...(health ? { health } : {}),
             ...(evidenceReads ? { evidenceReads } : {}),
+            ...(sources ? { sources } : {}),
+            ...(ctx.refreshTokens ? { refreshTokens: ctx.refreshTokens } : {}),
         });
 }
 
@@ -224,6 +240,9 @@ export class RunDependenciesFactory implements RunDepsFactory {
             ...(this.deps.pastPlans ? { pastPlans: this.deps.pastPlans } : {}),
             ...(this.deps.stability ? { stability: this.deps.stability } : {}),
             ...(this.deps.keptCheckResults ? { keptCheckResults: this.deps.keptCheckResults } : {}),
+            ...(this.deps.loginScripts ? { loginScripts: this.deps.loginScripts } : {}),
+            ...(this.deps.loginModel ? { loginModel: this.deps.loginModel } : {}),
+            ...(this.deps.loginLoop ? { loginLoop: this.deps.loginLoop } : {}),
             ...(this.deps.templates ? { templates: this.deps.templates } : {}),
             ...(this.deps.suite ? { suite: this.deps.suite(this) } : {}),
         };
@@ -239,15 +258,17 @@ export class RunDependenciesFactory implements RunDepsFactory {
             organizationId: req.organizationId,
             runId: req.runId,
             fullName: workspace?.primary.fullName ?? req.repository.fullName ?? req.repository.name,
+            repositoryId: workspace?.primary.repositoryId ?? req.repository.id,
             sealedRepoToken: req.repoToken,
             ...(req.prRepoToken ? { sealedPrRepoToken: req.prRepoToken } : {}),
             tokenBinding: req.runId,
-            ...(!req.pullRequest.fork && !req.pullRequest.authorIsBot ? { bindings: { roles: req.configuredRoles, app: req.appCredentials } } : {}),
+            ...(!req.pullRequest.fork && !req.pullRequest.authorIsBot ? { bindings: { roles: req.configuredRoles, logins: req.configuredLogins, app: req.appCredentials } } : {}),
             imageId: req.environment.imageId,
             expose: req.environment.expose,
             ...(workspace ? { workspace } : {}),
             ...(execRepository ? { execRepository } : {}),
             resetTimeoutMs: resetTimeoutMs(req.environment.ready),
+            ...(this.deps.runRepoTokens && req.runToken ? { refreshTokens: runTokenRefresher(this.deps.runRepoTokens, req, this.deps.log) } : {}),
         });
         this.requireRenewal(env);
         const renew = env.renew?.bind(env);
@@ -282,12 +303,13 @@ export class RunDependenciesFactory implements RunDepsFactory {
     }
 
     /** The environment of a setup (no Run): same hub client and Git config as a Run's. */
-    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; sealedRepoToken: string; imageId: string; expose: Claim['manifest']['expose']; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime {
+    envForSetup(input: { correlationId: string; organizationId: string; setupKey: string; fullName: string; repositoryId?: string; sealedRepoToken: string; imageId: string; expose: Claim['manifest']['expose']; admissionTicket?: PhysicalAdmissionTicket; workspace?: ClaimWorkspace }): EnvironmentRuntime {
         const env = this.deps.environment({
             ...(input.admissionTicket ? { admissionTicket: input.admissionTicket } : {}),
             correlationId: input.correlationId,
             organizationId: input.organizationId,
             fullName: input.fullName,
+            ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
             sealedRepoToken: input.sealedRepoToken,
             tokenBinding: setupTokenBinding(input.setupKey),
             imageId: input.imageId,
@@ -312,6 +334,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
                     // The hub scopes a claim's exec, renew and release to the runId it was acquired with: a suite's is its suite run.
                     runId: input.suiteRunId,
                     fullName: input.fullName,
+                    ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
                     sealedRepoToken,
                     tokenBinding: input.key,
                     bindings: input.bindings,
@@ -350,4 +373,23 @@ export class RunDependenciesFactory implements RunDepsFactory {
         }
         return released;
     }
+}
+
+/**
+ * The Run's fresh download tokens, asked of the product with its Run token when a source ticket expired before it was
+ * redeemed (the Run waited for room past the ticket's hour): the PR's repository's two, and every other repository's of a
+ * multi-repository Run, laid out as the client's context holds them. Null when none could be had (logged, never a token).
+ */
+export function runTokenRefresher(client: RunRepoTokensClient, req: RuntimeRunRequested, log?: RunLog): NonNullable<HubRunContext['refreshTokens']> {
+    return async () => {
+        const fresh = await client.refresh({ runId: req.runId, attempt: req.attempt, runToken: req.runToken });
+        if (fresh.status !== 'issued') {
+            log?.warn({ msg: 'run.source_tokens_unavailable', runId: req.runId, error: fresh.message });
+            return null;
+        }
+        log?.warn({ msg: 'run.source_ticket_expired', runId: req.runId, refreshed: true });
+        const next = withMemberTokens({ ...req, repoToken: fresh.repoToken, prRepoToken: fresh.prRepoToken }, fresh);
+        const workspace = runClaimWorkspace(next);
+        return { sealedRepoToken: next.repoToken, sealedPrRepoToken: fresh.prRepoToken, ...(workspace ? { workspace } : {}) };
+    };
 }

@@ -1,5 +1,6 @@
 import { type FullReason, NOT_RUN_CAUSE_PHRASE, INFRA_SPECS_SHOWN, type SuiteCheckConclusion, type SuiteReport, type SuiteUnavailableReason, suiteConclusionOf } from '@libs/runtime/suite';
 
+import { type CommentPart, fitComment, fixedPart } from './fit-comment';
 import type { PublishEnvironment } from './publish-environment';
 import { codeExcerpt, type RuntimeLinks } from './render-runtime-comment';
 
@@ -52,6 +53,15 @@ const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
 /** GitHub's limit on a commit status description, which is the title when the connection has no Checks API. */
 export const SUITE_TITLE_MAX = 140;
 
+/**
+ * The bound of the check's summary, in characters. GitHub takes a check run's summary up to 65,535; this stays under it even
+ * where every character takes three bytes. A summary over it gives up what is largest first: the newly failing tests it lists,
+ * from the last one back, with a line that counts the rest; the areas of the PR selection after the first ones.
+ */
+export const SUITE_CHECK_SUMMARY_MAX_CHARS = 20_000;
+/** The areas the selection line names when the summary is over its bound; the rest are counted. */
+export const SUITE_SUMMARY_AREAS_SHORT = 20;
+
 // An area name and the always rule come from the repository (its area map, its recipe): one plain token each, nothing that renders.
 const plainToken = (v: string) => v.replace(/[^\w.:/@-]/g, '').slice(0, 64) || '?';
 
@@ -79,9 +89,9 @@ function withPrSelection(title: string, r: SuiteReport): string {
     return short.length <= SUITE_TITLE_MAX ? short : title;
 }
 
-function selectionLine(r: SuiteReport): string {
+function selectionLine(r: SuiteReport, areasShown = r.selection.areas?.length ?? 0): string {
     const s = r.selection;
-    if (s.by === 'pr_selection') return `Ran ${s.selected ?? 0} of ${s.total} specs by the recipe's ${prSelectionWords(s, s.areas?.length ?? 0, true)}.`;
+    if (s.by === 'pr_selection') return `Ran ${s.selected ?? 0} of ${s.total} specs by the recipe's ${prSelectionWords(s, areasShown, true)}.`;
     if (s.mode === 'selected') return `Ran ${s.selected ?? 0} of ${s.total} specs the change can reach.`;
     if (s.mode === 'none') return 'No spec is reached by this change: none ran.';
     return s.reason ? `Ran the whole suite: ${FULL_REASON_TEXT[s.reason]}.` : 'Ran the whole suite.';
@@ -134,7 +144,8 @@ export interface SuiteCheckOutput {
 
 export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): SuiteCheckOutput {
     const open = r.state === 'running' || r.state === 'requested';
-    const lines: string[] = [];
+    const parts: CommentPart[] = [];
+    let lines: string[] = [];
     if (open) {
         lines.push('Kody is running the end-to-end suite of this repository.');
     } else if (r.unavailable) {
@@ -153,9 +164,23 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
         const executed = r.quarantineDecisions.filter((d) => d.executed).length;
         const suppressed = r.quarantineDecisions.reduce((n, d) => n + d.suppressedTitles.length, 0);
         lines.push('', `Quarantined specs executed: ${executed}. Suppressed failures: ${suppressed}. Effective check: ${suiteConclusionOf(r.state, r.neutralReason)}.`);
+        // The lines the summary can list at all: once they pass its bound alone, the rest are only counted.
+        const listed: string[] = [];
+        let beyond = 0;
+        let size = 0;
         for (const d of r.quarantineDecisions) {
-            for (const title of d.newTitles) lines.push(`- Newly failing in ${codeExcerpt(d.spec)}: ${codeExcerpt(title)}`);
+            for (const title of d.newTitles) {
+                if (size > SUITE_CHECK_SUMMARY_MAX_CHARS) {
+                    beyond++;
+                    continue;
+                }
+                const line = `- Other failures in ${codeExcerpt(d.spec)}: ${codeExcerpt(title)}`;
+                listed.push(line);
+                size += line.length + 1;
+            }
         }
+        parts.push({ head: lines, items: listed.map((line) => ({ full: [line] })), more: (left) => [`- ${plural(left + beyond, 'more other failure is', 'more other failures are')} not listed here.`], essential: true });
+        lines = [];
     }
     if (r.infraFailures && !open) {
         const f = r.infraFailures;
@@ -172,7 +197,11 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
         const why = diagnosisLines(r);
         if (why.length > 0) lines.push('', ...why);
     }
-    lines.push('', selectionLine(r));
+    lines.push('');
+    // The selection line names every area while the summary fits; over the bound it names the first ones, and it never leaves.
+    const selectionShort = [selectionLine(r, Math.min(r.selection.areas?.length ?? 0, SUITE_SUMMARY_AREAS_SHORT))];
+    parts.push({ head: lines, items: [{ full: [selectionLine(r)], short: selectionShort }], more: () => selectionShort, essential: true });
+    lines = [];
     // The suite ran from the setup file Kody wrote, which the repository does not have yet: said, with where to review it.
     if (r.source === 'environment') lines.push(`Suite settings: the setup file Kody wrote from your CI, not in your repository yet.${links.settings ? ` [Review it and add it](${links.settings})` : ''}`);
     if (r.baseline) lines.push(`Baseline: \`${r.baseline.sha.slice(0, 7)}\` on main.`);
@@ -180,6 +209,8 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
     if (r.baseDrift && r.selection.reachUnknown) lines.push(`Which specs this change reaches is not known (${FULL_REASON_TEXT[r.selection.reachUnknown]}), so a failing spec cannot be confirmed as a regression until the branch is up to date.`);
     if (r.durationMs !== undefined && !open) lines.push(`Time to result: ${minutes(r.durationMs)}.`);
     if (r.annotationsOmitted > 0) lines.push(`${r.annotationsOmitted} more failures are not annotated.`);
-    if (links.run) lines.push('', `[Open the Run](${links.run})`);
-    return { title: withPrSelection(titleOf(r), r), summary: lines.join('\n'), ...(open ? {} : { conclusion: suiteConclusionOf(r.state, r.neutralReason) }) };
+    // The link is the last part: a shortened summary says so right before it.
+    parts.push(fixedPart(lines, true), fixedPart(links.run ? ['', `[Open the Run](${links.run})`] : [], true));
+    const summary = fitComment(parts, SUITE_CHECK_SUMMARY_MAX_CHARS, ['', 'This summary was shortened to fit the check.']);
+    return { title: withPrSelection(titleOf(r), r), summary, ...(open ? {} : { conclusion: suiteConclusionOf(r.state, r.neutralReason) }) };
 }

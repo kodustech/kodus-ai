@@ -196,6 +196,7 @@ type settings struct {
 	Driver                                        string
 	Regions                                       string
 	WorkDir                                       string
+	HubSourceCacheMB                              int // -hub-source-cache-mb; 0: no cache
 	StateDir                                      string
 	GitAPI                                        string
 	ObsMode                                       string
@@ -332,6 +333,8 @@ type settings struct {
 	// DockerDataRoot is where the cell's Docker writes containers, volumes
 	// and logs; under DiskMinFreeGB free there (0: no watchdog) the
 	// docker-gvisor cell stops its claims (agent.DiskWatch).
+	// DiskWarm records and reads ahead the disk blocks a template's app needs.
+	DiskWarm       bool
 	DockerDataRoot string
 	DiskMinFreeGB  int
 	// DiskPerRunFreeGB is the room one more Run needs above the floor (0:
@@ -394,6 +397,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.Driver, "driver", "", "docker-gvisor | auto (docker-gvisor) | local-docker (dev only, no isolation) | fake (dev only, no isolation); required")
 	fs.StringVar(&s.Regions, "regions", "", "comma-separated regions")
 	fs.StringVar(&s.WorkDir, "workdir", "/var/lib/kodus-cell", "scratch directory for tarballs")
+	fs.IntVar(&s.HubSourceCacheMB, "hub-source-cache-mb", defaultHubSourceCacheMB, "the most the host keeps of the repository archives it downloaded from the hub (claim.acquire repoSource hub), in MB, under <workdir>/hub-source-cache, by the digest the hub sent: a commit several claims check out (a PR's base) is downloaded once per host; the least recently used archive goes first; 0: no cache, every claim downloads")
 	fs.StringVar(&s.StateDir, "state-dir", "", "driver state (default <workdir>/state)")
 	fs.StringVar(&s.GitAPI, "git-api", "https://api.github.com", "Git API base for tarballs and token revocation")
 	fs.StringVar(&s.ObsMode, "observer", "inprocess", "inprocess (fake and local-docker only) | http")
@@ -427,13 +431,14 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.GVisorContainerDisk, "gvisor-container-disk", "", "docker-gvisor: cap each holder's, builder's and compose service's writable layer (docker --storage-opt size=, compose storage_opt, e.g. 50G); only storage drivers that support it (overlay2 on XFS with pquota, btrfs, zfs) take it, others refuse the container; empty: no cap")
 	fs.StringVar(&s.GVisorServiceLogMaxSize, "gvisor-service-log-max-size", "10m", "docker-gvisor: the most one log file of a compose service may hold (the local log driver's max-size, forced on every service; a smaller one the compose file sets is kept)")
 	fs.IntVar(&s.GVisorServiceLogMaxFile, "gvisor-service-log-max-file", 3, "docker-gvisor: how many log files a compose service keeps (the local log driver's max-file)")
+	fs.BoolVar(&s.DiskWarm, "disk-warm", true, "docker-gvisor: on a fleet host, the setup a template is saved from records which disk blocks its app's boot reads, and a host made from it reads them first, in parallel (internal/diskwarm)")
 	fs.StringVar(&s.DockerDataRoot, "docker-data-root", "/var/lib/docker", "docker-gvisor: Docker's data root (daemon.json data-root), whose free space the disk watchdog reads")
 	fs.IntVar(&s.DiskMinFreeGB, "disk-min-free-gb", 5, "docker-gvisor: under this much free space in -docker-data-root the cell stops its claims (a booting one fails as resources/cell_disk_full) before the disk fills for every tenant; under twice it on that disk or the work directory's, no workload is created and a running build stops (resources/disk_capacity), and the one claim whose disk grew the most is stopped (resources/disk_top_writer); 0: no watchdog")
 	fs.IntVar(&s.DiskPerRunFreeGB, "disk-per-run-free-gb", 0, "docker-gvisor: the room one more Run needs above -disk-min-free-gb: under floor plus this, no workload is created, the watchdog's relief ladder runs (fstrim, build cache, reclaim) and a victim may be picked; 0: one floor, so twice the floor in all")
 	fs.BoolVar(&s.GVisorPruneHostBuildCache, "gvisor-prune-host-build-cache", false, "docker-gvisor: the disk watchdog also prunes the host Docker's build cache (docker builder prune), after the cell's own BuildKit states; the cell never builds with the host's builder, so that cache belongs to whoever else uses the host: set it only on a host the cell has to itself")
 	fs.StringVar(&s.DiskOuterPath, "disk-outer-path", "", "docker-gvisor: a path on the OUTER filesystem, the one that holds the sparse file of the build-state volume; the watchdog works with the smaller free space of it and -docker-data-root, because the sparse file can be full while the inner filesystem shows room; empty: only the inner disk")
 	fs.DurationVar(&s.DiskReadyGrace, "disk-ready-grace", agent.DefaultReadyGrace, "docker-gvisor: a claim that turned ready this recently is never the watchdog's victim, unless nothing else is left (logged as an alarm with the reason)")
-	fs.StringVar(&s.GVisorBuildStateKeep, "gvisor-build-state-keep", "20GB", "docker-gvisor: what BuildKit's GC keeps in one environment's state")
+	fs.StringVar(&s.GVisorBuildStateKeep, "gvisor-build-state-keep", "20GB", "docker-gvisor: the most BuildKit's GC keeps of one environment's state (its maxUsedSpace)")
 	fs.StringVar(&s.GVisorBuildStateViewsDir, "gvisor-build-state-views-dir", "", "docker-gvisor: where each build's throwaway view of an environment's state goes (its overlay's upper, work and merged directories), on a disk that takes an overlay's upper layer; the states stay under the work directory. For a host whose work directory is on a FUSE disk (a host a provider restored from a snapshot). Empty: next to the states")
 	fs.IntVar(&s.GVisorBuildStateMinFreeGB, "gvisor-build-state-min-free-gb", 20, "docker-gvisor: below this much free disk, the environment states cheapest to keep (rebuild time, last use) are removed, then exported build caches")
 	fs.StringVar(&s.GVisorBuildCacheRemote, "gvisor-build-cache-remote", "", "docker-gvisor: a local override, not needed when the pool has an image store (with a cache grant the default branch's seeding setup exports the registry cache, and for every other build the cell pulls it with the claim's grant and hands the builder a local, read-only import; the builder of a pull request never holds the credential): an OCI registry off the cell where the default branch's setup pushes its build cache and a build whose state and cache are gone pulls it, http(s)://host[:port]/<prefix> (plain HTTP only on loopback); empty: the build cache lives on the cell only")
@@ -476,6 +481,14 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.MetricsAddr, "metrics-addr", "127.0.0.1:9466", "address of /metrics (Prometheus text format); off disables it")
 	fs.BoolVar(&s.DevInsecureLocalDocker, "dev-insecure-local-docker", false, "allow the local-docker driver (NO isolation; also needs KODY_RUNTIME_DEV=1)")
 }
+
+// defaultHubSourceCacheMB holds two archives at the hub's 2 GiB download cap,
+// or dozens of a typical repository's; maxHubSourceCacheMB (1 TiB) refuses a
+// value that is a typo of bytes.
+const (
+	defaultHubSourceCacheMB = 4096
+	maxHubSourceCacheMB     = 1 << 20
+)
 
 // parseSettings parses the flags, then sets from the config file each flag
 // the command line did not give, marking it explicitly set.
@@ -525,6 +538,9 @@ func parseSettings(fs *flag.FlagSet, args []string) (settings, error) {
 		if s.GVisorClaimLimitBackend == "systemd" && (s.GVisorClaimRootSlice == "" || s.GVisorClaimCgroupRoot != "") {
 			return s, fmt.Errorf("systemd needs only an explicit owned root slice")
 		}
+	}
+	if s.HubSourceCacheMB < 0 || s.HubSourceCacheMB > maxHubSourceCacheMB {
+		return s, fmt.Errorf("-hub-source-cache-mb must be 0..%d", maxHubSourceCacheMB)
 	}
 	if s.StateDir == "" {
 		s.StateDir = filepath.Join(s.WorkDir, "state")

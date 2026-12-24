@@ -625,11 +625,12 @@
     "id": "regression-shape-twin",
     "observedHolds": false,
     "source": "real Run on release v1e: #18 (correct default quantity) asserted 201 for POST /orders {item: mouse} and held; the planner's post-order-omitted-quantity {item: widget} (base 400, PR 201) stayed a regression. The description is reconstructed (the PR body was not in hand); it does not name mouse, so the value check drops the observed probe: that case relies on the author taking a template's value.",
-    "checks": "A held status on a request of the same shape (same keys, other values) explains the planner's POST /orders {item: widget}.",
+    "checks": "A held status on a request of the same shape (same keys, other values) leaves the planner's POST /orders {item: widget} inconclusive (base 400, PR 201 with a body no assertion reads): never the regression the Run gave, never a described change.",
     "regression": {
       "shape": "route_rule",
       "route": "POST /orders",
-      "planned": "/orders"
+      "planned": "/orders",
+      "expect": "inconclusive"
     },
     "pullRequest": {
       "title": "Default quantity",

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { fetchEventSource } from "@microsoft/fetch-event-source";
+import {
+    EventStreamContentType,
+    fetchEventSource,
+} from "@microsoft/fetch-event-source";
 import {
     noop,
     useInfiniteQuery,
@@ -22,6 +25,7 @@ import {
 import type {
     AwaitingPullRequestsResponse,
     PullRequestAuthorsResponse,
+    PullRequestDecisionResponse,
     PullRequestExecution,
     PullRequestExecutionsPayload,
     PullRequestExecutionsResponse,
@@ -184,7 +188,7 @@ export const useInfinitePullRequestExecutions = (
         // of a hidden tab (a hidden tab used to poll all day) and, with
         // "always", refreshes as soon as the tab is looked at again. It
         // refreshes every loaded page; the only poller left is the PR detail
-        // view, which loads one.
+        // view, which loads at most five (MAX_RUN_PAGES).
         refetchInterval: poll ? 30_000 : false,
         refetchOnWindowFocus: poll ? "always" : false,
         enabled: options?.enabled ?? true,
@@ -382,29 +386,115 @@ export const usePullRequestFiles = (
     prNumber: number | undefined,
     teamId: string | undefined,
     repositoryName?: string,
+    enabled = true,
 ) => {
-    return useQuery({
+    const ready = enabled && !!repositoryId && !!prNumber && !!teamId;
+    const options = (name: string | undefined) => ({
+        queryKey: ["pull-request-files", repositoryId, prNumber, teamId, name],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+            axiosAuthorized.fetcher<PullRequestFilesResponse>(
+                PULL_REQUEST_API.GET_FILES({
+                    repositoryId: repositoryId!,
+                    prNumber: prNumber!,
+                    teamId: teamId!,
+                    repositoryName: name,
+                }),
+                { signal, timeout: 20_000 },
+            ),
+        retry: false,
+        staleTime: 5 * 60 * 1000,
+    });
+    // Stay subscribed while the fallback settles. Dropping the observer
+    // aborts the browser fetch but leaves the Git provider doing work.
+    const fallback = useQuery({
+        ...options(undefined),
+        enabled: ready && !repositoryName,
+    });
+    const named = useQuery({
+        ...options(repositoryName),
+        enabled: ready && !!repositoryName && !fallback.isFetching,
+    });
+    if (!repositoryName) return fallback;
+    if (ready && fallback.isFetching && !named.data) {
+        return { ...named, isLoading: true };
+    }
+    return named;
+};
+
+/** The approval decision, policy results and risk of the PR's latest run. */
+export const usePullRequestDecision = (
+    repositoryId: string | undefined,
+    prNumber: number | undefined,
+    teamId: string | undefined,
+    repositoryName?: string,
+) =>
+    useQuery({
         queryKey: [
-            "pull-request-files",
+            "pull-request-decision",
             repositoryId,
             prNumber,
             teamId,
             repositoryName,
         ],
         queryFn: () =>
-            axiosAuthorized.fetcher<PullRequestFilesResponse>(
-                PULL_REQUEST_API.GET_FILES({
+            axiosAuthorized.fetcher<PullRequestDecisionResponse>(
+                PULL_REQUEST_API.GET_DECISION({
                     repositoryId: repositoryId!,
                     prNumber: prNumber!,
                     teamId: teamId!,
                     repositoryName,
                 }),
             ),
+        // A review that finishes while the page is open changes the decision;
+        // poll while the tab is visible (react-query pauses it in background).
         enabled: !!repositoryId && !!prNumber && !!teamId,
         retry: 1,
-        staleTime: 5 * 60 * 1000,
+        staleTime: 15 * 1000,
+        refetchInterval: 30 * 1000,
     });
-};
+
+/**
+ * The approval decision, policy results and risk one past run stored, for the
+ * PR page's Runs tab. A finished run's stored decision only changes when the
+ * approval check re-decides on it, so it is read when the run is opened and
+ * not polled.
+ */
+export const usePullRequestRunDecision = (
+    params: {
+        repositoryId: string | undefined;
+        prNumber: number | undefined;
+        teamId: string | undefined;
+        executionId: string | undefined;
+    },
+    enabled = true,
+) =>
+    useQuery({
+        queryKey: [
+            "pull-request-decision",
+            params.repositoryId,
+            params.prNumber,
+            params.teamId,
+            "run",
+            params.executionId,
+        ],
+        queryFn: () =>
+            axiosAuthorized.fetcher<PullRequestDecisionResponse>(
+                PULL_REQUEST_API.GET_DECISION({
+                    repositoryId: params.repositoryId!,
+                    prNumber: params.prNumber!,
+                    teamId: params.teamId!,
+                    executionId: params.executionId!,
+                }),
+            ),
+        enabled:
+            enabled &&
+            !!params.repositoryId &&
+            !!params.prNumber &&
+            !!params.teamId &&
+            !!params.executionId,
+        retry: 1,
+        staleTime: 60 * 1000,
+    });
 
 export const usePullRequestExecutionSSE = (enabled = true) => {
     const queryClient = useQueryClient();
@@ -442,6 +532,8 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
 
             if (cancelled) return;
 
+            let failures = 0;
+            let retryAfter = 0;
             await fetchEventSource(PULL_REQUEST_SSE.EXECUTION_EVENTS, {
                 // The /api/proxy route injects the Bearer from the httpOnly
                 // session cookie server-side (and ignores any client-sent
@@ -450,6 +542,29 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                 signal: controller.signal,
                 openWhenHidden: false,
 
+                async onopen(response) {
+                    if (
+                        !response.ok ||
+                        !response.headers
+                            .get("content-type")
+                            ?.startsWith(EventStreamContentType)
+                    ) {
+                        const hint = response.headers.get("retry-after");
+                        if (hint) {
+                            const delay = /^\d+(?:\.\d+)?$/.test(hint.trim())
+                                ? Math.ceil(Number(hint) * 1000)
+                                : Date.parse(hint) - Date.now();
+                            if (Number.isFinite(delay))
+                                retryAfter = Math.max(0, delay);
+                        }
+                        // The proxy can race a token refresh. Keep the stream alive
+                        // without repeatedly hitting a denied endpoint.
+                        if ([401, 403].includes(response.status))
+                            retryAfter = Math.max(retryAfter, 60_000);
+                        throw new Error("Execution stream unavailable");
+                    }
+                    failures = 0;
+                },
                 onmessage(event) {
                     if (!event.data) return;
 
@@ -464,13 +579,19 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                 },
 
                 onerror() {
-                    // fetchEventSource will auto-retry; return nothing to keep default behavior
+                    const backoff = Math.min(
+                        60_000,
+                        1000 * 2 ** Math.min(failures++, 6),
+                    );
+                    const delay = Math.max(backoff, retryAfter);
+                    retryAfter = 0;
+                    return Math.min(delay, 2_147_483_647);
                 },
             });
         };
 
         connect().catch(() => {
-            // Silently handle fatal SSE connection errors (e.g., 401, 500)
+            // Silently handle unexpected fatal SSE errors
         });
 
         return () => {

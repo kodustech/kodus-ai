@@ -4,6 +4,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import { InMemoryTemplateStore } from '../testing';
 import type { TemplateFreshnessPolicy } from '../../shared/config';
 import { TemplateRebuildPass } from './template-rebuild';
+import { PLATFORM_BAKE_RETRY_HOURS } from './template-store';
 import { templateKeyOf } from '@libs/runtime/run/build-inputs';
 
 const FP = 'c'.repeat(64);
@@ -98,6 +99,49 @@ describe('the template rebuild pass', () => {
             expect(w.finished).toHaveLength(1);
             expect(w.templates.rows[0].failure).toMatch(/^retries_stopped:3:bake_failed/);
         });
+        // A failed image bake (cell.seal nack) is Kodus's, not the environment's: it still stops after 3, but tries again by itself
+        // PLATFORM_BAKE_RETRY_HOURS later. Rows written before `image_bake_failed` existed carry the cell's reason after `bake_failed:`.
+        it.each(['image_bake_failed:error: bake volume logs_data', 'bake_failed:error: bake volume logs_data', 'bake_failed:cleanup_pending'])(
+            'a stopped platform bake failure (%s) is tried again by itself after PLATFORM_BAKE_RETRY_HOURS, a stopped setup failure never',
+            async (failure) => {
+                const w = world([record()]);
+                for (let i = 0; i < 3; i++) {
+                    await w.templates.begin({ ...tpl, cellBase: '' });
+                    await w.templates.fail(tpl, failure);
+                }
+                expect(w.templates.rows[0].failure).toBe(`retries_stopped:3:${failure}`);
+                w.templates.rows[0].failedAt = Date.now() - (PLATFORM_BAKE_RETRY_HOURS * 60 - 5) * 60_000;
+                await w.pass.tick();
+                expect(w.finished).toHaveLength(0);
+                w.templates.rows[0].failedAt = Date.now() - (PLATFORM_BAKE_RETRY_HOURS * 60 + 1) * 60_000;
+                await w.pass.tick();
+                expect(w.finished).toHaveLength(1);
+
+                const own = world([record()]);
+                for (let i = 0; i < 3; i++) {
+                    await own.templates.begin({ ...tpl, cellBase: '' });
+                    await own.templates.fail(tpl, 'bake_failed:boot:command_failed: npm start exited 1');
+                }
+                own.templates.rows[0].failedAt = Date.now() - 48 * 3_600_000;
+                await own.pass.tick();
+                expect(own.finished).toHaveLength(0);
+            },
+        );
+        it('the 6 h retry of a stopped image bake starts a fresh count: a failure the stop does not count never holds the environment for good', async () => {
+            const w = world([record()]);
+            for (let i = 0; i < 3; i++) {
+                await w.templates.begin({ ...tpl, cellBase: '' });
+                await w.templates.fail(tpl, 'image_bake_failed:error');
+            }
+            w.templates.rows[0].failedAt = Date.now() - (PLATFORM_BAKE_RETRY_HOURS * 60 + 1) * 60_000;
+            expect(await w.templates.begin({ ...tpl, cellBase: '' })).toBe(true);
+            expect(w.templates.rows[0].failures).toBe(0);
+            // The retry ends with a save the provider failed (not counted): an ordinary short backoff, never the stop.
+            await w.templates.fail(tpl, 'save_failed:provider_500');
+            w.templates.rows[0].failedAt = Date.now() - 24 * 3_600_000;
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+        });
         it('says so when the third failure stops it', async () => {
             const w = world([record()]);
             await failOnce(w);
@@ -169,6 +213,22 @@ describe('the template rebuild pass', () => {
             await mute.pass.tick();
             expect(old.finished).toEqual([]);
             expect(mute.finished).toEqual([]);
+        });
+        // dev 2026-12-17: a bake the cell got wrong failed; the base rebuilt with the fix kept the environment cold until a new setup.
+        it('builds again an environment whose build failed on an older revision, and still backs off one that failed on this revision', async () => {
+            const failedOn = async (w: ReturnType<typeof world>, baseRevision: string) => {
+                await w.templates.begin({ ...tpl, cellBase: base, baseRevision });
+                await w.templates.fail(tpl, 'bake_failed:error: bake volume logs_data');
+            };
+            const older = world([record()], v, undefined, undefined, imagesAt('r2'));
+            await failedOn(older, 'r1');
+            const same = world([record()], v, undefined, undefined, imagesAt('r2'));
+            await failedOn(same, 'r2');
+            await older.pass.tick();
+            await same.pass.tick();
+            expect(older.finished).toHaveLength(1);
+            expect(older.opts[0]).toBeUndefined();
+            expect(same.finished).toEqual([]);
         });
     });
     it('tries again two minutes after a save the provider failed, not after the half hour a broken bake waits', async () => {
@@ -364,7 +424,7 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
     beforeEach(() => jest.useFakeTimers({ now: new Date('2026-11-30T12:00:00Z'), doNotFake: ['setImmediate', 'nextTick'] }));
     afterEach(() => jest.useRealTimers());
 
-    function gcWorld(remove: (name: string) => Promise<void> = async () => undefined) {
+    function gcWorld(remove: (name: string) => Promise<void> = async () => undefined, pools = [{ poolId: 'p', pool }]) {
         const templates = new InMemoryTemplateStore();
         const removed: string[] = [];
         const saved: number[] = [];
@@ -373,7 +433,7 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
         const pass = new TemplateRebuildPass(locks, {
             setups: { activeSince: async () => [] },
             templates,
-            imagePools: async () => [{ poolId: 'p', pool }],
+            imagePools: async () => pools,
             trigger: { onSetupFinished: async () => undefined, onMainKept: async () => undefined },
             images: { get: async () => null, remove: async (name) => (removed.push(name), remove(name)) },
             metrics: { savedSnapshots: (n) => void saved.push(n) },
@@ -398,6 +458,58 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
         await w.pass.tick();
         expect(w.removed).toEqual(['older']);
         expect(w.logs.map(([m]) => m)).toContain('template.stranded_deleted');
+    });
+
+    it("removes the snapshots a purged organization left, with no template row to name them, and once more for one whose build was in flight", async () => {
+        const w = gcWorld();
+        const now = Date.now();
+        w.templates.removals.set('purged-ready', { removeAfter: now });
+        w.templates.removals.set('purged-building', { removeAfter: now, againAt: now + 3 * 3_600_000 });
+        await w.pass.tick();
+        expect(w.removed.sort()).toEqual(['purged-building', 'purged-ready']);
+        expect([...w.templates.removals.keys()]).toEqual(['purged-building']);
+        // Not due again yet: the pass asks for nothing.
+        await w.pass.tick();
+        expect(w.removed).toHaveLength(2);
+        jest.setSystemTime(new Date(now + 3 * 3_600_000 + 1_000));
+        await w.pass.tick();
+        expect(w.removed.filter((n) => n === 'purged-building')).toHaveLength(2);
+        expect(w.templates.removals.size).toBe(0);
+        expect(w.saved.at(-1)).toBe(0);
+    });
+
+    it("removes the snapshots a purged organization left when no image pool remains, and a replaced template's too", async () => {
+        const w = gcWorld(undefined, []);
+        w.templates.removals.set('purged-last-pool', { removeAfter: Date.now() });
+        await w.templates.begin(older);
+        await w.templates.promote(older);
+        await w.templates.begin(newer);
+        await w.templates.promote(newer);
+        await w.pass.tick();
+        expect(w.removed).toEqual(['purged-last-pool']);
+        expect(w.templates.removals.size).toBe(0);
+        jest.setSystemTime(new Date('2026-11-30T13:01:00Z'));
+        await w.pass.tick();
+        expect(w.removed).toEqual(['purged-last-pool', 'older']);
+        expect(w.saved.at(-1)).toBe(1);
+    });
+
+    it("keeps a purged organization's name queued while the provider refuses the delete, and never removes one a live template serves", async () => {
+        let fail = true;
+        const w = gcWorld(async () => {
+            if (fail) throw new Error('throttled: rate_limited');
+        });
+        w.templates.removals.set('purged', { removeAfter: Date.now() });
+        w.templates.removals.set(older.name, { removeAfter: Date.now() });
+        await w.templates.begin(older);
+        await w.templates.promote(older);
+        await w.pass.tick();
+        expect(w.removed).toEqual(['purged']);
+        expect(w.templates.removals.has('purged')).toBe(true);
+        fail = false;
+        await w.pass.tick();
+        expect(w.removed).toEqual(['purged', 'purged']);
+        expect([...w.templates.removals.keys()]).toEqual([older.name]);
     });
 
     it('never deletes a name a ready template of another pool serves: a template name has no pool in it', async () => {

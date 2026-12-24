@@ -176,6 +176,76 @@ describe("PrListItem — conditional approval notice", () => {
     });
 });
 
+describe("PrListItem — approval decision chip", () => {
+    it("says a risk hold is a risk hold, and why on hover", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "hold",
+                    reason: "Risk rule: Payments.",
+                    heldBy: "risk",
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Held by risk"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Risk rule: Payments.",
+        );
+    });
+
+    it("names the policy that approved", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "approve",
+                    reason: "Approved by policy Docs.",
+                    matchedPolicy: { id: "p1", name: "Docs" },
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Auto-approved"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Approved by policy Docs.",
+        );
+    });
+
+    it("shows the hold reason, not the policy, when approval was held after a match", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "hold",
+                    reason: "Automatic approval could not be confirmed.",
+                    matchedPolicy: { id: "p1", name: "Docs" },
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Approval held"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Automatic approval could not be confirmed.",
+        );
+        expect(
+            screen.queryByText(/Approved by policy/),
+        ).not.toBeInTheDocument();
+    });
+
+    it("stays quiet when no policy matched or approval is off", () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "out-of-scope",
+                    reason: "No approval policy matched.",
+                },
+            }),
+        );
+
+        expect(screen.queryByText("Auto-approved")).not.toBeInTheDocument();
+        expect(screen.queryByText("Approval held")).not.toBeInTheDocument();
+    });
+});
+
 const warning = (overrides = {}) => ({
     kind: "PROMPT_COMPACTED",
     reason: "small_context_window",
@@ -305,5 +375,51 @@ describe("PrListItem — review mode", () => {
 
         expect(screen.queryByText("Balanced")).not.toBeInTheDocument();
         expect(screen.queryByText("Heavy")).not.toBeInTheDocument();
+    });
+});
+
+describe("PrListItem — approval badge", () => {
+    const row = (status, overrides = {}) =>
+        execution({ automationExecution: { status }, ...overrides });
+    const renderRow = (latest, executions = [latest]) =>
+        render(
+            <TooltipProvider>
+                <PrListItem
+                    group={{
+                        prId: "pr-1",
+                        latest,
+                        executions,
+                        reviewCount: executions.length,
+                    }}
+                />
+            </TooltipProvider>,
+        );
+    const approve = { kind: "approve", reason: "All met." };
+    const hold = { kind: "hold", reason: "No policy matched." };
+
+    it("shows the decision the PR stands on when the newest run was skipped", () => {
+        renderRow(row("skipped", { prApprovalDecision: approve }));
+        expect(screen.getByText("Auto-approved")).toBeInTheDocument();
+    });
+
+    it("shows the PR's decision, not the held one of the row's own run", () => {
+        renderRow(
+            row("success", {
+                approvalDecision: hold,
+                prApprovalDecision: approve,
+            }),
+        );
+        expect(screen.getByText("Auto-approved")).toBeInTheDocument();
+        expect(screen.queryByText("Approval held")).not.toBeInTheDocument();
+    });
+
+    it("falls back to the run's own decision when the server sent none", () => {
+        renderRow(row("success", { approvalDecision: hold }));
+        expect(screen.getByText("Approval held")).toBeInTheDocument();
+    });
+
+    it("shows no badge while the newest review is still running", () => {
+        renderRow(row("in_progress", { prApprovalDecision: approve }));
+        expect(screen.queryByText("Auto-approved")).not.toBeInTheDocument();
     });
 });

@@ -1,6 +1,7 @@
 import { SuggestionService } from './suggestion.service';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
+import { IMPLEMENTATION_CHECK_VERSION } from '@libs/platformData/domain/pullRequests/implementation-status';
 
 const org = { organizationId: 'org-1', teamId: 'team-1' };
 
@@ -14,19 +15,34 @@ const sent = (id: string, relevantFile = 'app/a.rb', extra = {}) => ({
 
 const decidedRecord = (verdict: ImplementationStatus) => ({
     checkedAt: expect.any(String),
+    version: IMPLEMENTATION_CHECK_VERSION,
     outcome: 'decided',
     verdict,
 });
 
 const unmeasuredRecord = (reason: string) => ({
     checkedAt: expect.any(String),
+    version: IMPLEMENTATION_CHECK_VERSION,
     outcome: 'unmeasured',
     reason,
 });
 
+// An unmeasured outcome writes only the fields it owns, so a verdict stored
+// meanwhile is never replaced.
+const unmeasuredFields = (reason: string) =>
+    Object.fromEntries(
+        Object.entries(unmeasuredRecord(reason)).map(([key, value]) => [
+            `implementationCheck.${key}`,
+            value,
+        ]),
+    );
+
 describe('SuggestionService.checkImplementedSuggestions', () => {
     let aiAnalysisService: { checkSuggestionImplementation: jest.Mock };
-    let pullRequestService: { updateSuggestion: jest.Mock };
+    let pullRequestService: {
+        updateSuggestion: jest.Mock;
+        updateSuggestionsOfPullRequest: jest.Mock;
+    };
     let permissionValidationService: { resolveTaskSlot: jest.Mock };
     let service: SuggestionService;
 
@@ -45,8 +61,17 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 .fn()
                 .mockResolvedValue({ verdicts: [], unmeasured: [] }),
         };
+        // The single update of the check cannot apply (a record stored as
+        // null), so these cases pin the per-suggestion writes it falls back
+        // to. The single update itself is covered at the end of the file.
         pullRequestService = {
             updateSuggestion: jest.fn().mockResolvedValue({}),
+            updateSuggestionsOfPullRequest: jest.fn().mockRejectedValue(
+                Object.assign(new Error('path not viable'), {
+                    name: 'MongoServerError',
+                    code: 28,
+                }),
+            ),
         };
         permissionValidationService = {
             resolveTaskSlot: jest
@@ -105,6 +130,40 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(
             aiAnalysisService.checkSuggestionImplementation,
         ).not.toHaveBeenCalled();
+    });
+
+    it('checks a finding delivered inside a single comment like one of its own', async () => {
+        answerAll(ImplementationStatus.IMPLEMENTED);
+
+        await check(
+            [
+                sent('s-in-summary', 'app/a.rb', {
+                    deliveryStatus: DeliveryStatus.SENT_IN_SINGLE_COMMENT,
+                    singleCommentId: 'pr-level-1',
+                }),
+            ],
+            [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@\n-a\n+b' }],
+        );
+
+        expect(writesFor('s-in-summary')).toEqual([
+            [
+                's-in-summary',
+                {
+                    implementationStatus: ImplementationStatus.IMPLEMENTED,
+                    implementationCheck: decidedRecord(
+                        ImplementationStatus.IMPLEMENTED,
+                    ),
+                    updatedAt: expect.any(String),
+                },
+                org,
+                {
+                    implementationStatusNotIn: [
+                        ImplementationStatus.IMPLEMENTED,
+                    ],
+                    returnDocument: false,
+                },
+            ],
+        ]);
     });
 
     it('skips with NO_RELEVANT_CHANGES when no suggested file changed', async () => {
@@ -310,7 +369,7 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(writesFor('s-1')).toEqual([
             [
                 's-1',
-                { implementationCheck: unmeasuredRecord('invalid_output') },
+                unmeasuredFields('invalid_output'),
                 org,
                 { returnDocument: false },
             ],
@@ -374,10 +433,7 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             expect(writesFor('s-1')).toEqual([
                 [
                     's-1',
-                    {
-                        implementationCheck:
-                            unmeasuredRecord('diff_unavailable'),
-                    },
+                    unmeasuredFields('diff_unavailable'),
                     org,
                     { returnDocument: false },
                 ],
@@ -413,6 +469,108 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         const result = await check(
             [sent('s-1', 'app/a.rb')],
             [{ filename: 'app/a.rb', patch: 'x'.repeat(10_000) }],
+        );
+
+        expect(
+            aiAnalysisService.checkSuggestionImplementation,
+        ).not.toHaveBeenCalled();
+        expect(result.unmeasured).toEqual([
+            { id: 's-1', reason: 'diff_too_large' },
+        ]);
+    });
+
+    it('checks only the hunks near the suggestion when the whole patch is too big (#2964)', async () => {
+        permissionValidationService.resolveTaskSlot.mockResolvedValue({
+            provider: 'openai',
+            model: 'gpt-x',
+            maxInputTokens: 3000,
+        });
+        const far = Array.from({ length: 20 }, (_, i) => {
+            const at = 1000 + i * 200;
+            return `@@ -${at},1 +${at},1 @@\n-${'old '.repeat(60)}\n+${'new '.repeat(60)}`;
+        }).join('\n');
+        const near =
+            '@@ -10,1 +10,1 @@\n-const total = a / b;\n+const total = b ? a / b : 0;';
+
+        await check(
+            [
+                sent('s-1', 'app/a.rb', {
+                    relevantLinesStart: 10,
+                    relevantLinesEnd: 10,
+                }),
+            ],
+            [{ filename: 'app/a.rb', patch: `${near}\n${far}` }],
+        );
+
+        const [call] =
+            aiAnalysisService.checkSuggestionImplementation.mock.calls;
+        expect(call[0].file.patch).toBe(near);
+    });
+
+    describe('on a patch cut to the hunks near the suggestion', () => {
+        const cut = () => {
+            permissionValidationService.resolveTaskSlot.mockResolvedValue({
+                provider: 'openai',
+                model: 'gpt-x',
+                maxInputTokens: 3000,
+            });
+            const far = Array.from({ length: 20 }, (_, i) => {
+                const at = 1000 + i * 200;
+                return `@@ -${at},1 +${at},1 @@\n-${'old '.repeat(60)}\n+${'new '.repeat(60)}`;
+            }).join('\n');
+            return check(
+                [
+                    sent('s-1', 'app/a.rb', {
+                        relevantLinesStart: 10,
+                        relevantLinesEnd: 10,
+                    }),
+                ],
+                [
+                    {
+                        filename: 'app/a.rb',
+                        patch: `@@ -10,1 +10,1 @@\n-a / b\n+b ? a / b : 0\n${far}`,
+                    },
+                ],
+            );
+        };
+
+        it('keeps an implemented verdict: the fix is in what the model saw', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const result = await cut();
+            expect(result.unmeasured).toEqual([]);
+            expect(result.decided).toBe(1);
+        });
+
+        it('leaves not implemented unmeasured: the fix may be in the hunks left out', async () => {
+            answerAll(ImplementationStatus.NOT_IMPLEMENTED);
+            const result = await cut();
+            expect(result.unmeasured).toEqual([
+                { id: 's-1', reason: 'diff_too_large' },
+            ]);
+            expect(result.decided).toBe(0);
+        });
+    });
+
+    it('still records diff_too_large when the hunks near the suggestion do not fit either', async () => {
+        permissionValidationService.resolveTaskSlot.mockResolvedValue({
+            provider: 'openai',
+            model: 'gpt-x',
+            maxInputTokens: 1000,
+        });
+
+        const result = await check(
+            [
+                sent('s-1', 'app/a.rb', {
+                    relevantLinesStart: 10,
+                    relevantLinesEnd: 10,
+                }),
+            ],
+            [
+                {
+                    filename: 'app/a.rb',
+                    patch: `@@ -10,1 +10,1 @@\n+${'x'.repeat(10_000)}\n@@ -900,1 +900,1 @@\n+y`,
+                },
+            ],
         );
 
         expect(
@@ -581,7 +739,83 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         ).toBe(true);
     });
 
-    it('keeps the last decided verdict when a later check cannot decide', async () => {
+    it('replaces an unmeasured record stored as null whole, since it holds no verdict', async () => {
+        aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
+            verdicts: [],
+            unmeasured: [{ id: 's-1', reason: 'llm_error' }],
+        });
+        pullRequestService.updateSuggestion.mockRejectedValueOnce(
+            Object.assign(new Error('path not viable'), {
+                name: 'MongoServerError',
+                code: 28,
+            }),
+        );
+
+        await check(
+            [sent('s-1', 'app/a.rb', { implementationCheck: null })],
+            [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+        );
+
+        expect(writesFor('s-1')).toEqual([
+            [
+                's-1',
+                unmeasuredFields('llm_error'),
+                org,
+                { returnDocument: false },
+            ],
+            [
+                's-1',
+                { implementationCheck: unmeasuredRecord('llm_error') },
+                org,
+                // Only while still null: a record another check wrote stays.
+                { returnDocument: false, implementationCheckIsNull: true },
+            ],
+        ]);
+    });
+
+    it('writes the unmeasured outcome field by field when another check replaced the null record first', async () => {
+        aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
+            verdicts: [],
+            unmeasured: [{ id: 's-1', reason: 'llm_error' }],
+        });
+        pullRequestService.updateSuggestion
+            .mockRejectedValueOnce(
+                Object.assign(new Error('path not viable'), {
+                    name: 'MongoServerError',
+                    code: 28,
+                }),
+            )
+            // The guarded replace matches nothing: the record is no longer null.
+            .mockResolvedValueOnce(null);
+
+        await check(
+            [sent('s-1', 'app/a.rb', { implementationCheck: null })],
+            [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+        );
+
+        expect(writesFor('s-1')).toEqual([
+            [
+                's-1',
+                unmeasuredFields('llm_error'),
+                org,
+                { returnDocument: false },
+            ],
+            [
+                's-1',
+                { implementationCheck: unmeasuredRecord('llm_error') },
+                org,
+                { returnDocument: false, implementationCheckIsNull: true },
+            ],
+            [
+                's-1',
+                unmeasuredFields('llm_error'),
+                org,
+                { returnDocument: false },
+            ],
+        ]);
+    });
+
+    it('leaves the stored verdict alone when a later check cannot decide', async () => {
         aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
             verdicts: [],
             unmeasured: [{ id: 's-1', reason: 'llm_error' }],
@@ -603,12 +837,7 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(writesFor('s-1')).toEqual([
             [
                 's-1',
-                {
-                    implementationCheck: {
-                        ...unmeasuredRecord('llm_error'),
-                        verdict: ImplementationStatus.NOT_IMPLEMENTED,
-                    },
-                },
+                unmeasuredFields('llm_error'),
                 org,
                 { returnDocument: false },
             ],
@@ -715,11 +944,43 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 pullRequestId: 'pr-doc-1',
             });
 
+            // The batch is refused (code 28) and every suggestion falls back
+            // to its own write: both kinds of write are pinned to the PR.
             const calls = pullRequestService.updateSuggestion.mock.calls;
             expect(calls.map(([id]) => id)).toEqual(
                 expect.arrayContaining(['s-1', 's-2']),
             );
             for (const [, , , options] of calls) {
+                expect(options.pullRequestId).toBe('pr-doc-1');
+            }
+            const batches =
+                pullRequestService.updateSuggestionsOfPullRequest.mock.calls;
+            expect(batches.length).toBeGreaterThan(0);
+            for (const [, , options] of batches) {
+                expect(options.pullRequestId).toBe('pr-doc-1');
+            }
+        });
+
+        it('pins both updates to the PR document it was given', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            pullRequestService.updateSuggestionsOfPullRequest.mockResolvedValue(
+                { files: [] },
+            );
+
+            await service.checkImplementedSuggestions({
+                organizationAndTeamData: org,
+                prNumber: 42,
+                changedFiles: [fileA, fileB] as any,
+                savedSuggestions: [grouped(), sent('s-2', 'app/a.rb')] as any,
+                pullRequestId: 'pr-doc-1',
+            });
+
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
+            // One update adds the grouped locations, one writes the records.
+            const batches =
+                pullRequestService.updateSuggestionsOfPullRequest.mock.calls;
+            expect(batches).toHaveLength(2);
+            for (const [, , options] of batches) {
                 expect(options.pullRequestId).toBe('pr-doc-1');
             }
         });
@@ -902,6 +1163,45 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
 
         // Implementation jobs of one PR can run at once: a check started on
         // an older push may finish after one started on a newer push.
+        it('writes the group record one by one only while the locations it was decided from are stored, and counts no raise it skipped', async () => {
+            // The add reads back two stored locations; every guarded write
+            // after it finds more stored and writes nothing.
+            pullRequestService.updateSuggestion.mockImplementation(
+                async (id, _data, _org, options) =>
+                    options?.addToSet
+                        ? {
+                              files: [
+                                  {
+                                      suggestions: [
+                                          {
+                                              id,
+                                              implementationCheck: {
+                                                  implementedLocations: [
+                                                      'app/a.rb:1-2',
+                                                      'app/b.rb:10-12',
+                                                  ],
+                                              },
+                                          },
+                                      ],
+                                  },
+                              ],
+                          }
+                        : null,
+            );
+            answerAll(ImplementationStatus.IMPLEMENTED);
+
+            const result = await check([grouped()], [fileA, fileB]);
+
+            const guarded = pullRequestService.updateSuggestion.mock.calls
+                .filter(([, , , options]) => !options?.addToSet)
+                .map(([, , , options]) => options);
+            expect(guarded).toHaveLength(2);
+            for (const options of guarded) {
+                expect(options.implementedLocationsSize).toBe(2);
+            }
+            expect(result.persisted).toEqual([]);
+        });
+
         it('keeps the locations another check found fixed while it ran', async () => {
             // The stored suggestion, as two overlapping checks share it.
             const stored: { implementedLocations: string[] } = {
@@ -1152,6 +1452,286 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
                 { id: 's-1', reason: 'invalid_output' },
             ]);
             expect(statusWritten()).toEqual([]);
+        });
+    });
+
+    // A large PR document rewritten once per suggestion, by parallel writes
+    // that conflicted on it, is what this replaces.
+    describe('the check of one PR in a single update', () => {
+        const batchCalls = () =>
+            pullRequestService.updateSuggestionsOfPullRequest.mock.calls;
+        // The document after the write: every suggestion at the status and
+        // time the batch asked to raise it to.
+        const storeAsWritten = () =>
+            pullRequestService.updateSuggestionsOfPullRequest.mockImplementation(
+                async (writes: any[]) => ({
+                    files: [
+                        {
+                            suggestions: writes.map((w) => ({
+                                id: w.id,
+                                ...(w.raise
+                                    ? {
+                                          implementationStatus: w.raise.status,
+                                          updatedAt: w.raise.updatedAt,
+                                      }
+                                    : {}),
+                            })),
+                        },
+                    ],
+                }),
+            );
+
+        beforeEach(() => storeAsWritten());
+
+        it('writes K suggestions with one update and no per-suggestion write', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const K = 40;
+            const saved = Array.from({ length: K }, (_, i) =>
+                sent(`s-${i}`, 'app/a.rb'),
+            );
+
+            const result = await check(saved, [
+                { filename: 'app/a.rb', patch: '@@ -1 +1 @@' },
+            ]);
+
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
+            expect(batchCalls()).toHaveLength(1);
+            const [writes, organization] = batchCalls()[0];
+            expect(organization).toBe(org);
+            expect(writes).toHaveLength(K);
+            expect(writes[0]).toEqual({
+                id: 's-0',
+                set: {
+                    implementationCheck: decidedRecord(
+                        ImplementationStatus.IMPLEMENTED,
+                    ),
+                },
+                raise: {
+                    status: ImplementationStatus.IMPLEMENTED,
+                    notIn: [ImplementationStatus.IMPLEMENTED],
+                    updatedAt: expect.any(String),
+                },
+            });
+            expect(result.persisted).toHaveLength(K);
+        });
+
+        it('counts a raise only when the stored status took it', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            // A concurrent check already stored the status: the guard held.
+            pullRequestService.updateSuggestionsOfPullRequest.mockResolvedValue(
+                {
+                    files: [
+                        {
+                            suggestions: [
+                                {
+                                    id: 's-1',
+                                    implementationStatus:
+                                        ImplementationStatus.IMPLEMENTED,
+                                    updatedAt: '2000-01-01T00:00:00.000Z',
+                                },
+                            ],
+                        },
+                    ],
+                },
+            );
+
+            const result = await check(
+                [sent('s-1', 'app/a.rb')],
+                [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+            );
+
+            expect(result.persisted).toEqual([]);
+        });
+
+        it('writes unmeasured and unchanged suggestions without a raise, and asks no document back', async () => {
+            aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
+                verdicts: [
+                    {
+                        id: 'kept',
+                        status: ImplementationStatus.NOT_IMPLEMENTED,
+                    },
+                ],
+                unmeasured: [{ id: 'lost', reason: 'llm_error' }],
+            });
+
+            await check(
+                [sent('kept', 'app/a.rb'), sent('lost', 'app/a.rb')],
+                [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+            );
+
+            expect(batchCalls()).toHaveLength(1);
+            const [writes, , options] = batchCalls()[0];
+            expect(writes).toEqual([
+                {
+                    id: 'kept',
+                    set: {
+                        implementationCheck: decidedRecord(
+                            ImplementationStatus.NOT_IMPLEMENTED,
+                        ),
+                    },
+                },
+                { id: 'lost', set: unmeasuredFields('llm_error') },
+            ]);
+            expect(options.projection).toEqual([]);
+        });
+
+        it('adds the locations of every group in one write before the records', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const group = (id: string) =>
+                sent(id, 'app/a.rb', {
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 2,
+                    suggestionContent:
+                        'Escape the query.\n\n**Also found in:**\n- `app/b.rb:10-12`',
+                    existingCode: 'where(raw)',
+                    improvedCode: 'where(sanitize(raw))',
+                    alsoFoundIn: ['app/b.rb:10-12'],
+                });
+
+            await check(
+                [group('g-1'), group('g-2')],
+                [
+                    { filename: 'app/a.rb', patch: '@@ a @@' },
+                    { filename: 'app/b.rb', patch: '@@ b @@' },
+                ],
+            );
+
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
+            expect(batchCalls()).toHaveLength(2);
+            const [locations] = batchCalls()[0];
+            const fixed = ['app/a.rb:1-2', 'app/b.rb:10-12'];
+            expect(locations).toEqual([
+                {
+                    id: 'g-1',
+                    addToSet: {
+                        'implementationCheck.implementedLocations': fixed,
+                    },
+                },
+                {
+                    id: 'g-2',
+                    addToSet: {
+                        'implementationCheck.implementedLocations': fixed,
+                    },
+                },
+            ]);
+            const [records] = batchCalls()[1];
+            const record = (id: string) => ({
+                id,
+                // Nothing came back stored: the record is written only while
+                // no location is stored, the state it was decided from.
+                locationsSize: 0,
+                set: {
+                    'implementationCheck.checkedAt': expect.any(String),
+                    'implementationCheck.version': IMPLEMENTATION_CHECK_VERSION,
+                    'implementationCheck.outcome': 'decided',
+                    'implementationCheck.verdict':
+                        ImplementationStatus.IMPLEMENTED,
+                },
+                unset: ['implementationCheck.reason'],
+                raise: {
+                    status: ImplementationStatus.IMPLEMENTED,
+                    notIn: [ImplementationStatus.IMPLEMENTED],
+                    updatedAt: expect.any(String),
+                },
+            });
+            expect(records).toEqual([record('g-1'), record('g-2')]);
+        });
+
+        it('writes each group record only while the locations it was decided from are still what is stored', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const group = sent('g-1', 'app/a.rb', {
+                relevantLinesStart: 1,
+                relevantLinesEnd: 2,
+                suggestionContent:
+                    'Escape the query.\n\n**Also found in:**\n- `app/b.rb:10-12`\n- `app/c.rb:3-4`',
+                existingCode: 'where(raw)',
+                improvedCode: 'where(sanitize(raw))',
+                alsoFoundIn: ['app/b.rb:10-12', 'app/c.rb:3-4'],
+            });
+            // The first write reads back three stored locations: the two this
+            // check fixed and one another check stored before it.
+            pullRequestService.updateSuggestionsOfPullRequest.mockImplementationOnce(
+                async () => ({
+                    files: [
+                        {
+                            suggestions: [
+                                {
+                                    id: 'g-1',
+                                    implementationCheck: {
+                                        implementedLocations: [
+                                            'app/a.rb:1-2',
+                                            'app/b.rb:10-12',
+                                            'app/c.rb:3-4',
+                                        ],
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                }),
+            );
+
+            await check(
+                [group],
+                [
+                    { filename: 'app/a.rb', patch: '@@ a @@' },
+                    { filename: 'app/b.rb', patch: '@@ b @@' },
+                ],
+            );
+
+            const [records] = batchCalls()[1];
+            const checkedAt = records[0]?.set['implementationCheck.checkedAt'];
+            expect(records).toEqual([
+                {
+                    id: 'g-1',
+                    locationsSize: 3,
+                    set: {
+                        'implementationCheck.checkedAt': expect.any(String),
+                        'implementationCheck.version':
+                            IMPLEMENTATION_CHECK_VERSION,
+                        'implementationCheck.outcome': 'decided',
+                        'implementationCheck.verdict':
+                            ImplementationStatus.IMPLEMENTED,
+                    },
+                    unset: ['implementationCheck.reason'],
+                    raise: {
+                        status: ImplementationStatus.IMPLEMENTED,
+                        notIn: [ImplementationStatus.IMPLEMENTED],
+                        updatedAt: checkedAt,
+                    },
+                },
+            ]);
+        });
+
+        it('falls back to one write per suggestion when the single update cannot apply', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            pullRequestService.updateSuggestionsOfPullRequest.mockRejectedValue(
+                Object.assign(new Error('path not viable'), { code: 28 }),
+            );
+
+            const result = await check(
+                [sent('s-1', 'app/a.rb'), sent('s-2', 'app/a.rb')],
+                [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+            );
+
+            expect(writesFor('s-1')).toHaveLength(1);
+            expect(writesFor('s-2')).toHaveLength(1);
+            expect(result.persisted).toHaveLength(2);
+        });
+
+        it('fails the check on any other error of the single update', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            pullRequestService.updateSuggestionsOfPullRequest.mockRejectedValue(
+                Object.assign(new Error('down'), { code: 91 }),
+            );
+
+            await expect(
+                check(
+                    [sent('s-1', 'app/a.rb')],
+                    [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+                ),
+            ).rejects.toThrow('down');
+            expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
         });
     });
 });

@@ -157,6 +157,12 @@ export class ParametersService implements IParametersService {
         try {
             const teamId = organizationAndTeamData.teamId;
 
+            // A team parameter belongs to one team: without it there is no
+            // row to read and none to write.
+            if (typeof teamId !== 'string' || !teamId) {
+                throw new BadRequestException('A team is required');
+            }
+
             const existingParameters = await this.findOne({
                 team: { uuid: teamId },
                 configKey: parametersKey,

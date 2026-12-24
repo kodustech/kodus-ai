@@ -113,8 +113,41 @@ const INFRA_IMAGES = new Set([
 /** Frameworks whose server listens on 3000 when nothing says otherwise. */
 const PORT_3000_DEPENDENCIES = ['next', 'nuxt', '@nestjs/core', '@remix-run/serve'];
 
+/**
+ * Compose's own tags (docker compose 2.24+): `!override` replaces what an earlier file gave a key, `!reset` removes it.
+ * Read as the value they carry (`!reset` as null when it is a scalar): without them the whole file would not parse.
+ * composeServiceRoots still merges a service's code roots across files, so a service an overlay replaces keeps the
+ * roots the earlier file gave it: they say where its code lives, which is what attribution needs.
+ */
+const COMPOSE_TAGS = (['!override', '!reset'] as const).flatMap((tagName) => [
+    { ...yaml.mapTag, tagName },
+    { ...yaml.seqTag, tagName },
+    yaml.defineScalarTag(tagName, { resolve: (source: string) => (tagName === '!reset' ? null : source), identify: () => false }),
+]);
+
 // Compose files share blocks with anchors and `<<:` merge keys; YAML 1.2 scalars otherwise (`yes` stays a string).
-const COMPOSE_SCHEMA = yaml.CORE_SCHEMA.withTags(yaml.mergeTag);
+const COMPOSE_SCHEMA = yaml.CORE_SCHEMA.withTags(yaml.mergeTag, ...COMPOSE_TAGS);
+
+/**
+ * Marks what `!override` gave, for composeServiceRoots alone: Compose then replaces the earlier files' value whole
+ * instead of merging it key by key, so an earlier `build.dockerfile` must not carry over. A tagged map keeps its keys;
+ * a tagged scalar is read as the build it can only be there (its context).
+ */
+const OVERRIDDEN = Symbol('compose !override');
+const isOverridden = (v: unknown): boolean => !!v && typeof v === 'object' && OVERRIDDEN in v;
+const ROOTS_SCHEMA = yaml.CORE_SCHEMA.withTags(
+    yaml.mergeTag,
+    ...COMPOSE_TAGS.filter((t) => t.tagName !== '!override' || t.nodeKind === 'sequence'),
+    yaml.defineMappingTag('!override', { ...yaml.mapTag, finalize: (m: Record<string, unknown>) => Object.defineProperty(m, OVERRIDDEN, { value: true }) }),
+    yaml.defineScalarTag('!override', { resolve: (source: string) => ({ context: source, [OVERRIDDEN]: true }), identify: () => false }),
+);
+
+/**
+ * A dev compose file reuses its anchors more than UNTRUSTED_YAML's twenty times (one `<<: *env` per service). The loader
+ * keeps an alias as a reference, and composeServiceRoots reads only each service's `build` and `volumes`, never walking
+ * the whole document, so a higher bound here cannot expand an alias chain.
+ */
+const COMPOSE_ROOTS_YAML = { ...UNTRUSTED_YAML, maxAliases: 64 } as const;
 
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -265,6 +298,127 @@ function mountsRepository(volumes: unknown): boolean {
     if (!Array.isArray(volumes)) return false;
     const local = (src: unknown) => typeof src === 'string' && (src === '.' || src.startsWith('./') || (/^[A-Za-z0-9_][^:]*\//.test(src) && !src.startsWith('/')));
     return volumes.some((v) => (typeof v === 'string' ? local(v.split(':')[0]) : isMap(v) && (v.type === undefined || v.type === 'bind') && local(v.source)));
+}
+
+/** One compose service and the repository directories its code lives in (build context, its Dockerfile's directory, bind mounts). */
+export interface ComposeServiceRoots {
+    name: string;
+    sourceRoots: string[];
+}
+
+export const COMPOSE_SERVICES_MAX = 64;
+export const SOURCE_ROOTS_MAX = 8;
+const SOURCE_ROOT_MAX_CHARS = 200;
+
+/** A repository-relative directory from a compose path, or undefined: absolute, outside the repository, a URL, the root itself, or odd. Never the root: it would claim every file. */
+function repoDirectory(raw: unknown, base = ''): string | undefined {
+    if (typeof raw !== 'string' || !raw || raw.length > SOURCE_ROOT_MAX_CHARS || /[\\\0:$]/.test(raw)) return undefined;
+    if (raw.startsWith('/') || raw.startsWith('~')) return undefined;
+    const parts: string[] = [];
+    for (const part of `${base}/${raw}`.split('/')) {
+        if (part === '' || part === '.') continue;
+        if (part === '..') {
+            if (!parts.length) return undefined;
+            parts.pop();
+        } else parts.push(part);
+    }
+    const dir = parts.join('/');
+    return dir && /^[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/.test(dir) && dir.length <= SOURCE_ROOT_MAX_CHARS ? dir : undefined;
+}
+
+const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+
+/**
+ * The mounts that say where a service's own code lives. A service built from a directory of the repository (its build
+ * context) owns what it builds: a bind of a directory outside its build (a dev mount of shared `libs`) is code other
+ * services build too, so it is not this service's, and claiming it would blame a service that did not boot for a shared
+ * change. Such a mount stays when another service builds that directory: the service runs that code too, so a change
+ * there is not the other service's alone. A service built from the repository root (no context directory, its Dockerfile
+ * maybe in a subfolder) builds the whole repository: every mount is its own, the Dockerfile's directory says nothing.
+ */
+const ownMounts = (e: ServiceDirs, otherBuilds: readonly string[]): string[] =>
+    e.contexts.size
+        ? [...e.mounts].filter((m) => [...e.build].some((b) => m === b || m.startsWith(`${b}/`)) || otherBuilds.some((b) => overlaps(m, b)))
+        : [...e.mounts];
+
+/** build: the context and Dockerfile directories; contexts: the context directories alone (none for the repository root). */
+interface ServiceDirs {
+    build: Set<string>;
+    contexts: Set<string>;
+    mounts: Set<string>;
+}
+
+/** A service's `build` as the compose files merged so far give it: Compose merges `build` key by key across files. */
+interface BuildKeys {
+    context?: unknown;
+    dockerfile?: unknown;
+}
+
+/**
+ * The build after a later file's `build`: a string is its context; a map sets only the keys it gives, so a later
+ * `build: { target: dev }` or `build: { dockerfile: Dockerfile.dev }` keeps the earlier context; `!reset` (null) clears it,
+ * and `!override` (on the build or on the whole service) replaces it, keeping nothing of the earlier files.
+ */
+function mergedBuild(earlier: BuildKeys | undefined, later: unknown): BuildKeys {
+    if (typeof later === 'string') return { ...earlier, context: later };
+    if (!isMap(later)) return {};
+    if (isOverridden(later)) return { context: later.context, dockerfile: later.dockerfile };
+    return {
+        context: 'context' in later ? later.context : earlier?.context,
+        dockerfile: 'dockerfile' in later ? later.dockerfile : earlier?.dockerfile,
+    };
+}
+
+/** The build and context directories of a merged build: its context, and the Dockerfile's folder resolved from it. */
+function buildDirs(build: BuildKeys): { build: Set<string>; contexts: Set<string> } {
+    const dirs = { build: new Set<string>(), contexts: new Set<string>() };
+    const ctxDir = repoDirectory(build.context);
+    if (ctxDir) {
+        dirs.build.add(ctxDir);
+        dirs.contexts.add(ctxDir);
+    }
+    if (typeof build.dockerfile === 'string') {
+        const file = repoDirectory(build.dockerfile, typeof build.context === 'string' && ctxDir !== undefined ? ctxDir : '');
+        const dir = file?.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined;
+        if (dir && !dir.startsWith('.')) dirs.build.add(dir);
+    }
+    return dirs;
+}
+
+/**
+ * Every service of these compose files (merged by name, a later file's `build` key by key as Compose does) with the directories of the
+ * repository it runs code from, whether or not a profile switches it off. Paths are relative to the repository root, as the
+ * cell resolves them. A root context contributes nothing. Undefined: a file that cannot be read, so no claim is made.
+ */
+export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: string }>): ComposeServiceRoots[] | undefined {
+    const merged = new Map<string, ServiceDirs>();
+    const builds = new Map<string, BuildKeys>();
+    for (const file of files) {
+        // A file YAML cannot parse throws: the caller (compose-services.reader.ts) logs it and records no services.
+        const doc: unknown = yaml.load(file.text, { ...COMPOSE_ROOTS_YAML, schema: ROOTS_SCHEMA });
+        if (!isMap(doc) || !isMap(doc.services)) continue;
+        for (const [name, raw] of Object.entries(doc.services)) {
+            if (!SERVICE.test(name) || !isMap(raw)) continue;
+            const entry = merged.get(name) ?? { build: new Set<string>(), contexts: new Set<string>(), mounts: new Set<string>() };
+            merged.set(name, entry);
+            if (raw.build !== undefined) {
+                const build = mergedBuild(isOverridden(raw) ? undefined : builds.get(name), raw.build);
+                builds.set(name, build);
+                Object.assign(entry, buildDirs(build));
+            }
+            if (Array.isArray(raw.volumes)) {
+                for (const v of raw.volumes) {
+                    const src = typeof v === 'string' ? v.split(':')[0] : isMap(v) && (v.type === undefined || v.type === 'bind') ? v.source : undefined;
+                    if (typeof src !== 'string' || !(src.startsWith('./') || src === '.')) continue;
+                    const dir = repoDirectory(src);
+                    if (dir) entry.mounts.add(dir);
+                }
+            }
+        }
+    }
+    const entries = [...merged.entries()].slice(0, COMPOSE_SERVICES_MAX);
+    const otherBuilds = (name: string) => entries.flatMap(([other, e]) => (other === name ? [] : [...e.build]));
+    return entries.map(([name, e]) => ({ name, sourceRoots: [...new Set([...e.build, ...ownMounts(e, otherBuilds(name))])].sort().slice(0, SOURCE_ROOTS_MAX) }));
 }
 
 function fromCompose(file: InferenceComposeFile, text: string, dockerfile: DockerfileFacts | undefined): RecipeInference {

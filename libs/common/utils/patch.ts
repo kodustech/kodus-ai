@@ -1,9 +1,11 @@
 /**
- * Minimizes a patch by removing hunks that only contain deletions.
- * @param patch The patch to minimize.
+ * Prepares a patch for numbering: keeps every hunk, deletion-only ones
+ * included, so the reviewer sees removed lines wherever they sit.
+ * @param patch The patch to prepare.
  * @param fileName The name of the file being processed.
  * @param editType The type of edit being processed.
- * @returns The minimized patch, or `null` if the patch was empty.
+ * @returns The patch, `''` when it has no hunk header, or `null` if the patch
+ * was empty and the file was neither modified nor added.
  */
 export function handlePatchDeletions(
     patch: string,
@@ -23,44 +25,17 @@ export function handlePatchDeletions(
 }
 
 /**
- * Omit hunks that only contain deletions from a patch.
+ * Keeps the patch whole when it has at least one valid hunk header.
  * @param patchLines The lines of the patch to process.
- * @returns The patch with only hunks that contain additions.
+ * @returns The joined patch, or `''` for text with no hunk header, which
+ * callers answer with the raw patch instead of numbering it from line 0.
  */
 function omitDeletionHunks(patchLines: string[]): string {
-    const tempHunk: string[] = [];
-    const addedPatched: string[] = [];
-    let addHunk = false;
-    let insideHunk = false;
     const RE_HUNK_HEADER =
         /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[ ]?(.*)/;
-
-    for (const line of patchLines) {
-        if (line.startsWith('@@')) {
-            const match = line.match(RE_HUNK_HEADER);
-            if (match) {
-                if (insideHunk && addHunk) {
-                    addedPatched.push(...tempHunk);
-                    tempHunk.length = 0;
-                    addHunk = false;
-                }
-                tempHunk.push(line);
-                insideHunk = true;
-            }
-        } else {
-            tempHunk.push(line);
-            const editType = line.charAt(0);
-            if (editType === '+') {
-                addHunk = true;
-            }
-        }
-    }
-
-    if (insideHunk && addHunk) {
-        addedPatched.push(...tempHunk);
-    }
-
-    return addedPatched.join('\n');
+    return patchLines.some((line) => RE_HUNK_HEADER.test(line))
+        ? patchLines.join('\n')
+        : '';
 }
 
 // Maximum number of lines to process to prevent DoS attacks

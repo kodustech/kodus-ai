@@ -5,22 +5,25 @@
 # Global ARGs — must be declared before the first FROM so the stages below
 # can use them.
 ARG BUN_VERSION=1.2.12
+# Base images are pinned by digest: a tag can be repointed, a digest cannot.
+# Bump the tag and its digest together (`docker buildx imagetools inspect
+# <image>:<tag>`). Dependabot reads literal FROM lines only, not these ARGs.
+ARG BUN_IMAGE_DIGEST=sha256:d56cd65ffd4101fe999eb6940e3bfe2a59d9bd021cdb9bca3305267b6cff0b79
 # Alpine (musl): far fewer packages than Debian slim, so far fewer CVEs to
 # carry. Everything the runtime ships was checked on musl: bun (its -alpine
 # build), betterleaks and osv-scanner (static), ast-grep (glibc-only release,
 # runs through gcompat), @datadog/pprof (musl prebuild) and kodus-graph.
-ARG NODE_IMAGE=docker.io/library/node:24.23.0-alpine3.24
+ARG NODE_IMAGE=docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 
 FROM ${NODE_IMAGE} AS base
 WORKDIR /usr/src/app
 
 ARG API_CLOUD_MODE=false
-ARG RELEASE_VERSION=local
 
 ENV API_CLOUD_MODE=${API_CLOUD_MODE}
 ENV API_DEVELOPMENT_MODE=false
-ENV RELEASE_VERSION=${RELEASE_VERSION}
-ENV SENTRY_RELEASE=${RELEASE_VERSION}
+# Keep per-release values in build and runtime-common so both dependency
+# stages survive a tag change.
 
 # pnpm's default fetch timeout (60s) can be tight for slow paths to
 # registry.npmjs.org from the GitHub Actions runners; raise it globally.
@@ -112,37 +115,64 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
 #   - Buildx caches the pulled image; subsequent builds skip the download.
 #   - Eliminates `curl`/`unzip` installed just to delete them later.
 # BUN_VERSION is declared as a global ARG at the top of this file.
-FROM docker.io/oven/bun:${BUN_VERSION}-alpine AS bun-source
+FROM docker.io/oven/bun:${BUN_VERSION}-alpine@${BUN_IMAGE_DIGEST} AS bun-source
 
 # The deterministic evidence pass (RunAnalyzersStage) shells out to these
-# inside the sandbox. Downloaded in their own stage so no curl lingers in the
-# runtime image — same pattern as the bun binary above. Pinned: an unpinned
-# scanner would change findings between reviews, and the versions here must
-# match e2b-sandbox/template.ts so the two sandbox providers cannot drift
+# inside the sandbox. Fetched in their own stages so no curl or Go toolchain
+# lingers in the runtime image — same pattern as the bun binary above. Pinned:
+# an unpinned scanner would change findings between reviews, and the versions
+# here must match e2b-sandbox/template.ts and
+# apps/runtime-cell/sandbox-image/Dockerfile so the sandboxes cannot drift
 # apart. TARGETARCH matters because prod/QA build arm64 and self-hosted builds
-# both arches. Pinned to BUILDPLATFORM so the download runs natively and needs
-# no QEMU — only the fetched binary is target-arch.
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim AS analyzer-source
+# both arches. Pinned to BUILDPLATFORM so the work runs natively and needs no
+# QEMU — only the output binary is target-arch.
+#
+# betterleaks and osv-scanner are built from their tagged source rather than
+# taken from the release binaries: those were linked with a Go and with
+# libraries that have since had security fixes. The tag must resolve to the
+# pinned commit; Go modules are checked against go.sum and the checksum
+# database. betterleaks takes the fixed compress and x/net (x/net brings the
+# fixed x/text and x/crypto), osv-scanner the fixed x/net.
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS analyzer-build
 ARG TARGETARCH
 ARG BETTERLEAKS_VERSION=1.10.1
+ARG BETTERLEAKS_COMMIT=39d5bdcf34db54e944facac5cf6e8b03db5e2b99
 ARG OSV_SCANNER_VERSION=2.7.1
+ARG OSV_SCANNER_COMMIT=02f96a40691c2d155fdda799af436e111231e365
+ENV CGO_ENABLED=0 GOOS=linux GOFLAGS=-trimpath
+RUN git clone -q -c advice.detachedHead=false --depth 1 --branch "v${BETTERLEAKS_VERSION}" \
+       https://github.com/betterleaks/betterleaks /src/betterleaks \
+  && test "$(git -C /src/betterleaks rev-parse HEAD)" = "$BETTERLEAKS_COMMIT" \
+  && cd /src/betterleaks \
+  && go get github.com/klauspost/compress@v1.20.2 golang.org/x/net@v0.64.0 \
+  && GOARCH=$TARGETARCH go build -ldflags "-s -w -X github.com/betterleaks/betterleaks/version.Version=${BETTERLEAKS_VERSION}" \
+       -o /out/betterleaks . \
+  && cp LICENSE /out/betterleaks.LICENSE \
+  && git clone -q -c advice.detachedHead=false --depth 1 --branch "v${OSV_SCANNER_VERSION}" \
+       https://github.com/google/osv-scanner /src/osv-scanner \
+  && test "$(git -C /src/osv-scanner rev-parse HEAD)" = "$OSV_SCANNER_COMMIT" \
+  && cd /src/osv-scanner \
+  && go get golang.org/x/net@v0.64.0 \
+  && GOARCH=$TARGETARCH go build -ldflags "-s -w -X github.com/google/osv-scanner/v2/internal/version.OSVVersion=${OSV_SCANNER_VERSION} -X github.com/google/osv-scanner/v2/cmd/osv-scanner/internal/cmd.commit=${OSV_SCANNER_COMMIT}" \
+       -o /out/osv-scanner ./cmd/osv-scanner \
+  && cp LICENSE /out/osv-scanner.LICENSE \
+  && test -s /out/betterleaks && test -s /out/osv-scanner
+
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS analyzer-source
+ARG TARGETARCH
 ARG AST_GREP_VERSION=0.45.3
+ARG AST_GREP_SHA256_AMD64=f8ac830881339d1edee6b2652f54798c0f4da5a827f2db38a08ee31117783ce8
+ARG AST_GREP_SHA256_ARM64=b39cfbc58da4b869a88b8a4bc57bd5deb0d24541e704cf7c257da7b53ec81c8f
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl unzip \
   && case "$TARGETARCH" in \
-       amd64) bl=linux_x64; ag=x86_64 ;; \
-       arm64) bl=linux_arm64; ag=aarch64 ;; \
+       amd64) ag=x86_64; ag_sum=$AST_GREP_SHA256_AMD64 ;; \
+       arm64) ag=aarch64; ag_sum=$AST_GREP_SHA256_ARM64 ;; \
        *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
      esac \
-  && curl -fsSL -o /tmp/betterleaks.tgz \
-       "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_${bl}.tar.gz" \
-  && tar -xzf /tmp/betterleaks.tgz -C / betterleaks \
-  && chmod +x /betterleaks && test -s /betterleaks \
-  && curl -fsSL -o /osv-scanner \
-       "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${TARGETARCH}" \
-  && chmod +x /osv-scanner && test -s /osv-scanner \
   && curl -fsSL -o /tmp/ast-grep.zip \
        "https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VERSION}/app-${ag}-unknown-linux-gnu.zip" \
+  && echo "${ag_sum}  /tmp/ast-grep.zip" | sha256sum -c - \
   && unzip -o /tmp/ast-grep.zip ast-grep -d / \
   && chmod +x /ast-grep && test -s /ast-grep
 
@@ -154,7 +184,7 @@ ENV NODE_ENV=production
 # Redeclare ARGs to make them available in this stage
 ARG API_CLOUD_MODE=false
 ARG RELEASE_VERSION=local
-ARG KODUS_GRAPH_VERSION=0.3.0
+ARG KODUS_GRAPH_VERSION=0.3.4
 
 # Set ENVs for runtime
 ENV API_CLOUD_MODE=${API_CLOUD_MODE}
@@ -170,9 +200,12 @@ ENV PATH="/home/node/.bun/bin:${PATH}"
 # grep/find/cat/head/tail/wc (ALLOWED_PROGRAMS in local-sandbox.service.ts;
 # busybox grep reads stdin when given no path and lacks --include/-P), and the
 # bash scripts shipped under scripts/ are run in the container by operators.
+# npm is removed: nothing in this image runs it (the entrypoints call node
+# directly), and the tar it bundles has unfixed flaws no npm release has taken.
 RUN apk upgrade --no-cache \
   && apk add --no-cache ca-certificates procps git ripgrep gcompat openssh-client \
-    grep findutils coreutils bash sed gawk tar gzip which
+    grep findutils coreutils bash sed gawk tar gzip which \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Copy the bun binary from the official image.
 COPY --from=bun-source /usr/local/bin/bun /usr/local/bin/bun
@@ -215,8 +248,8 @@ CMD ["node", "dist/apps/webhooks/main.js"]
 FROM runtime-common AS worker
 # Only the worker runs the code-review pipeline, so only it needs the analyzer.
 # RunAnalyzersStage resolves it from PATH.
-COPY --from=analyzer-source /betterleaks /usr/local/bin/betterleaks
-COPY --from=analyzer-source /osv-scanner /usr/local/bin/osv-scanner
+COPY --from=analyzer-build /out/betterleaks /usr/local/bin/betterleaks
+COPY --from=analyzer-build /out/osv-scanner /usr/local/bin/osv-scanner
 # Structural search for custom review agents (the `astGrep` tool). Only the
 # `ast-grep` name: on Linux `sg` is util-linux's setgroups.
 COPY --from=analyzer-source /ast-grep /usr/local/bin/ast-grep
@@ -230,14 +263,20 @@ CMD ["node", "dist/apps/worker/main.js"]
 # the fake environment driver). The base is pinned by digest, as the cell's
 # images are: the hub faces the internet.
 # Same Node and libc as prod-deps (NODE_IMAGE), so its node_modules run here.
-FROM docker.io/library/node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS runtime-control-plane
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS runtime-control-plane
 LABEL org.opencontainers.image.source="https://github.com/kodustech/kodus-ai"
 WORKDIR /usr/src/app
 ENV NODE_ENV=production \
     RUNTIME_PRODUCTION_IMAGE=1 \
     RUN_MIGRATIONS=false
+# As the product stage: the distro's security fixes released after the base,
+# and no npm.
+RUN apk upgrade --no-cache \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --chown=1000:1000 --from=prod-deps /usr/src/app/node_modules ./node_modules
 COPY --chown=1000:1000 --from=build /usr/src/app/dist/apps/runtime ./dist/apps/runtime
+# The read-only role's grants, applied by the schema runner after the migrations (shared/persistence/reader-grants.ts).
+COPY --chown=1000:1000 --from=build /usr/src/app/scripts/runtime/runtime-reader-grants.sql ./scripts/runtime/runtime-reader-grants.sql
 COPY --chown=1000:1000 --from=build /usr/src/app/package.json ./package.json
 USER 1000
 

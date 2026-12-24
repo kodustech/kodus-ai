@@ -33,6 +33,7 @@ import { environment } from '@libs/ee/configs/environment';
 import type { ReviewWarning } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import type { CustomAgentCliProvisioning } from '@libs/code-review/infrastructure/agents/custom-agent-cli/custom-agent-cli.provisioner';
 import type { LinkedRepositoriesReviewMetadata } from '@libs/ee/linked-repositories';
+import type { RepoLookupCause } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import { PlatformType } from '@libs/core/domain/enums';
 import type {
     ApprovalDecision,
@@ -70,6 +71,7 @@ export type PullRequestType = {
     repository: Repository;
     isDraft: boolean;
     tags?: string[];
+    labelsUnavailable?: boolean;
     stats: {
         total_additions: number;
         total_deletions: number;
@@ -146,6 +148,9 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     changedFiles?: FileChange[];
     /** Path inventory of the PR for rules that also examine prior rounds. */
     prFilePaths?: string[];
+    /** Every file of the PR, every round and ignored ones included, when a
+     *  custom agent links a spec (#2921): a spec counts only for its PR. */
+    specPullRequestFiles?: string[];
 
     /** List of files ignored by configuration patterns */
     ignoredFiles?: string[];
@@ -266,6 +271,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     rebaseInterdiffFiles?: FileChange[];
 
     validSuggestionsByPR?: ISuggestionByPR[];
+    /**
+     * Findings of `single-comment` custom agents, delivered inside one
+     * PR-level comment each (`singleCommentId`). CreateFileCommentsStage
+     * stores them with the file suggestions, without posting them, so the
+     * implementation check judges each one (#2964).
+     */
+    singleCommentFindings?: Partial<CodeSuggestion>[];
     validCrossFileSuggestions?: CodeSuggestion[];
 
     /** Business logic validation results — merged into PR-level comments by CreatePrLevelCommentsStage. */
@@ -330,6 +342,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     rebasedHumanReview?: { headSha: string; baseSha: string; reason: string };
     unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
+    /** This run's own approval landed on the host, on this snapshot: the
+     *  approval check gives it back if the host takes it away on a push that
+     *  leaves this code as it is (#3101). */
+    kodyApproved?: { headSha: string; baseSha: string };
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     approvalReviewSummary?: {
         lineFindings: number;
@@ -342,6 +358,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     /** Shared pre-review result, including disabled and unavailable states. */
     riskAssessment?: RiskAssessmentResult;
     /** Intentional automatic skips, including reviews stopped before dispatch. */
+    /** Custom agents a run condition kept from starting: confirmed risk
+     *  (`risk-not-found`, …) or pull-request conditions (`condition N: …`). */
     customAgentRiskSkips?: Array<{ id: string; reason: string }>;
     /** Complete base-to-head diff; never filtered for incremental review or ignorePaths. */
     fullPrFiles?: FileChange[];
@@ -429,6 +447,14 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * unavailable" warning carries it instead of the generic text.
      */
     sandboxUnavailableDetail?: string;
+    /**
+     * The category of why the review has no sandbox, when it is one the team
+     * acts on: the Git host refused Kodus's network, or refused the
+     * integration's credentials. Kody Rules that needed the repository name it
+     * when they say why they were not judged (#2947). Absent means "no sandbox"
+     * with no cause of the team's.
+     */
+    sandboxUnavailableCause?: RepoLookupCause;
 
     /**
      * Team CLIs installed and fenced in the E2B sandbox for the custom agents

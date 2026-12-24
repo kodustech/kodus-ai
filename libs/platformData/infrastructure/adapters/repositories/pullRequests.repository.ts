@@ -1,5 +1,6 @@
 import pLimit from 'p-limit';
 import type {
+    SuggestionWrite,
     UpdateSuggestionOptions,
     KodyChangeRequestFinding,
     KodyChangeRequestRecord,
@@ -28,6 +29,8 @@ import {
     BulkApplyResult,
     FileBulkOp,
     IPullRequestsRepository,
+    OpenPullRequestToReconcile,
+    StoredPullRequestLifecycle,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import {
     IApprovalReasonDeliveryFailure,
@@ -159,6 +162,36 @@ type HintableQuery<T> = {
     hint(indexName: string): HintableQuery<T>;
     maxTimeMS(ms: number): { exec(): Promise<T> };
 };
+
+/**
+ * Conditions on a stored suggestion (under `prefix`, e.g. an array filter
+ * identifier) that hold only while it is in the state a write was decided
+ * from. Fixed locations only grow, so a size equal to the one read means
+ * none were added since; 0 also matches none stored. `implementationCheck:
+ * null` matches a record stored as null or not stored at all.
+ */
+function suggestionGuard(
+    prefix: string,
+    guard: { locationsSize?: number; recordIsNull?: boolean },
+): Record<string, unknown> {
+    const locations = `${prefix}implementationCheck.implementedLocations`;
+    const size = guard.locationsSize;
+    return {
+        ...(size === undefined
+            ? {}
+            : size > 0
+              ? { [locations]: { $size: size } }
+              : {
+                    $or: [
+                        { [locations]: { $size: 0 } },
+                        { [locations]: { $exists: false } },
+                    ],
+                }),
+        ...(guard.recordIsNull
+            ? { [`${prefix}implementationCheck`]: null }
+            : {}),
+    };
+}
 
 @Injectable()
 export class PullRequestsRepository implements IPullRequestsRepository {
@@ -382,6 +415,113 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             { $unset: { kodyChangeRequest: '' } },
         );
         return result.modifiedCount > 0;
+    }
+
+    async findOpenPullRequestsToReconcile(
+        organizationId: string,
+        repositoryIds: string[],
+        checkedBefore: Date,
+        limit: number,
+    ): Promise<OpenPullRequestToReconcile[]> {
+        if (!repositoryIds.length || limit <= 0) {
+            return [];
+        }
+
+        // The open-PR index reaches the organization's open slice; the rest
+        // filters and sorts that slice, which is small.
+        const rows = await this.withIndexHint(OPEN_PULL_REQUESTS_INDEX, () =>
+            this.pullRequestsModel
+                .find(
+                    {
+                        organizationId,
+                        ...OPEN_PULL_REQUEST_MATCH,
+                        'repository.id': { $in: repositoryIds },
+                        '$or': [
+                            { stateCheckedAt: { $exists: false } },
+                            { stateCheckedAt: null },
+                            { stateCheckedAt: { $lt: checkedBefore } },
+                        ],
+                    },
+                    {
+                        '_id': 0,
+                        'number': 1,
+                        'repository.id': 1,
+                        'updatedAt': 1,
+                    },
+                )
+                .sort({ stateCheckedAt: 1 })
+                .limit(limit)
+                .lean(),
+        );
+
+        return rows
+            .filter((row: any) => row?.number != null && row?.repository?.id)
+            .map((row: any) => ({
+                number: row.number as number,
+                repositoryId: String(row.repository.id),
+                ...(row.updatedAt instanceof Date && {
+                    observedUpdatedAt: row.updatedAt,
+                }),
+            }));
+    }
+
+    async closeReconciledPullRequest(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        state: {
+            merged: boolean;
+            closedAt: string;
+            checkedAt: Date;
+            observedUpdatedAt?: Date;
+        },
+    ): Promise<boolean> {
+        // Matching open and unchanged since read: a close a webhook stored
+        // meanwhile stays as it is, and so does a reopen stored after the
+        // provider answered. `updatedAt` moves, so readers that follow it
+        // (the analytics ingestion) see the close.
+        const result = await this.pullRequestsModel.updateOne(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': prNumber,
+                ...OPEN_PULL_REQUEST_MATCH,
+                ...(state.observedUpdatedAt && {
+                    updatedAt: state.observedUpdatedAt,
+                }),
+            },
+            {
+                $set: {
+                    status: PullRequestState.CLOSED,
+                    merged: state.merged,
+                    closedAt: state.closedAt,
+                    stateCheckedAt: state.checkedAt,
+                },
+            },
+        );
+        return result.modifiedCount > 0;
+    }
+
+    async markPullRequestStateChecked(
+        organizationId: string,
+        repositoryId: string,
+        prNumbers: number[],
+        checkedAt: Date,
+    ): Promise<void> {
+        if (!prNumbers.length) {
+            return;
+        }
+        // Nothing about the PR changed: `updatedAt` stays, or every check
+        // would send the PR through the analytics ingestion again.
+        await this.pullRequestsModel.updateMany(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': { $in: prNumbers },
+            },
+            { $set: { stateCheckedAt: checkedAt } },
+            { timestamps: false },
+        );
     }
 
     async hasOpenKodyChangeRequest(
@@ -1991,11 +2131,14 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         prNumbers: number[],
         status: string | string[],
         pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
+        includeAgentComments = false,
+        signal?: AbortSignal,
     ): Promise<IPullRequestWithDeliveredSuggestions[]> {
         const statusFilter = Array.isArray(status) ? { $in: status } : status;
 
-        const read = (match: Record<string, unknown>) =>
-            this.pullRequestsModel
+        const read = (match: Record<string, unknown>) => {
+            signal?.throwIfAborted();
+            return this.pullRequestsModel
                 .aggregate([
                     { $match: { ...match, status: statusFilter } },
                     // Keep only what the stages below read before unwinding: each
@@ -2011,12 +2154,62 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                             'url': 1,
                             'repository.id': 1,
                             'repository.name': 1,
+                            ...(includeAgentComments && {
+                                'prLevelSuggestions.id': 1,
+                                'prLevelSuggestions.comment': 1,
+                                'prLevelSuggestions.deliveryStatus': 1,
+                                'prLevelSuggestions.customAgent.id': 1,
+                            }),
                             'files.suggestions.id': 1,
                             'files.suggestions.deliveryStatus': 1,
                             'files.suggestions.comment': 1,
+                            'files.suggestions.implementationStatus': 1,
                             'approvalReasonDeliveryFailure': 1,
                         },
                     },
+                    // A summary is one reaction target, even with N file findings.
+                    // Keep it out of the approval reader that shares this query.
+                    ...(includeAgentComments
+                        ? [
+                              {
+                                  $set: {
+                                      files: {
+                                          $concatArrays: [
+                                              { $ifNull: ['$files', []] },
+                                              [
+                                                  {
+                                                      suggestions: {
+                                                          $filter: {
+                                                              input: {
+                                                                  $ifNull: [
+                                                                      '$prLevelSuggestions',
+                                                                      [],
+                                                                  ],
+                                                              },
+                                                              as: 'summary',
+                                                              cond: {
+                                                                  $ne: [
+                                                                      {
+                                                                          $ifNull:
+                                                                              [
+                                                                                  '$$summary.customAgent.id',
+                                                                                  null,
+                                                                              ],
+                                                                      },
+                                                                      null,
+                                                                  ],
+                                                              },
+                                                          },
+                                                      },
+                                                  },
+                                              ],
+                                          ],
+                                      },
+                                      prLevelSuggestions: '$$REMOVE',
+                                  },
+                              },
+                          ]
+                        : []),
                     {
                         $unwind: '$files',
                     },
@@ -2052,7 +2245,23 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                                     id: '$files.suggestions.id',
                                     deliveryStatus:
                                         '$files.suggestions.deliveryStatus',
+                                    ...(includeAgentComments && {
+                                        // Only the PR projection above includes customAgent.
+                                        prLevel: {
+                                            $ne: [
+                                                {
+                                                    $ifNull: [
+                                                        '$files.suggestions.customAgent.id',
+                                                        null,
+                                                    ],
+                                                },
+                                                null,
+                                            ],
+                                        },
+                                    }),
                                     comment: '$files.suggestions.comment',
+                                    implementationStatus:
+                                        '$files.suggestions.implementationStatus',
                                 },
                             },
                         },
@@ -2074,8 +2283,12 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         },
                     },
                 ])
-                .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
+                .option({
+                    maxTimeMS: MONGO_QUERY_MAX_TIME_MS,
+                    ...(signal && { signal }),
+                })
                 .exec() as Promise<IPullRequestWithDeliveredSuggestions[]>;
+        };
 
         // A PR number alone also matches every other repository's PR with
         // that number, each one a whole document fetched and unwound for
@@ -2900,6 +3113,54 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
     }
 
+    async updateIfLifecycleUnchanged(
+        pullRequest: PullRequestsEntity,
+        expected: StoredPullRequestLifecycle,
+        updateData: Omit<Partial<IPullRequests>, 'uuid' | 'id'>,
+    ): Promise<PullRequestsEntity | null> {
+        // A missing field reads as its empty value, so either matches it.
+        const same = (value: unknown, empty: unknown) =>
+            value === undefined || value === null || value === empty
+                ? { $in: [empty, null] }
+                : value;
+        const filter: Record<string, unknown> = {
+            _id: pullRequest.uuid,
+            status: same(expected.status, ''),
+            merged: same(expected.merged, false),
+            closedAt: same(expected.closedAt, ''),
+        };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOneAndUpdate(
+                filter,
+                { $set: updateData },
+                {
+                    returnDocument: 'after',
+                    projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
+                },
+            )
+            .lean();
+        return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    async findLifecycle(
+        pullRequest: PullRequestsEntity,
+    ): Promise<StoredPullRequestLifecycle | null> {
+        const filter: Record<string, unknown> = { _id: pullRequest.uuid };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOne(filter, { status: 1, merged: 1, closedAt: 1 })
+            .lean<StoredPullRequestLifecycle>()
+            .exec();
+        return doc
+            ? { status: doc.status, merged: doc.merged, closedAt: doc.closedAt }
+            : null;
+    }
+
     async appendPrLevelSuggestions(
         pullRequest: PullRequestsEntity,
         suggestions: ISuggestionByPR[],
@@ -3018,14 +3279,19 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             },
             {},
         );
+        // Adding nothing changes nothing, yet still rewrites the document.
+        const addToSet = Object.entries(options?.addToSet ?? {}).filter(
+            ([, values]) => values?.length,
+        );
         const update = {
             ...(Object.keys(updateFields).length ? { $set: updateFields } : {}),
-            ...(options?.addToSet
+            ...(addToSet.length
                 ? {
                       $addToSet: Object.fromEntries(
-                          Object.entries(options.addToSet).map(
-                              ([key, values]) => [path(key), { $each: values }],
-                          ),
+                          addToSet.map(([key, values]) => [
+                              path(key),
+                              { $each: values },
+                          ]),
                       ),
                   }
                 : {}),
@@ -3038,15 +3304,20 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 : {}),
         };
 
-        // With a condition, a suggestion whose stored status is one of the
-        // excluded ones matches nothing, so a concurrent check that already
-        // wrote a higher status keeps it.
+        // With a condition, a suggestion that fails it matches nothing: a
+        // concurrent check that already wrote a higher status, more fixed
+        // locations or a record where there was none keeps what it wrote.
         const excluded = options?.implementationStatusNotIn;
-        const suggestionMatch = excluded
-            ? {
-                  id: suggestionId,
-                  implementationStatus: { $nin: excluded },
-              }
+        const guard = suggestionGuard('', {
+            locationsSize: options?.implementedLocationsSize,
+            recordIsNull: options?.implementationCheckIsNull,
+        });
+        const conditions = {
+            ...(excluded ? { implementationStatus: { $nin: excluded } } : {}),
+            ...guard,
+        };
+        const suggestionMatch = Object.keys(conditions).length
+            ? { id: suggestionId, ...conditions }
             : null;
 
         // An _id that is not an ObjectId would throw a CastError and lose the
@@ -3056,6 +3327,34 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             mongoose.Types.ObjectId.isValid(options.pullRequestId)
                 ? { _id: options.pullRequestId }
                 : {};
+        const projection = options?.projection?.length
+            ? Object.fromEntries(options.projection.map((path) => [path, 1]))
+            : options?.returnDocument === false
+              ? { _id: 1 }
+              : undefined;
+
+        // Nothing to change: the stored suggestion is read, not rewritten
+        // (an empty update would still have mongoose bump updatedAt).
+        if (!Object.keys(update).length) {
+            const found = await this.pullRequestsModel
+                .findOne(
+                    {
+                        ...pullRequestFilter,
+                        'files.suggestions': suggestionMatch
+                            ? { $elemMatch: suggestionMatch }
+                            : { $elemMatch: { id: suggestionId } },
+                        'organizationId':
+                            organizationAndTeamData.organizationId,
+                    },
+                    projection,
+                )
+                .lean()
+                .exec();
+            return found
+                ? mapSimpleModelToEntity(found as any, PullRequestsEntity)
+                : null;
+        }
+
         const doc = await this.pullRequestsModel
             .findOneAndUpdate(
                 suggestionMatch
@@ -3082,9 +3381,19 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                               },
                               {
                                   'suggestion.id': suggestionId,
-                                  'suggestion.implementationStatus': {
-                                      $nin: excluded,
-                                  },
+                                  ...(excluded
+                                      ? {
+                                            'suggestion.implementationStatus': {
+                                                $nin: excluded,
+                                            },
+                                        }
+                                      : {}),
+                                  ...suggestionGuard('suggestion.', {
+                                      locationsSize:
+                                          options?.implementedLocationsSize,
+                                      recordIsNull:
+                                          options?.implementationCheckIsNull,
+                                  }),
                               },
                           ]
                         : [
@@ -3095,15 +3404,112 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                     // Callers that only need to know a suggestion was written
                     // skip the whole PR document coming back. Paths asked for
                     // win: dropping them would hand back only the id.
-                    ...(options?.projection?.length
-                        ? {
-                              projection: Object.fromEntries(
-                                  options.projection.map((path) => [path, 1]),
-                              ),
-                          }
-                        : options?.returnDocument === false
-                          ? { projection: { _id: 1 } }
-                          : {}),
+                    ...(projection ? { projection } : {}),
+                },
+            )
+            .exec();
+
+        return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    /**
+     * Changes several suggestions of one PR in a single update, so the
+     * document is rewritten once instead of once per suggestion. Returns the
+     * document after the write, reduced to `projection` (only its `_id` when
+     * none is asked for). A write that changes nothing only reads.
+     */
+    async updateSuggestionsOfPullRequest(
+        writes: SuggestionWrite[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        options: { pullRequestId?: string; projection?: string[] },
+    ): Promise<PullRequestsEntity | null> {
+        const ids = [...new Set(writes.map((write) => write.id))];
+        if (!ids.length) return null;
+
+        const $set: Record<string, unknown> = {};
+        const $unset: Record<string, ''> = {};
+        const $addToSet: Record<string, { $each: string[] }> = {};
+        const arrayFilters: Record<string, unknown>[] = [];
+        // Suggestion ids are not legal filter identifiers: each write gets
+        // its own by position.
+        writes.forEach((write, i) => {
+            const at = (name: string) => (key: string) =>
+                `files.$[file].suggestions.$[${name}].${key}`;
+            const own = at(`s${i}`);
+            let used = false;
+            for (const [key, value] of Object.entries(write.set ?? {})) {
+                $set[own(key)] = value;
+                used = true;
+            }
+            for (const key of write.unset ?? []) {
+                $unset[own(key)] = '';
+                used = true;
+            }
+            for (const [key, values] of Object.entries(write.addToSet ?? {})) {
+                if (!values?.length) continue;
+                $addToSet[own(key)] = { $each: values };
+                used = true;
+            }
+            if (used) {
+                arrayFilters.push({
+                    [`s${i}.id`]: write.id,
+                    ...suggestionGuard(`s${i}.`, {
+                        locationsSize: write.locationsSize,
+                    }),
+                });
+            }
+            if (write.raise) {
+                const raise = at(`r${i}`);
+                $set[raise('implementationStatus')] = write.raise.status;
+                $set[raise('updatedAt')] = write.raise.updatedAt;
+                arrayFilters.push({
+                    [`r${i}.id`]: write.id,
+                    [`r${i}.implementationStatus`]: {
+                        $nin: write.raise.notIn,
+                    },
+                });
+            }
+        });
+
+        const pullRequestFilter =
+            options.pullRequestId &&
+            mongoose.Types.ObjectId.isValid(options.pullRequestId)
+                ? { _id: options.pullRequestId }
+                : {};
+        const filter = {
+            ...pullRequestFilter,
+            'files.suggestions.id': { $in: ids },
+            'organizationId': organizationAndTeamData.organizationId,
+        };
+        const projection = options.projection?.length
+            ? Object.fromEntries(options.projection.map((path) => [path, 1]))
+            : { _id: 1 };
+
+        if (!arrayFilters.length) {
+            const found = await this.pullRequestsModel
+                .findOne(filter, projection)
+                .lean()
+                .exec();
+            return found
+                ? mapSimpleModelToEntity(found as any, PullRequestsEntity)
+                : null;
+        }
+
+        const doc = await this.pullRequestsModel
+            .findOneAndUpdate(
+                filter,
+                {
+                    ...(Object.keys($set).length ? { $set } : {}),
+                    ...(Object.keys($unset).length ? { $unset } : {}),
+                    ...(Object.keys($addToSet).length ? { $addToSet } : {}),
+                },
+                {
+                    arrayFilters: [
+                        { 'file.suggestions.id': { $in: ids } },
+                        ...arrayFilters,
+                    ],
+                    returnDocument: 'after',
+                    projection,
                 },
             )
             .exec();

@@ -18,6 +18,11 @@ import {
     mapSimpleModelsToEntities,
     mapSimpleModelToEntity,
 } from '@libs/core/infrastructure/repositories/mappers';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('ProfileConfigRepository');
 
 @Injectable()
 export class ProfileConfigRepository implements IProfileConfigRepository {
@@ -49,7 +54,11 @@ export class ProfileConfigRepository implements IProfileConfigRepository {
                 ProfileConfigEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'find failed',
+                context: 'ProfileConfigRepository',
+                error,
+            });
         }
     }
     async findOne(
@@ -92,7 +101,11 @@ export class ProfileConfigRepository implements IProfileConfigRepository {
                 ProfileConfigEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findOne failed',
+                context: 'ProfileConfigRepository',
+                error,
+            });
         }
     }
     async create(profileConfig: IProfileConfig): Promise<ProfileConfigEntity> {
@@ -126,7 +139,11 @@ export class ProfileConfigRepository implements IProfileConfigRepository {
                 );
             }
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'create failed',
+                context: 'ProfileConfigRepository',
+                error,
+            });
         }
     }
 
@@ -170,7 +187,11 @@ export class ProfileConfigRepository implements IProfileConfigRepository {
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'update failed',
+                context: 'ProfileConfigRepository',
+                error,
+            });
         }
     }
 
@@ -178,7 +199,11 @@ export class ProfileConfigRepository implements IProfileConfigRepository {
         try {
             await this.profileConfigRepository.delete(uuid);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'delete failed',
+                context: 'ProfileConfigRepository',
+                error,
+            });
         }
     }
 }

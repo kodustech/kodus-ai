@@ -54,14 +54,14 @@ echo "  - API_DEVELOPMENT_MODE: $DEV_MODE"
 
 echo "▶ Ensuring mcp-manager schema exists (PROD)..."
 if [ -f "dist/scripts/mcp-manager/ensure-schema.cli.js" ]; then
-    npm run mcp-manager:ensure-schema:prod
+    node -r ./tsconfig-paths-bootstrap.js dist/scripts/mcp-manager/ensure-schema.cli.js
 else
     echo "⚠️ mcp-manager ensure-schema CLI not found in dist/. Skipping (migration may fail on first boot)."
 fi
 
 echo "▶ Running mcp-manager migrations (PROD)..."
 if [ -f "dist/apps/mcp-manager/src/config/typeorm.config.js" ]; then
-    npm run mcp-manager:migration:run:prod
+    node -r ./tsconfig-paths-bootstrap.js ./node_modules/typeorm/cli.js migration:run -d dist/apps/mcp-manager/src/config/typeorm.config.js
 else
     echo "⚠️ mcp-manager typeorm.config not found at dist/apps/mcp-manager/src/config/typeorm.config.js. Skipping."
 fi

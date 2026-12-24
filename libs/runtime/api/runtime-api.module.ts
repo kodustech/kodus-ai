@@ -85,7 +85,9 @@ import { RUNTIME_PULL_REQUEST_RUNS_READER } from './domain/pull-request-runs';
 import { PgPullRequestRunsReader } from './infrastructure/pg-pull-request-runs.reader';
 import { RuntimeLlmGatewayUseCase } from './application/use-cases/llm-gateway.use-case';
 import { RuntimeRecipeAuthorUseCase } from './application/use-cases/recipe-author.use-case';
+import { RuntimeRunRepoTokensUseCase } from './application/use-cases/run-repo-tokens.use-case';
 import { RuntimeSetupRepoTokensUseCase } from './application/use-cases/setup-repo-tokens.use-case';
+import { RuntimeSourceTarballUseCase } from './application/use-cases/source-tarball.use-case';
 import { RUNTIME_RECIPE_AUTHOR_RECEIPTS, RUNTIME_SETUP_CALL_COUNTER } from './domain/setup-calls';
 import { TypeOrmRecipeAuthorReceipts, TypeOrmSetupCallCounter } from './infrastructure/typeorm-setup-calls.store';
 import { RuntimeTestPlannerUseCase } from './application/use-cases/test-planner.use-case';
@@ -122,13 +124,16 @@ import {
     RUNTIME_API_CONFIG,
     RUNTIME_CELL_READER,
     RUNTIME_SANDBOX_CELL_FACTS_READER,
+    RUNTIME_MACHINE_GRANT_READER,
     RUNTIME_CELL_TOKEN_READER,
     RUNTIME_CLOCK,
     RUNTIME_ENVIRONMENT_READER,
     RUNTIME_GIT_PORT,
+    type RuntimeEnvironmentSetupReader, type RuntimeGitPort,
     RUNTIME_LLM_PROVIDER,
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_REPO_TOKEN_ISSUER,
+    RUNTIME_SOURCE_TARBALL_PORT,
     RUNTIME_LINKED_TASKS,
     RUNTIME_RUN_PROJECTION_STORE,
     RUNTIME_RUN_STREAM_STORE,
@@ -145,6 +150,7 @@ import {
     RUNTIME_TEMPLATE_READER,
     RUNTIME_LESSON_READER,
     RUNTIME_ORG_REPOSITORIES,
+    RUNTIME_MERGE_UNAVAILABLE_CHECK,
     type RuntimeApiConfig,
     RUNTIME_EGRESS_READER,
     RUNTIME_CLAIM_USAGE_READER,
@@ -152,6 +158,7 @@ import {
     RUNTIME_FINDING_FEEDBACK_STORE,
     RUNTIME_FINDING_INTENT_STORE,
     RUNTIME_KEPT_CHECK_RESULTS_READER,
+    RUNTIME_LOGIN_SCRIPTS_READER,
     RUNTIME_KEPT_CHECK_STORE,
     RUNTIME_PR_AUTHOR_DESCRIPTION_STORE,
     RUNTIME_LLM_SPEND_READER,
@@ -186,7 +193,7 @@ import {
 } from './infrastructure/typeorm-runtime-product.stores';
 import { TypeOrmRuntimeLlmBudgetStore } from './infrastructure/typeorm-llm-budget.store';
 import { PgBuildStateEvictionReader, PgEnvironmentSetupReader, PgLessonReader, PgTemplateReader, ProjectionEnvironmentReader, ReadOnlyRunProjectionStore } from './infrastructure/pg-runtime-readers';
-import { PgRuntimeCellReader, PgRuntimeCellTokenReader, PgSandboxCellFactsReader } from './infrastructure/pg-runtime-cell.reader';
+import { PgRuntimeCellReader, PgRuntimeCellTokenReader, PgRuntimeMachineGrantReader, PgSandboxCellFactsReader } from './infrastructure/pg-runtime-cell.reader';
 import { loadDashboardUrl, loadPushSetupConfig, loadRuntimeApiConfig, loadWebhookReconcilerConfig } from './infrastructure/runtime-api.config';
 import { RuntimeReadDb } from './infrastructure/runtime-read-db';
 import { RuntimeProductRetentionCron } from './infrastructure/runtime-product-retention.cron';
@@ -199,11 +206,13 @@ import { TypeOrmSql } from './infrastructure/typeorm-sql';
 import { RuntimeReaderAuthGuard } from './infrastructure/runtime-reader.guard';
 import { RuntimeCliOrJwtGuard } from './infrastructure/runtime-cli-auth.guard';
 import { ByokRuntimeAgentRunnerFactory, ByokRuntimeLlmProvider, permissionSlotResolver } from './infrastructure/byok-runtime-llm.provider';
-import { CodeManagementRepoTokenIssuer } from './infrastructure/repo-token-issuer.adapter';
+import { CodeManagementRepoTokenIssuer, CodeManagementSourceTarballAdapter } from './infrastructure/repo-token-issuer.adapter';
 import { DevStubRepoTokenIssuer, DevStubRuntimeGit, devGitStubFile } from './infrastructure/dev-stub-git.adapter';
+import { SubmoduleAwareRepoTokenIssuer } from './application/submodule-tokens';
 import { RUNTIME_PLATFORM_RESOLVER, RuntimeRunEnqueuer } from './application/runtime-run-enqueuer.service';
 import { RuntimeDefaultBranchPushSetup } from './application/default-branch-push-setup.service';
 import { RuntimeSetupRequester } from './application/runtime-setup-requester.service';
+import { RuntimeMachineCapacity } from './application/runtime-machine-capacity.service';
 import { RuntimeEnvToolsService } from './application/env-tools.service';
 import { ListRuntimeAuditUseCase } from './application/use-cases/env-audit.use-case';
 import { RUNTIME_ENV_AUDIT_STORE, RUNTIME_ENV_SESSION_PORT } from './domain/env-tools';
@@ -225,15 +234,17 @@ import { PgSuiteReader } from './infrastructure/pg-suite.reader';
 import { RUNTIME_SUITE_READER } from './domain/suite';
 import { RuntimeSuiteRetrier } from './application/suite-retrier.service';
 import { RuntimeSuiteSelection } from './application/suite-selection.service';
-import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, RetryRuntimeRunSuiteUseCase } from './application/use-cases/suite.use-cases';
+import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, SuiteBenchmarkUseCase, RetryRuntimeRunSuiteUseCase } from './application/use-cases/suite.use-cases';
 import { RuntimeSuiteShadowRequests } from './application/suite-shadow-requests.service';
 import { PgTemplateSetupReader } from './infrastructure/pg-template-setup.reader';
 import { RuntimeSuiteBaselineRequests } from './application/suite-baseline-requests.service';
 import { RuntimeSuiteCiTrigger } from './application/suite-ci-trigger.service';
 import { RuntimeSuiteInputs } from './application/suite-inputs.service';
+import { MergeUnavailableCheck } from './infrastructure/merge-unavailable-check';
 import { RuntimeSuiteRequester } from './application/suite-requester.service';
 import { RuntimeTemplateSetupRequests } from './application/template-setup-requests.service';
 import { PgExternalStopReader } from './infrastructure/pg-external-stop.reader';
+import { PgLoginScriptsReader } from './infrastructure/pg-login-scripts.reader';
 import { PgKeptCheckResultsReader } from './infrastructure/pg-kept-check-results.reader';
 import { TypeOrmKeptCheckStore } from './infrastructure/typeorm-kept-checks.store';
 import { API_RUNTIME_A2A_BASE_URL, RuntimeA2AAdapter } from './infrastructure/a2a/runtime-a2a.adapter';
@@ -274,6 +285,7 @@ const useCases = [
     GetRuntimeRunSuiteArtifactUseCase,
     GetRuntimeEnvironmentSuiteUseCase,
     ResumeSuiteSelectionUseCase,
+    SuiteBenchmarkUseCase,
     SuiteCatalogUseCases,
     ApproveForkRunUseCase,
     ApproveEgressUseCase,
@@ -314,6 +326,8 @@ const useCases = [
     RuntimeLlmGatewayUseCase,
     RuntimeRecipeAuthorUseCase,
     RuntimeSetupRepoTokensUseCase,
+    RuntimeRunRepoTokensUseCase,
+    RuntimeSourceTarballUseCase,
     RuntimeTestPlannerUseCase,
     RuntimeModelTurnGatewayUseCase,
     RuntimePlannerSourceUseCase,
@@ -449,6 +463,7 @@ const useCases = [
         RuntimeSuiteSelection,
         RuntimeSuiteInputs,
         EnvironmentBindingInputs,
+        { provide: RUNTIME_MERGE_UNAVAILABLE_CHECK, useClass: MergeUnavailableCheck },
         RuntimeSuiteRequester,
         RuntimeSuiteCiTrigger,
         {
@@ -507,6 +522,12 @@ const useCases = [
             useFactory: (db: RuntimeReadDb) => new PgSandboxCellFactsReader(db),
         },
         {
+            provide: RUNTIME_MACHINE_GRANT_READER,
+            inject: [RuntimeReadDb],
+            useFactory: (db: RuntimeReadDb) => new PgRuntimeMachineGrantReader(db),
+        },
+        RuntimeMachineCapacity,
+        {
             provide: RUNTIME_CELL_READER,
             inject: [RuntimeReadDb],
             useFactory: (db: RuntimeReadDb) => new PgRuntimeCellReader(db),
@@ -518,6 +539,8 @@ const useCases = [
         },
         CodeManagementRuntimeGitAdapter,
         CodeManagementRepoTokenIssuer,
+        // A PAT org's source ticket redeemed for the commit tarball; the PAT stays here.
+        { provide: RUNTIME_SOURCE_TARBALL_PORT, useClass: CodeManagementSourceTarballAdapter },
         // API_RUNTIME_DEV_GIT_STUB_FILE (dev and e2e only, refused in production): Git answered from a file.
         {
             provide: RUNTIME_GIT_PORT,
@@ -529,10 +552,11 @@ const useCases = [
         },
         {
             provide: RUNTIME_REPO_TOKEN_ISSUER,
-            inject: [CodeManagementRepoTokenIssuer],
-            useFactory: (real: CodeManagementRepoTokenIssuer) => {
+            inject: [CodeManagementRepoTokenIssuer, RUNTIME_GIT_PORT, RUNTIME_ENVIRONMENT_SETUP_READER],
+            useFactory: (real: CodeManagementRepoTokenIssuer, git: RuntimeGitPort, setups: RuntimeEnvironmentSetupReader) => {
                 const file = devGitStubFile();
-                return file ? new DevStubRepoTokenIssuer(file, real) : real;
+                // Every token minted for a claim bundles the submodules the recipe lists (submodule-tokens.ts).
+                return new SubmoduleAwareRepoTokenIssuer(file ? new DevStubRepoTokenIssuer(file, real) : real, git, setups);
             },
         },
         {
@@ -570,6 +594,11 @@ const useCases = [
         // Kept checks (docs/runtime/kept-checks.md): the product's list, and each Run's outcomes read from the Runtime (read only).
         { provide: RUNTIME_KEPT_CHECK_STORE, useClass: TypeOrmKeptCheckStore },
         { provide: RUNTIME_PR_AUTHOR_DESCRIPTION_STORE, useClass: TypeOrmPullRequestAuthorDescriptionStore },
+        {
+            provide: RUNTIME_LOGIN_SCRIPTS_READER,
+            inject: [RuntimeReadDb],
+            useFactory: (db: RuntimeReadDb) => new PgLoginScriptsReader(db),
+        },
         {
             provide: RUNTIME_KEPT_CHECK_RESULTS_READER,
             inject: [RuntimeReadDb],
@@ -697,6 +726,8 @@ const useCases = [
         RuntimeA2ABearerGuard,
         ...useCases,
     ],
-    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
+    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard,
+        // Kody's repair of e2e tests (RuntimeTriggerModule): only the product worker runs it.
+        RuntimeReadDb, IntegrationConfigRepositoryResolver, RUNTIME_API_CONFIG, RUNTIME_PRODUCT_ENVIRONMENT_STORE, RUNTIME_GIT_PORT, RUNTIME_AGENT_RUNNER_FACTORY, RUNTIME_LLM_USAGE_STORE, RUNTIME_SETTINGS_STORE, RUNTIME_RECIPE_AUTHOR_RECEIPTS, RUNTIME_SETUP_CALL_COUNTER],
 })
 export class RuntimeApiModule {}

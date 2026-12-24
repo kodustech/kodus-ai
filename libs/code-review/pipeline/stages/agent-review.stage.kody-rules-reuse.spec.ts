@@ -130,7 +130,7 @@ const makeStage = (store: ReturnType<typeof makeStore>) => {
     const reviewOrchestrator = { execute: jest.fn() };
     const stage = new AgentReviewStage(
         store.automationExecutionService as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),

@@ -1,5 +1,6 @@
 import { CustomAgentRunsModule } from '@libs/code-review/modules/custom-agent-runs.module';
 import { CloneParamsResolverService } from './services/clone-params-resolver.service';
+import { IntegrationConfigCoreModule } from '@libs/integrations/modules/config-core.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { McpCoreModule } from '@libs/mcp-server/mcp-core.module';
 import { PromptsModule } from '../modules/prompts.module';
@@ -12,6 +13,8 @@ import { CreatePrLevelCommentsStage } from './stages/create-pr-level-comments.st
 import { FetchChangedFilesStage } from './stages/fetch-changed-files.stage';
 import { UpdateCommentsAndGenerateSummaryStage } from './stages/finish-comments.stage';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
+import { IntegrationCoreModule } from '@libs/integrations/modules/integrations-core.module';
+import { CodeHostCredentialAlertService } from '../infrastructure/adapters/services/code-host-credential-alert.service';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
 
 import { RequestChangesOrApproveStage } from './stages/finish-process-review.stage';
@@ -122,6 +125,8 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         forwardRef(() => AIEngineModule),
         forwardRef(() => PlatformModule),
         forwardRef(() => PlatformDataModule),
+        // CloneParamsResolverService reads the workspace's selected repositories.
+        forwardRef(() => IntegrationConfigCoreModule),
         forwardRef(() => AutomationModule),
         forwardRef(() => GithubModule),
         forwardRef(() => ForgejoModule),
@@ -136,6 +141,8 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         WorkflowCoreModule,
         SandboxModule,
         NotificationModule,
+        // CodeHostCredentialAlertService resolves the refused connection.
+        forwardRef(() => IntegrationCoreModule),
         UserCoreModule,
         // Owns and exports the single LoadExternalContextStage instance,
         // including its Trace decision reader dependency.
@@ -170,6 +177,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
 
         // Services
         CloneParamsResolverService,
+        CodeHostCredentialAlertService,
 
         // Stages
         ValidateNewCommitsStage,

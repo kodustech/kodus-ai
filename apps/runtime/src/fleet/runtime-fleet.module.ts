@@ -36,6 +36,7 @@ import { FLEET_GAUGE_FRESH_MS, FleetMetrics } from './fleet-metrics';
 import { TemplateRebuildPass } from './template/template-rebuild';
 import { PgTemplateSetupRequester } from './template/pg-template-setup-requester';
 import { PgTemplateStore, StoreTemplateResolver } from './template/template-store';
+import { BASE_REVISION_TTL_MS, baseRevisionCache } from './template/base-revision-cache';
 
 // runtime-fleet (docs/runtime/host-providers.md §4.1): the reconcile loop and
 // the host workflows. It holds the provider credentials and nothing else of
@@ -56,7 +57,7 @@ export const FLEET_TEMPLATE_SETUP_REQUESTER = Symbol('FLEET_TEMPLATE_SETUP_REQUE
 /** The providers this config holds: agent37 when its key is configured, the fake one only in dev. */
 export function providersOf(config: FleetConfig, extra: HostProvider[] = []): ProviderRegistry {
     return new ProviderRegistry([
-        ...(config.agent37 ? [new Agent37HostProvider({ ...config.agent37, installation: config.installation })] : []),
+        ...(config.agent37 ? [new Agent37HostProvider({ ...config.agent37, installation: config.installation, platformHosts: config.platformHosts })] : []),
         ...(config.fakeProvider ? [new FakeHostProvider({ installation: config.installation, startState: 'running' })] : []),
         ...extra,
     ]);
@@ -108,7 +109,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         if (imageProvider && this.requester && !this.templates) {
             // A template build's own setup record (runtime_template_setups, by setup key): only the bake probe reads it.
             const templateSetups = new PgTemplateSetupStore(this.pool);
-            const allImagePools = async () => (await store.controlledPools()).pools.filter((p) => p.pool.provider === imageProvider.kind && p.pool.lifecycle === 'perRun').map((p) => ({ poolId: p.poolId, pool: p.pool }));
+            const allImagePools = async () => (await store.controlledPools()).pools.filter((p) => p.pool.provider === imageProvider.kind && p.pool.lifecycle === 'perRun').map((p) => ({ poolId: p.poolId, pool: p.pool, maxHosts: p.status.maxHosts }));
             const imagePoolsOf = async (organizationId: string) => (await allImagePools()).filter((p) => !p.pool.admission || p.pool.admission.allowOrgs.includes(organizationId));
             const poll = { sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), attempts: 360, intervalMs: 10_000 };
             const setupHostDeps = {
@@ -137,6 +138,9 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 // The rebuild pass leaves a setup whose own per-run host is still up: its workflow offers the host to the build as it ends.
                 // Only a host the build can adopt (the image provider's): a setup host of any other pool ends with its setup and builds nothing.
                 setupHostLive: (rec) => store.hostLiveForBoundKey(boundKeyOfSetup(rec.organizationId, rec.key), imageProvider.kind),
+                // A Run's demand retries a template that failed on an older revision of the cell base (rebuilt under its name).
+                // Cached a minute per base: every Run of an environment with no template asks it, and a base is rebuilt rarely.
+                baseRevisionOf: baseRevisionCache(imageProvider.images, BASE_REVISION_TTL_MS),
                 build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: imageProvider, setupHosts, adoptedHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
                 metrics: this.metrics,
@@ -192,6 +196,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             spares: { store: spareStore, installation: c.installation, recentEnvironments: (poolId, withinMs) => store.recentEnvironments(poolId, withinMs), templates: warmTemplates, egressHosts, sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)), log } },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
+            () => store.newestOpenDemand(),
         );
         this.reconciler.start();
         this.logger.write('info', 'runtime-fleet started', { installation: c.installation, providers: this.providers.kinds() });

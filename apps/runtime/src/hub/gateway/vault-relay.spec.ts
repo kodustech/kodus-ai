@@ -1,7 +1,7 @@
 import { execFileSync } from 'child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'http';
-import { createServer as createNetServer, type Server as NetServer, type Socket } from 'net';
+import { connect as netConnect, createServer as createNetServer, type Server as NetServer, type Socket } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { connect as tlsConnect, createServer as createTlsServer, type Server as TlsServer } from 'tls';
@@ -70,18 +70,19 @@ const closeServer = (s: HttpServer | NetServer | TlsServer) => new Promise((r) =
         rmSync(dir, { recursive: true, force: true });
     });
 
-    const rig = async (opts: { admit?: boolean; maxBytes?: number; maxMs?: number } = {}) => {
+    const rig = async (opts: { admit?: boolean; maxBytes?: number; maxMs?: number; maxStreamsPerCell?: number } = {}) => {
         const logs: Array<{ msg: string; [k: string]: unknown }> = [];
         const log: VaultRelayLog = (level, msg, fields) => logs.push({ level, msg, ...fields });
         const handled: Buffer[] = [];
         const relay = new VaultRelay(
-            { host: '127.0.0.1', port: baoPort, maxBytes: opts.maxBytes ?? 1 << 20, maxMs: opts.maxMs ?? 10_000 },
+            { host: '127.0.0.1', port: baoPort, maxBytes: opts.maxBytes ?? 1 << 20, maxMs: opts.maxMs ?? 10_000, ...(opts.maxStreamsPerCell !== undefined ? { maxStreamsPerCell: opts.maxStreamsPerCell } : {}) },
             async () => opts.admit ?? true,
             log,
             (chunk) => handled.push(Buffer.from(chunk)),
         );
         const http = createHttpServer();
-        http.on('upgrade', (req, socket, head) => void relay.handleUpgrade(req, socket, head, 'cell-a'));
+        // The gateway names the cell from its certificate; here the test names it.
+        http.on('upgrade', (req, socket, head) => void relay.handleUpgrade(req, socket, head, new URL(req.url ?? '/', 'http://hub').searchParams.get('cell') ?? 'cell-a'));
         const port = await listen(http);
         return { relay, http, port, logs, handled };
     };
@@ -138,6 +139,93 @@ const closeServer = (s: HttpServer | NetServer | TlsServer) => new Promise((r) =
             expect(r.logs.find((l) => l.msg === 'vault.relay.refused')).toMatchObject({ cellId: 'cell-a', why: 'no_secret_claim' });
         } finally {
             await closeServer(r.http);
+        }
+    });
+
+    /** A stream the cell opens and holds without sending: the WebSocket once open, or the status that refused it. */
+    const hold = (port: number, cell = 'cell-a') =>
+        new Promise<{ ws?: WebSocket; status?: number }>((resolve, reject) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/cells/vault?cell=${cell}`);
+            ws.on('unexpected-response', (_req, res) => resolve({ status: res.statusCode }));
+            ws.on('error', reject);
+            ws.on('open', () => resolve({ ws }));
+        });
+    const closed = (ws: WebSocket) => new Promise<void>((res) => (ws.on('close', () => res()), ws.close()));
+
+    it('holds at most the bound of streams for one cell at once, frees a slot when a stream ends, and counts each cell apart', async () => {
+        const r = await rig({ maxStreamsPerCell: 2 });
+        try {
+            const first = await hold(r.port);
+            const second = await hold(r.port);
+            expect(first.ws && second.ws).toBeTruthy();
+            expect(await hold(r.port)).toEqual({ status: 429 });
+            expect(r.logs.filter((l) => l.msg === 'vault.relay.refused')).toEqual([expect.objectContaining({ cellId: 'cell-a', why: 'too_many_streams' })]);
+            // Another cell is not held back by this one.
+            const other = await hold(r.port, 'cell-b');
+            expect(other.ws).toBeTruthy();
+            await closed(first.ws!);
+            await new Promise((res) => setTimeout(res, 50));
+            expect(await throughRelay(r.port)).toContain(SECRET);
+            await closed(second.ws!);
+            await closed(other.ws!);
+        } finally {
+            await closeServer(r.http);
+        }
+    });
+
+    it('gives the slot back when the cell is refused for holding no claim with secrets', async () => {
+        const r = await rig({ admit: false, maxStreamsPerCell: 1 });
+        try {
+            expect(await hold(r.port)).toEqual({ status: 403 });
+            expect(await hold(r.port)).toEqual({ status: 403 });
+        } finally {
+            await closeServer(r.http);
+        }
+    });
+
+    it('gives the slot back once when the connection of the cell closes while the store is asked', async () => {
+        const logs: Array<{ msg: string; [k: string]: unknown }> = [];
+        // The store answers this upgrade only after its socket has closed.
+        let gone: Promise<void> = Promise.resolve();
+        let asked = () => undefined as void;
+        const relay = new VaultRelay(
+            { host: '127.0.0.1', port: baoPort, maxBytes: 1 << 20, maxMs: 10_000, maxStreamsPerCell: 2 },
+            async () => {
+                asked();
+                await gone;
+                return true;
+            },
+            (level, msg, fields) => logs.push({ level, msg, ...fields }),
+        );
+        const http = createHttpServer();
+        let closing = 1;
+        http.on('upgrade', (req, socket, head) => {
+            // The gateway's TLS socket listens for errors; a plain test socket needs its own listener for the reset.
+            socket.on('error', () => undefined);
+            if (closing-- > 0) gone = new Promise((res) => socket.once('close', () => res()));
+            void relay.handleUpgrade(req, socket, head, 'cell-a');
+        });
+        const port = await listen(http);
+        try {
+            const reachedStore = new Promise<void>((res) => (asked = res));
+            const cell = netConnect(port, '127.0.0.1');
+            cell.on('error', () => undefined);
+            cell.write('GET /cells/vault HTTP/1.1\r\nHost: hub\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+            await reachedStore;
+            cell.resetAndDestroy();
+            await gone;
+            await new Promise((res) => setTimeout(res, 50));
+            expect(logs).toEqual([expect.objectContaining({ msg: 'vault.relay.refused', cellId: 'cell-a', why: 'cell_closed' })]);
+            // Both slots are free again, and no more than both: the closed upgrade counted once, either way.
+            const first = await hold(port);
+            const second = await hold(port);
+            expect(first.ws && second.ws).toBeTruthy();
+            expect(await hold(port)).toEqual({ status: 429 });
+            await closed(first.ws!);
+            await closed(second.ws!);
+        } finally {
+            relay.close();
+            await closeServer(http);
         }
     });
 

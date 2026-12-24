@@ -11,7 +11,9 @@ import {
 } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 
-import { machineSizeOf, MACHINE_SIZES } from '@libs/runtime/contracts/machine-size';
+import { describeMachineSize, machineSizeOf, MACHINE_SIZES } from '@libs/runtime/contracts/machine-size';
+import { sizeServed } from '../domain/machine-size-plan';
+import { RuntimeMachineCapacity } from './runtime-machine-capacity.service';
 
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { resolveRecipeResources } from '@libs/runtime/run/recipe-resources';
@@ -31,6 +33,8 @@ import {
     RUNTIME_API_CONFIG,
     RUNTIME_CLOCK,
     RUNTIME_GIT_PORT,
+    RUNTIME_ORG_REPOSITORIES,
+    type RuntimeOrgRepositories,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     RUNTIME_REPO_TOKEN_ISSUER,
     type Clock,
@@ -44,13 +48,14 @@ import { RUN_TOKEN_DEFAULT_TTL_SECONDS, signSetupToken } from '../domain/run-tok
 import { RepositoryFullNameSchema } from '@libs/runtime/contracts/workspace';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { readBuildInputsDigest } from './build-inputs.reader';
-import { readCommittedBuildFiles } from './recipe-build-files.reader';
+import { readComposeServices } from './compose-services.reader';
+import { readGitRecipe, resolveGitSource, RecipeSourceError } from './git-recipe';
 import { inferRecipeAtCommit } from './recipe-inference.reader';
 import { sealForRuntime } from './secret-sealer';
 
 type Resolved = Pick<RuntimeEnvironmentSetupRequested,
     | 'ref' | 'repoToken' | 'llmToken' | 'recipe' | 'blocker' | 'repositoryFullName'
-    | 'machineSize' | 'workspace' | 'buildInputsDigest'
+    | 'machineSize' | 'workspace' | 'buildInputsDigest' | 'services'
 >;
 
 const blocked = (kind: SetupRequestBlockerKind, message: string, extra: Resolved = {}): Resolved => ({
@@ -105,6 +110,10 @@ export class RuntimeSetupRequester {
         @Inject(RuntimeEnvironmentMembers)
         private readonly members?: RuntimeEnvironmentMembers,
         @Inject(ENVIRONMENT_CONFIGURATION_STORE) private readonly configuration?: EnvironmentConfigurationStore,
+        @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
+        // What the org's hosts grant one machine, and the size of an environment with none chosen; without it (the
+        // older tests) an unset size asks none and only the plan bounds a chosen one.
+        @Optional() private readonly capacity?: RuntimeMachineCapacity,
     ) {}
 
     /**
@@ -170,7 +179,7 @@ export class RuntimeSetupRequester {
         if (head.status === 'unsupported_platform') {
             return blocked(
                 'unsupported_platform',
-                `Environment setup reads the default branch from ${head.platform ?? 'the Git platform'}, which is not supported yet (GitHub only).`,
+                `Environment setup reads the default branch from ${head.platform ?? 'the Git platform'}, whose integration cannot read it.`,
                 base,
             );
         }
@@ -179,15 +188,57 @@ export class RuntimeSetupRequester {
         }
         const ref = { sha: head.sha, branch: head.branch };
 
-        // Recipes live in Kodus DB (`env.submittedRecipe`), never read from the Git repository.
+        // The setup still boots the primary's code. A separate configuration ref supplies only validated files.
+        let configMember: { repositoryId: string; sha: string; branch: string } | undefined;
         let recipe: NonNullable<Resolved['recipe']> = { path: RUNTIME_RECIPE_PATH, sha: head.sha, content: null };
         if (env.submittedRecipe) {
+            let content = env.submittedRecipe.content;
+            let files = env.submittedRecipe.files;
+            let configurationSha: string | undefined;
+            const source = env.submittedRecipe.gitSource;
+            if (source) {
+                if (!this.config.revisionCommands) {
+                    return blocked('recipe_unreadable', 'Git configuration requires an upgraded Runtime worker.', { ...base, ref });
+                }
+                try {
+                    if (!this.repositories) throw new RecipeSourceError('Git configuration is unavailable.');
+                    const current = await resolveGitSource(env, source, this.repositories);
+                    const changed = source.integrationId !== undefined
+                        ? current.integrationId !== source.integrationId
+                        : current.repositoryName !== source.repositoryName;
+                    if (changed) throw new RecipeSourceError('The configuration repository changed. Select it again.');
+                    const snapshot = await readGitRecipe(this.git, env, current, ref);
+                    configurationSha = snapshot.sha;
+                    content = snapshot.content;
+                    files = snapshot.files ?? files;
+                    if (!source.branch) configMember = { repositoryId: source.repositoryId, branch: snapshot.branch, sha: snapshot.sha };
+                } catch (error) {
+                    this.warnGitFailure('configuration repository', env, error);
+                    return blocked('recipe_unreadable', error instanceof RecipeSourceError ? error.message : 'The configuration repository is unavailable.', { ...base, ref });
+                }
+            } else if (env.submittedRecipe.followDefaultBranch === true) {
+                let text;
+                try {
+                    text = await this.git.readFileAtCommit({ ...orgTeam, ...repo, path: RUNTIME_RECIPE_PATH, sha: head.sha, maxBytes: RUNTIME_RECIPE_MAX_BYTES });
+                } catch (error) {
+                    this.warnGitFailure('default branch recipe', env, error);
+                    return blocked('git_unavailable', `Could not read ${RUNTIME_RECIPE_PATH} at the default branch commit. Check access and file size, then retry.`, { ...base, ref });
+                }
+                if (text === null || text === 'unsupported_platform') {
+                    return blocked('recipe_unreadable', `Restore ${RUNTIME_RECIPE_PATH} on the default branch or disable default branch tracking.`, { ...base, ref });
+                }
+                if (!text.trim() || Buffer.byteLength(text) > RUNTIME_RECIPE_MAX_BYTES) {
+                    return blocked('recipe_invalid', `${RUNTIME_RECIPE_PATH} must contain YAML and fit within ${RUNTIME_RECIPE_MAX_BYTES} bytes.`, { ...base, ref });
+                }
+                content = text;
+            }
             recipe = {
                 path: RUNTIME_RECIPE_PATH,
                 sha: head.sha,
-                content: env.submittedRecipe.content,
+                content,
                 origin: 'submitted',
-                ...(env.submittedRecipe.files?.length ? { files: env.submittedRecipe.files } : {}),
+                ...(configurationSha ? { configurationSha } : {}),
+                ...(files?.length ? { files } : {}),
             };
         } else {
             // No recipe saved in Kodus yet: infer deterministically or let the Runtime worker AI-author one.
@@ -201,7 +252,12 @@ export class RuntimeSetupRequester {
         const parsed =
             recipe.content === null ? undefined : parseRecipe(recipe.content);
         if (parsed && parsed.ok === false)
-            return blocked('recipe_invalid', invalidRecipeMessage(recipe.path, parsed.error), { ...base, ref, recipe });
+            return blocked('recipe_invalid', env.submittedRecipe?.gitSource
+                ? `Correct ${env.submittedRecipe.gitSource.path} in the configuration repository: ${parsed.error}`
+                : env.submittedRecipe?.followDefaultBranch
+                ? `Correct ${recipe.path} on the default branch: ${parsed.error}`
+                : invalidRecipeMessage(recipe.path, parsed.error), { ...base, ref, recipe });
+        const capacity = this.capacity ? await this.capacity.of(env.organizationId) : undefined;
         const resources = resolveRecipeResources({
             ...(parsed?.ok && parsed.recipe.size
                 ? { recipe: parsed.recipe.size }
@@ -209,6 +265,8 @@ export class RuntimeSetupRequester {
             ...(env.machineSize
                 ? { admin: machineSizeOf(env.machineSize) }
                 : {}),
+            // None chosen and none in the recipe: the default preset (S), never the cell's smaller default.
+            ...(capacity?.defaultPreset ? { fallback: machineSizeOf(capacity.defaultPreset) } : {}),
             ceiling: MACHINE_SIZES[this.config.machineSize.maxPreset],
         });
         if (resources.ok === false)
@@ -217,12 +275,18 @@ export class RuntimeSetupRequester {
                 ref,
                 recipe,
             });
+        // The size is a VM shape: one no pool of the installation serves would wait for a machine nothing makes. Blocked here.
+        if (resources.size && !sizeServed(resources.size, capacity?.served))
+            return blocked('resources', `The machine size ${describeMachineSize(resources.size)} is not available on this installation: no machine of that size is offered. Choose another machine size; no machine was started.`, { ...base, ref, recipe });
         const sized = resources.size ? { machineSize: resources.size } : {};
 
         // The token last: it lives 1 h and starts counting now. It travels sealed to this setup.
         let repoToken: string;
         try {
-            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo });
+            // With the submodules the recipe lists, at this commit (submodule-tokens.ts): a path the App cannot reach blocks here.
+            // This default-branch head is the commit being set up, so it is the setup commit their repositories come from.
+            // No recipe text here (the cell reads the committed one): the issuer reads it at the commit.
+            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo, checkout: { commits: [head.sha], setup: { sha: head.sha }, ...(parsed?.ok ? { submodules: parsed.recipe.submodules ?? [] } : {}) } });
         } catch (e) {
             return blocked('token_unavailable', safeMessage(e, 'The repository download token could not be issued.'), { ...base, ref, recipe });
         }
@@ -230,16 +294,21 @@ export class RuntimeSetupRequester {
             return blocked('token_unavailable', 'API_RUNTIME_SECRET_SEAL_KEY is not configured; the download token is not handed over plain.', { ...base, ref, recipe });
         }
         const sealedRepoToken = sealForRuntime(this.config, repoToken, sealFor);
-        const workspace = await this.workspaceOf(env, { sha: head.sha, branch: head.branch, sealedRepoToken }, sealFor);
+        const workspace = await this.workspaceOf(env, { sha: head.sha, branch: head.branch, sealedRepoToken }, sealFor, configMember);
         if ('blocker' in workspace) return { ...base, ref, recipe, blocker: workspace.blocker };
         // Only a setup of one repository: a multi-repository bake keys on every repository's commit (setupRefsDigest).
         const buildInputsDigest = workspace.entries ? undefined : await readBuildInputsDigest(this.git, { ...orgTeam, ...repo, sha: head.sha }, recipe.content);
+        // Same bound: one repository, whose compose files the recipe names. Never blocks a setup.
+        const services = workspace.entries ? undefined : await readComposeServices(this.git, { ...orgTeam, ...repo, sha: head.sha }, recipe.content, (error) =>
+                  this.logger.warn({ message: 'runtime.setup.compose_services_unread', context: RuntimeSetupRequester.name, metadata: { organizationId: orgTeam.organizationId, repositoryId: repo.repositoryId, errorName: error instanceof Error ? error.name : typeof error } }),
+              );
         return {
             ...base,
             ref,
             recipe,
             ...sized,
             ...(buildInputsDigest ? { buildInputsDigest } : {}),
+            ...(services ? { services } : {}),
             repoToken: sealedRepoToken,
             ...this.llmTokenFor(env, sealFor),
             // Only an environment of several repositories carries it: a single-repository setup stays as it was.
@@ -257,6 +326,7 @@ export class RuntimeSetupRequester {
         env: ProductEnvironment,
         primary: { sha: string; branch: string; sealedRepoToken: string },
         sealFor: string,
+        configMember?: { repositoryId: string; sha: string; branch: string },
     ): Promise<{ entries?: NonNullable<Resolved['workspace']> } | { blocker: NonNullable<Resolved['blocker']> }> {
         const members = this.members ? await this.members.list(env) : [];
         if (members.length <= 1) return {};
@@ -275,13 +345,15 @@ export class RuntimeSetupRequester {
             const repo = { ...orgTeam, repositoryId: m.repositoryId, repositoryName: m.repositoryName };
             let head: Awaited<ReturnType<RuntimeGitPort['getDefaultBranchHead']>>;
             try {
-                head = await this.git.getDefaultBranchHead(repo);
+                head = configMember?.repositoryId === m.repositoryId
+                    ? { status: 'ok', branch: configMember.branch, sha: configMember.sha }
+                    : await this.git.getDefaultBranchHead(repo);
             } catch (e) {
                 this.warnGitFailure(`default branch head of member ${m.alias}`, env, e);
                 return stop('git_unavailable', `The Git API did not answer the default branch head of ${m.fullName}; ask for the setup again.`);
             }
             if (head.status === 'unsupported_platform') {
-                return stop('unsupported_platform', `Environment setup reads the default branch of ${m.fullName} from ${head.platform ?? 'the Git platform'}, which is not supported yet (GitHub only).`);
+                return stop('unsupported_platform', `Environment setup reads the default branch of ${m.fullName} from ${head.platform ?? 'the Git platform'}, whose integration cannot read it.`);
             }
             if (head.status === 'not_found') return stop('no_ref', `${m.fullName} has no default branch head to build (empty repository or no access).`);
             let token: string;

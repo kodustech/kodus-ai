@@ -10,9 +10,12 @@ import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 // environment error that stood in for a result.
 
 /** The first service the cell found exited on a round that got no answer: its exit code and the tail of its log. */
-function exitedOf(result: EnvError): Pick<GateStep, 'exited'> {
-    const first = 'services' in result ? result.services?.[0] : undefined;
-    return first ? { exited: { name: first.name, exitCode: first.exitCode, logTail: first.logTail.slice(-10) } } : {};
+/** The exited service the round names: the one the probe calls when it is among them (marked public), else the first. */
+function exitedOf(result: EnvError, publicService?: string): Pick<GateStep, 'exited'> {
+    const services = 'services' in result ? (result.services ?? []) : [];
+    const mine = publicService ? services.find((x) => x.name === publicService) : undefined;
+    const shown = mine ?? services[0];
+    return shown ? { exited: { name: shown.name, exitCode: shown.exitCode, logTail: shown.logTail.slice(-10), ...(mine ? { public: true } : {}) } } : {};
 }
 
 /**
@@ -38,8 +41,12 @@ export function toGateStep(args: {
     readyStatus?: number;
     /** The round got past its reset (GateStep.afterReset). */
     afterReset?: boolean;
+    /** The ready check found the app exited before the probe was sent (GateStep.exitedBeforeProbe). */
+    exitedBeforeProbe?: boolean;
+    /** The service the probe calls (the ready check's target): an exit of it is the app's, any other a sidecar's. */
+    publicService?: string;
     /** The probe's given requests failed on this round (worker/run/given.ts): the probe was never sent. */
-    given?: { failure: string; imageId: string };
+    given?: { failure: string; imageId: string; /** The failure is the sign-in of a role the Run withholds (GateStep.signInWithheld). */ withheld?: boolean };
 }): GateStep {
     const { probe, side, round, stepId, result } = args;
     if (args.given) {
@@ -57,6 +64,7 @@ export function toGateStep(args: {
             fields: { given: args.given.failure },
             expectedHolds: false,
             given: args.given.failure,
+            ...(args.given.withheld ? { signInWithheld: true } : {}),
             ...(round === 1 ? { warmup: true } : {}),
             requests: [],
         };
@@ -75,9 +83,10 @@ export function toGateStep(args: {
             fields: {},
             expectedHolds: false,
             ...(round === 1 ? { warmup: true } : {}),
-            ...exitedOf(result),
+            ...exitedOf(result, args.publicService),
             ...(result.code === 'transport_lost' && result.browserRefusal ? { browserRefusal: result.browserRefusal } : {}),
             ...(args.afterReset ? { afterReset: true } : {}),
+            ...(args.exitedBeforeProbe ? { exitedBeforeProbe: true } : {}),
             ...(result.code === 'cell_unavailable' ? { cellFault: true } : {}),
             ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),
         };

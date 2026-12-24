@@ -11,6 +11,7 @@ import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { Expose } from '@libs/runtime/contracts/enums';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { RecipeInferenceGap, SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
+import type { SetupService } from './service-attribution';
 import type { BootPhases, FailureBundle, MessageBody } from '@libs/runtime/protocol';
 
 export type EnvironmentSetupState = 'setting_up' | 'active' | 'blocked';
@@ -35,6 +36,13 @@ export interface EnvironmentSetupStep {
      * when it did not come up; `running` marks the phase it stopped in.
      */
     phases?: BootPhases;
+    /**
+     * The boot step only: how long its acquire waited for a machine (room on a
+     * cell, a host being made for it) before the boot itself began. Part of
+     * durationMs, which runs from the step's start; the boot is durationMs less
+     * this. Absent: no wait, or recorded before the wait was kept apart.
+     */
+    capacityWaitMs?: number;
 }
 
 export interface EnvironmentSetupBlocker {
@@ -57,6 +65,8 @@ export interface EnvironmentSetupWorkspaceRef {
 
 export interface EnvironmentRecipeRecord {
     baseContent?: string;
+    /** Commit of the Git configuration, independently of the application SHA. */
+    configurationSha?: string;
     path: string;
     sha: string;
     state: 'found' | 'absent';
@@ -128,7 +138,7 @@ export interface EnvironmentSetupProgress {
 export interface EnvironmentSetupRecord {
     configurationRevision?: string;
     /** Immutable boot inputs from the last successful setup while a replacement is pending or blocked. */
-    serving?: Pick<EnvironmentSetupRecord, 'key' | 'configurationRevision' | 'sha' | 'recipe' | 'imageId' | 'expose' | 'machineSize' | 'steps'>;
+    serving?: Pick<EnvironmentSetupRecord, 'key' | 'configurationRevision' | 'sha' | 'recipe' | 'imageId' | 'expose' | 'services' | 'machineSize' | 'steps'>;
     environmentId: string;
     organizationId: string;
     repositoryId: string;
@@ -174,6 +184,12 @@ export interface EnvironmentSetupRecord {
     imageId?: string;
     /** The services the booted environment exposes (from the claim manifest). */
     expose?: Expose[];
+    /**
+     * Every compose service of the recipe's merged compose, booted or not, with the repository directories its code lives
+     * in, as the product read them at `sha` (a setup of one repository). A Run attributes a changed file no probe covers to a
+     * service that did not boot (service-attribution.ts). Absent on records that predate it: no claim, never an error.
+     */
+    services?: SetupService[];
     /**
      * What the cell collected when the setup failed (§11 runbook): service
      * states, the last log lines per service, ports, disk and denied egress,
@@ -223,6 +239,14 @@ export interface EnvironmentSetupRecord {
     requestedAt: string;
     updatedAt: string;
     finishedAt?: string;
+    /**
+     * When a later setup was requested that ended without a record of its own: it waited past its limit for this one
+     * (`setup:turn_timeout`), whose workflow still runs. This record is then the answer to that request too.
+     * Written by the store alone (PgEnvironmentSetupStore.save, `yieldTo`).
+     */
+    yieldedRequestedAt?: string;
+    /** The setups (keys) this one gave way to when it ended before any of them had a record: their saves replace it. */
+    yieldedTo?: string[];
 }
 
 /**
@@ -380,9 +404,12 @@ export interface EnvironmentLearnRecord {
 export const setupLearnScopeId = (key: string) => uuidV4ShapeFrom(nulJoinedHex(['kody-runtime/setup-learn', key]));
 
 /** How long the setup's last finished boot took (ms): the boot step that is done, the latest one; undefined when none has a duration. */
-export function setupBootMsOf(steps: readonly Pick<EnvironmentSetupStep, 'name' | 'state' | 'durationMs'>[] | undefined): number | undefined {
+export function setupBootMsOf(steps: readonly Pick<EnvironmentSetupStep, 'name' | 'state' | 'durationMs' | 'capacityWaitMs'>[] | undefined): number | undefined {
     const boot = [...(steps ?? [])].reverse().find((s) => s.name === 'boot' && s.state === 'done' && typeof s.durationMs === 'number' && s.durationMs > 0);
-    return boot ? Math.round(boot.durationMs!) : undefined;
+    if (!boot) return undefined;
+    // The time the setup waited for a machine is no boot time: a Run's boot wait (readyTimeoutMinutes) is measured from it.
+    const ms = Math.round(boot.durationMs! - Math.max(0, boot.capacityWaitMs ?? 0));
+    return ms > 0 ? ms : undefined;
 }
 
 export function servingSetup(record: EnvironmentSetupRecord | null | undefined): EnvironmentSetupRecord | null {
@@ -397,6 +424,7 @@ export function servingSetup(record: EnvironmentSetupRecord | null | undefined):
         recipe: serving.recipe,
         imageId: serving.imageId,
         expose: serving.expose,
+        ...(serving.services ? { services: serving.services } : {}),
         machineSize: serving.machineSize,
         steps: serving.steps,
         state: 'active',
@@ -405,6 +433,6 @@ export function servingSetup(record: EnvironmentSetupRecord | null | undefined):
 
 export function servingBoot(record: EnvironmentSetupRecord | null) {
     if (!record || record.state !== 'active') return record?.serving;
-    const { key, configurationRevision, sha, recipe, imageId, expose, machineSize, steps } = record;
-    return { key, configurationRevision, sha, recipe, imageId, expose, machineSize, steps };
+    const { key, configurationRevision, sha, recipe, imageId, expose, services, machineSize, steps } = record;
+    return { key, configurationRevision, sha, recipe, imageId, expose, ...(services ? { services } : {}), machineSize, steps };
 }

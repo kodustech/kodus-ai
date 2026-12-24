@@ -1,15 +1,14 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import type { Tone } from "@services/runtime/labels";
 import {
     baseVersionLabel,
     comparisonSideLabel,
 } from "@services/runtime/model/base-version";
-import type { Tone } from "@services/runtime/labels";
 import {
     buildBrowserEvidence,
     initialPair,
-    stepAt,
     type BrowserEvidenceView,
     type BrowserStepChip,
     type StepOutcome,
@@ -18,7 +17,8 @@ import type { ReplayLanes } from "@services/runtime/model/replay-lanes";
 import { cn } from "src/core/utils/components";
 
 import { EvidenceLink } from "./evidence-link";
-import { EvidenceImage, EvidenceVideo } from "./evidence-media";
+import { EvidenceImage } from "./evidence-media";
+import { ProofPlayer } from "./proof-player";
 import { TONE_DOT_CLASS } from "./status-chip";
 
 // A browser finding (ADR-071): the steps main and this PR played as chips,
@@ -280,112 +280,6 @@ const Screens = ({
     );
 };
 
-const Videos = ({
-    runId,
-    view,
-    onStep,
-    current,
-    baseLabel,
-}: {
-    runId: string;
-    view: BrowserEvidenceView;
-    onStep: (i: number) => void;
-    current: number;
-    baseLabel: string;
-}) => {
-    const base = useRef<HTMLVideoElement>(null);
-    const pr = useRef<HTMLVideoElement>(null);
-    const seekTo = useCallback(
-        (index: number) => {
-            for (const [ref, side] of [
-                [base, view.video.base],
-                [pr, view.video.pr],
-            ] as const) {
-                const mark = side.marks.find((m) => m.index === index);
-                if (ref.current && mark) ref.current.currentTime = mark.at;
-            }
-            onStep(index);
-        },
-        [view, onStep],
-    );
-    const both = (play: boolean) => {
-        for (const v of [base.current, pr.current]) {
-            if (!v) continue;
-            if (play) void v.play().catch(() => undefined);
-            else v.pause();
-        }
-    };
-    if (!view.video.base.available && !view.video.pr.available) return null;
-    return (
-        <section aria-label="Recordings" className="flex flex-col gap-2">
-            <div className="grid gap-3 md:grid-cols-2">
-                {(["base", "pr"] as const).map((side) => (
-                    <figure key={side} className="flex min-w-0 flex-col gap-1">
-                        <figcaption className="text-text-tertiary text-xs">
-                            {comparisonSideLabel(side, baseLabel)}
-                        </figcaption>
-                        <EvidenceVideo
-                            ref={side === "base" ? base : pr}
-                            runId={runId}
-                            stepId={view.video[side].stepId}
-                            side={side}
-                            label={`Recording of ${comparisonSideLabel(side, baseLabel)}`}
-                            available={view.video[side].available}
-                            onTimeUpdate={
-                                side === "pr"
-                                    ? (e) =>
-                                          onStep(
-                                              stepAt(
-                                                  view.video.pr.marks,
-                                                  e.currentTarget.currentTime,
-                                              ),
-                                          )
-                                    : undefined
-                            }
-                        />
-                    </figure>
-                ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-                <button
-                    type="button"
-                    onClick={() => both(true)}
-                    className="bg-card-lv2 text-text-primary rounded-md px-2 py-1 text-xs">
-                    Play both
-                </button>
-                <button
-                    type="button"
-                    onClick={() => both(false)}
-                    className="bg-card-lv2 text-text-primary rounded-md px-2 py-1 text-xs">
-                    Pause
-                </button>
-                <ol aria-label="Step timeline" className="flex flex-wrap gap-1">
-                    {view.chips.map((c) => (
-                        <li key={c.index}>
-                            <button
-                                type="button"
-                                onClick={() => seekTo(c.index)}
-                                aria-current={
-                                    current === c.index ? "step" : undefined
-                                }
-                                aria-label={`Go to step ${c.index + 1} in both recordings`}
-                                className={cn(
-                                    "rounded px-1.5 py-0.5 font-mono text-xs",
-                                    current === c.index
-                                        ? "bg-primary-light/20 text-text-primary"
-                                        : "text-text-secondary",
-                                    c.differs && "text-danger",
-                                )}>
-                                {c.index + 1}
-                            </button>
-                        </li>
-                    ))}
-                </ol>
-            </div>
-        </section>
-    );
-};
-
 const PageLog = ({
     view,
     baseLabel,
@@ -486,8 +380,8 @@ const PageLog = ({
             )}
             {tab === "network" && (
                 <span className="text-text-tertiary text-xs">
-                    WebSockets to the app are allowed and not listed here;
-                    their messages are not compared between the two sides.
+                    WebSockets to the app are allowed and not listed here; their
+                    messages are not compared between the two sides.
                 </span>
             )}
         </section>
@@ -533,33 +427,46 @@ const Downloads = ({
     </div>
 );
 
+/** The pair that shows a step: its screenshot, or the last one before it; -1 when none comes before it. */
+const pairOfStep = (view: BrowserEvidenceView, i: number) => {
+    const at = view.pairs
+        .map((p) => p.step)
+        .filter((s) => s <= i)
+        .pop();
+    return at === undefined ? -1 : view.pairs.findIndex((p) => p.step === at);
+};
+
 export const BrowserEvidence = ({
     runId,
     lanes,
     baseLabel = baseVersionLabel(),
+    focusStep,
 }: {
     runId: string;
     lanes: ReplayLanes;
     baseLabel?: string;
+    /** The step (0-based) a link asked for: selected, its screenshot shown and both recordings at it. */
+    focusStep?: number;
 }) => {
     const view = useMemo(() => buildBrowserEvidence(lanes), [lanes]);
-    const [pairIndex, setPairIndex] = useState(() =>
-        view ? initialPair(view) : 0,
-    );
+    const focus =
+        focusStep !== undefined &&
+        view?.chips.some((c) => c.index === focusStep)
+            ? focusStep
+            : undefined;
+    const [pairIndex, setPairIndex] = useState(() => {
+        if (!view) return 0;
+        const pi = focus === undefined ? -1 : pairOfStep(view, focus);
+        return pi >= 0 ? pi : initialPair(view);
+    });
     const [selected, setSelected] = useState<number | undefined>(
-        () => view?.chips.find((c) => c.first)?.index,
+        () => focus ?? view?.chips.find((c) => c.first)?.index,
     );
-    const [current, setCurrent] = useState(0);
+    const [current, setCurrent] = useState(focus ?? 0);
     if (!view) return null;
     const select = (i: number) => {
         setSelected(i);
-        // The screenshot of that step, or the last one before it.
-        const at = view.pairs
-            .map((p) => p.step)
-            .filter((s) => s <= i)
-            .pop();
-        const pi =
-            at === undefined ? -1 : view.pairs.findIndex((p) => p.step === at);
+        const pi = pairOfStep(view, i);
         if (pi >= 0) setPairIndex(pi);
     };
     const chip = view.chips.find((c) => c.index === selected);
@@ -587,12 +494,13 @@ export const BrowserEvidence = ({
                 setPairIndex={setPairIndex}
                 baseLabel={baseLabel}
             />
-            <Videos
+            <ProofPlayer
                 runId={runId}
                 view={view}
                 onStep={setCurrent}
                 current={current}
                 baseLabel={baseLabel}
+                startAt={focus}
             />
             <PageLog view={view} baseLabel={baseLabel} />
             <Downloads runId={runId} view={view} baseLabel={baseLabel} />

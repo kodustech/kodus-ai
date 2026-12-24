@@ -1,17 +1,19 @@
 import type { OutboxMessage } from '@libs/core/workflow/domain/interfaces/outbox-message.interface';
-import type { BakeBindings } from '@libs/runtime/contracts/environment-bindings';
+import { type BakeBindings, MAX_ENVIRONMENT_ACCOUNTS } from '@libs/runtime/contracts/environment-bindings';
 import type {
     AccountFields,
     BindingMetadata,
     VariableFields,
 } from '@libs/runtime/contracts/views/environment-configuration';
 import { isControlEnv, recipeEnvironmentError, ROLE_NAME_PATTERN } from '@libs/runtime/protocol/recipe';
+import { sha256, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import { InvalidRuntimeSecretError, normalizeSecretName } from './secrets';
 
 export type BindingCollection = 'variables' | 'accounts';
 export type CredentialPointer = { secretRef: string | null; secretVersion: number | null };
 export type VariableRecord = VariableFields & BindingMetadata & CredentialPointer;
-export type AccountRecord = AccountFields & BindingMetadata & CredentialPointer;
+/** `emailSecretRef`: the vault entry that holds an email_password account's email, a random id per write (null: an account saved before the email moved to the vault). */
+export type AccountRecord = AccountFields & BindingMetadata & CredentialPointer & { emailSecretRef?: string | null };
 export interface EnvironmentBindings {
     setupRevision?: string;
     previousSuiteOverrides?: Record<string, string | null>;
@@ -42,6 +44,21 @@ export interface EnvironmentConfigurationStore {
 }
 export class MissingConfigurationEnvironment extends Error {}
 export class ConfigurationConflict extends Error {}
+/**
+ * Where an email_password account saved BEFORE `emailSecretRef` existed would keep its email: an entry named by the
+ * account and its version that was never written, so the cell answers credential_unavailable and the screen asks to save
+ * the account again. A new write names its entry with a random id kept in `emailSecretRef` (a deterministic name could
+ * collide with the entry of a change that rolled back, or of a concurrent change).
+ */
+export const loginEmailCredential = (organizationId: string, environmentId: string, accountId: string, accountVersion: number) => ({
+    secretRef: uuidV5From(sha256(`login-email:${organizationId}:${environmentId}:${accountId}:${accountVersion}`)),
+    secretVersion: 1,
+});
+/** The vault entry of an account's email: the stored random one, or the legacy name that holds nothing. */
+export const emailCredentialOf = (organizationId: string, environmentId: string, account: { id: string; version: number; emailSecretRef?: string | null }) =>
+    account.emailSecretRef
+        ? { secretRef: account.emailSecretRef, secretVersion: 1 }
+        : loginEmailCredential(organizationId, environmentId, account.id, account.version);
 export const invalid = (message: string): never => {
     throw new InvalidRuntimeSecretError(message);
 };
@@ -99,11 +116,8 @@ export function accountFields(body: Record<string, unknown>): AccountFields {
         tokenEnv: null,
         loginCommand: null,
     };
-    if (method === 'login_command') {
-        account.loginCommand = optional('loginCommand', /^[^\r\n\0]+$/);
-        if (!account.loginCommand) return invalid('A login command is required');
-        return account;
-    }
+    // Nothing runs a login command any more: the learned login replaced it. Existing rows are still read and deleted.
+    if (method === 'login_command') return invalid('Use Email & Password: Kody learns how to sign in');
     account.variableId = optional('variableId', /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
     if (method === 'email_password') {
         account.loginUrl = optional('loginUrl', /^\/(?!\/)[^\\\s\x00-\x1f]*$/);
@@ -135,8 +149,8 @@ export function validateDestinations(bindings: EnvironmentBindings, sharedNames:
         if (names.has(name)) throw new ConfigurationConflict('Variable name or mapping already in use');
         names.add(name);
     }
-    if (bindings.variables.length > 64 || bindings.accounts.length > 8)
-        return invalid('An environment supports up to 64 variables and 8 accounts');
+    if (bindings.variables.length > 64 || bindings.accounts.length > MAX_ENVIRONMENT_ACCOUNTS)
+        return invalid(`An environment supports up to 64 variables and ${MAX_ENVIRONMENT_ACCOUNTS} accounts`);
     for (const row of bindings.variables) reserve(row.name);
     const roles = new Set<string>();
     for (const row of bindings.accounts) {

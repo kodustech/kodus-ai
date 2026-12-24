@@ -1,4 +1,9 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { isString } from 'class-validator';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -15,6 +20,11 @@ import { IIntegrationConfigService } from '@libs/integrations/domain/integration
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
 import { IIntegrationConfig } from '@libs/integrations/domain/integrationConfigs/interfaces/integration-config.interface';
 import { connectionServerKey } from '@libs/integrations/domain/integrations/utils/connection-host';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('IntegrationConfigService');
 
 @Injectable()
 export class IntegrationConfigService implements IIntegrationConfigService {
@@ -172,12 +182,25 @@ export class IntegrationConfigService implements IIntegrationConfigService {
         return this.integrationConfigRepository.delete(uuid);
     }
 
+    replaceRepositoriesIfUnchanged(
+        uuid: string,
+        expected: unknown[],
+        next: unknown[],
+    ) {
+        return this.integrationConfigRepository.replaceRepositoriesIfUnchanged(
+            uuid,
+            expected,
+            next,
+        );
+    }
+
     async createOrUpdateConfig(
         integrationConfigKey: IntegrationConfigKey,
         payload: any,
         integrationId: any,
         organizationAndTeamData: OrganizationAndTeamData,
         type?: 'replace' | 'append',
+        expectedRepositories?: unknown[],
     ): Promise<IntegrationConfigEntity> {
         try {
             if (!integrationId) {
@@ -189,6 +212,28 @@ export class IntegrationConfigService implements IIntegrationConfigService {
                 team: { uuid: organizationAndTeamData.teamId },
                 configKey: integrationConfigKey,
             });
+
+            if (expectedRepositories) {
+                if (
+                    integrationConfigKey !==
+                        IntegrationConfigKey.REPOSITORIES ||
+                    !integrationConfig?.uuid ||
+                    !(await this.replaceRepositoriesIfUnchanged(
+                        integrationConfig.uuid,
+                        expectedRepositories,
+                        payload,
+                    ))
+                ) {
+                    throw new ConflictException(
+                        'Repository selection changed. Reload and try again.',
+                    );
+                }
+                return IntegrationConfigEntity.create({
+                    uuid: integrationConfig.uuid,
+                    configKey: integrationConfigKey,
+                    configValue: payload,
+                });
+            }
 
             // Implementing append logic for repositories
             if (
@@ -244,6 +289,7 @@ export class IntegrationConfigService implements IIntegrationConfigService {
                 );
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }
@@ -292,7 +338,11 @@ export class IntegrationConfigService implements IIntegrationConfigService {
             // If it's not an array, return it as an object
             return { ...data.configValue } as T;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findIntegrationConfigFormatted failed',
+                context: 'IntegrationConfigService',
+                error,
+            });
             throw error;
         }
     }

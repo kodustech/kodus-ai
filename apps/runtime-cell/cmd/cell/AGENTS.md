@@ -37,7 +37,7 @@ The cell binary: the composition root of the cell agent ([architecture.md](../..
 
 ## Module map
 
-Files (19, tests apart): `claim_limits.go`, `config.go`, `disk.go`, `drivers.go`, `environment_bindings.go`, `host_seal.go`, `localpki.go`, `main.go`, `memory.go`, `microvm.go`, `preflight.go`, `preflight_network.go`, `register.go`, `roots.go`, `sandbox.go`, `serve.go`, `template.go`, `trust.go`, `wire.go`
+Files (21, tests apart): `claim_limits.go`, `config.go`, `disk.go`, `disk_warm.go`, `drivers.go`, `environment_bindings.go`, `host_seal.go`, `localpki.go`, `main.go`, `memory.go`, `microvm.go`, `preflight.go`, `preflight_network.go`, `register.go`, `roots.go`, `sandbox.go`, `serve.go`, `source_cache.go`, `template.go`, `trust.go`, `wire.go`
 
 Imports these Runtime modules:
 
@@ -46,6 +46,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/buildmirror`](../../internal/buildmirror/AGENTS.md)
 - [`apps/runtime-cell/internal/cellupdate`](../../internal/cellupdate/AGENTS.md)
 - [`apps/runtime-cell/internal/claimlimits`](../../internal/claimlimits/AGENTS.md)
+- [`apps/runtime-cell/internal/diskwarm`](../../internal/diskwarm/AGENTS.md)
 - [`apps/runtime-cell/internal/dockercli`](../../internal/dockercli/AGENTS.md)
 - [`apps/runtime-cell/internal/driver`](../../internal/driver/AGENTS.md)
 - [`apps/runtime-cell/internal/driver/fake`](../../internal/driver/fake/AGENTS.md)
@@ -57,6 +58,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/gitsource`](../../internal/gitsource/AGENTS.md)
 - [`apps/runtime-cell/internal/hostcheck`](../../internal/hostcheck/AGENTS.md)
 - [`apps/runtime-cell/internal/hubprotocol`](../../internal/hubprotocol/AGENTS.md)
+- [`apps/runtime-cell/internal/hubsource`](../../internal/hubsource/AGENTS.md)
 - [`apps/runtime-cell/internal/injector`](../../internal/injector/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation`](../../internal/isolation/AGENTS.md)
 - [`apps/runtime-cell/internal/isolation/vmsnap`](../../internal/isolation/vmsnap/AGENTS.md)
@@ -72,6 +74,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/preflight`](../../internal/preflight/AGENTS.md)
 - [`apps/runtime-cell/internal/preview`](../../internal/preview/AGENTS.md)
 - [`apps/runtime-cell/internal/protocol`](../../internal/protocol/AGENTS.md)
+- [`apps/runtime-cell/internal/sourcecache`](../../internal/sourcecache/AGENTS.md)
 - [`apps/runtime-cell/internal/tarball`](../../internal/tarball/AGENTS.md)
 - [`apps/runtime-cell/internal/telemetry`](../../internal/telemetry/AGENTS.md)
 - [`apps/runtime-cell/internal/tlsutil`](../../internal/tlsutil/AGENTS.md)

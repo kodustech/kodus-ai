@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -7,6 +7,7 @@ import {
     CLI_AUTH_SESSION_REPOSITORY_TOKEN,
     ICliAuthSessionRepository,
 } from '@libs/identity/domain/cli-auth/contracts/cli-auth-session.repository';
+import { isValidCodeChallenge } from '@libs/identity/domain/cli-auth/cli-login-proof';
 
 const SESSION_TTL_SECONDS = 10 * 60;
 const ALLOWED_LOOPBACK_HOSTS = new Set([
@@ -19,6 +20,8 @@ const ALLOWED_LOOPBACK_HOSTS = new Set([
 export interface InitiateCliLoginInput {
     port?: number;
     userAgent?: string;
+    codeChallenge?: string;
+    codeChallengeMethod?: string;
 }
 
 export interface InitiateCliLoginResult {
@@ -28,9 +31,10 @@ export interface InitiateCliLoginResult {
 }
 
 @Injectable()
-export class InitiateCliLoginUseCase
-    implements IUseCase<InitiateCliLoginInput, InitiateCliLoginResult>
-{
+export class InitiateCliLoginUseCase implements IUseCase<
+    InitiateCliLoginInput,
+    InitiateCliLoginResult
+> {
     constructor(
         @Inject(CLI_AUTH_SESSION_REPOSITORY_TOKEN)
         private readonly sessionRepository: ICliAuthSessionRepository,
@@ -40,6 +44,7 @@ export class InitiateCliLoginUseCase
     async execute(
         input: InitiateCliLoginInput,
     ): Promise<InitiateCliLoginResult> {
+        const codeChallenge = this.validateCodeChallenge(input);
         const state = randomBytes(32).toString('hex');
         const port = this.validatePort(input.port);
         const redirectUri = `http://127.0.0.1:${port}/callback`;
@@ -51,6 +56,7 @@ export class InitiateCliLoginUseCase
             expiresAt,
             redirectUri,
             userAgent: input.userAgent,
+            codeChallenge,
         });
 
         const frontendUrl =
@@ -67,13 +73,25 @@ export class InitiateCliLoginUseCase
         };
     }
 
-    private validatePort(port?: number): number {
+    /**
+     * The browser login only releases tokens to the process that opened it,
+     * which proves it with the verifier behind this challenge. A CLI that
+     * does not send one predates that check and has to be updated.
+     */
+    private validateCodeChallenge(input: InitiateCliLoginInput): string {
         if (
-            !port ||
-            !Number.isInteger(port) ||
-            port < 1024 ||
-            port > 65535
+            !isValidCodeChallenge(input.codeChallenge) ||
+            (input.codeChallengeMethod ?? 'S256') !== 'S256'
         ) {
+            throw new BadRequestException(
+                'This version of the Kodus CLI can no longer sign in through the browser. Update it (npm i -g @kodus/cli) and run `kodus auth login` again.',
+            );
+        }
+        return input.codeChallenge;
+    }
+
+    private validatePort(port?: number): number {
+        if (!port || !Number.isInteger(port) || port < 1024 || port > 65535) {
             throw new Error('Invalid loopback port');
         }
         return port;

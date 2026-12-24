@@ -1,4 +1,5 @@
 import { MACHINE_HOLDING_CLAIM_STATES } from '@libs/runtime/contracts/enums';
+import { isMachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import type { RuntimeBillingUsageReader } from '../domain/runtime-billing';
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
 
@@ -80,7 +81,7 @@ export class PgRuntimeUsageReportReader implements RuntimeUsageReportReader, Run
 
     async billingMachineTime(organizationId: string, start: Date, until: Date) {
         const result = await this.db.query(
-            `SELECT COALESCE(c.workload_memory_mb, c.memory_mb_boot) AS memory_mb,
+            `SELECT c.machine_size, COALESCE(c.workload_memory_mb, c.memory_mb_boot) AS memory_mb,
                     SUM(GREATEST(0, EXTRACT(EPOCH FROM (
                         LEAST($3::timestamptz, COALESCE(c.released_at,
                             CASE WHEN c.state = ANY($4::text[]) THEN c.hard_expires_at ELSE c.state_changed_at END))
@@ -88,11 +89,11 @@ export class PgRuntimeUsageReportReader implements RuntimeUsageReportReader, Run
                FROM runtime.runtime_claims c
                JOIN runtime.runtime_cells cell ON cell.cell_id = c.cell_id AND cell.owner = 'kodus'
               WHERE c.org_id = $1 AND c.admitted_at < $3 AND COALESCE(c.released_at, c.hard_expires_at) > $2
-              GROUP BY COALESCE(c.workload_memory_mb, c.memory_mb_boot)`,
+              GROUP BY c.machine_size, COALESCE(c.workload_memory_mb, c.memory_mb_boot)`,
             [organizationId, start, until, MACHINE_HOLDING_CLAIM_STATES],
             { timeoutMs: REPORT_QUERY_TIMEOUT_MS },
         );
-        return result.rows.map(row => ({ memoryMb: num(row.memory_mb), minutes: Number(row.minutes) }));
+        return result.rows.map(row => ({ size: isMachineSizePreset(row.machine_size) ? row.machine_size : null, memoryMb: num(row.memory_mb), minutes: Number(row.minutes) }));
     }
 
     async runsOfMonth(organizationId: string, window: { start: Date; end: Date }, filters: UsageReportFilters, limit: number) {

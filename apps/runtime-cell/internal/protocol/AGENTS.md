@@ -32,7 +32,7 @@ The types and constants are generated from `libs/runtime/protocol` (zod) and nev
 
 ## Module map
 
-Files (9, tests apart): `authored_files.go`, `codec.go`, `constants_gen.go`, `features.go`, `jsonschema.go`, `sandbox.go`, `strictjson.go`, `timestamp.go`, `types_gen.go`
+Files (10, tests apart): `authored_files.go`, `codec.go`, `constants_gen.go`, `features.go`, `jsonschema.go`, `login_codec.go`, `sandbox.go`, `strictjson.go`, `timestamp.go`, `types_gen.go`
 
 Imports these Runtime modules:
 

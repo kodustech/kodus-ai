@@ -15,6 +15,21 @@ import {
 } from '../interfaces/pipeline-observer.interface';
 import { PipelineStage } from '../interfaces/pipeline.interface';
 
+/**
+ * The pipeline metadata as it is logged. `lastExecution` is the whole previous
+ * run, with its decisions and the model's own justification text, and it would
+ * be repeated in every stage's log line: only its id is logged.
+ */
+export function logSafePipelineMetadata(
+    metadata: Record<string, any> | undefined,
+): Record<string, any> {
+    if (!metadata?.lastExecution) return { ...metadata };
+    return {
+        ...metadata,
+        lastExecution: { uuid: metadata.lastExecution.uuid },
+    };
+}
+
 type SkipDecision = 'EXECUTE_STAGE' | 'SKIP_STAGE' | 'ABORT_PIPELINE';
 
 /** The PR a code review pipeline works on, for the stall watchdog. */
@@ -131,7 +146,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
             context: PipelineExecutor.name,
             serviceName: PipelineExecutor.name,
             metadata: {
-                ...context?.pipelineMetadata,
+                ...logSafePipelineMetadata(context?.pipelineMetadata),
                 correlationId: (context as any)?.correlationId ?? null,
                 organizationAndTeamData:
                     (context as any)?.organizationAndTeamData ?? null,
@@ -169,7 +184,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
                     context: PipelineExecutor.name,
                     serviceName: PipelineExecutor.name,
                     metadata: {
-                        ...context?.pipelineMetadata,
+                        ...logSafePipelineMetadata(context?.pipelineMetadata),
                         stage: stage.stageName,
                         correlationId: (context as any)?.correlationId ?? null,
                         status: context.statusInfo,
@@ -246,7 +261,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
                     context: PipelineExecutor.name,
                     serviceName: PipelineExecutor.name,
                     metadata: {
-                        ...context?.pipelineMetadata,
+                        ...logSafePipelineMetadata(context?.pipelineMetadata),
                         stage: stage.stageName,
                         correlationId: (context as any)?.correlationId ?? null,
                         organizationAndTeamData:
@@ -288,7 +303,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
                     error: error,
                     metadata: {
                         correlationId: (context as any)?.correlationId ?? null,
-                        ...context?.pipelineMetadata,
+                        ...logSafePipelineMetadata(context?.pipelineMetadata),
                         stage: stage.stageName,
                         organizationAndTeamData:
                             (context as any)?.organizationAndTeamData ?? null,
@@ -320,7 +335,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
                     context: PipelineExecutor.name,
                     serviceName: PipelineExecutor.name,
                     metadata: {
-                        ...context?.pipelineMetadata,
+                        ...logSafePipelineMetadata(context?.pipelineMetadata),
                         stage: stage.stageName,
                         correlationId: (context as any)?.correlationId ?? null,
                         organizationAndTeamData:
@@ -348,7 +363,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
             context: PipelineExecutor.name,
             serviceName: PipelineExecutor.name,
             metadata: {
-                ...context?.pipelineMetadata,
+                ...logSafePipelineMetadata(context?.pipelineMetadata),
                 correlationId: (context as any)?.correlationId ?? null,
                 organizationAndTeamData:
                     (context as any)?.organizationAndTeamData ?? null,
@@ -437,7 +452,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
                 context: PipelineExecutor.name,
                 serviceName: PipelineExecutor.name,
                 metadata: {
-                    ...context?.pipelineMetadata,
+                    ...logSafePipelineMetadata(context?.pipelineMetadata),
                     stage: stage.stageName,
                     correlationId: (context as any)?.correlationId ?? null,
                     organizationAndTeamData:
@@ -455,7 +470,7 @@ export class PipelineExecutor<TContext extends PipelineContext> {
                 context: PipelineExecutor.name,
                 serviceName: PipelineExecutor.name,
                 metadata: {
-                    ...context?.pipelineMetadata,
+                    ...logSafePipelineMetadata(context?.pipelineMetadata),
                     stage: stage.stageName,
                     correlationId: (context as any)?.correlationId ?? null,
                     status: context.statusInfo,

@@ -8,7 +8,7 @@ import { EVIDENCE_STORE } from '../evidence/evidence.service';
 import type { EvidenceStore } from '../../shared/evidence/file-evidence-store';
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import { ORGANIZATION_PURGE_STORE, type OrganizationPurgeStore } from '../../shared/persistence/organization-purge';
-import type { CellDataPurger, ClaimReleaser, PublishRequester } from '../run/ports';
+import type { CellDataPurger, ClaimReleaser, PublishRequester, RunStreamPurger } from '../run/ports';
 import type { CommandStore } from '../../shared/persistence/pg-command-store';
 import { RunEngineService } from '../dbos/run-engine.service';
 import { PREVIEW_SERVICE } from '../preview/preview.service';
@@ -56,6 +56,8 @@ export const POOL_TARGET_SENDER = Symbol('POOL_TARGET_SENDER');
 /** Ends a claim through the hub (HubClaimReleaser): the organization purge releases the claims it finds live. */
 export const CLAIM_RELEASER = Symbol('CLAIM_RELEASER');
 export const CELL_DATA_PURGER = Symbol('CELL_DATA_PURGER');
+/** Removes an organization's Run stream files through the hub (HubRunStreamPurger): the organization purge's stream leg. */
+export const RUN_STREAM_PURGER = Symbol('RUN_STREAM_PURGER');
 /** The product's publish requests (AmqpPublishRequester): a Run says it is queued on the PR once enqueued. */
 export const RUN_PUBLISH_REQUESTER = Symbol('RUN_PUBLISH_REQUESTER');
 /** The cluster-wide PR lock (Postgres advisory locks in production). */
@@ -84,7 +86,7 @@ export interface CommandHandlerDeps {
     publisher?: PublishRequester;
     prSessions?: Pick<PullRequestSessions, 'forget'>;
     /** The organization purge: without its store and releaser that command is not handled (the consumer dead-letters it). */
-    organizationPurge?: { store: OrganizationPurgeStore; releaser: ClaimReleaser; evidence: Pick<EvidenceStore, 'deletePrefix'> | null; cells?: CellDataPurger | null };
+    organizationPurge?: { store: OrganizationPurgeStore; releaser: ClaimReleaser; evidence: Pick<EvidenceStore, 'deletePrefix' | 'deleteSources'> | null; cells?: CellDataPurger | null; streams?: RunStreamPurger | null };
     /** The suite engine: without it `runtime.suite.requested` is not handled (the consumer dead-letters it). */
     suites?: SuiteStarter;
     /** The suite runs a retry reads: with it and `suites`, `runtime.suite.retried` is handled too. */
@@ -123,7 +125,7 @@ export function runtimeCommandHandlers(deps: CommandHandlerDeps): CommandHandler
         ...(deps.catalog ? [new SuiteCatalogChangedHandler(deps.catalog)] : []),
         ...(deps.suiteSelection ? [new SuiteSelectionChangedHandler(deps.suiteSelection)] : []),
         ...(deps.suiteBaselineRequests ? [new SuiteBaselineSkippedHandler(deps.suiteBaselineRequests)] : []),
-        ...(deps.organizationPurge ? [new OrganizationPurgeRequestedHandler(engine, projection, deps.organizationPurge.store, deps.organizationPurge.releaser, deps.organizationPurge.evidence, deps.organizationPurge.cells ?? null)] : []),
+        ...(deps.organizationPurge ? [new OrganizationPurgeRequestedHandler(engine, projection, deps.organizationPurge.store, deps.organizationPurge.releaser, deps.organizationPurge.evidence, deps.organizationPurge.cells ?? null, deps.organizationPurge.streams ?? null)] : []),
     ];
 }
 
@@ -151,6 +153,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
         CLAIM_RELEASER,
         EVIDENCE_STORE,
         CELL_DATA_PURGER,
+        RUN_STREAM_PURGER,
         SUITE_RUNS,
         SUITE_SELECTION_STATE,
         SUITE_BASELINE_REQUESTS,
@@ -175,6 +178,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
         releaser: ClaimReleaser,
         evidence: EvidenceStore | null,
         cells: CellDataPurger,
+        streams: RunStreamPurger,
         suiteRuns: SuiteRetryRuns & LiveSuiteRuns & SuiteRunEnder,
         suiteSelection: SuiteSelectionWrites,
         suiteBaselineRequests: SuiteBaselineRequestWrites,
@@ -197,7 +201,7 @@ export const runtimeCommandHandlersProvider: FactoryProvider<CommandHandler[]> =
             previews,
             publisher,
             prSessions,
-            organizationPurge: { store: purgeStore, releaser, evidence, cells },
+            organizationPurge: { store: purgeStore, releaser, evidence, cells, streams },
             // The suite workflow is the engine's; a retry reads the runs it left.
             suites: { start: async (cmd) => (engine.startSuite ? engine.startSuite(cmd) : false) },
             suiteRuns,

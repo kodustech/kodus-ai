@@ -23,7 +23,7 @@ async function fixture(headFor: (prNumber: number) => PullRequestHead | null = (
     } as unknown as RuntimeGitPort;
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
-    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { getTypeIntegration: async () => PlatformType.GITHUB });
+    const enqueuer = new RuntimeRunEnqueuer(targets, outbox as any, { findTypeIntegration: async () => PlatformType.GITHUB });
     const useCase = new SimulateRuntimeRunUseCase(
         { get: async (org: string, id: string) => org === ORG && id === env.environmentId ? env : null } as any,
         realAuthorization([REPO]), await storeWith(...live), git,
@@ -107,7 +107,7 @@ describe('HTML §7 bounded past-PR simulation batch', () => {
         const { workflowType: _route, ...sample } = (f.outbox.rows[0] as any).payload.payload;
         const outbox = { create: jest.fn(), createBatch: jest.fn() };
         const targets = { record: jest.fn(), get: jest.fn() };
-        const enqueuer = new RuntimeRunEnqueuer(targets, outbox, { getTypeIntegration: async () => PlatformType.GITHUB });
+        const enqueuer = new RuntimeRunEnqueuer(targets, outbox, { findTypeIntegration: async () => PlatformType.GITHUB });
         const next = { ...sample, runId: randomUUID(), pullRequest: { ...sample.pullRequest, number: 483 } };
 
         for (const batch of [

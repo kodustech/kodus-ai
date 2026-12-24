@@ -1260,6 +1260,30 @@ describe('a recipe Kody writes (no recipe on the default branch, none inferred)'
             expect(again.steps.find((s) => s.name === 'recipe')?.detail).toMatch(/^written by Kody \(reused from the last setup that booted: it passes the checks at this commit, no model call\)/);
         });
 
+        // QA 2026-12-12: a recipe written before the repository had a server was reused after main added one, and booted without it.
+        it('asks Kody to check it again when the build inputs changed since it booted, and only then', async () => {
+            const store = new InMemoryEnvironmentSetupStore();
+            const rewritten = AUTHORED.replace('public: app', 'public: app\n    health: /health');
+            const a = answers(submitted, { status: 'submitted', recipe: rewritten, usage: { inputTokens: 900, outputTokens: 80 } }, { status: 'submitted', recipe: rewritten, reused: true, usage: { inputTokens: 0, outputTokens: 0 } });
+            await testSetupService({ envForSetup: () => fakeEnv().env }, store, { author: a.client }).run({ ...noRecipeCmd(), buildInputsDigest: 'a'.repeat(64) });
+            const changed = await testSetupService({ envForSetup: () => fakeEnv().env }, store, { author: a.client }).run({ ...at(NEW_SHA, SECOND), buildInputsDigest: 'b'.repeat(64) });
+            expect(a.calls[1]).toMatchObject({ sha: NEW_SHA, last: { recipe: AUTHORED }, inputsChanged: true });
+            expect(changed.recipe).toMatchObject({ content: rewritten });
+            expect(changed.steps.find((s) => s.name === 'recipe')?.detail).toMatch(/^written by Kody \(rewritten: the build inputs changed since the last recipe booted\)/);
+            // The same inputs at the next commit: answered as is again, no flag.
+            const THIRD = 'env-1:2026-10-31T10:00:00.000Z';
+            await testSetupService({ envForSetup: () => fakeEnv().env }, store, { author: a.client }).run({ ...at('e'.repeat(40), THIRD), buildInputsDigest: 'b'.repeat(64) });
+            expect(a.calls[2].inputsChanged).toBeUndefined();
+        });
+
+        it('a digest the product could not compute is never a change', async () => {
+            const store = new InMemoryEnvironmentSetupStore();
+            const a = answers(submitted, { status: 'submitted', recipe: AUTHORED, reused: true, usage: { inputTokens: 0, outputTokens: 0 } });
+            await testSetupService({ envForSetup: () => fakeEnv().env }, store, { author: a.client }).run({ ...noRecipeCmd(), buildInputsDigest: 'a'.repeat(64) });
+            await testSetupService({ envForSetup: () => fakeEnv().env }, store, { author: a.client }).run(at(NEW_SHA, SECOND));
+            expect(a.calls[1].inputsChanged).toBeUndefined();
+        });
+
         it('a recipe whose boot failed goes back to Kody with that failure, even at the same commit', async () => {
             const store = new InMemoryEnvironmentSetupStore();
             const fixed = AUTHORED.replace('public: app', 'public: app\n    health: /');
@@ -1395,6 +1419,22 @@ describe('blockerMessage', () => {
         );
         expect(causeLine('step failed:\n  WARN  GET https://nodejs.org/download/release/v24.14.0/SHASUMS256.txt error (ECONNRESET). Will retry')).toContain('nodejs.org');
         expect(causeLine('Progress: resolved 10, reused 0, downloaded 2')).toBeUndefined();
+    });
+
+    // Review of #2981, round 4: the stored text kept a header ("error during build:") and dropped the real error, which
+    // the page then could not show under "Full log" either. One rule now picks the cause for both.
+    it('keeps the real error of a long Vite build, not its header', () => {
+        const text = [
+            'compose_up: dockergvisor: build app',
+            ...Array.from({ length: 60 }, (_, i) => `#8 ${i}.0 transforming src/module-${i}.ts (${i * 3} modules)`),
+            '#8 3.4 error during build:',
+            '#8 3.4 Error: [vite]: Rollup failed to resolve import "lodash-es" from "src/main.ts".',
+            ...Array.from({ length: 30 }, (_, i) => `#8 3.4     at file:///app/node_modules/vite/dist/node/chunks/dep-${i}.js:${i}:1`),
+            'ERROR: failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1',
+        ].join('\n');
+        expect(text.length).toBeGreaterThan(BLOCKER_MESSAGE_MAX);
+        expect(causeLine(text)).toBe('Error: [vite]: Rollup failed to resolve import "lodash-es" from "src/main.ts".');
+        expect(blockerMessage(text)).toContain('Rollup failed to resolve import "lodash-es"');
     });
 
     it('takes no generic docker line for the cause', () => {

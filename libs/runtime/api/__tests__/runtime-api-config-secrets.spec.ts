@@ -1,5 +1,10 @@
 import { loadRuntimeApiConfig } from '../infrastructure/runtime-api.config';
 
+it('keeps the legacy worker contract unless the rollout switch is explicitly enabled', () => {
+    expect(loadRuntimeApiConfig({}).revisionCommands).toBe(false);
+    expect(loadRuntimeApiConfig({ API_RUNTIME_REVISION_COMMANDS: 'true' }).revisionCommands).toBe(true);
+});
+
 // The dev composes (docker-compose.dev.yml) default both HMAC secrets to
 // values that are public in the repo: a production API signing Run tokens
 // or evidence URLs with one lets anyone mint them (review 2026-11-14,

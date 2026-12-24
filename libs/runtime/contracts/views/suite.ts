@@ -44,7 +44,7 @@ export interface RuntimeSuiteFailureView {
     group: RuntimeSuiteFailureGroup;
     /** The classifier's class (`regression_unconfirmed`, `failed_unconfirmed`, `infra`, `pre_existing_changed`, ...). */
     detail: string;
-    /** Why a failure stayed unclassified: `infra`, `budget`, `mass_failure`, `timeout` or `not_run`. */
+    /** Why a failure stayed unclassified: `infra`, `budget`, `mass_failure`, `timeout`, `missing_on_main`, `missing_on_rerun` or `not_run`. */
     reason?: string;
     /** The last failed attempt's error on the PR, redacted and cut by the Runtime; absent when the run did not keep one. */
     error?: string;
@@ -191,7 +191,25 @@ export interface RuntimeEnvironmentSuiteView {
         shards?: number;
         gate: 'default' | 'strict';
         baseline: boolean;
+        /** Where the block was read: the repository's file, or the recipe the environment booted (saved in Kodus, inferred or written by Kody). */
+        source?: 'repository' | 'environment';
+        /** How the environment's recipe came to be, when it is not the repository's file: `submitted` (saved in Kodus), `inferred`, `authored`. */
+        origin?: 'repository' | 'inferred' | 'submitted' | 'authored';
+        /**
+         * `declared`: the recipe's `shards` and `batch` are applied (a committed or saved recipe); `automatic`: the engine sizes the hosts
+         * and the batches from the measured durations (no tuning keys, or a generated recipe whose keys are not applied).
+         */
+        tuning?: 'declared' | 'automatic';
+        /** The most hosts a run spreads over: the recipe's `shards` when applied, else the suite limit. */
+        maxHosts?: number;
+        /** `suite.batch` when applied: the most specs and the estimated seconds of work one runner command takes. */
+        batch?: { specs?: number; targetSeconds?: number };
+        /** `suite.timeout.spec` and `suite.timeout.shard`, in seconds, when the recipe sets them. */
+        specTimeoutSeconds?: number;
+        shardTimeoutSeconds?: number;
     };
+    /** What the measured spec durations say the recipe could change, with the numbers (libs/runtime/suite tuning.ts); absent: nothing to suggest. */
+    hints?: RuntimeSuiteTuningHintView[];
     /** The newest complete baseline run on main. */
     lastBaseline?: { sha: string; specs: number; passed: number; failed: number; finishedAt: string };
     /** What became of the newest baseline asked for, said when there is no baseline to show: absent when no template of the environment asked for one yet. `reason` is why it ended without a run. */
@@ -202,9 +220,20 @@ export interface RuntimeEnvironmentSuiteView {
         /** The shadow check stopped selection: `off` until a person resumes it, or the whole suite for the next `fullPrsLeft` pull requests. */
         brake?: { off: boolean; fullPrsLeft: number; miss?: { prNumber: number; specs: string[] } };
     };
-    /** Run on every push as a CI check: the environment's setting, else the deployment's default. */
-    ci: { enabled: boolean; source: 'environment' | 'deployment' };
+    /** Run on selected PR events as a CI check: the environment's setting, else the deployment's default. */
+    ci: { github?: boolean; enabled: boolean; source: 'environment' | 'deployment'; policy?: import('../suite-ci-events').SuiteCiPolicy; events?: import('../suite-ci-events').SuiteCiEvent[] };
 }
+
+/**
+ * One measured tuning hint (libs/runtime/suite `SuiteTuningHint`, declared here for the web build, held to it by suite-view.ts). The web
+ * writes the sentence and the YAML to paste.
+ */
+export type RuntimeSuiteTuningHintView =
+    | { kind: 'shards_ceiling'; shards: number; suggestedShards: number; atCeilingMinutes: number; atSuggestedMinutes: number }
+    | { kind: 'spec_cap'; longestSeconds: number; suggestedSeconds: number }
+    | { kind: 'host_start'; startSeconds: number; targetSeconds: number }
+    | { kind: 'batch_start'; batchSpecs: number; pullStartSeconds: number; suggestedSpecs: number }
+    | { kind: 'shard_cap'; longestSeconds: number; shardTimeoutSeconds: number; suggestedSeconds: number };
 
 /** One line of the usage report's e2e suite table. */
 export interface RuntimeSuiteUsageLine {

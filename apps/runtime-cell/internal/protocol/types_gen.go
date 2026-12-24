@@ -26,6 +26,7 @@ const (
 	MessageTypeClaimRenew      MessageType = "claim.renew"
 	MessageTypeClaimRelease    MessageType = "claim.release"
 	MessageTypeBrowserExplore  MessageType = "browser.explore"
+	MessageTypeSessionOpen     MessageType = "session.open"
 	MessageTypeProbeRun        MessageType = "probe.run"
 	MessageTypeExec            MessageType = "exec"
 	MessageTypeUpload          MessageType = "upload"
@@ -218,6 +219,13 @@ type RepoRef struct {
 	APIBase  string      `json:"apiBase"`
 }
 
+type ClaimAcquireBodyRepoSource string
+
+const (
+	ClaimAcquireBodyRepoSourceHub  ClaimAcquireBodyRepoSource = "hub"
+	ClaimAcquireBodyRepoSourceLink ClaimAcquireBodyRepoSource = "link"
+)
+
 type ExposeKind string
 
 const (
@@ -278,7 +286,18 @@ type ClaimAcquireBodyIdentity struct {
 }
 
 type ClaimAcquireBodyReposItem struct {
-	Alias     string  `json:"alias"`
+	Alias            string                      `json:"alias"`
+	Repo             RepoRef                     `json:"repo"`
+	Sha              string                      `json:"sha"`
+	RepoToken        *string                     `json:"repoToken,omitempty"`
+	RepoSource       *ClaimAcquireBodyRepoSource `json:"repoSource,omitempty"`
+	RepoSourceSha256 *string                     `json:"repoSourceSha256,omitempty"`
+	RepoSourceSize   *int64                      `json:"repoSourceSize,omitempty"`
+	RepoSourceURL    *string                     `json:"repoSourceUrl,omitempty"`
+}
+
+type ClaimAcquireBodySubmodulesItem struct {
+	Path      string  `json:"path"`
 	Repo      RepoRef `json:"repo"`
 	Sha       string  `json:"sha"`
 	RepoToken string  `json:"repoToken"`
@@ -290,6 +309,7 @@ const (
 	ClaimAcquireBodyEnvironmentBindingsItemConsumerSuite ClaimAcquireBodyEnvironmentBindingsItemConsumer = "suite"
 	ClaimAcquireBodyEnvironmentBindingsItemConsumerProbe ClaimAcquireBodyEnvironmentBindingsItemConsumer = "probe"
 	ClaimAcquireBodyEnvironmentBindingsItemConsumerApp   ClaimAcquireBodyEnvironmentBindingsItemConsumer = "app"
+	ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin ClaimAcquireBodyEnvironmentBindingsItemConsumer = "login"
 )
 
 type ClaimAcquireBodyEnvironmentBindingsItem struct {
@@ -300,6 +320,7 @@ type ClaimAcquireBodyEnvironmentBindingsItem struct {
 	Header   *string                                         `json:"header,omitempty"`
 	Scheme   *string                                         `json:"scheme,omitempty"`
 	Service  *string                                         `json:"service,omitempty"`
+	EmailRef *string                                         `json:"emailRef,omitempty"`
 }
 
 type ClaimAcquireBodySecretsItem struct {
@@ -350,7 +371,11 @@ type ClaimAcquireBody struct {
 	Sha                 string                                    `json:"sha"`
 	Consumer            Consumer                                  `json:"consumer"`
 	Repo                RepoRef                                   `json:"repo"`
-	RepoToken           string                                    `json:"repoToken"`
+	RepoToken           *string                                   `json:"repoToken,omitempty"`
+	RepoSource          *ClaimAcquireBodyRepoSource               `json:"repoSource,omitempty"`
+	RepoSourceSha256    *string                                   `json:"repoSourceSha256,omitempty"`
+	RepoSourceSize      *int64                                    `json:"repoSourceSize,omitempty"`
+	RepoSourceURL       *string                                   `json:"repoSourceUrl,omitempty"`
 	Expose              []Expose                                  `json:"expose"`
 	HardExpiresAt       string                                    `json:"hardExpiresAt"`
 	LeaseExpiresAt      *string                                   `json:"leaseExpiresAt,omitempty"`
@@ -365,6 +390,7 @@ type ClaimAcquireBody struct {
 	Canaries            []ClaimAcquireBodyCanariesItem            `json:"canaries,omitempty"`
 	Identity            *ClaimAcquireBodyIdentity                 `json:"identity,omitempty"`
 	Repos               []ClaimAcquireBodyReposItem               `json:"repos,omitempty"`
+	Submodules          []ClaimAcquireBodySubmodulesItem          `json:"submodules,omitempty"`
 	EnvironmentBindings []ClaimAcquireBodyEnvironmentBindingsItem `json:"environmentBindings,omitempty"`
 	BindingToken        *string                                   `json:"bindingToken,omitempty"`
 	Secrets             []ClaimAcquireBodySecretsItem             `json:"secrets,omitempty"`
@@ -635,6 +661,7 @@ type BrowserProbeViewport struct {
 
 type BrowserExploreRequest struct {
 	Target    *ProbeTarget         `json:"target,omitempty"`
+	Role      *string              `json:"role,omitempty"`
 	Steps     []BrowserExploreStep `json:"steps"`
 	Viewport  BrowserProbeViewport `json:"viewport"`
 	TimeoutMs int64                `json:"timeoutMs"`
@@ -643,6 +670,32 @@ type BrowserExploreRequest struct {
 type BrowserExploreBody struct {
 	StepID  string                `json:"stepId"`
 	Request BrowserExploreRequest `json:"request"`
+}
+
+type LoginStep struct {
+	Goto    *string  `json:"goto,omitempty"`
+	Click   *string  `json:"click,omitempty"`
+	Fill    []string `json:"fill,omitempty"`
+	Press   *string  `json:"press,omitempty"`
+	WaitFor *string  `json:"waitFor,omitempty"`
+}
+
+type LoginScript struct {
+	Steps    []LoginStep `json:"steps"`
+	SignedIn string      `json:"signedIn"`
+}
+
+type SessionOpenRequest struct {
+	Role      string               `json:"role"`
+	Script    LoginScript          `json:"script"`
+	Target    *ProbeTarget         `json:"target,omitempty"`
+	Viewport  BrowserProbeViewport `json:"viewport"`
+	TimeoutMs int64                `json:"timeoutMs"`
+}
+
+type SessionOpenBody struct {
+	StepID  string             `json:"stepId"`
+	Request SessionOpenRequest `json:"request"`
 }
 
 type HTTPMethod string
@@ -1330,6 +1383,43 @@ type BrowserExploreResult struct {
 	Truncated        bool                         `json:"truncated"`
 }
 
+type SessionOpenStatus string
+
+const (
+	SessionOpenStatusOpen   SessionOpenStatus = "open"
+	SessionOpenStatusFailed SessionOpenStatus = "failed"
+)
+
+type SessionOpenResultCarriesItem string
+
+const (
+	SessionOpenResultCarriesItemCookies       SessionOpenResultCarriesItem = "cookies"
+	SessionOpenResultCarriesItemAuthorization SessionOpenResultCarriesItem = "authorization"
+)
+
+type SessionFailureCode string
+
+const (
+	SessionFailureCodeCredentialUnavailable SessionFailureCode = "credential_unavailable"
+	SessionFailureCodePlaceholderRefused    SessionFailureCode = "placeholder_refused"
+	SessionFailureCodeLoginPage             SessionFailureCode = "login_page"
+	SessionFailureCodeFieldMissing          SessionFailureCode = "field_missing"
+	SessionFailureCodeNotAPasswordField     SessionFailureCode = "not_a_password_field"
+	SessionFailureCodeStepFailed            SessionFailureCode = "step_failed"
+	SessionFailureCodeNotSignedIn           SessionFailureCode = "not_signed_in"
+	SessionFailureCodeTimeout               SessionFailureCode = "timeout"
+	SessionFailureCodeRunnerFailed          SessionFailureCode = "runner_failed"
+	SessionFailureCodeUnavailable           SessionFailureCode = "unavailable"
+)
+
+type SessionOpenResult struct {
+	Status     SessionOpenStatus              `json:"status"`
+	Carries    []SessionOpenResultCarriesItem `json:"carries,omitempty"`
+	Code       *SessionFailureCode            `json:"code,omitempty"`
+	Step       *int64                         `json:"step,omitempty"`
+	DurationMs int64                          `json:"durationMs"`
+}
+
 type StepResultBodyBrowserRefusal string
 
 const (
@@ -1404,6 +1494,7 @@ type StepResultBody struct {
 	Probe              *ProbeResult                  `json:"probe,omitempty"`
 	Services           []StepResultBodyServicesItem  `json:"services,omitempty"`
 	BrowserExploration *BrowserExploreResult         `json:"browserExploration,omitempty"`
+	Session            *SessionOpenResult            `json:"session,omitempty"`
 	BrowserRefusal     *StepResultBodyBrowserRefusal `json:"browserRefusal,omitempty"`
 	Sandbox            *SandboxResult                `json:"sandbox,omitempty"`
 	Snapshot           *StepResultBodySnapshot       `json:"snapshot,omitempty"`
@@ -1449,6 +1540,7 @@ type ImageBakeFailedBody struct {
 	Sha           string                    `json:"sha"`
 	RefsDigest    *string                   `json:"refsDigest,omitempty"`
 	Reason        ImageBakeFailedBodyReason `json:"reason"`
+	Detail        *string                   `json:"detail,omitempty"`
 }
 
 type ImagePushedBodyImagesItem struct {
@@ -1618,6 +1710,8 @@ func newBody(t MessageType) (any, bool) {
 		return new(ClaimReleaseBody), true
 	case MessageTypeBrowserExplore:
 		return new(BrowserExploreBody), true
+	case MessageTypeSessionOpen:
+		return new(SessionOpenBody), true
 	case MessageTypeProbeRun:
 		return new(ProbeRunBody), true
 	case MessageTypeExec:
@@ -1709,6 +1803,8 @@ func bodyType(body any) (MessageType, bool) {
 		return MessageTypeClaimRelease, true
 	case BrowserExploreBody, *BrowserExploreBody:
 		return MessageTypeBrowserExplore, true
+	case SessionOpenBody, *SessionOpenBody:
+		return MessageTypeSessionOpen, true
 	case ProbeRunBody, *ProbeRunBody:
 		return MessageTypeProbeRun, true
 	case ExecBody, *ExecBody:

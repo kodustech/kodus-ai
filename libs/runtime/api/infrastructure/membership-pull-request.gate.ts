@@ -1,4 +1,4 @@
-import type { Repository } from 'typeorm';
+import { Raw, type Repository } from 'typeorm';
 
 import type { RuntimePullRequestGate } from '@libs/runtime-publish/domain/pull-request-observation-gate';
 
@@ -23,6 +23,19 @@ export class MembershipPullRequestGate implements RuntimePullRequestGate {
         private readonly environments: Pick<Repository<RuntimeEnvironmentModel>, 'exists'>,
         private readonly now: () => number = Date.now,
     ) {}
+
+    async shouldRecordPush(input: { organizationId: string; repositoryId: string; branch: string; defaultBranch: boolean }): Promise<boolean> {
+        if (input.defaultBranch && await this.shouldRecord(input)) return true;
+        return this.environments.exists({
+            where: {
+                organizationId: input.organizationId,
+                submittedRecipe: Raw(column => {
+                    const source = `(${column} -> 'gitSource')`;
+                    return `${source} ->> 'repositoryId' = :repo AND (${source} ->> 'branch' = :branch OR (:isDefault AND ${source} ->> 'branch' IS NULL))`;
+                }, { repo: input.repositoryId, branch: input.branch, isDefault: input.defaultBranch }),
+            },
+        });
+    }
 
     async shouldRecord(input: { organizationId: string; repositoryId: string }): Promise<boolean> {
         const key = `${input.organizationId}/${input.repositoryId}`;

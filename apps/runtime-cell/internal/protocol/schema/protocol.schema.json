@@ -48,6 +48,7 @@
             "claim.renew",
             "claim.release",
             "browser.explore",
+            "session.open",
             "probe.run",
             "exec",
             "upload",
@@ -554,6 +555,27 @@
           "minLength": 1,
           "maxLength": 8192
         },
+        "repoSource": {
+          "type": "string",
+          "enum": [
+            "hub",
+            "link"
+          ]
+        },
+        "repoSourceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "repoSourceSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483648
+        },
+        "repoSourceUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
+        },
         "expose": {
           "maxItems": 64,
           "type": "array",
@@ -832,10 +854,94 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 8192
+              },
+              "repoSource": {
+                "type": "string",
+                "enum": [
+                  "hub",
+                  "link"
+                ]
+              },
+              "repoSourceSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "repoSourceSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483648
+              },
+              "repoSourceUrl": {
+                "type": "string",
+                "maxLength": 2048,
+                "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
               }
             },
             "required": [
               "alias",
+              "repo",
+              "sha"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "submodules": {
+          "minItems": 1,
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^[^/\\\\\\x00]+(\\/[^/\\\\\\x00]+)*$"
+              },
+              "repo": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "github",
+                      "gitlab",
+                      "bitbucket",
+                      "azure_repos",
+                      "forgejo"
+                    ]
+                  },
+                  "fullName": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 512,
+                    "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+)(\\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+))+$"
+                  },
+                  "apiBase": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^(https:\\/\\/(?:[A-Za-z0-9-]+\\.)*[A-Za-z][A-Za-z0-9-]*|http:\\/\\/(localhost|127\\.0\\.0\\.1|[A-Za-z0-9-]+))(:[0-9]{1,5})?(\\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+))*\\/?$"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "fullName",
+                  "apiBase"
+                ],
+                "additionalProperties": false
+              },
+              "sha": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "repoToken": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              }
+            },
+            "required": [
+              "path",
               "repo",
               "sha",
               "repoToken"
@@ -855,7 +961,8 @@
                 "enum": [
                   "suite",
                   "probe",
-                  "app"
+                  "app",
+                  "login"
                 ]
               },
               "name": {
@@ -883,6 +990,11 @@
               "service": {
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$"
+              },
+              "emailRef": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
               }
             },
             "required": [
@@ -1071,7 +1183,6 @@
         "sha",
         "consumer",
         "repo",
-        "repoToken",
         "expose",
         "hardExpiresAt"
       ],
@@ -1996,6 +2107,10 @@
               ],
               "additionalProperties": false
             },
+            "role": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
             "steps": {
               "minItems": 1,
               "maxItems": 10,
@@ -2141,6 +2256,189 @@
           },
           "required": [
             "steps",
+            "viewport",
+            "timeoutMs"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "stepId",
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "session.open": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "role": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
+            "script": {
+              "type": "object",
+              "properties": {
+                "steps": {
+                  "minItems": 2,
+                  "maxItems": 12,
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "goto": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "pattern": "^\\/([^/\\\\][^\\\\]*)?$"
+                          }
+                        },
+                        "required": [
+                          "goto"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "click": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          }
+                        },
+                        "required": [
+                          "click"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "fill": {
+                            "type": "array",
+                            "prefixItems": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024
+                              },
+                              {
+                                "type": "string",
+                                "maxLength": 8192
+                              }
+                            ],
+                            "items": false,
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        },
+                        "required": [
+                          "fill"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "press": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          }
+                        },
+                        "required": [
+                          "press"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "waitFor": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          }
+                        },
+                        "required": [
+                          "waitFor"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "signedIn": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "steps",
+                "signedIn"
+              ],
+              "additionalProperties": false
+            },
+            "target": {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "service",
+                "port"
+              ],
+              "additionalProperties": false
+            },
+            "viewport": {
+              "type": "object",
+              "properties": {
+                "width": {
+                  "type": "integer",
+                  "minimum": 200,
+                  "maximum": 4096
+                },
+                "height": {
+                  "type": "integer",
+                  "minimum": 200,
+                  "maximum": 4096
+                }
+              },
+              "required": [
+                "width",
+                "height"
+              ],
+              "additionalProperties": false
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 45000
+            }
+          },
+          "required": [
+            "role",
+            "script",
             "viewport",
             "timeoutMs"
           ],
@@ -4405,6 +4703,59 @@
           ],
           "additionalProperties": false
         },
+        "session": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "failed"
+              ]
+            },
+            "carries": {
+              "maxItems": 2,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "cookies",
+                  "authorization"
+                ]
+              }
+            },
+            "code": {
+              "type": "string",
+              "enum": [
+                "credential_unavailable",
+                "placeholder_refused",
+                "login_page",
+                "field_missing",
+                "not_a_password_field",
+                "step_failed",
+                "not_signed_in",
+                "timeout",
+                "runner_failed",
+                "unavailable"
+              ]
+            },
+            "step": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120000
+            }
+          },
+          "required": [
+            "status",
+            "durationMs"
+          ],
+          "additionalProperties": false
+        },
         "browserRefusal": {
           "type": "string",
           "enum": [
@@ -4845,6 +5196,11 @@
             "cleanup_pending",
             "error"
           ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
         }
       },
       "required": [

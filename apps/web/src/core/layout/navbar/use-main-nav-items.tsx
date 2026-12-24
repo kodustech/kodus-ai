@@ -18,8 +18,7 @@ import {
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
 import { isListedTo, isLockedFor } from "src/core/config/feature-flags";
 import { useKodusCreditBalance } from "src/features/ee/byok/_hooks/use-kodus-credit-balance";
-import { isCockpitTierAllowed } from "src/features/ee/cockpit/_helpers/tier-policy";
-import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
+import { useFeatureGates } from "src/features/ee/subscription/_hooks/use-feature-gates";
 
 const BETA_BADGE = (
     <span className="bg-secondary-light/15 text-secondary-light rounded-full px-1.5 py-px text-[10px] font-semibold tracking-wide uppercase">
@@ -60,7 +59,7 @@ export type MainNavItem = {
  * own groups (code review, organization).
  */
 export const useMainNavItems = () => {
-    const subscription = useSubscriptionContext();
+    const gates = useFeatureGates();
 
     const canReadPullRequests = usePermission(
         Action.Read,
@@ -134,9 +133,7 @@ export const useMainNavItems = () => {
                 // layout.tsx), so the nav item shows a lock instead of hiding.
                 visible: true,
                 icon: GaugeIcon,
-                badge: isCockpitTierAllowed(
-                    subscription.license,
-                ) ? undefined : (
+                badge: gates.cockpit ? undefined : (
                     <LockIcon className="size-3.5" />
                 ),
             },
@@ -236,11 +233,7 @@ export const useMainNavItems = () => {
 
         return items;
     }, [
-        subscription.license.valid,
-        subscription.license.subscriptionStatus,
-        "planType" in subscription.license
-            ? subscription.license.planType
-            : undefined,
+        gates.cockpit,
         canReadPlugins,
         canReadSecurityScans,
         deepScan,

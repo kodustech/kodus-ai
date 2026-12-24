@@ -166,6 +166,29 @@ describe('the perRun host workflow', () => {
         expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
     });
 
+    // The worker never compares a Run's two sides on machines of different cell bases (a pool apply between their hosts):
+    // it reads which base each host was made from on the host row.
+    it.each([
+        ['from the environment template built on it', 'kodus-env-a1-b2-c3'],
+        ['booted from it cold', null],
+    ])("records on the host row the cell base its machine runs, %s", async (_how, template) => {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor', template });
+        w.runEndsAt(w.clock.t + 60_000);
+        await runPerRunHost(w.input, w.deps);
+        expect((await w.store.host(w.hostId))?.cellBase).toBe('kodus-cell-r42-gvisor');
+    });
+
+    it('records the cell base of the replacement host too, and none for a provider without one', async () => {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor', registersByHost: [null, 20_000] });
+        w.runEndsAt(w.clock.t + 3_600_000);
+        await runPerRunHost(w.input, w.deps);
+        expect((await w.store.host(`${w.hostId}-r1`))?.cellBase).toBe('kodus-cell-r42-gvisor');
+        const fake = world();
+        fake.runEndsAt(fake.clock.t + 60_000);
+        await runPerRunHost(fake.input, fake.deps);
+        expect((await fake.store.host(fake.hostId))?.cellBase ?? null).toBeNull();
+    });
+
     // A Run asked while its environment's template is still being built used to boot a second host from the cell base
     // and fail `environment_not_prepared` (two cells, neither with a prepared image): now its host waits for the template.
     describe('a Run asked while the environment template is being built', () => {
@@ -261,6 +284,88 @@ describe('the perRun host workflow', () => {
             w.runEndsAt(w.clock.t + 60_000);
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
             expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
+
+        it("the environment's own setup failure from before this Run (nothing building) ends the demand `template_failed` at once: no cold host that could never pass", async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            await templates.fail(key, 'bake_failed:boot:command_failed: npm start exited 1', 'setup-1');
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const asked = w.clock.t;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_failed');
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
+            expect(w.clock.t - asked).toBeLessThan(60_000);
+        });
+
+        // The stop puts `retries_stopped:<n>:` in front of the build's own failure: the third bake failure, and a setup the
+        // product refused (stopped at its first). Both are the environment's own, and a cold host could not pass either.
+        it.each([
+            ['the third bake failure', ['bake_failed:a', 'bake_failed:b', 'bake_failed:boot:command_failed: npm start exited 1'], 'retries_stopped:3:bake_failed:'],
+            ['a setup the product refused', ['setup_refused:token_unavailable'], 'retries_stopped:1:setup_refused:'],
+        ])("%s, stored behind its stop, ends the demand `template_failed` at once with no host made", async (_name, failures, stored) => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            for (const [i, f] of failures.entries()) {
+                if (i > 0) await templates.begin({ ...key, name: `kodus-env-built-${i + 1}`, setupHostId: `setup-${i + 1}` });
+                await templates.fail(key, f, `setup-${i + 1}`);
+            }
+            expect(templates.rows[0].failure).toBe(`retries_stopped:${failures.length}:${failures[failures.length - 1]}`);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+        });
+
+        // The cell's image bake failed after the setup was Ready (cell.seal nack): Kodus's failure, never the environment's. Stored as
+        // `image_bake_failed:<reason>`, or, before that word existed, as `bake_failed:<the cell's reason>`.
+        it.each([
+            ['image_bake_failed:error: bake volume logs_data'],
+            ['bake_failed:error: bake volume logs_data'],
+            ['bake_failed:timeout'],
+            ['retries_stopped:3:bake_failed:cleanup_pending@template'],
+        ])('a platform bake failure (%s) from before the Run boots a Run whose pair shares one host cold, never `template_failed`', async (failure) => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            await templates.fail(key, failure, 'setup-1');
+            w.runEndsAt(w.clock.t + 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'served' });
+            expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
+        });
+
+        it('a platform bake failure ends a Run split per side `template_unavailable` (a cold side cannot pass alone), with an alarm and the breaker untouched', async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null, boundKey: 'run:org-a/r-1/pr' });
+            const logged: Array<{ msg: string; fields: Record<string, unknown> }> = [];
+            w.deps.log = (msg, fields) => void logged.push({ msg, fields });
+            const templates = await building(w);
+            await templates.fail(key, 'image_bake_failed:error', 'setup-1');
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_unavailable' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_unavailable');
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
+            expect(logged).toContainEqual({ msg: 'fleet.host.template_unavailable', fields: expect.objectContaining({ boundKey: 'run:org-a/r-1/pr', failure: 'image_bake_failed:error' }) });
+            // One alarm per failed build (template.bake_failed), never one per host of every Run that waits on it.
+            expect(logged.find((l) => l.msg === 'fleet.host.template_unavailable')?.fields).not.toHaveProperty('alarm');
+        });
+
+        it('a platform bake failure while the Run waits ends a split Run `template_unavailable`, and a blocked setup still ends it `template_failed`', async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null, boundKey: 'run:org-a/r-1/base' });
+            const templates = await building(w);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const sleep = w.deps.sleep;
+            const asked = w.clock.t;
+            w.deps.sleep = async (ms) => {
+                await sleep(ms);
+                if (w.clock.t - asked >= 5 * 60_000) await templates.fail(key, 'image_bake_failed:timeout', 'setup-1');
+            };
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_unavailable' });
+
+            const blocked = world({ provider: 'agent37', base: BASE, template: null, boundKey: 'run:org-a/r-1/base' });
+            const t2 = await building(blocked);
+            await t2.fail(key, 'bake_failed:boot:command_failed: npm start exited 1', 'setup-1');
+            blocked.runEndsAt(blocked.clock.t + 60 * 60_000);
+            expect(await runPerRunHost(blocked.input, blocked.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
         });
 
         it("a suite shard's host does not wait for the template", async () => {

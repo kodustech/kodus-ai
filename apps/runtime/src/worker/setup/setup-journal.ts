@@ -35,7 +35,7 @@ export class SetupJournal {
     constructor(
         private readonly rec: EnvironmentSetupRecord,
         private readonly step: SetupStepRunner,
-        private readonly deps: { now: () => Date; store: EnvironmentSetupStore; metrics?: RuntimeMetrics },
+        private readonly deps: { now: () => Date; store: EnvironmentSetupStore; metrics?: RuntimeMetrics; yieldTo?: readonly string[] },
     ) {}
 
     readonly clock = (): Promise<string> => this.step(`clock:${++this.clocks}`, async () => this.deps.now().toISOString());
@@ -46,7 +46,8 @@ export class SetupJournal {
         const ends = this.savedState === 'setting_up' && copy.state !== 'setting_up';
         this.savedState = copy.state;
         await this.step(`record:${++this.saves}`, async () => {
-            await this.deps.store.save(copy);
+            if (this.deps.yieldTo?.length) await this.deps.store.save(copy, { yieldTo: this.deps.yieldTo });
+            else await this.deps.store.save(copy);
             if (ends) countSetupOutcome(this.deps.metrics, copy);
         });
     };
@@ -63,7 +64,8 @@ export class SetupJournal {
         s.state = state;
         s.finishedAt = end;
         s.durationMs = Date.parse(end) - Date.parse(s.startedAt);
-        if (detail) s.detail = detail.slice(0, STEP_DETAIL_MAX);
+        // Head, cause line and tail, as a blocker keeps them: a build log names its cause near the end (review of #2981).
+        if (detail) s.detail = blockerMessage(detail, STEP_DETAIL_MAX);
         await this.save(this.rec);
     }
 

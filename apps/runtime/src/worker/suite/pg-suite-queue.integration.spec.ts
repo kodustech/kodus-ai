@@ -34,7 +34,7 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
         await pool.query('DELETE FROM runtime.runtime_suite_queue');
     });
 
-    const claim = (shard: number, now = T0, extra: { maxSpecs?: number; targetMs?: number; leaseMs?: number } = {}) => queue.claimNext({ organizationId: ORG, suiteRunId: RUN, shard, now, ...extra });
+    const claim = (shard: number, now = T0, extra: { maxSpecs?: number; targetMs?: number; leaseMs?: number; unknownMs?: number; sharedBy?: number } = {}) => queue.claimNext({ organizationId: ORG, suiteRunId: RUN, shard, now, ...extra });
 
     // Seeding the same run twice (a replayed workflow step) leaves the queue as it was.
     it('seeds a run once: a second seed adds nothing', async () => {
@@ -57,6 +57,17 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
         expect(first).toEqual(['s7', 's6', 's5']);
     });
 
+    // The end of the queue is shared: no shard takes the last minute of work while its siblings are about to ask.
+    it('takes at most its part of what is left when the queue is shared, never under the floor', async () => {
+        const seed = () => queue.seed(ORG, RUN, Array.from({ length: 8 }, (_, i) => entry(`s${i}`, 10_000)));
+        await seed();
+        expect(await claim(0, T0, { targetMs: 60_000, sharedBy: 2 })).toHaveLength(4); // 80 s left, 40 s each
+        expect(await claim(1, T0, { targetMs: 60_000, sharedBy: 4 })).toHaveLength(2); // 40 s left: the 15 s floor
+        await pool.query('DELETE FROM runtime.runtime_suite_queue');
+        await seed();
+        expect(await claim(0, T0, { targetMs: 60_000, sharedBy: 1 })).toHaveLength(6); // never over the target
+    });
+
     // A spec red on the previous push is handed out before a longer one (the risk-first order of the design).
     it('hands out a higher priority before a longer spec', async () => {
         await queue.seed(ORG, RUN, [entry('long', 100_000), entry('redBefore', 1_000, 0)]);
@@ -67,6 +78,13 @@ const entry = (spec: string, estMs: number | undefined, priority: 0 | 1 | 2 = 2)
     it('pulls one spec at a time when nothing is estimated', async () => {
         await queue.seed(ORG, RUN, [entry('a', undefined), entry('b', undefined), entry('c', undefined)]);
         expect(await claim(0)).toHaveLength(1);
+    });
+
+    // A recipe that names suite.batch.specs gets that count from the first run, before anything is measured (batchSize unknownMs).
+    it('takes the named count of unestimated specs when an unknown estimate weighs nothing', async () => {
+        await queue.seed(ORG, RUN, [entry('a', undefined), entry('b', undefined), entry('c', undefined), entry('d', undefined)]);
+        expect(await claim(0, T0, { maxSpecs: 3, unknownMs: 0 })).toEqual(['a', 'b', 'c']);
+        expect(await claim(1, T0, { maxSpecs: 3, unknownMs: 0 })).toEqual(['d']);
     });
 
     // Many shards pulling at the same instant never get the same spec, and between them they get every spec.

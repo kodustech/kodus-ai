@@ -15,9 +15,5 @@ export const jwtConfigLoader = registerAs(
         refreshSecret: process.env.API_JWT_REFRESH_SECRET,
         refreshExpiresIn: (process.env.API_JWT_REFRESH_EXPIRES_IN ??
             DEFAULT_REFRESH_TOKEN_TTL) as StringValue,
-        helpdeskPrivateKey: process.env.API_JWT_PRIVATE_KEY?.replace(
-            /\\n/g,
-            '\n',
-        ),
     }),
 );

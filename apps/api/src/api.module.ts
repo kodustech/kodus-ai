@@ -7,6 +7,7 @@ import { FeatureGateModule } from '@libs/feature-gate/modules/feature-gate.modul
 import { TelemetryModule } from '@libs/telemetry/modules/telemetry.module';
 import { AnalyticsWarehouseModule } from '@libs/ee/analytics-warehouse';
 import { CockpitModule } from '@libs/cockpit/modules/cockpit.module';
+import { CockpitTimelineModule } from '@libs/cockpit/modules/cockpit-timeline.module';
 import { AutomationModule } from '@libs/automation/modules/automation.module';
 import { CliReviewModule } from '@libs/cli-review/cli-review.module';
 import { CodeReviewConfigurationModule } from '@libs/code-review/modules/code-review-configuration.module';
@@ -122,6 +123,7 @@ import { SandboxCapacityModule } from '@libs/sandbox/modules/sandbox-capacity.mo
 import { RuntimeSettingsController } from './controllers/runtime/runtime-settings.controller';
 import { RuntimeEntitlementController } from './controllers/runtime/runtime-entitlement.controller';
 import { RuntimeLlmGatewayController } from './controllers/runtime/runtime-llm-gateway.controller';
+import { RuntimeSourceTarballController } from './controllers/runtime/runtime-source-tarball.controller';
 import { RuntimePublicEvidenceController } from './controllers/runtime/runtime-public-evidence.controller';
 import { RuntimePullRequestRunsController } from './controllers/runtime/runtime-pull-request-runs.controller';
 import { TeamCliKeyRepositoriesController } from './controllers/runtime/team-cli-key-repositories.controller';
@@ -179,6 +181,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         TelemetryModule,
         FeatureGateModule,
         CockpitModule,
+        CockpitTimelineModule,
         CodeReviewSettingsLogModule,
         AutomationModule,
         CodeReviewConfigurationModule,
@@ -257,6 +260,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         RuntimeEntitlementController,
         SandboxCapacityController,
         RuntimeLlmGatewayController,
+        RuntimeSourceTarballController,
         RuntimePublicEvidenceController,
         RuntimePullRequestRunsController,
         TeamCliKeyRepositoriesController,

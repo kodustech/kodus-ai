@@ -52,6 +52,24 @@ describe('OrganizationPurgeRequestedHandler', () => {
         expect(purge.cordoned).toEqual(['org-a']);
     });
 
+    it("deletes the organization's staged source tarballs after its evidence, and a failure retries before any row goes", async () => {
+        const { projection, purge, engine, releaser } = setup();
+        const order: string[] = [];
+        const evidence = {
+            deletePrefix: jest.fn(async (p: string) => (order.push(`evidence:${p}`), 0)),
+            deleteSources: jest.fn(async (org: string) => (order.push(`sources:${org}`), 3)),
+        };
+        purge.rows.set('org-a', { runtime_runs: 1 });
+        await new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence).handle(command());
+        expect(order).toEqual(['evidence:org-a/', 'sources:org-a']);
+        expect(purge.rows.get('org-a')).toBeUndefined();
+
+        purge.rows.set('org-a', { runtime_runs: 1 });
+        evidence.deleteSources.mockRejectedValueOnce(new Error('s3 delete_objects failed: 503'));
+        await expect(new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence).handle(command())).rejects.toThrow('503');
+        expect(purge.rows.get('org-a')).toEqual({ runtime_runs: 1 });
+    });
+
     it('cancels the live Runs of the organization only and releases its claims, then deletes in the same delivery once they ended', async () => {
         const { projection, purge, handler, released, stopped } = setup();
         await projection.upsert('run-a', live('run-a', 'org-a'));
@@ -93,6 +111,54 @@ describe('OrganizationPurgeRequestedHandler', () => {
         jest.spyOn(evidence, 'deletePrefix').mockRejectedValue(new Error('s3 delete_objects failed: 503'));
         await expect(handler.handle(command())).rejects.toThrow('503');
         expect(purge.rows.get('org-a')).toEqual({ runtime_runs: 1 });
+    });
+
+    describe("the Run streams the hub keeps as files", () => {
+        it('asks for them once no Run or claim is live, before the evidence and the rows, and counts them in the summary', async () => {
+            const { projection, purge, engine, releaser } = setup();
+            const order: string[] = [];
+            const evidence = { deletePrefix: jest.fn(async () => (order.push('evidence'), 0)), deleteSources: jest.fn(async () => (order.push('sources'), 0)) };
+            const streams = { purge: jest.fn(async (org: string) => (order.push(`streams:${org}`), 4)) };
+            jest.spyOn(purge, 'deleteOrganization').mockImplementation(async () => (order.push('rows'), { deleted: {}, hostsKept: 0, snapshotsQueued: 0 }));
+            const handler = new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence, null, streams);
+            const logged: Array<Record<string, unknown>> = [];
+            jest.spyOn((handler as unknown as { logger: { log(l: Record<string, unknown>): void } }).logger, 'log').mockImplementation((l) => void logged.push(l));
+
+            await handler.handle(command());
+
+            expect(order).toEqual(['streams:org-a', 'evidence', 'sources', 'rows']);
+            expect(logged).toEqual([expect.objectContaining({ msg: 'organization_purge.done', runStreamFiles: 4 })]);
+        });
+
+        it('keeps the evidence and every row when the hub cannot be asked, so the retry finds them', async () => {
+            const { projection, purge, evidence, engine, releaser } = setup();
+            purge.rows.set('org-a', { runtime_runs: 1 });
+            await evidence.put(key('org-a', 'run-1'), '{}', 'application/json');
+            const streams = { purge: jest.fn(async () => Promise.reject(new Error('hub unreachable: ECONNRESET'))) };
+            await expect(new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence, null, streams).handle(command())).rejects.toThrow('hub unreachable');
+            expect(purge.rows.get('org-a')).toEqual({ runtime_runs: 1 });
+            expect(evidence.objects.size).toBe(1);
+        });
+
+        it('does not ask while a Run or a claim of the organization is still live', async () => {
+            const { projection, purge, evidence, engine, releaser } = setup();
+            engine.stop.mockImplementation(async () => 'stop');
+            await projection.upsert('run-a', live('run-a', 'org-a'));
+            const streams = { purge: jest.fn(async () => 0) };
+            await expect(new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence, null, streams).handle(command())).rejects.toBeInstanceOf(OrganizationPurgeNotReadyError);
+            expect(streams.purge).not.toHaveBeenCalled();
+        });
+
+        it('goes on, and says so, when the hub has no route for it yet', async () => {
+            const { projection, purge, evidence, engine, releaser } = setup();
+            purge.rows.set('org-a', { runtime_runs: 1 });
+            const handler = new OrganizationPurgeRequestedHandler(engine, projection, purge, releaser, evidence, null, { purge: async () => null });
+            const warned: Array<Record<string, unknown>> = [];
+            jest.spyOn((handler as unknown as { logger: { warn(l: Record<string, unknown>): void } }).logger, 'warn').mockImplementation((l) => void warned.push(l));
+            await handler.handle(command());
+            expect(purge.rows.get('org-a')).toBeUndefined();
+            expect(warned).toEqual([expect.objectContaining({ msg: 'organization_purge.run_streams_not_asked', organizationId: 'org-a' })]);
+        });
     });
 
     describe('the cells holding data at rest (D13)', () => {
@@ -175,9 +241,10 @@ describe('OrganizationPurgeRequestedHandler', () => {
         jest.spyOn(logger, 'log').mockImplementation((m) => logs.push(m));
         await evidence.put(key('org-a', 'run-1'), '{}', 'application/json');
         purge.rows.set('org-a', { runtime_runs: 2, runtime_run_events: 7 });
+        purge.snapshotsQueued = 3;
         await handler.handle(command());
         expect(logs).toEqual([
-            { msg: 'organization_purge.done', organizationId: 'org-a', reason: 'organization_deleted', rows: 9, tables: { runtime_runs: 2, runtime_run_events: 7 }, evidenceObjects: 1, poolsCordoned: 1, hostsKept: 0, cellsPurged: 0 },
+            { msg: 'organization_purge.done', organizationId: 'org-a', reason: 'organization_deleted', rows: 9, tables: { runtime_runs: 2, runtime_run_events: 7 }, evidenceObjects: 1, sourceObjects: 0, poolsCordoned: 1, hostsKept: 0, snapshotsQueued: 3, cellsPurged: 0 },
         ]);
     });
 

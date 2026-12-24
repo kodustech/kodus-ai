@@ -9,6 +9,10 @@ export const CODE_REVIEW_FEEDBACK_REPOSITORY_TOKEN = Symbol(
 );
 
 export interface ICodeReviewFeedbackRepository {
+    findReactionCounts(
+        organizationId: string,
+        suggestionIds: string[],
+    ): Promise<Pick<ICollectedReaction, 'suggestionId' | 'reactions'>[]>;
     bulkCreate(
         feedbacks: Omit<ICodeReviewFeedback, 'uuid'>[],
     ): Promise<CodeReviewFeedbackEntity[]>;
