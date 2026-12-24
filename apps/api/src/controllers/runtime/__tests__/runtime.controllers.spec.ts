@@ -163,6 +163,7 @@ import { RuntimeRunsController } from '../runtime-runs.controller';
 import { RuntimeKeptChecksController } from '../runtime-kept-checks.controller';
 import { KeepRuntimeCheckUseCase, ListRuntimeKeptChecksUseCase, RemoveRuntimeKeptCheckUseCase } from '@libs/runtime/api/application/use-cases/kept-checks.use-cases';
 import { RUNTIME_KEPT_CHECK_RESULTS_READER, RUNTIME_KEPT_CHECK_STORE } from '@libs/runtime/api/domain/ports';
+import { DeepScanGate } from '@libs/security-scan/application/deep-scan.gate';
 import { RuntimeSettingsController } from '../runtime-settings.controller';
 import { TeamCliKeyRepositoriesController } from '../team-cli-key-repositories.controller';
 import { InMemoryRunStreamStore } from '@libs/runtime/run/testing';
@@ -198,6 +199,8 @@ describe('Runtime controllers over HTTP', () => {
     let app: INestApplication;
     // The orgs Kody Runtime is released to (alpha track and flag); a test that takes one out puts it back.
     const releasedOrgs = new Set([ORG, OTHER_ORG]);
+    const deepScanOrgs = new Set<string>();
+    const deepScan = { isEnabledFor: async (org: string) => deepScanOrgs.has(org) };
     const release = runtimeReleaseGate((org) => !!org && releasedOrgs.has(org));
     const live = run({ state: 'testing' });
     // A Run of a repository repo admins are not assigned to.
@@ -285,6 +288,7 @@ describe('Runtime controllers over HTTP', () => {
             providers: [
                 PolicyGuard,
                 RuntimeReleaseGuard,
+                { provide: DeepScanGate, useValue: deepScan },
                 { provide: RUNTIME_RELEASE_GATE, useValue: release },
                 PermissionsAbilityFactory,
                 AuthorizationService,
@@ -982,6 +986,21 @@ describe('Runtime controllers over HTTP', () => {
         expect(audit.emit).toHaveBeenCalledWith('audit.cliKey', expect.objectContaining({ keyName: 'ci', actionType: 'edit', organizationAndTeamData: { organizationId: ORG, teamId: TEAM } }));
         // The old path is gone.
         await as('owner').put('/team-keys/k1/repositories').send({ repositoryIds: [REPO] }).expect(404);
+    });
+
+    it('PUT .../cli-keys/:keyId/repositories opens with the deep scan alone, whose release gate reads the list, and with neither product stays closed', async () => {
+        const path = `/teams/${TEAM}/cli-keys/k1/repositories`;
+        releasedOrgs.delete(ORG);
+        try {
+            await as('owner').put(path).send({ repositoryIds: [REPO] }).expect(404);
+            deepScanOrgs.add(ORG);
+            await as('owner').put(path).send({ repositoryIds: [REPO] }).expect(200);
+            // Every Runtime route stays closed.
+            await as('owner').get('/runtime/runs').expect(404);
+        } finally {
+            deepScanOrgs.delete(ORG);
+            releasedOrgs.add(ORG);
+        }
     });
 
     it("an environment's repositories: readers list them, only the org admin adds, changes or removes one, another org is 404", async () => {

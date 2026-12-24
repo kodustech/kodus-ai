@@ -12,17 +12,17 @@ import { checkRole } from '@libs/identity/infrastructure/adapters/services/permi
 import { ApiStandardResponses } from '../../docs/api-standard-responses.decorator';
 import { SetTeamCliKeyRepositoriesUseCase } from '../../use-cases/set-team-cli-key-repositories.use-case';
 import { SetTeamCliKeyRepositoriesDto } from './runtime.dto';
-import { RuntimeReleaseGuard } from './runtime-release.guard';
+import { KeyRepositoriesGuard } from './key-repositories.guard';
 import { TenantScopeGuard } from '../../guards/tenant-scope.guard';
 
-/** The repos a team CLI key reaches (ADR-057), in the URL family of the CLI key routes. A Runtime field: released with the Runtime. */
+/** The repos a team CLI key reaches (ADR-057), in the URL family of the CLI key routes. Open with the Runtime or the deep scan, which both read it. */
 @ApiTags('Team CLI Key')
 @ApiStandardResponses()
 @ApiBearerAuth('jwt')
 // A team named by the request is one of the session's organization.
 @UseGuards(TenantScopeGuard)
 @Controller('teams/:teamId/cli-keys')
-@UseGuards(RuntimeReleaseGuard, PolicyGuard)
+@UseGuards(KeyRepositoriesGuard, PolicyGuard)
 export class TeamCliKeyRepositoriesController {
     constructor(
         private readonly setRepositoriesUseCase: SetTeamCliKeyRepositoriesUseCase,

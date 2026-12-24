@@ -34,6 +34,8 @@ const UNGATED: Record<string, string> = {
     'RuntimeA2AController.card': 'A2A discovery card',
     // Answers the web whether to show the Runtime: the gate's own yes or no, never Runtime data. Gated, it would 404.
     'RuntimeEntitlementController.*': 'release decision itself',
+    // A key's repositories also serve the deep scan release gate: KeyRepositoriesGuard decides, open with either product.
+    'TeamCliKeyRepositoriesController.*': 'Runtime or deep scan release decision',
     // The image of an already published PR comment, fetched by GitHub's camo with no login: the token is its only credential, and it lives no longer than the evidence.
     'RuntimePublicEvidenceController.*': 'public screenshot link of a published comment',
 };
