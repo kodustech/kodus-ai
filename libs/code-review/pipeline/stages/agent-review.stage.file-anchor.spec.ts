@@ -929,8 +929,8 @@ describe('a GitLab finding on removed lines', () => {
         const result = await run([finding(3, 4)], gitlab(PATCH_WITH_REMOVAL));
 
         expect(result.validSuggestionsByPR).toHaveLength(1);
-        expect(result.validSuggestionsByPR[0].suggestionContent).toContain(
-            `\`${FILE}:3\``,
+        expect(result.validSuggestionsByPR[0].suggestionContent).toBe(
+            `\`${FILE}:3\` — the stock is no longer restored on a failed payment`,
         );
         expect(result.validSuggestions ?? []).toEqual([]);
     });
