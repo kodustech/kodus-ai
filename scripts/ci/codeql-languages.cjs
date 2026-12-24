@@ -4,6 +4,7 @@ const all = ['actions', 'javascript-typescript', 'python'];
 function languages(files) {
     const selected = new Set();
     for (const file of files) {
+        const matches = new Set();
         if (
             /^\.github\/(codeql\/|workflows\/codeql\.yml$)|^scripts\/ci\/codeql-languages\.cjs$/.test(
                 file,
@@ -11,20 +12,22 @@ function languages(files) {
         )
             return all;
         if (/^\.github\/workflows\/|(^|\/)action\.ya?ml$/i.test(file))
-            selected.add('actions');
+            matches.add('actions');
         if (
             /\.(py[wix]?|ipynb)$|(^|\/)(pyproject\.toml|requirements[^/]*\.txt|setup\.cfg|Pipfile.*|poetry\.lock|uv\.lock)$/i.test(
                 file,
             )
         )
-            selected.add('python');
+            matches.add('python');
         if (
             /\.[cm]?[jt]sx?$|\.(html?|vue|svelte|astro|json|es6|es)$/i.test(
                 file,
             ) ||
             /(^|\/)(pnpm-.*\.yaml|yarn\.lock)$/.test(file)
         )
-            selected.add('javascript-typescript');
+            matches.add('javascript-typescript');
+        if (!matches.size) return all;
+        for (const language of matches) selected.add(language);
     }
     // An unrecognized diff must never disable scanning.
     return selected.size ? [...selected] : all;

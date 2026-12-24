@@ -1,6 +1,29 @@
 // Pass one or more complete runs of downloaded jest-results-* artifacts:
 // node scripts/ci/jest-timings.cjs /tmp/runs/*/jest-results-*/jest-results.json > scripts/ci/jest-timings.json
 const fs = require('node:fs');
+const path = require('node:path');
+
+function repoPath(input) {
+    const file = input.replaceAll('\\', '/');
+    if (file.split('/').includes('..')) throw new Error('Invalid Jest path');
+    const normalized = path.posix.normalize(file);
+    const root = process.cwd().replaceAll('\\', '/') + '/';
+    const name = normalized.startsWith(root)
+        ? normalized.slice(root.length)
+        : path.win32.isAbsolute(file)
+          ? normalized.replace(/^.*\/kodus-ai\//, '')
+          : normalized;
+    if (
+        !name ||
+        name === '.' ||
+        name.endsWith('/') ||
+        path.win32.isAbsolute(name) ||
+        name.includes(':')
+    )
+        throw new Error('Invalid Jest path');
+    return name;
+}
+
 const history = new Map();
 const median = (values) => {
     values.sort((a, b) => a - b);
@@ -14,9 +37,9 @@ for (const file of process.argv.slice(2)) {
     for (const result of JSON.parse(fs.readFileSync(file, 'utf8'))
         .testResults) {
         if (result.status !== 'passed') continue;
-        const name = result.name.split('kodus-ai/').at(-1);
+        const name = repoPath(result.name);
         const ms = result.endTime - result.startTime;
-        if (name.startsWith('/') || !Number.isFinite(ms) || ms <= 0)
+        if (!Number.isFinite(ms) || ms <= 0)
             throw new Error('Invalid Jest result');
         if (!history.has(name)) history.set(name, []);
         history.get(name).push(ms);

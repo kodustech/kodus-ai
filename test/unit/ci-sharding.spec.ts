@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const Sequencer = require('../../scripts/ci/jest-sequencer.cjs');
@@ -96,10 +98,58 @@ describe('CI shard planning', () => {
         for (const files of [
             [],
             ['unknown'],
+            ['apps/web/page.tsx', 'scripts/build.sh'],
             ['.github/workflows/codeql.yml'],
             ['scripts/ci/codeql-languages.cjs'],
         ])
-            expect(languages(files)).toHaveLength(3);
+            expect(languages(files)).toEqual([
+                'actions',
+                'javascript-typescript',
+                'python',
+            ]);
+    });
+
+    it('canonicalizes Jest timings and rejects paths outside the checkout', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'ci-timings-'));
+        const file = join(dir, 'report.json');
+        const run = (...names: string[]) => {
+            writeFileSync(
+                file,
+                JSON.stringify({
+                    testResults: names.map((name, i) => ({
+                        name,
+                        status: 'passed',
+                        startTime: 0,
+                        endTime: 1000 + i * 1000,
+                    })),
+                }),
+            );
+            return JSON.parse(
+                execFileSync(
+                    process.execPath,
+                    ['scripts/ci/jest-timings.cjs', file],
+                    { encoding: 'utf8', stdio: 'pipe' },
+                ),
+            );
+        };
+        try {
+            expect(
+                run(
+                    'C:\\work\\kodus-ai\\test\\a.spec.ts',
+                    './test/a.spec.ts',
+                    '/home/runner/work/kodus-ai/kodus-ai/test/a.spec.ts',
+                ).slow,
+            ).toEqual({ 'test/a.spec.ts': 2000 });
+            for (const invalid of [
+                'C:\\other\\a.spec.ts',
+                '/outside/test.ts',
+                '../test.ts',
+                'test\\..\\escape.ts',
+            ])
+                expect(() => run(invalid)).toThrow('Invalid Jest path');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     it('plans no mutation jobs without selectors and caps large diffs', () => {
