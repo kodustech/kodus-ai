@@ -9,7 +9,8 @@ import { isDeepScanDeniedPath } from './data-manifest';
  * A finding has places: where it ends (primary), the other sites folded into
  * it (occurrences) and the located steps of its attack path. A fix is
  * confirmed only when every required place is changed by the PR and the
- * changed line is quoted from the PR itself.
+ * changed line is quoted from the PR itself. Steps the PR left as they were
+ * are then read as merged, and the whole path must be judged closed too.
  */
 
 /** Hard cap of one file read; larger files are never sent to the model. */
@@ -33,7 +34,7 @@ export type FixCheckCode =
     | 'no-line'
     | 'no-access'
     | 'scan-owner-missing'
-    | 'assumption-needs-environment'
+    | 'path-open'
     | 'already-resolved-revert'
     | 'file-unchanged'
     | 'changed-after-merge';
@@ -80,6 +81,7 @@ export interface FixIssueFacts {
         attackPath?: Array<{
             file: string;
             line: number;
+            note?: string;
             located?: 'exact' | 'near' | 'unlocated';
         }>;
     };
@@ -220,6 +222,19 @@ export function placeWindows(
     };
 }
 
+/** The merged code of the whole attack path, step by step, and the change. */
+export interface PathWindows {
+    steps: Array<{
+        file: string;
+        line: number;
+        note?: string;
+        after: { from: number; text: string };
+    }>;
+    /** Steps with no line in this repository: what the scan said of them. */
+    elsewhere: string[];
+    change: string[];
+}
+
 /**
  * The model's quote is accepted only as a added row of this place's own hunk,
  * absent from the scanned file, present in the merged file, and no comment.
@@ -288,12 +303,77 @@ export interface CheckFixDeps {
         result: 'fixed' | 'unchanged' | 'uncertain';
         evidence: string;
     }>;
+    /** Whether the attack still works end to end once the change is in. */
+    askPath: (input: PathWindows) => Promise<{
+        result: 'fixed' | 'unchanged' | 'uncertain';
+        evidence: string;
+    }>;
     /** What went to the model, for the scan's data record. */
     noteSent?: (path: string, bytes: number) => Promise<void> | void;
     noteRefused?: (path: string) => Promise<void> | void;
 }
 
 const short = (ref: string) => ref.slice(0, 7);
+const quoted = (line: string) =>
+    maskCredentials(line.trim()).slice(0, MAX_QUOTE);
+
+/**
+ * Every located step as the merge left it. Undefined when one cannot be
+ * shown whole: a credential file, a failed read, or a file changed since.
+ */
+async function pathWindows(
+    deps: CheckFixDeps,
+    places: FixPlace[],
+    outcomes: ReadonlyMap<string, PlaceOutcome>,
+    keyOf: (p: FixPlace) => string,
+): Promise<PathWindows | undefined> {
+    const attack = deps.issue.evidence?.attackPath ?? [];
+    const steps: PathWindows['steps'] = [];
+    for (const place of places) {
+        const { verdict, code } = outcomes.get(keyOf(place))!;
+        if (
+            isDeepScanDeniedPath(place.file) ||
+            (verdict === 'not_confirmed' && code !== 'quote-not-in-change')
+        )
+            return undefined;
+        const after = await deps.read(deps.afterRef, place.file);
+        if (
+            !after.ok ||
+            (await deps.changedAfterMerge?.(place.file, after.text))
+        )
+            return undefined;
+        const window = windowAround(
+            after.text,
+            mapOldToNew(parseHunks(deps.patches.get(place.file)), place.line),
+            FALLBACK_CONTEXT_LINES,
+        );
+        await deps.noteSent?.(
+            place.file,
+            Buffer.byteLength(window.text, 'utf8'),
+        );
+        steps.push({
+            file: place.file,
+            line: place.line,
+            note: attack.find(
+                (s) => s.file === place.file && s.line === place.line,
+            )?.note,
+            after: window,
+        });
+    }
+    return {
+        steps,
+        elsewhere: attack
+            .filter((s) => s.located === 'unlocated')
+            .map((s) => `${s.file}: ${s.note ?? ''}`),
+        change: places
+            .flatMap((p) =>
+                touchingHunks(parseHunks(deps.patches.get(p.file)), p).map(
+                    (h) => h.text,
+                ),
+            )
+            .filter((text, i, all) => all.indexOf(text) === i),
+    };
+}
 
 export async function checkFixPlaces(
     deps: CheckFixDeps,
@@ -409,10 +489,7 @@ export async function checkFixPlaces(
             quoteIsInChange(answer.evidence, touching, before.text, after.text)
         ) {
             out.verdict = 'confirmed';
-            out.quote = maskCredentials(answer.evidence.trim()).slice(
-                0,
-                MAX_QUOTE,
-            );
+            out.quote = quoted(answer.evidence);
         } else {
             out.code = 'quote-not-in-change';
             out.reason = 'quote is not in the change';
@@ -446,14 +523,31 @@ export async function checkFixPlaces(
         });
     if (!failing.length && !pathUnchecked)
         return { verdict: 'confirmed', places: list, evidence };
-    if (!failing.length)
+    if (!failing.length) {
+        // The place it ends at is corrected and steps before it are as they
+        // were: read together, they say whether the attack still gets through.
+        const path = await pathWindows(deps, places, outcomes, keyOf);
+        const answer = path && (await deps.askPath(path));
+        if (
+            answer?.result === 'fixed' &&
+            evidence.some(({ quote }) => quote === quoted(answer.evidence))
+        )
+            return { verdict: 'confirmed', places: list, evidence };
         return {
             verdict: 'not_confirmed',
-            code: 'path-unchecked',
-            reason: 'path steps unchecked',
+            ...(path
+                ? {
+                      code: 'path-open' as const,
+                      reason: 'the line was corrected, but the rest of the attack path may still be open',
+                  }
+                : {
+                      code: 'path-unchecked' as const,
+                      reason: 'a step of the attack path could not be checked',
+                  }),
             places: list,
             evidence,
         };
+    }
 
     const reasonOf = (): { code: FixCheckCode; reason: string } => {
         const others = failing.filter((p) => p !== primary);

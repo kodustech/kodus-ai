@@ -9,6 +9,7 @@ import {
     touchingHunks,
     windowAround,
     type CheckFixDeps,
+    type PathWindows,
 } from './fix-verify';
 
 const patch = '@@ -10,2 +10,3 @@\n ctx\n-bad();\n+good();\n+more();';
@@ -126,6 +127,7 @@ describe('checkFixPlaces', () => {
                 : 'x\n'.repeat(9) + 'ctx\ngood();\nmore();',
         }),
         ask: async () => ({ result: 'fixed', evidence: 'good();' }),
+        askPath: async () => ({ result: 'uncertain', evidence: '' }),
         ...over,
     });
 
@@ -163,7 +165,7 @@ describe('checkFixPlaces', () => {
         });
     });
 
-    it('leaves a cross-file path open when no other step is confirmed', async () => {
+    describe('an attack that passes through code the PR left as it was', () => {
         const issue = {
             filePath: 'a.ts',
             startLine: 11,
@@ -171,13 +173,84 @@ describe('checkFixPlaces', () => {
                 attackPath: [
                     { file: 'b.ts', line: 3, located: 'exact' as const },
                     { file: 'a.ts', line: 11, located: 'exact' as const },
+                    {
+                        file: 'other-service/x.go',
+                        line: 9,
+                        note: 'trusts the caller',
+                        located: 'unlocated' as const,
+                    },
                 ],
             },
         };
-        const result = await checkFixPlaces(base({ issue }));
-        expect(result).toMatchObject({
-            verdict: 'not_confirmed',
-            code: 'path-unchecked',
+
+        it('is confirmed when the whole path is judged closed, on the line already quoted', async () => {
+            const askPath = jest.fn(async (_path: PathWindows) => ({
+                result: 'fixed' as const,
+                evidence: 'good();',
+            }));
+            const result = await checkFixPlaces(base({ issue, askPath }));
+            expect(result?.verdict).toBe('confirmed');
+            const [path] = askPath.mock.calls[0];
+            expect(path.steps.map((s) => s.file).sort()).toEqual([
+                'a.ts',
+                'b.ts',
+            ]);
+            expect(path.elsewhere).toEqual([
+                'other-service/x.go: trusts the caller',
+            ]);
+        });
+
+        it.each([
+            { result: 'unchanged' as const, evidence: 'good();' },
+            { result: 'uncertain' as const, evidence: '' },
+            // A line nobody confirmed proves nothing.
+            { result: 'fixed' as const, evidence: 'more();' },
+        ])('stays open on $result, $evidence', async (answer) => {
+            expect(
+                await checkFixPlaces(
+                    base({ issue, askPath: async () => answer }),
+                ),
+            ).toMatchObject({ verdict: 'not_confirmed', code: 'path-open' });
+        });
+
+        it('stays open, with no question asked, when a step cannot be read or changed since', async () => {
+            const askPath = jest.fn();
+            const { read } = base();
+            const unread = await checkFixPlaces(
+                base({
+                    issue,
+                    askPath,
+                    read: async (ref, path) =>
+                        path === 'b.ts'
+                            ? { ok: false, why: 'error' }
+                            : read(ref, path),
+                }),
+            );
+            const later = await checkFixPlaces(
+                base({
+                    issue,
+                    askPath,
+                    changedAfterMerge: async (path) => path === 'b.ts',
+                }),
+            );
+            for (const result of [unread, later])
+                expect(result).toMatchObject({
+                    verdict: 'not_confirmed',
+                    code: 'path-unchecked',
+                });
+            expect(askPath).not.toHaveBeenCalled();
+        });
+
+        it('never asks about the path when the place it ends at is not corrected', async () => {
+            const askPath = jest.fn();
+            await checkFixPlaces(
+                base({
+                    issue,
+                    askPath,
+                    ask: async () => ({ result: 'unchanged', evidence: '' }),
+                }),
+            );
+            expect(askPath).not.toHaveBeenCalled();
         });
     });
 

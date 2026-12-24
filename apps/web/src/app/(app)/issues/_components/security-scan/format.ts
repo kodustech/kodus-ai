@@ -387,7 +387,7 @@ export const readerCheckSummary = (
 };
 
 export const FIX_CHECK_RULE =
-    "A fix is confirmed per place: every place of the issue must be changed in the PR, and the changed line must be quoted from the PR.";
+    "A fix is confirmed per place: every place of the issue must be changed in the PR, and the changed line must be quoted from the PR. When the attack passes through code the PR left as it was, the whole path is checked again too.";
 
 export const OLD_CLOSURE_NOTE = "Closed before the evidence was stored.";
 

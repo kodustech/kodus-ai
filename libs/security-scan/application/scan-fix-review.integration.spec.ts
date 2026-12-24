@@ -483,6 +483,16 @@ const gate = resolveMongoTestGate('kodus_test', false);
                     },
                 },
             );
+            // The line is corrected; asked of the whole path, it is not.
+            jest.mocked(LLM.run)
+                .mockResolvedValueOnce({
+                    result: 'fixed',
+                    evidence: added,
+                } as never)
+                .mockResolvedValueOnce({
+                    result: 'unchanged',
+                    evidence: '',
+                } as never);
             await deliver('merged');
             const done: any = await issue();
             expect(done.status).toBe('open');
@@ -491,12 +501,36 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 number: 7,
                 sha,
                 verdict: 'not_confirmed',
-                code: 'path-unchecked',
+                code: 'path-open',
                 places: [
                     { file: 'example.ts', verdict: 'confirmed', quote: added },
                     { file: 'b.ts', verdict: 'untouched' },
                 ],
             });
+        });
+
+        it('closes a finding that holds an assumption, whose path spans files, once the whole path is judged closed', async () => {
+            await issues.updateOne(
+                {},
+                {
+                    $set: {
+                        'evidence.assumption': 'ids can be guessed',
+                        'evidence.attackPath': [
+                            { file: 'example.ts', line: 1, note: 'sink' },
+                            { file: 'b.ts', line: 5, note: 'source' },
+                        ],
+                    },
+                },
+            );
+            await deliver('merged');
+            expect((await issue())?.status).toBe('resolved');
+            const calls = jest.mocked(LLM.run).mock.calls.map(([c]: any) => c);
+            expect(calls.map((c) => c.runName)).toEqual([
+                'deep-scan.verify-fix',
+                'deep-scan.verify-fix-path',
+            ]);
+            for (const c of calls)
+                expect(c.user).toContain('ids can be guessed');
         });
 
         it('reads a file past 16 KB around the place and confirms', async () => {
