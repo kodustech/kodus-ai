@@ -351,9 +351,6 @@ type Driver struct {
 	// observerSQL never participates in a machine snapshot or persisted state.
 	observerSQL map[string]*observerSQLAccount
 	limitGroups map[string]limitGroup
-	// leftBehind is what cancelled calls may have left in Docker: machine
-	// names by claim network (left_behind.go).
-	leftBehind map[string]map[string]struct{}
 	// subnets is each claim network's subnet, from PrepareClaim (or the
 	// first Up that read it) to ReleaseClaim: a network's subnet never
 	// changes while it exists, so each Up does not ask Docker again (G4).

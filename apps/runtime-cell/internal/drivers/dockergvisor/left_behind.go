@@ -4,54 +4,50 @@ import (
 	"context"
 	"errors"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
-// leaveBehind notes that a cancelled call may have left network, or machine on
-// it (when named), in Docker. Docker goes on with a call whose client was
-// killed, at its own pace, so what it makes may appear after any cleanup of
-// the call itself.
-func (d *Driver) leaveBehind(network, machine string) {
+// The hub cancels a claim it had no answer for in time and may send it again to
+// the same host. Docker goes on with a call whose client was killed, at its own
+// pace, so what a cancelled try asked for can appear after any cleanup of it.
+// The next try meets it as a name Docker already has: by then it is made, so
+// removing it and trying once more is enough. Nothing is kept about it here, and
+// a claim that never comes back leaves it to the sweep.
+
+// leftNetwork: this driver holds no claim on network, so one Docker has is what
+// a cancelled try left.
+func (d *Driver) leftNetwork(network string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.leftBehind == nil {
-		d.leftBehind = map[string]map[string]struct{}{}
-	}
-	if d.leftBehind[network] == nil {
-		d.leftBehind[network] = map[string]struct{}{}
-	}
-	if machine != "" {
-		d.leftBehind[network][machine] = struct{}{}
-	}
+	_, held := d.subnets[network]
+	return !held
 }
 
-// clearLeftBehind removes what a cancelled try of the claim left, before the
-// claim is prepared again: the hub sends a claim it cancelled back to the same
-// host, and Docker refuses a network or a container by a name it has. A claim
-// that never comes back has it removed by the sweep. What cannot be removed
-// stays noted for the next try.
-func (d *Driver) clearLeftBehind(ctx context.Context, network string) error {
+// leftMachine is leftNetwork for a machine's container.
+func (d *Driver) leftMachine(name string) bool {
 	d.mu.Lock()
-	left, ok := d.leftBehind[network]
-	names := make([]string, 0, len(left))
-	for name := range left {
-		names = append(names, name)
-	}
-	d.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	var errs []error
-	for _, name := range names {
-		errs = append(errs, d.backend.Discard(ctx, name))
-	}
-	errs = append(errs, d.ReleaseClaim(ctx, driver.ClaimNetwork{WorkloadGroupID: network, ObserverGroupID: network}))
-	if err := errors.Join(errs...); err != nil {
+	defer d.mu.Unlock()
+	_, held := d.machines[name]
+	return !held
+}
+
+// clearLeftBehind removes the network a cancelled try of the claim left and
+// what is on it. ReleaseClaim refuses a network that is not this cell's.
+func (d *Driver) clearLeftBehind(ctx context.Context, claimID, network string) error {
+	ids, err := d.d.IDs(ctx, dockercli.Filters{"network": {network}, "label": {
+		dockercli.LabelFromTag(driver.TagCell) + "=" + d.cfg.CellID, dockercli.LabelFromTag(driver.TagClaim) + "=" + claimID,
+	}})
+	if err != nil {
 		return err
 	}
-	d.mu.Lock()
-	delete(d.leftBehind, network)
-	d.mu.Unlock()
-	d.log().Info("claim.left_behind.cleared", "network", network, "machines", len(names))
+	errs := make([]error, 0, len(ids)+1)
+	for _, id := range ids {
+		errs = append(errs, d.d.Remove(ctx, id))
+	}
+	if err := errors.Join(append(errs, d.ReleaseClaim(ctx, driver.ClaimNetwork{WorkloadGroupID: network, ObserverGroupID: network}))...); err != nil {
+		return err
+	}
+	d.log().Info("claim.left_behind.cleared", "network", network, "containers", len(ids))
 	return nil
 }

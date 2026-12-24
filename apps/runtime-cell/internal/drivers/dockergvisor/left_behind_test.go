@@ -91,8 +91,40 @@ func TestAClaimCancelledInItsCreateComesBackToTheHost(t *testing.T) {
 		t.Fatal("the network was free: the container came before the cleanup, not after")
 	}
 	takeClaim(t, d)
-	if len(d.leftBehind) != 0 {
-		t.Fatalf("still noted: %v", d.leftBehind)
+}
+
+// The container may even come once the claim has its new network: Docker then
+// refuses the new one's name.
+func TestAContainerThatComesAfterTheClaimsReturnGivesItsNameBack(t *testing.T) {
+	d, docker := killedRig(t)
+	n, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
+	docker.plant(dockercli.Container{ID: "clate", Name: machineName(spec)})
+	ref, err := d.Create(context.Background(), spec)
+	if err != nil || ref.DriverRef == "clate" {
+		t.Fatalf("ref %+v err %v", ref, err)
+	}
+}
+
+// What the driver still holds is no leftover: a second acquire of a live claim
+// is refused and takes nothing from it.
+func TestALiveClaimIsNeverTakenForALeftover(t *testing.T) {
+	d, docker := killedRig(t)
+	takeClaim(t, d)
+	n := driver.ClaimNetwork{WorkloadGroupID: networkName("claim-1"), ObserverGroupID: networkName("claim-1")}
+	spec := drivertest.BaseSpec("cell-1", "claim-1", n)
+	before := docker.containers[machineName(spec)].ID
+	if _, err := d.PrepareClaim(context.Background(), driver.ClaimNetworkSpec{CellID: "cell-1", OrgID: "org-a", ClaimID: "claim-1"}); !dockercli.NameTaken(err) {
+		t.Fatalf("prepared a live claim again: %v", err)
+	}
+	if _, err := d.Create(context.Background(), spec); err == nil {
+		t.Fatal("created a live machine again")
+	}
+	if got := docker.containers[machineName(spec)].ID; got == "" || got != before {
+		t.Fatalf("the live machine was %q, is %q", before, got)
 	}
 }
 

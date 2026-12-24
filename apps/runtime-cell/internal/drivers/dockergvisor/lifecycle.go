@@ -130,9 +130,13 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 		h.AlsoOn = []string{observerNet}
 	}
 	c, err := d.backend.Create(ctx, h)
+	if dockercli.NameTaken(err) && d.leftMachine(name) {
+		if err = d.backend.Discard(ctx, name); err == nil {
+			c, err = d.backend.Create(ctx, h)
+		}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
-			d.leaveBehind(spec.ClaimGroupID, name)
 			cleanup, cancel := cleanupContext(ctx)
 			defer cancel()
 			err = errors.Join(err, d.backend.Discard(cleanup, name))
