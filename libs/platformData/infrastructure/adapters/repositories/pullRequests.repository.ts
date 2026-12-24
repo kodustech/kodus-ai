@@ -2698,22 +2698,65 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 'bulkApplyFileChanges requires organizationId for tenant isolation',
             );
         }
-        const bulkOps = ops.map((op) =>
-            this.translateFileBulkOp(prUuid, organizationId, op),
-        );
+
+        // File updates are applied together (below); file additions and
+        // suggestion pushes keep one bulk op each. Every op remembers its
+        // index in `ops`, which is what `errors[].opIndex` reports.
+        const otherOps: Array<{
+            opIndex: number;
+            op: mongoose.mongo.AnyBulkWriteOperation<PullRequestsModel>;
+        }> = [];
+        const fileAdds: Array<{ opIndex: number; file: IFile }> = [];
+        const fileUpdates: Array<{
+            opIndex: number;
+            fileId: string;
+            fields: Record<string, unknown>;
+        }> = [];
+        ops.forEach((op, opIndex) => {
+            if (op.kind === 'updateFile') {
+                fileUpdates.push({
+                    opIndex,
+                    fileId: op.fileId,
+                    fields: this.fileUpdateFields(op.data),
+                });
+                return;
+            }
+            if (op.kind === 'addFile') {
+                fileAdds.push({
+                    opIndex,
+                    file: PullRequestsRepository.clampFilePatch(op.file),
+                });
+                return;
+            }
+            otherOps.push({
+                opIndex,
+                op: this.translateFileBulkOp(prUuid, organizationId, op),
+            });
+        });
+
         const CHUNK_SIZE = 200;
         let modified = 0;
         const errors: BulkApplyError[] = [];
 
-        for (let i = 0; i < bulkOps.length; i += CHUNK_SIZE) {
-            const chunk = bulkOps.slice(i, i + CHUNK_SIZE);
+        // Files are added first, so suggestions and updates of this call
+        // find them.
+        modified += await this.applyFileAdds(
+            prUuid,
+            organizationId,
+            fileAdds,
+            errors,
+        );
+
+        for (let i = 0; i < otherOps.length; i += CHUNK_SIZE) {
+            const chunk = otherOps.slice(i, i + CHUNK_SIZE);
             try {
                 // ordered: false — one bad op doesn't stop the rest,
                 // and every op is self-contained (adds a file or
                 // pushes suggestions onto an existing file by id).
-                const res = await this.pullRequestsModel.bulkWrite(chunk, {
-                    ordered: false,
-                });
+                const res = await this.pullRequestsModel.bulkWrite(
+                    chunk.map((c) => c.op),
+                    { ordered: false },
+                );
                 modified +=
                     (res?.modifiedCount ?? 0) + (res?.upsertedCount ?? 0);
             } catch (err: unknown) {
@@ -2734,15 +2777,17 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 modified += e?.result?.modifiedCount ?? 0;
                 const writeErrors = e?.writeErrors ?? [];
                 if (writeErrors.length === 0) {
-                    errors.push({
-                        opIndex: i,
-                        code: undefined,
-                        message: e?.message ?? 'bulkWrite failed',
-                    });
+                    for (const c of chunk) {
+                        errors.push({
+                            opIndex: c.opIndex,
+                            code: undefined,
+                            message: e?.message ?? 'bulkWrite failed',
+                        });
+                    }
                 } else {
                     for (const we of writeErrors) {
                         errors.push({
-                            opIndex: i + (we.index ?? 0),
+                            opIndex: chunk[we.index ?? 0]?.opIndex ?? i,
                             code: we.code,
                             message: we.errmsg ?? 'write error',
                         });
@@ -2751,7 +2796,259 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             }
         }
 
-        return { attempted: bulkOps.length, modified, errors };
+        const applied = await this.applyFileUpdates(
+            prUuid,
+            organizationId,
+            fileUpdates,
+            errors,
+        );
+        modified += applied;
+
+        return { attempted: ops.length, modified, errors };
+    }
+
+    /**
+     * Writes file updates as few statements on the pull request document,
+     * each one a pipeline that merges the new fields into the matching
+     * files. One update per file rewrote the whole document once per file:
+     * on a pull request with thousands of files and megabytes of embedded
+     * diffs, that was thousands of rewrites of a multi-megabyte document for
+     * one event. A file id that is no longer on the document is skipped, as
+     * the positional update skipped it. Suggestions pushed by another writer
+     * meanwhile are kept: the pipeline merges into the stored file, it does
+     * not replace it.
+     *
+     * Each statement carries at most `FILE_STATEMENT_MAX_FILES` files and
+     * `FILE_STATEMENT_MAX_BYTES` of payload, so it runs about as long as one
+     * positional update did. A longer statement loses every write conflict
+     * to the other writers of the document (suggestions, another event) and
+     * is retried until it times out. A failed statement reports every op it
+     * carried. Returns how many updates were applied.
+     */
+    private async applyFileUpdates(
+        prUuid: string,
+        organizationId: string,
+        fileUpdates: Array<{
+            opIndex: number;
+            fileId: string;
+            fields: Record<string, unknown>;
+        }>,
+        errors: BulkApplyError[],
+    ): Promise<number> {
+        if (fileUpdates.length === 0) {
+            return 0;
+        }
+        const groups = PullRequestsRepository.groupByPayload(
+            fileUpdates,
+            (update) => update.fields,
+        );
+
+        let applied = 0;
+        for (const group of groups) {
+            // Two updates of one file in a group: the later one wins, as it
+            // did when they ran one after the other.
+            const fieldsById = new Map<string, Record<string, unknown>>();
+            for (const update of group) {
+                fieldsById.set(update.fileId, {
+                    ...(fieldsById.get(update.fileId) ?? {}),
+                    ...update.fields,
+                });
+            }
+            const ids = [...fieldsById.keys()];
+            const values = ids.map((id) => fieldsById.get(id));
+            try {
+                const res = await this.pullRequestsModel
+                    .updateOne(
+                        { _id: prUuid, organizationId } as Record<
+                            string,
+                            unknown
+                        >,
+                        [
+                            {
+                                $set: {
+                                    files: {
+                                        $map: {
+                                            input: { $ifNull: ['$files', []] },
+                                            as: 'f',
+                                            in: {
+                                                $let: {
+                                                    vars: {
+                                                        i: {
+                                                            $indexOfArray: [
+                                                                {
+                                                                    $literal:
+                                                                        ids,
+                                                                },
+                                                                '$$f.id',
+                                                            ],
+                                                        },
+                                                    },
+                                                    in: {
+                                                        $cond: [
+                                                            {
+                                                                $eq: [
+                                                                    '$$i',
+                                                                    -1,
+                                                                ],
+                                                            },
+                                                            '$$f',
+                                                            {
+                                                                $mergeObjects: [
+                                                                    '$$f',
+                                                                    {
+                                                                        $arrayElemAt:
+                                                                            [
+                                                                                {
+                                                                                    // Values as data: a
+                                                                                    // patch line starting
+                                                                                    // with `$` is not an
+                                                                                    // expression.
+                                                                                    $literal:
+                                                                                        values,
+                                                                                },
+                                                                                '$$i',
+                                                                            ],
+                                                                    },
+                                                                ],
+                                                            },
+                                                        ],
+                                                    },
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        ],
+                        { updatePipeline: true },
+                    )
+                    .exec();
+                if ((res?.modifiedCount ?? 0) > 0) {
+                    applied += group.length;
+                }
+            } catch (err: unknown) {
+                const e = err as { code?: number; message?: string };
+                for (const update of group) {
+                    errors.push({
+                        opIndex: update.opIndex,
+                        code: e?.code,
+                        message: e?.message ?? 'file update failed',
+                    });
+                }
+            }
+        }
+        return applied;
+    }
+
+    /**
+     * Adds files as few `$push` statements on the pull request document. One
+     * `$push` per file rewrote the whole document once per file, the same
+     * cost as one update per file. A failed statement reports every op it
+     * carried. Returns how many files were added.
+     */
+    private async applyFileAdds(
+        prUuid: string,
+        organizationId: string,
+        fileAdds: Array<{ opIndex: number; file: IFile }>,
+        errors: BulkApplyError[],
+    ): Promise<number> {
+        let added = 0;
+        for (const group of PullRequestsRepository.groupByPayload(
+            fileAdds,
+            (add) => add.file,
+        )) {
+            try {
+                const res = await this.pullRequestsModel
+                    .updateOne(
+                        { _id: prUuid, organizationId } as Record<
+                            string,
+                            unknown
+                        >,
+                        {
+                            $push: {
+                                files: {
+                                    $each: group.map((add) => add.file),
+                                },
+                            },
+                        } as any,
+                    )
+                    .exec();
+                if ((res?.modifiedCount ?? 0) > 0) {
+                    added += group.length;
+                }
+            } catch (err: unknown) {
+                const e = err as { code?: number; message?: string };
+                for (const add of group) {
+                    errors.push({
+                        opIndex: add.opIndex,
+                        code: e?.code,
+                        message: e?.message ?? 'file add failed',
+                    });
+                }
+            }
+        }
+        return added;
+    }
+
+    /**
+     * Size of one file statement. On a document of 3000 files and 8 MB of
+     * diffs, a statement of 100 files takes about as long as one positional
+     * update of one file; a statement of 1500 files took over ten times
+     * that and, with another writer on the document, never committed.
+     */
+    private static readonly FILE_STATEMENT_MAX_FILES = 100;
+    private static readonly FILE_STATEMENT_MAX_BYTES = 256_000;
+
+    /**
+     * Cuts items into groups of at most `FILE_STATEMENT_MAX_FILES` items and
+     * `FILE_STATEMENT_MAX_BYTES` of BSON.
+     */
+    private static groupByPayload<T>(
+        items: T[],
+        payloadOf: (item: T) => object,
+    ): T[][] {
+        const groups: T[][] = [];
+        let current: T[] = [];
+        let currentBytes = 0;
+        for (const item of items) {
+            const bytes = mongoose.mongo.BSON.calculateObjectSize(
+                payloadOf(item) as Record<string, unknown>,
+            );
+            if (
+                current.length > 0 &&
+                (current.length >=
+                    PullRequestsRepository.FILE_STATEMENT_MAX_FILES ||
+                    currentBytes + bytes >
+                        PullRequestsRepository.FILE_STATEMENT_MAX_BYTES)
+            ) {
+                groups.push(current);
+                current = [];
+                currentBytes = 0;
+            }
+            current.push(item);
+            currentBytes += bytes;
+        }
+        if (current.length > 0) {
+            groups.push(current);
+        }
+        return groups;
+    }
+
+    /**
+     * The same last-resort clamp a file update gets (#1841): no added file
+     * embeds a patch past `MAX_PATCH_BYTES_PER_FILE`, and a cut patch is
+     * marked truncated.
+     */
+    private static clampFilePatch(file: IFile): IFile {
+        const copy = { ...file } as IFile & { patch?: string };
+        if (typeof copy.patch === 'string') {
+            const clamped = clampPatchForPersistWithFlag(copy.patch);
+            copy.patch = clamped.patch;
+            if (clamped.truncated) {
+                copy.patchTruncated = true;
+            }
+        }
+        return copy;
     }
 
     /**
@@ -2923,10 +3220,57 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         return result?.[0]?.embeddedPatchBytes ?? 0;
     }
 
+    /**
+     * The fields an `updateFile` op writes on a file, keyed by field name.
+     * Webhook payloads never carry the review-owned fields, so blank
+     * `reviewMode` / `codeReviewModelUsed` values are dropped rather than
+     * written over what a review stored.
+     */
+    private fileUpdateFields(
+        data: Partial<Omit<IFile, 'id' | 'suggestions'>>,
+    ): Record<string, unknown> {
+        const sanitized = this.sanitizeCodeReviewConfigData(
+            data as Partial<{
+                reviewMode: unknown;
+                codeReviewModelUsed: unknown;
+            }> as any,
+        );
+        const fields: Record<string, unknown> = {};
+        // Storage-level clamp escalation is collected in a local flag and
+        // applied AFTER the loop: a `patchTruncated: false` entry processed
+        // later would otherwise clobber the escalation, leaving a capped
+        // diff's sub-document claiming it is complete (#1841).
+        let patchWasClamped = false;
+        for (const [k, v] of Object.entries(sanitized)) {
+            // An undefined field leaves the stored value as it is, as it did
+            // in a `$set` (mongoose drops it). Inside the pipeline's literal
+            // it would be written as null.
+            if (v === undefined) {
+                continue;
+            }
+            // Last-resort per-file clamp: a caller that bypasses the
+            // service-level aggregate budget can never embed a single
+            // unbounded patch that pushes the document past MongoDB's 16 MB
+            // BSON ceiling (#1841). When the clamp actually cuts the patch,
+            // `patchTruncated: true` is mirrored so the flag is never stale.
+            if (k === 'patch' && typeof v === 'string') {
+                const clamped = clampPatchForPersistWithFlag(v);
+                fields.patch = clamped.patch;
+                patchWasClamped = clamped.truncated;
+                continue;
+            }
+            fields[k] = v;
+        }
+        if (patchWasClamped) {
+            fields.patchTruncated = true;
+        }
+        return fields;
+    }
+
     private translateFileBulkOp(
         prUuid: string,
         organizationId: string,
-        op: FileBulkOp,
+        op: Extract<FileBulkOp, { kind: 'addSuggestions' }>,
     ): mongoose.mongo.AnyBulkWriteOperation<PullRequestsModel> {
         // `uuid` is exposed on the entity by the simple-mapper as
         // `_id.toString()`. The doc itself only carries `_id`, so the
@@ -2942,77 +3286,18 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             _id: prUuid,
             organizationId,
         } as Record<string, unknown>;
-        switch (op.kind) {
-            case 'addFile':
-                return {
-                    updateOne: {
-                        filter: prFilter,
-                        update: { $push: { files: op.file as any } },
-                    },
-                };
-            case 'updateFile': {
-                // Reuse the same sanitizer that the per-file
-                // `updateFile()` method has applied historically.
-                // It drops empty/blank `reviewMode` and trims empty
-                // sub-fields from `codeReviewModelUsed` so webhook
-                // payloads (which never carry these pipeline-owned
-                // fields) cannot clobber values written by later
-                // review stages.
-                const sanitized = this.sanitizeCodeReviewConfigData(
-                    op.data as Partial<{
-                        reviewMode: unknown;
-                        codeReviewModelUsed: unknown;
-                    }> as any,
-                );
-                const $set: Record<string, unknown> = {};
-                // Storage-level clamp escalation is collected in a local flag
-                // and applied AFTER the loop: a `patchTruncated: false` entry
-                // processed later in the same iteration would otherwise clobber
-                // the escalation via the generic `$set[...]` line below,
-                // leaving a capped diff's sub-document claiming it is complete
-                // (#1841).
-                let patchWasClamped = false;
-                for (const [k, v] of Object.entries(sanitized)) {
-                    // Last-resort per-file clamp: a future caller that
-                    // bypasses the service-level aggregate budget can never
-                    // embed a single unbounded patch that pushes the document
-                    // past MongoDB's 16 MB BSON ceiling (#1841). When this
-                    // storage-level clamp actually cuts the patch we mirror
-                    // `patchTruncated: true` so the flag can never be stale
-                    // (service already writes an explicit boolean; we only
-                    // ever escalate it here).
-                    if (k === 'patch' && typeof v === 'string') {
-                        const clamped = clampPatchForPersistWithFlag(v);
-                        $set['files.$.patch'] = clamped.patch;
-                        patchWasClamped = clamped.truncated;
-                        continue;
-                    }
-                    $set[`files.$.${k}`] = v;
-                }
-                if (patchWasClamped) {
-                    $set['files.$.patchTruncated'] = true;
-                }
-                return {
-                    updateOne: {
-                        filter: { ...prFilter, 'files.id': op.fileId },
-                        update: { $set },
-                    },
-                };
-            }
-            case 'addSuggestions':
-                return {
-                    updateOne: {
-                        filter: { ...prFilter, 'files.id': op.fileId },
-                        update: {
-                            $push: {
-                                'files.$.suggestions': {
-                                    $each: op.suggestions as any[],
-                                },
-                            },
+        return {
+            updateOne: {
+                filter: { ...prFilter, 'files.id': op.fileId },
+                update: {
+                    $push: {
+                        'files.$.suggestions': {
+                            $each: op.suggestions as any[],
                         },
                     },
-                };
-        }
+                },
+            },
+        };
     }
 
     /**

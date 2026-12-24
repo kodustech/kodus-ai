@@ -1566,24 +1566,41 @@ export class PullRequestsService implements IPullRequestsService {
         unusedSuggestions: Array<ISuggestion>,
     ): Promise<Partial<IPullRequests>> {
         try {
-            baseStructure.files = changedFiles?.map((file) => ({
-                id: uuidv4(),
-                sha: file.sha,
-                path: file.filename,
-                filename: file.filename.split('/').pop() || '',
-                previousName: file.previous_filename || '',
-                status: file.status,
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-                suggestions: this.getSuggestionsForFile(
-                    file.filename,
-                    prioritizedSuggestions,
-                    unusedSuggestions,
-                ),
-                added: file.additions ?? 0,
-                deleted: file.deletions ?? 0,
-                changes: file.changes ?? 0,
-            }));
+            // The diff is stored with the file from the first save, under the
+            // same budget the later saves apply. Stored without it, the next
+            // event of the pull request found every file changed and rewrote
+            // each one, one update per file on the same document.
+            let remainingTotalPatchBudget = MAX_TOTAL_EMBEDDED_PATCH_BYTES;
+            baseStructure.files = changedFiles?.map((file) => {
+                const budgeted = budgetPatchForPersist(
+                    PullRequestsService.sanitizePatchForPersist(
+                        file.filename,
+                        file.patch,
+                    ),
+                    remainingTotalPatchBudget,
+                );
+                remainingTotalPatchBudget -= budgeted.consumed;
+                return {
+                    id: uuidv4(),
+                    sha: file.sha,
+                    path: file.filename,
+                    filename: file.filename.split('/').pop() || '',
+                    previousName: file.previous_filename || '',
+                    status: file.status,
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                    suggestions: this.getSuggestionsForFile(
+                        file.filename,
+                        prioritizedSuggestions,
+                        unusedSuggestions,
+                    ),
+                    added: file.additions ?? 0,
+                    deleted: file.deletions ?? 0,
+                    changes: file.changes ?? 0,
+                    patch: budgeted.patch,
+                    patchTruncated: !!budgeted.truncated,
+                };
+            });
 
             const { totalAdded, totalDeleted, totalChanges } =
                 this.generateTotalFileMetrics(baseStructure.files);
@@ -2275,8 +2292,35 @@ export class PullRequestsService implements IPullRequestsService {
                         totalNewSuggestions += newSuggestionsForFile.length;
                     }
                 } else {
+                    // A new file carries its diff from the start, like a file
+                    // of a new pull request: without it the next event finds
+                    // the file changed and rewrites it. Its bytes are ours, so
+                    // the enforcement pass below may shrink it like any patch
+                    // update of this batch.
+                    const rawPatch =
+                        PullRequestsService.sanitizePatchForPersist(
+                            filename,
+                            file.patch,
+                        );
+                    const budgeted = budgetPatchForPersist(
+                        rawPatch,
+                        remainingTotalPatchBudget,
+                    );
+                    remainingTotalPatchBudget -= budgeted.consumed;
+                    const newFileId =
+                        this.pullRequestsRepository.newSubDocumentId();
+                    if (rawPatch) {
+                        patchUpdates.push({
+                            fileId: newFileId,
+                            rawPatch,
+                            fields: {},
+                        });
+                        ourPatchBytes += budgeted.consumed;
+                        patchBytesByOpIndex.set(ops.length, budgeted.consumed);
+                    }
+
                     const newFile: IFile = {
-                        id: this.pullRequestsRepository.newSubDocumentId(),
+                        id: newFileId,
                         path: filename,
                         sha: file.sha,
                         filename: filename.split('/').pop() || '',
@@ -2288,6 +2332,8 @@ export class PullRequestsService implements IPullRequestsService {
                         added: file.additions ?? 0,
                         deleted: file.deletions ?? 0,
                         changes: file.changes ?? 0,
+                        patch: budgeted.patch,
+                        patchTruncated: !!budgeted.truncated,
                     } as IFile;
 
                     ops.push({ kind: 'addFile', file: newFile });
