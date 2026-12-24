@@ -53,7 +53,9 @@ export function heavyLensesOf(
 ): { modelName: string; failed: string[]; ran: string[] } {
     return {
         modelName,
-        failed: outcomes.filter((o) => o.status === 'failed').map((o) => o.label),
+        failed: outcomes
+            .filter((o) => o.status === 'failed')
+            .map((o) => o.label),
         ran: outcomes.filter((o) => o.status !== 'failed').map((o) => o.label),
     };
 }

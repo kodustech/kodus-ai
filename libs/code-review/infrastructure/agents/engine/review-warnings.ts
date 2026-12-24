@@ -383,7 +383,9 @@ export function formatHeavyLensesNotices(
     options: { ultra?: boolean } = {},
 ): string[] {
     return (warnings ?? [])
-        .filter((w) => w?.kind === 'HEAVY_LENSES_FAILED' && w.lensesFailed?.length)
+        .filter(
+            (w) => w?.kind === 'HEAVY_LENSES_FAILED' && w.lensesFailed?.length,
+        )
         .map((w) => {
             if (!options.ultra) {
                 return `Heavy review: ${lensesFailedSentence(w, 'the findings come from the generalist alone.')}`;
