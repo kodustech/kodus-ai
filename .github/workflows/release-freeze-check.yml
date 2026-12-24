@@ -60,8 +60,32 @@ jobs:
                   # rulesets (no such permission scope), so this repo variable
                   # is the freeze signal the check can see without a PAT.
                   FREEZE_ACTIVE: ${{ vars.RELEASE_FREEZE_ACTIVE }}
+                  # A fork PR's GITHUB_TOKEN is read-only whatever this file's
+                  # `permissions` says, so the status POST answers 403. On a
+                  # fork the verdict is reported by this job's own result
+                  # instead (red when ineligible). During a freeze the required
+                  # status on a fork PR is `failure` (selfhosted-build-push.yml
+                  # posts it when the freeze turns on, since this run could not
+                  # correct a stale success after a retitle) or missing (new
+                  # commit), so the merge needs an admin bypass either way.
+                  IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
               run: |
                   set -euo pipefail
+
+                  post_status() {
+                      if [ "$IS_FORK" = "true" ]; then
+                          echo "::notice::Fork PR: skipped posting release-freeze-eligible (read-only token); verdict = $1 ($2)"
+                          [ "$1" = "success" ]
+                          return
+                      fi
+                      gh api -X POST "repos/${REPO}/statuses/${SHA}" \
+                          -f state="$1" \
+                          -f context="release-freeze-eligible" \
+                          -f description="$2" \
+                          -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+                          >/dev/null
+                      echo "::notice::Posted release-freeze-eligible = $1 ($2)"
+                  }
 
                   # Off-freeze (the common case) post success and stay quiet:
                   # an ineligible verdict only matters while the freeze is on.
@@ -70,13 +94,7 @@ jobs:
                   # workflow re-posts the real verdict on open PRs the moment it
                   # flips the variable on, so enforcement is not weakened.
                   if [ "${FREEZE_ACTIVE:-false}" != "true" ]; then
-                      gh api -X POST "repos/${REPO}/statuses/${SHA}" \
-                          -f state="success" \
-                          -f context="release-freeze-eligible" \
-                          -f description="release-freeze not active — advisory only" \
-                          -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-                          >/dev/null
-                      echo "::notice::release-freeze not active → posted success (no noise)"
+                      post_status success "release-freeze not active — advisory only"
                       exit 0
                   fi
 
@@ -109,11 +127,4 @@ jobs:
                   echo "title=$TITLE"
                   echo "type=$TYPE  state=$STATE"
 
-                  gh api -X POST "repos/${REPO}/statuses/${SHA}" \
-                      -f state="$STATE" \
-                      -f context="release-freeze-eligible" \
-                      -f description="$DESC" \
-                      -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-                      >/dev/null
-
-                  echo "::notice::Posted release-freeze-eligible = $STATE (type=$TYPE)"
+                  post_status "$STATE" "$DESC"
