@@ -285,6 +285,37 @@ export function chainFiles(chain: ProposedChain): string[] {
     ];
 }
 
+type ChainVerdict = Parameters<typeof keptChain>[1];
+
+/**
+ * Tests each proposed chain. One the verifier ends without an answer on is
+ * asked once more; still none, or no budget to ask, and it is told as not
+ * checked: dropped in silence, it would read as ruled out.
+ */
+export async function testChains(
+    proposed: ProposedChain[],
+    verify: (chain: ProposedChain) => Promise<ChainVerdict | undefined>,
+    /** No more questions: the limit is reached. */
+    exhausted: () => boolean,
+): Promise<{ kept: AttackChain[]; unchecked: string[] }> {
+    const kept: AttackChain[] = [];
+    const unchecked: string[] = [];
+    const answered = (v?: ChainVerdict) =>
+        !!v?.judged && (!v.keep || !!v.severity);
+    for (const chain of proposed) {
+        let verdict: ChainVerdict | undefined;
+        for (let n = 0; n < 2 && !answered(verdict) && !exhausted(); n++)
+            verdict = await verify(chain);
+        if (!verdict || !answered(verdict)) {
+            unchecked.push(chain.title);
+            continue;
+        }
+        const chainKept = keptChain(chain, verdict);
+        if (chainKept) kept.push(chainKept);
+    }
+    return { kept, unchecked };
+}
+
 /** A verified chain, as the report keeps it. */
 export function keptChain(
     chain: ProposedChain,

@@ -202,7 +202,10 @@ export function ScanReport({
                                 {ITEM_MISSING_TEXT}
                             </p>
                         )}
-                    <AttackChains chains={report.attackChains ?? []} />
+                    <AttackChains
+                        chains={report.attackChains ?? []}
+                        unchecked={report.uncheckedChains}
+                    />
                     {report.review &&
                         (
                             Object.keys(report.review) as Array<

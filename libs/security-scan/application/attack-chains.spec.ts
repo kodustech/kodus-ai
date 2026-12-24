@@ -4,6 +4,7 @@ import {
     chainFiles,
     keptChain,
     resolveChains,
+    testChains,
 } from './attack-chains';
 import { briefsFor, stacksOf } from '../domain/stack-briefs';
 
@@ -157,4 +158,51 @@ it('picks the specialists of the stacks the scan saw', () => {
     ).toEqual(['gcp', 'terraform', 'kubernetes']);
     expect(stacksOf({ accounts: 1, kinds: [], paths: [] })).toEqual(['aws']);
     expect(briefsFor(['gcp'])[0]).toMatch(/metadata\.google\.internal/);
+});
+
+describe('testing the proposed chains', () => {
+    const chain = (title: string) => ({
+        title,
+        story: 's',
+        impact: 'i',
+        breakingFix: 'f',
+        evidence: [],
+    });
+    const none = { keep: true, judged: false, rationale: 'no verdict' };
+    const holds = {
+        keep: true,
+        judged: true,
+        severity: 'high' as const,
+        rationale: 'r',
+    };
+    const broken = { ...holds, keep: false };
+
+    it('asks once more when the verifier gives no answer, and tells the ones never answered', async () => {
+        const answers: Record<string, any[]> = {
+            second: [none, holds],
+            never: [none, undefined],
+            refuted: [broken],
+            unrated: [{ ...holds, severity: undefined }, holds],
+        };
+        const verify = jest.fn(async (c: any) => answers[c.title].shift());
+        const result = await testChains(
+            Object.keys(answers).map(chain),
+            verify,
+            () => false,
+        );
+        expect(result.kept.map((c) => c.title)).toEqual(['second', 'unrated']);
+        expect(result.unchecked).toEqual(['never']);
+        expect(verify).toHaveBeenCalledTimes(7);
+    });
+
+    it('tells the chains the limit left no room to test', async () => {
+        const verify = jest.fn(async () => holds);
+        const result = await testChains(
+            [chain('a'), chain('b')],
+            verify,
+            () => verify.mock.calls.length > 0,
+        );
+        expect(result.kept.map((c) => c.title)).toEqual(['a']);
+        expect(result.unchecked).toEqual(['b']);
+    });
 });

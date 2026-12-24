@@ -7,7 +7,7 @@ import {
     buildChainVerifyPrompt,
     chainFiles,
     CHAIN_VERIFY_SYSTEM_PROMPT,
-    keptChain,
+    testChains,
     proposeChains,
 } from './attack-chains';
 import {
@@ -446,7 +446,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             signal?: AbortSignal;
             recorder?: DataManifestRecorder;
         },
-    ): Promise<AttackChain[]> {
+    ): ReturnType<typeof testChains> {
         const seen = new Set<string>();
         const unique = findings.filter((f) => {
             const key =
@@ -485,22 +485,21 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             maxUnits: 0,
             reproduce: false,
         } as SecurityScanEngineParams;
-        const kept: AttackChain[] = [];
-        for (const chain of proposed) {
-            if (run.meter.isExhausted()) break;
-            run.signal?.throwIfAborted();
-            const verdict = await engine
-                .verifyChain(
-                    params,
-                    chainFiles(chain),
-                    CHAIN_VERIFY_SYSTEM_PROMPT,
-                    buildChainVerifyPrompt(chain),
-                )
-                .catch(() => undefined);
-            const chainKept = verdict && keptChain(chain, verdict);
-            if (chainKept) kept.push(chainKept);
-        }
-        return kept;
+        return testChains(
+            proposed,
+            (chain) => {
+                run.signal?.throwIfAborted();
+                return engine
+                    .verifyChain(
+                        params,
+                        chainFiles(chain),
+                        CHAIN_VERIFY_SYSTEM_PROMPT,
+                        buildChainVerifyPrompt(chain),
+                    )
+                    .catch(() => undefined);
+            },
+            () => run.meter.isExhausted(),
+        );
     }
 
     /**
@@ -1677,8 +1676,16 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         await this.ownedUpdate(scan, jobId, {
             ...(instructionReview && { instructionReview }),
             ...(chainBase &&
-                attackChains?.length && {
-                    applicationReport: { ...chainBase, attackChains },
+                attackChains &&
+                (attackChains.kept.length > 0 ||
+                    attackChains.unchecked.length > 0) && {
+                    applicationReport: {
+                        ...chainBase,
+                        attackChains: attackChains.kept,
+                        ...(attackChains.unchecked.length && {
+                            uncheckedChains: attackChains.unchecked,
+                        }),
+                    },
                 }),
             status: result.stoppedByBudget
                 ? SecurityScanStatus.STOPPED_BY_BUDGET

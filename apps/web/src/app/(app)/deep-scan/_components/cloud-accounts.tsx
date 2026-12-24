@@ -49,6 +49,7 @@ export function CloudAccounts({
     const reportFirst =
         !!focus ||
         !!application?.attackChains?.length ||
+        !!application?.uncheckedChains?.length ||
         !!application?.buckets?.some((b) => b.provider !== "aws");
     const report = (
         <ApplicationResults

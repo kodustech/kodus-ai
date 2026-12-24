@@ -528,6 +528,7 @@ describe('cloud account findings on a scan', () => {
                 chain('Public bucket read through upload route', 'cloud'),
                 chain('Leaked key used by the export job', 'secret'),
             ],
+            uncheckedChains: ['Prod bucket feeds the export job'],
             accounts: [
                 {
                     connectionId: 'c_' + 'a'.repeat(32),
@@ -557,6 +558,7 @@ describe('cloud account findings on a scan', () => {
         expect(scan.applicationReport?.review).toEqual({ supply: 'ok' });
         // Every chain: one that cites only code may still name the account.
         expect(scan.applicationReport?.attackChains).toBeUndefined();
+        expect(scan.applicationReport?.uncheckedChains).toBeUndefined();
     });
 
     it('are shown to who may see the account check', async () => {

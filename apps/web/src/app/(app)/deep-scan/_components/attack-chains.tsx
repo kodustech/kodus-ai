@@ -39,9 +39,16 @@ export function chainPrompt(chain: Chain): string {
  * the credentials and the agent files. Each was proposed by the review and
  * kept only when an independent agent confirmed every link in the code.
  */
-export function AttackChains({ chains }: { chains: Chain[] }) {
+export function AttackChains({
+    chains,
+    unchecked = [],
+}: {
+    chains: Chain[];
+    /** Titles of the ones nobody could confirm or rule out. */
+    unchecked?: string[];
+}) {
     const [copied, setCopied] = useState<number>();
-    if (!chains.length) return null;
+    if (!chains.length && !unchecked.length) return null;
     const copy = async (n: number) => {
         await ClipboardHelpers.copyTextToClipboard(chainPrompt(chains[n]));
         setCopied(n);
@@ -54,10 +61,12 @@ export function AttackChains({ chains }: { chains: Chain[] }) {
                 <Route aria-hidden className="size-4" />
                 Attack chains
             </h3>
-            <p className="text-text-secondary text-xs">
-                Problems that are worse together. Each one was checked link by
-                link in the code by a second reviewer.
-            </p>
+            {chains.length > 0 && (
+                <p className="text-text-secondary text-xs">
+                    Problems that are worse together. Each one was checked link
+                    by link in the code by a second reviewer.
+                </p>
+            )}
             <ol className="space-y-4">
                 {chains.map((c, n) => (
                     <li key={n} className="space-y-1.5">
@@ -118,6 +127,24 @@ export function AttackChains({ chains }: { chains: Chain[] }) {
                     </li>
                 ))}
             </ol>
+            {unchecked.length > 0 && (
+                <div className="space-y-1 text-xs">
+                    <p>
+                        Not checked: Kodus suspected{" "}
+                        {unchecked.length === 1
+                            ? "this combination"
+                            : "these combinations"}{" "}
+                        and could not tell if an attacker can use{" "}
+                        {unchecked.length === 1 ? "it" : "them"}. Scan again to
+                        check.
+                    </p>
+                    <ul className="text-text-secondary list-disc pl-4">
+                        {unchecked.map((title) => (
+                            <li key={title}>{title}</li>
+                        ))}
+                    </ul>
+                </div>
+            )}
         </section>
     );
 }

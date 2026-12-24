@@ -469,6 +469,7 @@ export class GetSecurityScansUseCase {
                     // The review that wrote them read the account: any chain
                     // may name it, whatever it cites.
                     attackChains: _chains,
+                    uncheckedChains: _unchecked,
                     review,
                     ...application
                 } = scan.applicationReport;

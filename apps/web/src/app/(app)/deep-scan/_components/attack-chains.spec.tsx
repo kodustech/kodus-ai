@@ -53,6 +53,15 @@ describe("AttackChains", () => {
         expect(chainPrompt(chain)).toContain("revoked at the provider");
     });
 
+    it("names what could not be checked, never as confirmed", () => {
+        render(
+            <AttackChains chains={[]} unchecked={["Leaked key opens S3"]} />,
+        );
+        screen.getByText("Leaked key opens S3");
+        screen.getByText(/Not checked: Kodus suspected this combination/);
+        expect(screen.queryByText(/checked link by link/)).toBeNull();
+    });
+
     it("renders nothing without chains", () => {
         const { container } = render(<AttackChains chains={[]} />);
         expect(container.innerHTML).toBe("");

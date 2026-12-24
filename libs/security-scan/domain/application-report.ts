@@ -347,6 +347,8 @@ export type ApplicationReport = {
     cloudPriorities?: CloudPriority[];
     /** Attacks that combine code, cloud, credentials and agent files. */
     attackChains?: AttackChain[];
+    /** Proposed, and neither confirmed nor ruled out: their titles. */
+    uncheckedChains?: string[];
     /** What moved since the last scan of the repository; see report-changes.ts. */
     since?: import('./report-changes').ReportSince;
     buckets: {

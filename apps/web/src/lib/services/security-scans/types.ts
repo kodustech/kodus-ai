@@ -273,6 +273,8 @@ export type SecurityScan = {
         }[];
         /** What moved since the last completed scan of the repository. */
         since?: ReportSince;
+        /** Possible attack chains nobody could confirm or rule out: titles. */
+        uncheckedChains?: string[];
         /** Attacks that combine code, cloud, credentials and agent files. */
         attackChains?: {
             title: string;
