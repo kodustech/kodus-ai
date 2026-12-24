@@ -96,7 +96,13 @@ jobs:
                   CONFIG
 
             - name: Run exact offline test layers
-              run: node scripts/runtime-validation/run.mjs --run --layers=unit,browser,planner-options,planner-host
+              # tests.yml verifies the exact unit and planner-host inventories on PRs to main.
+              run: |
+                  layers=unit,browser,planner-options,planner-host
+                  if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]]; then
+                      layers=browser,planner-options
+                  fi
+                  node scripts/runtime-validation/run.mjs --run --layers="$layers"
 
             - name: Run local MCP and A2A SDK fixtures
               run: node scripts/runtime-validation/run.mjs --run --layers=sdk --allow-fixture=sdk

@@ -45,6 +45,10 @@ func referenceHost(h string) (string, bool) {
 	return h, true
 }
 
+func propertyRNG(seed int64) *rand.Rand {
+	return rand.New(rand.NewSource(seed)) //nolint:gosec // G404: deterministic property-test inputs for reproducible failures
+}
+
 func randomHost(rng *rand.Rand, alphabet []string) string {
 	var b strings.Builder
 	for n := rng.Intn(14); n > 0; n-- {
@@ -56,7 +60,7 @@ func randomHost(rng *rand.Rand, alphabet []string) string {
 var asciiAlphabetNoSpace = []string{"a", "b", "c", "Z", "A", "0", "9", "-", "_", ".", ".", ".", "*", "!", "/", ":", "@", "\x00", "\t", " "}
 
 func TestNormalizeHostEqualsTheASCIIReference(t *testing.T) {
-	rng := rand.New(rand.NewSource(1)) //nolint:gosec // G404: a fixed seed, so a failure repeats
+	rng := propertyRNG(1)
 	accepted := 0
 	for i := 0; i < 60000; i++ {
 		h := randomHost(rng, asciiAlphabetNoSpace)
@@ -87,7 +91,7 @@ func TestNormalizeHostRefusesWhatIsNotPlainASCII(t *testing.T) {
 }
 
 func TestMergeAllowEqualsAReferenceAndIgnoresOrder(t *testing.T) {
-	rng := rand.New(rand.NewSource(2)) //nolint:gosec // G404: a fixed seed, so a failure repeats
+	rng := propertyRNG(2)
 	words := []string{"a.test", "B.TEST", "c.test.", "d_e.test", "*.test", "a.test", "bad host", "x..y", "", "e.test", "A.test.", "-f.test", "1.2.3.4", "G.test"}
 	var ok, bad int
 	for i := 0; i < 20000; i++ {
@@ -160,7 +164,7 @@ func pathReference(p, prefix string) bool {
 }
 
 func TestPathUnderEqualsARegexpReference(t *testing.T) {
-	rng := rand.New(rand.NewSource(3)) //nolint:gosec // G404: a fixed seed, so a failure repeats
+	rng := propertyRNG(3)
 	segs := []string{"a", "b", "ab", "*", "", "x-1", "releases", "download"}
 	gen := func(star bool) string {
 		var parts []string
@@ -193,7 +197,7 @@ func TestPathUnderEqualsARegexpReference(t *testing.T) {
 // paths (or a git fetch when asked), with no body, on a clean path that is
 // none of the rule's except paths and no push.
 func TestPermitsNeverLetsOutAnythingButACleanReadUnderItsPaths(t *testing.T) {
-	rng := rand.New(rand.NewSource(4)) //nolint:gosec // G404: a fixed seed, so a failure repeats
+	rng := propertyRNG(4)
 	segs := []string{"a", "b", "a", "b", "x", "pkg", "pkg", "releases", "releases", "-", ".", "..", "", "git-receive-pack", "git-upload-pack", "info", "refs", "a\\b"}
 	queries := []string{"", "service=git-upload-pack", "service=git-receive-pack", "q=1", "a=git-receive-pack"}
 	methods := []string{"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "CONNECT", "get"}
@@ -281,7 +285,7 @@ func FuzzPermitsLetsOutOnlyCleanReads(f *testing.F) {
 		if method != http.MethodGet && method != http.MethodHead || length != 0 {
 			t.Fatalf("%q allowed as %s with length %d", raw, method, length)
 		}
-		if pathReference(p, "/a/b") || (!pathReference(p, "/a") && !pathReference(p, "/*/*/x")) {
+		if pathReference(p, "/a/b") || !pathReference(p, "/a") && !pathReference(p, "/*/*/x") {
 			t.Fatalf("%q allowed on the wrong side of the paths", raw)
 		}
 	})
@@ -324,7 +328,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 		issued, expiresAt time.Time
 	}
 	for seed := int64(0); seed < 400; seed++ {
-		rng := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: a fixed seed, so a failure repeats
+		rng := propertyRNG(seed)
 		t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		now := t0
 		store := NewStore(func() time.Time { return now })
@@ -398,7 +402,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 					}
 				}
 				slices.Sort(want)
-				if !slices.Equal(got, want) && (len(got) != 0 || len(want) != 0) {
+				if !slices.Equal(got, want) {
 					t.Fatalf("seed %d step %d: Sweep %v, model %v", seed, step, got, want)
 				}
 			}
@@ -419,7 +423,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 						owner = id
 					}
 				}
-				p, got := store.ForSource(netIP(s))
+				p, got := store.ForSource(net.ParseIP(s))
 				if got != (owner != "") || got && p.ClaimID != owner {
 					t.Fatalf("seed %d step %d: ForSource(%s) = %q %v, model %q", seed, step, s, p.ClaimID, got, owner)
 				}
@@ -434,7 +438,7 @@ func TestStoreAgreesWithAModelUnderRandomCommands(t *testing.T) {
 // nothing; it round-trips through Sign and Verify, and no one-byte edit of the
 // signed bytes or the signature verifies.
 func TestBuildNeverSignsADeniedHostAndNoEditVerifies(t *testing.T) {
-	rng := rand.New(rand.NewSource(5)) //nolint:gosec // G404: a fixed seed, so a failure repeats
+	rng := propertyRNG(5)
 	pub, priv, _ := ed25519.GenerateKey(nil)
 	_, otherPriv, _ := ed25519.GenerateKey(nil)
 	hosts := []string{"a.test", "b.test", "C.test", "deny.test", "d.deny.test", "e.test.", "f.test", "bad host", "*.test", "g-1.test"}
@@ -558,5 +562,3 @@ func TestBuildNeverSignsADeniedHostAndNoEditVerifies(t *testing.T) {
 		t.Fatalf("generator reached %d policies, %d sealed, %d with secrets", built, sealed, secrets)
 	}
 }
-
-func netIP(s string) net.IP { return net.ParseIP(s) }

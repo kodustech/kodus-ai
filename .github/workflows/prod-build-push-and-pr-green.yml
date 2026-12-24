@@ -28,11 +28,7 @@ env:
         github.sha }}
     BUILDX_PLATFORMS: linux/arm64
     BUILDX_CACHE_SCOPE: kodus-ai-arm64
-    # The runner is linux/amd64 but our images are pushed arm64-only.
-    # Without this, Trivy tries to resolve a child manifest for its own
-    # platform inside the manifest list and fails with "no child with
-    # platform linux/amd64". Trivy CLI picks up `TRIVY_PLATFORM` env to
-    # mean `--platform`, so all three scan steps inherit it.
+    # Scan the published architecture in both the native and emulated jobs.
     TRIVY_PLATFORM: linux/arm64
 
     # ECR repositories (required)
@@ -56,7 +52,10 @@ env:
 jobs:
     build_push_and_deploy:
         name: Build/push backend images and open deploy PR
-        runs-on: ubuntu-latest
+        # The images are arm64-only: build them on an arm64 runner, natively.
+        # Under QEMU on an amd64 runner, `pnpm install` can die with SIGILL
+        # and leave the build hanging.
+        runs-on: ubuntu-24.04-arm
         environment: production
         if: |
             github.event_name == 'workflow_dispatch' ||
@@ -161,11 +160,6 @@ jobs:
                   ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
               run: echo "::add-mask::$ECR_REGISTRY"
 
-            - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
-              with:
-                  platforms: arm64
-
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4.0.0
 
@@ -198,10 +192,13 @@ jobs:
               run: |
                   set -euo pipefail
 
+                  # Worker includes runtime-common plus the analyzers. Export once.
                   docker buildx bake -f docker-bake.hcl \
                     --set base.args.RELEASE_VERSION=${{ env.IMAGE_TAG }} \
                     --set base.args.API_CLOUD_MODE=true \
-                    --set *.platform=${{ env.BUILDX_PLATFORMS }} \
+                    --set "*.platform=${{ env.BUILDX_PLATFORMS }}" \
+                    --set api.cache-to= \
+                    --set webhooks.cache-to= \
                     --push \
                     api webhooks worker
 
@@ -511,7 +508,9 @@ jobs:
                   docker buildx bake -f docker-bake.hcl \
                     --set base.args.RELEASE_VERSION=${{ env.IMAGE_TAG }} \
                     --set base.args.API_CLOUD_MODE=true \
-                    --set *.platform=${{ env.BUILDX_PLATFORMS }} \
+                    --set "*.platform=${{ env.BUILDX_PLATFORMS }}" \
+                    --set runtime-hub.cache-to= \
+                    --set runtime-worker.cache-to= \
                     --push \
                     runtime-hub runtime-worker runtime-fleet
 

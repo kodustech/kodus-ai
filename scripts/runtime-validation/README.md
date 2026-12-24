@@ -12,7 +12,9 @@ symlinks, duplicate ownership, unsafe paths and unknown arguments fail closed.
 # No test execution or artifact creation; this is the default.
 node scripts/runtime-validation/run.mjs --plan --layers=unit,browser
 
-# Same exact selection used in Runtime CI. Needs installed workspace dependencies.
+# Full offline selection for manual runs. On PRs to main the backend shards
+# supply unit and planner-host evidence in runtime-jest.json. The offline
+# workflow still checks the full inventory and runs browser and planner-options.
 node scripts/runtime-validation/run.mjs --run --layers=unit,browser,planner-options,planner-host
 
 # Only in an isolated test runner: these fixtures open local HTTP listeners.

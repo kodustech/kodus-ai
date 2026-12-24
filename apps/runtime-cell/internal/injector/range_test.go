@@ -50,7 +50,7 @@ func TestAPartialAnswerFromASecretsHostIsRefused(t *testing.T) {
 		v := req.Header.Get("X-Npm-Token")
 		w.Header().Set("Content-Range", "bytes 0-9/"+strconv.Itoa(len(v)))
 		w.WriteHeader(http.StatusPartialContent)
-		_, _ = w.Write([]byte(v[:10])) //nolint:gosec // G705: a test upstream echoing a header
+		_, _ = w.Write([]byte(v[:10])) //nolint:gosec // G705: fake upstream echoes a partial token to verify the injector refuses it
 	})
 	status, body := r.do(t, http.MethodGet, "https://"+npmHost+"/echo", http.Header{"X-Npm-Token": {r.npm.Placeholder}})
 	r.upstreamSaw(t)
