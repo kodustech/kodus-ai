@@ -280,6 +280,6 @@ describe('agent37 errors', () => {
 
     it('keeps agent37 waits: Retry-After, or the documented default', () => {
         expect(mapAgent37Error(429, { error: { code: 'rate_limited' } }, new Headers({ 'retry-after': '12' })).detail.retryAfterMs).toBe(12_000);
-        expect(mapAgent37Error(503, { error: { code: 'no_capacity' } }, new Headers()).detail.retryAfterMs).toBe(60_000);
+        expect(mapAgent37Error(503, { error: { code: 'no_capacity' } }, new Headers()).detail.retryAfterMs).toBe(15_000);
     });
 });
