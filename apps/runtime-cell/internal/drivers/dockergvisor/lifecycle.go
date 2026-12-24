@@ -70,6 +70,26 @@ func (d *Driver) retainGeneration(ctx context.Context, spec driver.MachineSpec, 
 	}, nil
 }
 
+// lateContainer is how long after a cancelled create its container may still
+// appear.
+const lateContainer = 500 * time.Millisecond
+
+// discardLate removes the container of a create that was cancelled. Docker
+// goes on with a run whose client was killed, so the container may appear after
+// it: left there, it holds the claim's network and its name, and the claim
+// cannot be taken on this host again.
+func (d *Driver) discardLate(ctx context.Context, name string) error {
+	ctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	err := d.backend.Discard(ctx, name)
+	select {
+	case <-time.After(lateContainer):
+	case <-ctx.Done():
+		return err
+	}
+	return d.backend.Discard(ctx, name)
+}
+
 func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.MachineRef, error) {
 	if err := d.checkMachineSpec(spec); err != nil {
 		return driver.MachineRef{}, err
@@ -131,6 +151,9 @@ func (d *Driver) Create(ctx context.Context, spec driver.MachineSpec) (driver.Ma
 	}
 	c, err := d.backend.Create(ctx, h)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = errors.Join(err, d.discardLate(ctx, name))
+		}
 		return driver.MachineRef{}, err
 	}
 	if d.cfg.ClaimLimits != nil {

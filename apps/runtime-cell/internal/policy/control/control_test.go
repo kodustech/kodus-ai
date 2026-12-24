@@ -5,10 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,6 +137,43 @@ func TestPushNamesTheEndpointThatFailed(t *testing.T) {
 	err := Pusher{Endpoints: []Endpoint{{Name: "injector", URL: down.URL}}, Key: priv}.Remove(context.Background(), "claim-1")
 	if err == nil || !strings.HasPrefix(err.Error(), "injector: status 503") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A component whose host's disk stalled answers late: the push asks again
+// instead of costing the claim its host. One that refuses is asked once.
+func TestAPushAsksAgainAComponentThatAnswersLate(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	var asked atomic.Int32
+	late := func(times int32, code int) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if asked.Add(1) <= times {
+				<-r.Context().Done()
+				return
+			}
+			w.WriteHeader(code)
+		}))
+	}
+	push := func(ctx context.Context, srv *httptest.Server) error {
+		defer srv.Close()
+		asked.Store(0)
+		p := Pusher{Endpoints: []Endpoint{{Name: "egress", URL: srv.URL}}, HTTP: &http.Client{Timeout: 100 * time.Millisecond}, Key: priv}
+		return p.Push(ctx, policy.ClaimPolicy{ClaimID: "claim-1", OrgID: "o", Sources: []string{"10.0.0.1"}, Phase: policy.PhaseTest, ExpiresAt: time.Now().Add(time.Hour), IssuedAt: time.Now()})
+	}
+	if err := push(context.Background(), late(2, http.StatusNoContent)); err != nil || asked.Load() != 3 {
+		t.Fatalf("%v after %d requests", err, asked.Load())
+	}
+	if err := push(context.Background(), late(100, http.StatusNoContent)); err == nil || asked.Load() != endpointTries {
+		t.Fatalf("%v after %d requests", err, asked.Load())
+	}
+	if err := push(context.Background(), late(0, http.StatusConflict)); err == nil || asked.Load() != 1 {
+		t.Fatalf("a refusal was asked %d times: %v", asked.Load(), err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := push(ctx, late(100, http.StatusNoContent)); err == nil || asked.Load() != 1 {
+		t.Fatalf("a cancelled claim was asked %d times: %v", asked.Load(), err)
 	}
 }
 

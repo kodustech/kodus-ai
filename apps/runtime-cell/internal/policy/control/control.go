@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -310,6 +311,18 @@ func (c Pusher) Remove(ctx context.Context, claimID string) error {
 	}, nil)
 }
 
+// endpointTries is how often each sends an endpoint the same request while it
+// does not answer in time. The component is on this host: one that is late
+// waits for a disk that stalled, and the claim it would cost has booted its
+// app already. A policy pushed twice is the same policy, a removal too.
+const endpointTries = 4
+
+// timedOut: err is the client's own wait running out, not the caller's.
+func timedOut(ctx context.Context, err error) bool {
+	var ne net.Error
+	return ctx.Err() == nil && errors.As(err, &ne) && ne.Timeout()
+}
+
 // each sends one request per endpoint; every endpoint that did not answer
 // 204 is in the error, by name. answered, when set, sees each 204.
 func (c Pusher) each(build func(ep Endpoint) (*http.Request, error), answered func(Endpoint, *http.Response)) error {
@@ -328,6 +341,11 @@ func (c Pusher) each(build func(ep Endpoint) (*http.Request, error), answered fu
 			continue
 		}
 		resp, err := hc.Do(req)
+		for again := 1; again < endpointTries && timedOut(req.Context(), err); again++ {
+			if req, err = build(ep); err == nil {
+				resp, err = hc.Do(req)
+			}
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", ep.Name, err))
 			continue

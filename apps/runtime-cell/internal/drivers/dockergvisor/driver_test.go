@@ -191,6 +191,41 @@ func TestHolderRunsUnderGVisorWithClaimLabels(t *testing.T) {
 	}
 }
 
+// Docker finishes a run whose client was killed: the container it leaves would
+// hold the claim's network, and the claim could not come back to this host.
+func TestACancelledCreateLeavesNoContainer(t *testing.T) {
+	r := &recorder{answers: map[string]string{"info": `{"runsc":{}}`, "network subnet": "10.213.5.0/24 \n"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	left, removals := false, 0
+	run := func(c context.Context, stdin []byte, bin string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "run":
+			cancel()
+			return nil, errors.New("signal: killed")
+		case "rm":
+			if c.Err() != nil {
+				t.Error("removed under the cancelled context")
+			}
+			// The first look comes before the daemon made it.
+			removals++
+			left = removals == 1
+			return nil, nil
+		}
+		return r.run(c, stdin, bin, args...)
+	}
+	d, err := New(context.Background(), dockercli.CLI{Run: run}, Config{CellID: "cell-1", HolderImage: "kodus/holder@sha256:abc", WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Create(ctx, spec()); err == nil {
+		t.Fatal("a killed run made a machine")
+	}
+	if left || removals != 2 {
+		t.Fatalf("the late container stays (%d removals)", removals)
+	}
+}
+
 func TestCreateRefusesAnotherClaimsNetworkAndBadIDs(t *testing.T) {
 	d, _, _ := newDriver(t, `{"runsc":{}}`)
 	s := spec()

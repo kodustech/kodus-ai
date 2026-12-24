@@ -803,6 +803,11 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 		_ = os.RemoveAll(out + dockerfileSuffix)
 		*late = append(*late, since(PhaseCleanOut, at))
 	}()
+	// Before the registry starts: its program and the builder's are in the list,
+	// and read cold, a few pages at a time, they took up to 30 s to answer.
+	if d.cfg.DiskRecorder != nil && !d.peek(ref.MachineID).setup {
+		go d.cfg.DiskRecorder.ReadBuild(ctx)
+	}
 	// The registry path (registry.go): the build pushes to a registry of its
 	// own, which this Docker pulls from by digest, instead of a tarball.
 	// A build that would not seed the environment's registry and finds it never
@@ -1141,8 +1146,6 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	pausing := d.cfg.DiskRecorder != nil && d.peek(ref.MachineID).setup
 	if pausing {
 		d.cfg.DiskRecorder.Pause(false)
-	} else if d.cfg.DiskRecorder != nil {
-		go d.cfg.DiskRecorder.ReadBuild(bctx)
 	}
 	mark := func(string) {
 		firstLine.CompareAndSwap(0, d.clock.Now().UnixNano())
