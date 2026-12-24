@@ -148,9 +148,11 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         const r = await env.exploreBrowser!(a.baseClaimId, request, stableStepId(a.runId, a.attempt, `login:${scope.role}:${learning}:check:${saves}`));
         a.signal?.throwIfAborted();
         const shows = 'status' in r && r.status === 'observed' && r.actionsCompleted === 2;
-        a.log?.info({ msg: 'login.learn.checked', runId: a.runId, role: scope.role, status: 'status' in r ? r.status : (r as EnvError).code, shows });
+        // The page never opened and nothing sent the session elsewhere: the check saw no page, which is not "no form".
+        const unseen = 'status' in r && r.status !== 'blocked' && r.actionsCompleted === 0;
+        a.log?.info({ msg: 'login.learn.checked', runId: a.runId, role: scope.role, status: 'status' in r ? r.status : (r as EnvError).code, shows, ...(unseen ? { unseen } : {}) });
         // A session the cell refuses to use, or a machine that did not answer, confirms nothing.
-        if (!('status' in r) || r.status === 'unavailable') return true;
+        if (!('status' in r) || r.status === 'unavailable' || unseen) return true;
         return shows;
     };
     // Why the loop was stopped from inside a tool: a canary, the Run's stop or any error. The model loop (AI SDK) turns a throw

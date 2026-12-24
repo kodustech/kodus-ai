@@ -59,14 +59,16 @@ export type ChallengeFailure = 'turn_failed' | 'timed_out' | 'no_text' | 'not_js
  * "no gap"), and `failed` is told which way it was not.
  */
 export function planGapsOf(text: string, probeIds: readonly string[], failed?: (why: ChallengeFailure) => void): PlanGap[] | undefined {
-    const from = text.indexOf('{'), to = text.lastIndexOf('}');
-    if (from < 0 || to < from) {
+    // Some models write their reasoning in the text: a draft in it is not the answer, and one never closed has no answer after it.
+    const answer = text.replace(/<(think|thinking)>[\s\S]*?<\/\1>/gi, '');
+    const from = answer.indexOf('{'), to = answer.lastIndexOf('}');
+    if (from < 0 || to < from || /<think(?:ing)?>/i.test(answer.slice(0, from))) {
         failed?.('not_json');
         return undefined;
     }
     let raw: unknown;
     try {
-        raw = JSON.parse(text.slice(from, to + 1));
+        raw = JSON.parse(answer.slice(from, to + 1));
     } catch {
         failed?.('not_json');
         return undefined;

@@ -28,3 +28,16 @@ describe('a captured value that reads as a placeholder', () => {
         expect(probeWithGiven(probe({ headers: { 'X-Item': '{{id}} {{token}}' } }), { id: '{{other}} {x}' }, HELD)?.spec).toMatchObject({ headers: { 'X-Item': '{{other}} {x} {{token}}' } });
     });
 });
+
+describe('a name every object inherits', () => {
+    const probe = { id: 'p', purpose: 'x', expected: '200', compare: ['status'], spec: { kind: 'http', target: { service: 'api', port: 80 }, method: 'GET', path: '/items', timeoutMs: 1_000 } } as never;
+
+    it('is encoded in a path like any other captured value', () => {
+        const sent = givenProbeOf(probe, [{ method: 'GET', path: '/items/{{constructor}}' }], 0, { constructor: 'a/b?c' } as never);
+        expect((sent as any)?.spec.path).toBe('/items/a%2Fb%3Fc');
+    });
+
+    it('has no value when nothing captured it', () => {
+        expect(givenProbeOf(probe, [{ method: 'GET', path: '/items/{{constructor}}' }], 0, {})).toBeUndefined();
+    });
+});

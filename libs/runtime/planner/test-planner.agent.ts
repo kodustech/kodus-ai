@@ -114,7 +114,8 @@ export const TEST_PLANNER_LIMITS = {
 export interface LivePlanner {
     exec(commands: string[]): Promise<PlanObservation[]>;
     /** Plays each http probe of a submission on base once, its given requests first, and says what base answered. */
-    rehearse(probes: PlannedProbe[]): Promise<ReconAnswer[]>;
+    /** `routeWords`: the words a path of a kept sign-in may hold (known-access.ts routeWordsOf); absent, only the common ones. */
+    rehearse(probes: PlannedProbe[], routeWords?: () => Promise<ReadonlySet<string>>): Promise<ReconAnswer[]>;
     /** Plays an exploration in a fresh browser on base and answers what the page showed; undefined: withheld, a credential was in it. */
     browse?(request: BrowserExploreRequest): Promise<BrowserExploreResult | undefined>;
     /** What the Run may spend, when it is not the default (livePlanTokens). */

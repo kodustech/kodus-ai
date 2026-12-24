@@ -106,6 +106,8 @@ headers that carry a slot. Every other value is a marker of its kind (`<email_1>
 the same value, and the next planner writes values of its own there. Names and paths are bounded and of a closed shape;
 a sign-in with one that is not is not kept, nor one with a credential in it or with a role of the environment. A stored
 row is read under the same rules, so an older one gives its structure or nothing. Not proven live yet.
+A path keeps only common route words and words of the repository's own file names (`routeWordsOf`); any other part of it is a
+marker, and with no file list only the common words stay.
 
 ### Stored
 

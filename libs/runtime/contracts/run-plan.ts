@@ -378,13 +378,6 @@ export function changeIntentOf(raw: unknown): { changeIntent?: string } {
 /** Whether a `cannotProve` line names this entry point or file ("<it>: why"). */
 const names = (line: string, what: string) => line === what || line.startsWith(`${what}:`) || line.startsWith(`${what} `);
 
-/**
- * The plan the agent submitted, checked: each probe against ProbeSchema and
- * the rule that a shell probe cannot decide; each test against
- * PlannedTestSchema, a mapped entry point and a unique id. A probe whose entry
- * point is not one of the diff stays, labelled `unmapped` (coverage is the
- * observer's log, S-32), and is reported in `unlabelled`.
- */
 /** A path parameter in the notation of a route's declaration ({id}, :id, <id>, <int:id>), whatever the framework. */
 const DECLARED_PARAMETER = /(?<!\{)\{[A-Za-z_][^{}/]*\}(?!\})|(?<=\/):[A-Za-z_]\w*|<[A-Za-z_][^<>/]*>/;
 
@@ -410,6 +403,13 @@ function withInnerLabels(item: any): any {
     return { ...(entryPoint !== undefined ? { entryPoint } : {}), ...(via !== undefined ? { via } : {}), ...item, probe };
 }
 
+/**
+ * The plan the agent submitted, checked: each probe against ProbeSchema and
+ * the rule that a shell probe cannot decide; each test against
+ * PlannedTestSchema, a mapped entry point and a unique id. A probe whose entry
+ * point is not one of the diff stays, labelled `unmapped` (coverage is the
+ * observer's log, S-32), and is reported in `unlabelled`.
+ */
 export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan {
     const out: any = raw && typeof raw === 'object' ? raw : {};
     const probes: PlannedProbe[] = [];

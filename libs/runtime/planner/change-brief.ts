@@ -21,6 +21,8 @@ export const BRIEF_LIMITS = {
     files: 4,
     dirs: 6,
     listedDirs: 40,
+    /** Directories listed at once: each is one request to the product. */
+    listsAtOnce: 8,
     entriesPerDir: 40,
     commitsPerFile: 5,
     subjectChars: 140,
@@ -87,7 +89,11 @@ export async function readChangeBrief(base: RepoReader, files: readonly string[]
     // The root always goes: it says what the repository is. Then what is nearest to the change.
     const dirs = [...new Set(['', ...files.flatMap((f) => upwards(dirOf(f)))])].slice(0, BRIEF_LIMITS.listedDirs);
     const listed = async () => {
-        const found = await Promise.all(dirs.map((dir) => base.list(dir).then((entries) => ({ dir, entries }), () => ({ dir, entries: [] as string[] }))));
+        const found: Array<{ dir: string; entries: string[] }> = [];
+        for (let i = 0; i < dirs.length; i += BRIEF_LIMITS.listsAtOnce) {
+            const some = dirs.slice(i, i + BRIEF_LIMITS.listsAtOnce);
+            found.push(...(await Promise.all(some.map((dir) => base.list(dir).then((entries) => ({ dir, entries }), () => ({ dir, entries: [] as string[] }))))));
+        }
         brief.directories = found
             // A directory of directories only (src/main/java/org) says nothing and would take the place of the one with the build file.
             .filter((d) => d.entries.some((e) => !e.endsWith('/')))
@@ -118,6 +124,9 @@ export interface BriefSource {
 }
 
 const flat = (text: string, chars: number) => redactPatterns(text).text.replace(/\s+/g, ' ').trim().slice(0, chars);
+/** A file name on one line: Git allows a line break in one. */
+// eslint-disable-next-line no-control-regex -- matching a control character is the point
+const nameOf = (path: string) => path.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ');
 const clip = (text: string, chars: number) => (text.length > chars ? `${text.slice(0, chars)}\n[cut at ${chars} characters]` : text);
 
 /** What the pull request says, as the prompt carries it on every round. */
@@ -133,10 +142,10 @@ export function briefForPrompt(brief: ChangeBrief | undefined, howItRuns: BriefS
     if (howItRuns?.recipe.trim()) lines.push(`How the app is started (${howItRuns.recipePath}):\n${clip(modelView(howItRuns.recipePath, howItRuns.recipe.trim()), BRIEF_LIMITS.recipeChars)}`);
     for (const h of brief?.history ?? []) {
         const commits = h.commits?.map((c) => `${c.sha.slice(0, 8)}${c.date ? ` ${c.date.slice(0, 10)}` : ''} ${flat(redactForModel(h.file, c.subject), BRIEF_LIMITS.subjectChars)}`);
-        lines.push(`Last commits of ${h.file}: ${commits === undefined ? 'not known' : commits.length ? `\n${commits.join('\n')}` : 'none at this commit'}`);
+        lines.push(`Last commits of ${nameOf(h.file)}: ${commits === undefined ? 'not known' : commits.length ? `\n${commits.join('\n')}` : 'none at this commit'}`);
     }
-    if (brief?.tests.length) lines.push(`Tests named after a changed file:\n${brief.tests.join('\n')}`);
-    for (const d of brief?.directories ?? []) lines.push(`${d.dir || '(root)'}: ${d.entries.join(' ')}${d.more ? ` (and ${d.more} more)` : ''}`);
+    if (brief?.tests.length) lines.push(`Tests named after a changed file:\n${brief.tests.map(nameOf).join('\n')}`);
+    for (const d of brief?.directories ?? []) lines.push(`${nameOf(d.dir) || '(root)'}: ${d.entries.map(nameOf).join(' ')}${d.more ? ` (and ${d.more} more)` : ''}`);
     const out: string[] = [];
     let left = BRIEF_LIMITS.chars - used;
     for (const line of lines) {

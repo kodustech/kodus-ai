@@ -1,4 +1,4 @@
-import { accessProvedBy, knownAccessForPrompt, readKnownAccess } from './known-access';
+import { accessProvedBy, knownAccessForPrompt, readKnownAccess, routeWordsOf } from './known-access';
 
 // What is kept of a sign-in is its structure: enough for the next planner to write it again, and no text of the plan.
 
@@ -14,6 +14,7 @@ describe('the structure kept of a sign-in', () => {
         const access = accessProvedBy(
             [{ entryPoint: 'GET /me', given: [signUp, signIn], probe: { id: 'p', spec: { kind: 'http', method: 'GET', path: '/me', target: { service: 'api', port: 80 }, headers, timeoutMs: 1 } } }] as never,
             [{ probeId: 'p', request: 'GET /me', status: 200, doubts: [] }] as never,
+            routeWordsOf([]),
         );
         expect(access).toEqual({
             given: [
@@ -59,6 +60,42 @@ describe('the structure kept of a sign-in', () => {
 
     it('marks an opaque segment of a path', () => {
         expect(read([{ ...signIn, path: '/invites/a1b2c3d4e5f6a7b8c9/accept' }])!.given[0].path).toBe('/invites/<text_1>/accept');
+    });
+
+    describe('a path of a proved sign-in', () => {
+        const pathOf = (path: string, files: string[] = []) => {
+            const spec = { kind: 'http', method: 'GET', path: '/me', target: { service: 'api', port: 80 }, headers, timeoutMs: 1 };
+            const probes = [{ entryPoint: 'GET /me', given: [{ ...signIn, path }], probe: { id: 'p', spec } }];
+            const access = accessProvedBy(probes as never, [{ probeId: 'p', request: 'GET /me', status: 200, doubts: [] }] as never, routeWordsOf(files));
+            // What is written and read back is the same.
+            expect(readKnownAccess(JSON.parse(JSON.stringify(access ?? null)))).toEqual(access);
+            return access?.given[0].path;
+        };
+
+        it.each([
+            ['/login/opensesame', '/login/<text_1>'],
+            ['/login/OpenSesame', '/login/<text_1>'],
+            ['/login/open-sesame', '/login/<text_1>'],
+            ['/login/ab12', '/login/<text_1>'],
+            ['/login/482913', '/login/<digits_1>'],
+            ['/login-opensesame', '/<text_1>'],
+            ['/opensesame/login/{{token2}}', undefined],
+        ])('keeps no word the repository does not name: %s', (path, kept) => {
+            expect(pathOf(path, ['src/orders/orders.controller.ts'])).toBe(kept);
+        });
+
+        it.each(['/api/v2/auth/sign-in', '/oauth2/token', '/api/tenants/login', '/tenant-admin/login', '/resetAccess/login'])('keeps the words of a route: %s', (path) => {
+            expect(pathOf(path, ['src/tenants/tenants.controller.ts', 'app/tenant/admin.py', 'web/resetAccess.ts'])).toBe(path);
+        });
+
+        it('takes no word from a file name that is short or has a digit', () => {
+            expect(pathOf('/login/ab12/xy', ['keys/ab12.txt', 'keys/xy.txt'])).toBe('/login/<text_1>/<text_2>');
+        });
+
+        it('keeps nothing of a query that is a value on its own', () => {
+            expect(pathOf('/login?opensesame')).toBeUndefined();
+            expect(pathOf('/login?key=opensesame')).toBe('/login?key=<text_1>');
+        });
     });
 
     it('marks a value of the account wherever a path carries it, by its shape or because a body sends it as one', () => {

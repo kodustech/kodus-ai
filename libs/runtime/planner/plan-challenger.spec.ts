@@ -92,6 +92,11 @@ describe('planGapsOf', () => {
         expect(kept).toHaveLength(PLAN_CHALLENGE_LIMITS.gaps);
         expect(kept[0]).not.toHaveProperty('probeId');
         expect(planGapsOf('{"gaps": nope}', [])).toBeUndefined();
+        // Reasoning written in the text is no answer: closed, what comes after it is read; never closed, nothing is.
+        const draft = JSON.stringify({ gaps: [{ risk: 'a draft', scenario: 'dropped' }] });
+        expect(planGapsOf(`<think>${draft}</think>${JSON.stringify({ gaps: [GAP] })}`, ['orders'])).toEqual([GAP]);
+        expect(planGapsOf(`<think>${draft}`, ['orders'])).toBeUndefined();
+        expect(planGapsOf(`<thinking>${draft}</thinking>`, ['orders'])).toBeUndefined();
         expect(planGapsOf('null', [])).toBeUndefined();
     });
 });

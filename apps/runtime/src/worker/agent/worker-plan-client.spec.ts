@@ -908,7 +908,7 @@ describe('a planner that works on the running base machine', () => {
             accounts.add(body.email);
             return { status: 201, body: { ok: true } };
         }
-        if (spec.path === '/login') return accounts.has(body.email) ? { status: 200, body: { data: { accessToken: JWT } } } : { status: 401, body: {} };
+        if (spec.path.startsWith('/login')) return accounts.has(body.email) ? { status: 200, body: { data: { accessToken: JWT } } } : { status: 401, body: {} };
         return spec.headers?.Authorization === `Bearer ${JWT}` ? { status: 200, body: { orders: [{ id: 1 }] } } : { status: 401, body: { message: 'unauthorized' } };
     };
     const machine = (stdout: string) =>
@@ -1066,7 +1066,20 @@ describe('a planner that works on the running base machine', () => {
             expect(proved).toHaveBeenCalledTimes(1);
             const [[access]] = proved.mock.calls as any;
             expect(access.given.length).toBeGreaterThan(0);
-            expect(Object.values(access.headers).join()).toContain('{{');
+            expect(access.headers).toEqual({ Authorization: 'Bearer {{token}}' });
+        });
+
+        it('never keeps a value written in the path of a sign-in', async () => {
+            const h = await fixture();
+            const submitted = signedIn('proof-1@example.com');
+            (submitted.probes[0] as any).given[1].path = '/login/opensesame';
+            script([{ tool: 'submit_plan', input: submitted }]);
+            const proved = jest.fn(async () => undefined);
+            await agentOf(h, machine('ok')).plan({ ...agentInput(h), access: { known: async () => undefined, proved } } as any);
+            expect(proved).toHaveBeenCalledTimes(1);
+            const [[access]] = proved.mock.calls as any;
+            expect(access.given.map((g: any) => g.path)).toEqual(['/signup', '/login/<text_1>']);
+            expect(JSON.stringify(access)).not.toContain('opensesame');
         });
 
         it('shows the planner the one already kept', async () => {

@@ -2465,7 +2465,6 @@ function unreachableByPlan(causes: readonly DeclinedCause[] | undefined, entryPo
     return mine.length > 0 && mine.every((d) => d.cause === 'no_request_reaches');
 }
 
-/** Learned login, base side: each used login role with no learned script for this recipe digest gets one (login-learner.ts). Never fails the Run. */
 /** The environment's known way past the app's login, read and kept for a pull request the org reviewed only: an outsider's diff steers its planner. */
 function accessOf({ deps, req }: RunScope): Pick<AgentInput, 'access'> {
     const store = deps.knownAccess;
@@ -2534,6 +2533,7 @@ function attachLogins({ deps, req, roles }: RunScope): void {
         attachLoginSessions({ roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigestOf(req), runId: req.runId, attempt: req.attempt });
 }
 
+/** Learned login, base side: each used login role with no learned script for this recipe digest gets one (login-learner.ts). Never fails the Run. */
 async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly string[], recipeDigest: string): Promise<void> {
     const { deps, roles } = run;
     if (!roles || !canLearnLogins(run, ready.base)) return;

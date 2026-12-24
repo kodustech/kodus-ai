@@ -1,7 +1,7 @@
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, type BrowserExploreRequest, type BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { randomUUID } from 'crypto';
-import { accessProvedBy, type KnownAccess } from '@libs/runtime/planner/known-access';
+import { accessProvedBy, type KnownAccess, routeWordsOf } from '@libs/runtime/planner/known-access';
 import type { LivePlanner } from '@libs/runtime/planner';
 import { CanaryLeakError, containsCanary } from '../canary/canary';
 import type { AgentClaim } from '@libs/runtime/gate';
@@ -462,7 +462,7 @@ export class RuntimeAgent {
                       },
                   }
                 : {}),
-            rehearse: async (probes) => {
+            rehearse: async (probes, routeWords) => {
                 const n = seen.rehearsals++;
                 for (const p of probes) if (!seen.first.some((f) => f.probe.id === p.probe.id)) seen.first.push(p);
                 if (input.roles) await input.roles.prime(this.env, input.baseClaimId, (i) => stableStepId(input.runId, input.attempt, `agent:plan:roles:${i}`));
@@ -498,7 +498,7 @@ export class RuntimeAgent {
                     return played[0]?.probeId === p.probe.id ? played.splice(0, 1) : [];
                 });
                 // Kept now, not with the plan: a Run that ends later (its budget, its time) still leaves the way in to the next one.
-                const access = accessProvedBy(toPlay, r.answers);
+                const access = input.access && accessProvedBy(toPlay, r.answers, (await routeWords?.()) ?? routeWordsOf([]));
                 if (access && roleValueRefusal(access, input.roles) === undefined && !containsCanary(JSON.stringify(access), canaries)) await input.access?.proved(access);
                 return seen.answers;
             },

@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 
-import { accessProvedBy, type KnownAccess } from '@libs/runtime/planner/known-access';
+import { accessProvedBy, type KnownAccess, routeWordsOf } from '@libs/runtime/planner/known-access';
 
 import { PgOrganizationPurgeStore } from '../../shared/persistence/organization-purge';
 import { applyRetention, ensureRuntimeSchema, RUNTIME_MIGRATIONS } from '../../shared/persistence/runtime-schema';
@@ -28,6 +28,7 @@ const provedBy = (given: KnownAccess['given'], headers: Record<string, string>) 
     accessProvedBy(
         [{ entryPoint: 'GET /orders', given, probe: { id: 'p', purpose: 'x', expected: '200', compare: ['status'], spec: { kind: 'http', target: { service: 'api', port: 80 }, method: 'GET', path: '/orders', headers, timeoutMs: 1000 } } }] as never,
         [{ probeId: 'p', request: 'GET /orders', doubts: [], status: 200 }] as never,
+        routeWordsOf([]),
     );
 
 (skip ? describe.skip : describe)('runtime_known_access (real Postgres)', () => {
