@@ -132,10 +132,12 @@ export const isBuildIdentityField = (field: string) =>
 /**
  * A JSON leaf that times the answer itself (`responseTime`, `latencyMs`, `uptime`): a clock reading, which two rounds can
  * repeat by chance and another machine changes. Deliberately narrow, like {@link isBuildIdentityField}: `duration`, `time`
- * or `timeout` can be data of the app (a booking, a setting) and stay compared.
+ * or `timeout` can be data of the app (a booking, a setting) and stay compared. An array is one field (probe-fields.ts
+ * flatten), so a reading inside one is compared too.
  */
 export const isTimingField = (field: string) =>
-    /^json(?:[.[].*)?\.(response_?time|latency|elapsed(_?time)?|uptime)(_?(ms|millis|milliseconds|s|secs?|seconds))?$/i.test(field);
+    /^json(?:\..*)?\.(response_?time|latency|elapsed(_?time)?|uptime)(_?(ms|millis|milliseconds|s|secs?|seconds))?$/i.test(field);
+/** No sign: a clock never reads below zero, so a `-1` is the app saying it could not measure, and stays compared. */
 const NUMBER = /^\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Top-level kinds (status, exit, db_count, lines, dom, network, console, json): no dot, no sub-path. */
