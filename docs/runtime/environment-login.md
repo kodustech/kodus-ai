@@ -59,7 +59,7 @@ sequenceDiagram
    for the current recipe digest, the worker runs the login learner on the base claim after planning and before the
    replay (a live planner's rehearsal does it earlier, when a submission first uses the account: from then on the planner has no
    command and no browser on base, and one under way ends first; a process an earlier command left behind is not stopped, and a
-   planning made again on that machine starts without them), with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
+   planning made again on that machine starts without them, and may still plan browser probes and repository tests), with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
    not learned, and a fork's or a bot's Run learns nothing (`learnUsedLogins` in `run-orchestrator.ts`). The learner is
    a model loop through the product's model-turn gateway (its own toolset, `runtime-login-v1`: the gateway refuses a
    planner tool in it and these tools anywhere else) with two tools:
@@ -117,7 +117,7 @@ marker, and with no file list only the common words stay.
 | --- | --- |
 | Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account under a random id kept in the row (`email_secret_ref`; an edit that changes the email makes a new entry and retires the old one, an edit that keeps the email keeps its entry, a change that fails removes what it wrote). An account saved before that column has no entry: the cell answers `credential_unavailable`, the script stays in use, and the screen asks to save the account again. The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
 | Password | OpenBao, written by the API, read only by the cell with the claim's token (as today) |
-| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began, and a failure of an attempt that began before a newer script was verified never takes that script out of use; "began" is read from the database's clock, `databaseTime()`, the clock `verified_at` is written with, never the worker's); the product reads it to show the account's status |
+| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began, and a failure of an attempt that began before a newer script was verified, or before a session of the same recipe digest was seen to open with the stored one, leaves the row as it is; when a third Run noted a failure in between, or the older one is written first, the next Run learns again; "began" is read from the database's clock, `databaseTime()`, the clock `verified_at` is written with, never the worker's); the product reads it to show the account's status |
 | Session | the cell's memory, per claim and role, gone at release |
 
 The security hardening branch also needs a migration number above 87; whichever lands second renumbers.

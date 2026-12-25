@@ -9,6 +9,15 @@ import { LearnedLoginSchema, SESSION_FAILURE_CODES, type LearnedLogin, type Sess
 const KEEPS_NOTE = "($4::timestamptz IS NOT NULL AND failure_code IS NOT NULL AND date_trunc('milliseconds', updated_at) > $4::timestamptz)";
 
 /**
+ * The row's last sign-in that worked is newer than an attempt that began at `since`, so that attempt's failure is over: a script
+ * verified after it, or a session opened after it with the stored script (clearUnavailable moves updated_at, and only while no
+ * note is on the row is updated_at the time of a sign-in). `sameSignIn`: what a session opened with the stored script must share
+ * with the attempt to say anything about it.
+ */
+const signedInSince = (row: string, since: string, sameSignIn = 'true') =>
+    `(${since}::timestamptz IS NOT NULL AND (COALESCE(${row}.verified_at > ${since}::timestamptz, false) OR (${sameSignIn} AND ${row}.state = 'learned' AND ${row}.failure_code IS NULL AND ${row}.updated_at > ${since}::timestamptz)))`;
+
+/**
  * runtime.runtime_login_scripts (docs/runtime/environment-login.md "Learned login"): one learned sign-in per
  * (organization, environment, role); the latest verified one wins, and a failure under another recipe digest never replaces it. The script holds placeholders only, never a value. Written by the worker, read by the
  * product (the account row's state) with the read-only role.
@@ -73,15 +82,15 @@ export class PgLoginScripts implements LoginScripts {
     }
 
     async markUnavailable(scope: LoginScope, recipeDigest: string, since?: Date): Promise<void> {
-        // A learned row keeps its state and script: only the note is added. With no row, a failed one records it. A script verified after `since` was
-        // signed in with a credential that was read, so the older attempt's note is over.
+        // A learned row keeps its state and script: only the note is added. With no row, a failed one records it. A sign-in
+        // that worked after `since` read the credential, so the older attempt's note is over.
         await this.pool.query(
             `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, state, failure_code, updated_at)
              VALUES ($1, $2, $3, $4, 'failed', 'credential_unavailable', now())
              ON CONFLICT (organization_id, environment_id, role) DO UPDATE
              SET failure_code = 'credential_unavailable', failure_step = NULL, updated_at = now()
              WHERE (runtime.runtime_login_scripts.state = 'learned' OR runtime.runtime_login_scripts.failure_code = 'credential_unavailable')
-               AND ($5::timestamptz IS NULL OR runtime.runtime_login_scripts.verified_at IS NULL OR runtime.runtime_login_scripts.verified_at <= $5::timestamptz)`,
+               AND NOT ${signedInSince('runtime.runtime_login_scripts', '$5')}`,
             [scope.organizationId, scope.environmentId, scope.role, recipeDigest, since ?? null],
         );
     }
@@ -109,7 +118,8 @@ export class PgLoginScripts implements LoginScripts {
         // one is verified), so two recipe digests alternating on one role never erase each other's working script; the failure
         // is still noted on the row, so the screen says the sign-in failed instead of "Signed in" while no Run of the current
         // recipe can sign in. A session that opens later clears the note (clearUnavailable). `since` (databaseTime, taken before
-        // the attempt began): a script verified after it is newer than the attempt that failed, and stays.
+        // the attempt began): a sign-in that worked after it is newer than the attempt that failed, and the row stays as it is. A session under another
+        // digest is no such sign-in: it says nothing of the recipe that failed.
         await this.pool.query(
             `INSERT INTO runtime.runtime_login_scripts AS s (organization_id, environment_id, role, recipe_digest, state, failure_code, failure_step, updated_at)
              VALUES ($1, $2, $3, $4, 'failed', $5, $6, now())
@@ -117,7 +127,7 @@ export class PgLoginScripts implements LoginScripts {
              SET recipe_digest = CASE WHEN s.state = 'learned' AND s.recipe_digest <> EXCLUDED.recipe_digest THEN s.recipe_digest ELSE EXCLUDED.recipe_digest END,
                  state = CASE WHEN s.state = 'learned' AND s.recipe_digest <> EXCLUDED.recipe_digest THEN 'learned' ELSE 'failed' END,
                  failure_code = EXCLUDED.failure_code, failure_step = EXCLUDED.failure_step, updated_at = now()
-             WHERE $7::timestamptz IS NULL OR s.verified_at IS NULL OR s.verified_at <= $7::timestamptz`,
+             WHERE NOT ${signedInSince('s', '$7', 's.recipe_digest = EXCLUDED.recipe_digest')}`,
             [scope.organizationId, scope.environmentId, scope.role, recipeDigest, failure.code, failure.step ?? null, since ?? null],
         );
     }

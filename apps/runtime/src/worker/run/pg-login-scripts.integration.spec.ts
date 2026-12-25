@@ -170,6 +170,44 @@ const scriptFor = (role: string, path = '/login') => ({
         await store.markUnavailable(scope, 'd1', await store.databaseTime());
         expect(await row()).toEqual([{ state: 'failed', failure_code: 'not_signed_in' }]);
     });
+    it.each([
+        ['a failed sign-in', (since?: Date) => store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, since), { state: 'failed', failure_code: 'not_signed_in' }],
+        ['an unreadable credential', (since?: Date) => store.markUnavailable(scope, 'd1', since), { state: 'learned', failure_code: 'credential_unavailable' }],
+    ])('%s of an attempt that began before a session opened with the stored script leaves no note; a later attempt does', async (_what, note, noted) => {
+        const row = async () => (await pool.query('SELECT state, failure_code, updated_at FROM runtime.runtime_login_scripts')).rows[0];
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await tick();
+        const older = await store.databaseTime();
+        await tick();
+        // Another Run signs in with the same script, and learns nothing: verified_at does not move.
+        await store.clearUnavailable(scope, await store.databaseTime());
+        const opened = (await row()).updated_at;
+        await tick();
+        await note(older);
+        expect(await row()).toEqual({ state: 'learned', failure_code: null, updated_at: opened });
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        await note(await store.databaseTime());
+        expect(await row()).toMatchObject(noted);
+    });
+    it('a session opened under one recipe digest does not hide a failure under another', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await tick();
+        const learning = await store.databaseTime();
+        await tick();
+        await store.clearUnavailable(scope, await store.databaseTime());
+        await store.markFailed(scope, 'd2', { code: 'not_signed_in', step: 3 }, learning);
+        expect((await pool.query('SELECT recipe_digest, state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ recipe_digest: 'd1', state: 'learned', failure_code: 'not_signed_in' }]);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+    });
+    it('a note on the row is no sign-in: an older failure still takes the script out', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await tick();
+        const older = await store.databaseTime();
+        await tick();
+        await store.markUnavailable(scope, 'd1');
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, older);
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+    });
     it('a session that began before a newer failure was noted leaves that note', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         const began = await store.databaseTime();

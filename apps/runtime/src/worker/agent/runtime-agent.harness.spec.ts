@@ -650,8 +650,8 @@ describe('what a live planner may run once an account of the environment is in u
         await live(async (l) => void (await l.rehearse([http({ spec: { role: 'admin' } })])), roles);
         const { e } = await live(async (l) => {
             expect(l.closed()).toBe(true);
-            // Told from the start, as where the app holds a secret: no text or tool offers a command.
-            expect(l.holdsAppSecret).toBe(true);
+            // Closed is not "the app holds a secret": the rounds still play browser probes and repository tests on this machine.
+            expect(l.holdsAppSecret).toBeUndefined();
             await l.exec(['after']);
             await l.browse({ ...request, role: 'member' });
             expect(await l.rehearse([http()])).toHaveLength(1);
