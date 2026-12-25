@@ -11,7 +11,6 @@ import {
     GaugeIcon,
     GitPullRequestIcon,
     LockIcon,
-    MessageSquareIcon,
     ShieldCheckIcon,
     SparklesIcon,
     type LucideIcon,
@@ -43,8 +42,7 @@ export type MainNavItem = {
         | "proof"
         | "environments"
         | "ai-providers"
-        | "plugins"
-        | "chat";
+        | "plugins";
     label: string;
     icon: LucideIcon;
     href: string;
@@ -227,16 +225,14 @@ export const useMainNavItems = () => {
                 id: "plugins",
                 label: "Plugins",
                 icon: BlocksIcon,
-                href: "/settings/plugins",
-                visible: canReadPlugins && isMCPAvailable,
+                // Without the MCP manager there are no tools to connect, but
+                // Slack and Discord still are.
+                href: isMCPAvailable
+                    ? "/settings/plugins"
+                    : "/settings/plugins?tab=chat",
+                visible: canReadPlugins,
                 badge: BETA_BADGE,
-            },
-            {
-                id: "chat",
-                label: "Slack & Discord",
-                icon: MessageSquareIcon,
-                href: "/settings/chat",
-                visible: true,
+                matcher: (path) => path.startsWith("/settings/plugins"),
             },
         ];
 

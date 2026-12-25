@@ -73,7 +73,7 @@ export function FinishClient({
 }
 
 const BackToSettings = () => (
-    <Link href="/settings/chat" className="self-center">
+    <Link href="/settings/plugins?tab=chat" className="self-center">
         <Button decorative variant="helper" size="md">
             Slack & Discord settings
         </Button>

@@ -20,6 +20,7 @@ describe("proxy: coming from a chat while signed out", () => {
     it.each([
         "/chat/connect?platform=slack&workspace=T123",
         "/chat/discord?code=a&state=b",
+        "/settings/plugins?tab=chat",
     ])("comes back to %s after signing in", async (path) => {
         const to = await signedOut(path);
         expect(to.pathname).toBe("/sign-in");

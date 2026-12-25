@@ -206,7 +206,7 @@ export class ChatConversationService {
                 kind: 'link',
                 text: `Hi ${userName}! This ${workspaceNoun} isn't connected to Kodus yet. An owner of your Kodus organization can connect it in the settings.`,
                 label: 'Open Kodus settings',
-                url: this.apps.webUrl('/settings/chat'),
+                url: this.apps.webUrl('/settings/plugins?tab=chat'),
             };
         }
         if (!signIn) {

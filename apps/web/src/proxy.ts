@@ -114,7 +114,11 @@ export const proxy = auth(async (req) => {
             const signIn = new URL("/sign-in", req.url);
             // Coming from Slack or Discord: come back here after signing in, or they
             // would have to find the way in the conversation again.
-            if (pathname.startsWith("/chat/")) {
+            if (
+                pathname.startsWith("/chat/") ||
+                (pathname === "/settings/plugins" &&
+                    req.nextUrl.searchParams.get("tab") === "chat")
+            ) {
                 signIn.searchParams.set(
                     "callbackUrl",
                     `${pathname}${req.nextUrl.search}`,

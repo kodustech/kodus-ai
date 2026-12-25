@@ -134,9 +134,13 @@ const PAGES: Array<{
     },
     {
         label: "Slack & Discord",
-        href: "/settings/chat",
+        href: "/settings/plugins?tab=chat",
         icon: MessageSquareIcon,
-        keywords: "chat talk kody bot connect",
+        keywords: "plugins chat talk kody bot connect",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.PluginSettings,
+        },
     },
     {
         label: "Repositories",

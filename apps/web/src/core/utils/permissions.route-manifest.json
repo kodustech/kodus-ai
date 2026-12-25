@@ -328,14 +328,6 @@
     }
   },
   {
-    "route": "/settings/chat",
-    "expected": {
-      "billing_manager": "allow",
-      "repo_admin": "allow",
-      "contributor": "allow"
-    }
-  },
-  {
     "route": "/settings/code-review",
     "expected": {
       "billing_manager": "allow",

@@ -103,7 +103,7 @@ describe('ChatConversationService', () => {
         [
             'the settings when the server is not connected',
             { connected: false },
-            '/settings/chat',
+            '/settings/plugins?tab=chat',
         ],
         [
             'their account when they are not connected',
