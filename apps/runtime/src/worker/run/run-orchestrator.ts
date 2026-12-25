@@ -2073,7 +2073,7 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
     try {
         const loginDigest = loginDigestOf(req);
-        attachLogins(run);
+        attachLogins(run, ready.base);
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
@@ -2522,7 +2522,7 @@ function signInOf(run: RunScope, base: Claim): Pick<AgentInput, 'signIn'> {
     const { deps, req, roles } = run;
     if (!roles || !roles.sessionRoleNames().length) return {};
     // A script an earlier Run stored opens without learning.
-    attachLogins(run);
+    attachLogins(run, base);
     if (!canLearnLogins(run, base)) {
         roles.noteNoLearning();
         return {};
@@ -2544,9 +2544,9 @@ function signInOf(run: RunScope, base: Claim): Pick<AgentInput, 'signIn'> {
 const loginDigestOf = (req: RuntimeRunRequested): string => req.environment.setupKey ?? req.environment.imageId;
 
 /** Learned login: the stored script of each login role opens on a claim, with no model (login-sessions.ts). */
-function attachLogins({ deps, req, roles }: RunScope): void {
+function attachLogins({ deps, req, roles }: RunScope, base: Claim): void {
     if (roles && deps.loginScripts && Object.keys(req.configuredLogins ?? {}).length)
-        attachLoginSessions({ roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigestOf(req), runId: req.runId, attempt: req.attempt });
+        attachLoginSessions({ roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigestOf(req), baseClaimId: base.claimId, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}) });
 }
 
 /** Learned login, base side: each used login role with no learned script for this recipe digest gets one (login-learner.ts). Never fails the Run. */

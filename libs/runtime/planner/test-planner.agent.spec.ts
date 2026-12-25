@@ -1349,12 +1349,12 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             const other = (id: string, path = '/orders') => ({ ...orders, probe: { ...orders.probe, id, spec: { ...orders.probe.spec, path } } });
             const doubtOf = (id: string) => ({ probeId: id, request: 'POST /x', status: 404, doubts: ['base answered 404'] });
             /** The first submission is clean, the reader has a gap, and the next ones come with `left` steps to go. */
-            const ended = async (tries: Array<{ what: any; answers?: any[]; room?: boolean }>) => {
-                const rehearse = jest.fn().mockResolvedValueOnce([]);
+            const ended = async (tries: Array<{ what: any; answers?: any[]; room?: boolean }>, over: { plays?: number; first?: any; answers?: any[]; machine?: false } = {}) => {
+                const rehearse = jest.fn().mockResolvedValueOnce(over.answers ?? []);
                 const challenge = async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any;
-                const state: any = { ...plannerState(), finalizing: true, roomToFix: true };
-                const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse }, challenge }, request, state), 'submit_plan');
-                await submit.execute(plan);
+                const state: any = { ...plannerState(), finalizing: true, roomToFix: true, rehearsals: over.plays ?? 0 };
+                const submit = toolOf(testPlannerTools({ ...deps, ...(over.machine === false ? {} : { live: { ...live(), rehearse } }), challenge }, request, state), 'submit_plan');
+                await submit.execute(over.first ?? plan);
                 for (const t of tries) {
                     state.roomToFix = !!t.room;
                     rehearse.mockResolvedValueOnce(t.answers ?? []);
@@ -1373,6 +1373,116 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             });
             it('is not lost when a doubted try is sent back and no other follows', async () => {
                 expect(await ended([{ what: { probes: [other('orders', '/wrong')] }, answers: [doubtOf('orders')], room: true }])).toEqual(['orders /orders']);
+            });
+            // Regression: with the plays used up, the try after the reader's questions took the working probe's place unseen.
+            it.each([
+                ['an edit of the probe that worked', { probes: [other('orders', '/wrong')] }, ['orders /orders']],
+                ['a new probe beside a wrong edit', { probes: [other('orders', '/wrong'), other('twice')] }, ['orders /orders', 'twice /orders']],
+                ['a plan that leaves it out', { probes: [other('new', '/orders/1')] }, ['orders /orders', 'new /orders/1']],
+                ['a plan the checks refuse', { probes: [other('orders', '/wrong'), { ...other('bad'), entryPoint: 'GET /nowhere' }] }, ['orders /orders']],
+            ])('stands when the try after its last play is not played: %s', async (_what, what, kept) => {
+                expect(await ended([{ what }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1 })).toEqual(kept);
+            });
+            it('keeps what worked in the last play, and lets an unplayed try change only what base doubted there', async () => {
+                const first = { probes: [orders, other('bad', '/bad')] };
+                expect(await ended([{ what: { probes: [other('orders', '/wrong'), other('bad', '/fixed')] } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, first, answers: [doubtOf('bad')] })).toEqual(['orders /orders', 'bad /fixed']);
+            });
+            it('keeps its screen check too when the last try drops every probe', async () => {
+                const screen = { entryPoint: 'GET /orders', probe: { id: 'screen', purpose: 'p', expected: 'e', compare: ['dom'], spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'a' }], viewport: { width: 800, height: 600 }, timeoutMs: 30000 } } };
+                const what = { probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] };
+                const state: any = { ...plannerState(), finalizing: true, roomToFix: true };
+                const submit = toolOf(testPlannerTools({ ...deps, live: live(), challenge: async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any }, request, state), 'submit_plan');
+                expect((await submit.execute({ probes: [orders, screen] })).output).toContain('Not final yet');
+                await submit.execute(what);
+                expect(state.accepted.probes.map((p: any) => p.probe.id)).toEqual(['orders', 'screen']);
+            });
+            const bad = { ...other('broken'), entryPoint: 'GET /nowhere' };
+            it.each<[string, any[], any, string[]]>([
+                ['a refused try keeps an edit base has answered well since', [{ what: { probes: [other('orders', '/v2'), other('new', '/bad')] }, answers: [doubtOf('new')], room: true }, { what: { probes: [other('orders', '/v2'), other('new', '/bad'), bad] } }], {}, ['orders /v2', 'new /bad']],
+                ['a refused try does not edit a probe that worked only later', [{ what: { probes: [orders, other('two'), other('new', '/bad')] }, answers: [doubtOf('new')], room: true }, { what: { probes: [orders, other('two', '/wrong'), bad] } }], {}, ['orders /orders', 'two /orders', 'new /bad']],
+                ['an empty try keeps a probe that worked only later', [{ what: { probes: [orders, other('two'), other('new', '/bad')] }, answers: [doubtOf('new')], room: true }, { what: declined }], {}, ['orders /orders', 'two /orders', 'new /bad']],
+                ['an empty try after a doubted last play keeps that plan', [{ what: declined }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, first: { probes: [orders, other('new', '/bad')] }, answers: [doubtOf('new')] }, ['orders /orders', 'new /bad']],
+            ])('%s', async (_what, tries, over, kept) => {
+                expect(await ended(tries, over)).toEqual(kept);
+            });
+            it('has its place even in a plan of the most probes there may be', async () => {
+                const many = Array.from({ length: RUN_PLAN_LIMITS.maxProbes }, (_, i) => other(`n${i}`));
+                const plan = await ended([{ what: { probes: many } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1 });
+                expect(plan).toHaveLength(RUN_PLAN_LIMITS.maxProbes);
+                expect(plan).toContain('orders /orders');
+            });
+            it('never adds up to more probes than a plan may hold', async () => {
+                const many = (name: string) => Array.from({ length: RUN_PLAN_LIMITS.maxProbes }, (_, i) => other(`${name}${i}`));
+                expect(await ended([{ what: { probes: many('b') }, answers: [doubtOf('b0')] }], { first: { probes: many('a') } })).toHaveLength(RUN_PLAN_LIMITS.maxProbes);
+            });
+            describe('and what the try itself says', () => {
+                const screenOf = (id: string) => ({ entryPoint: 'GET /orders', probe: { id, purpose: 'p', expected: 'e', compare: ['dom'], spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'a' }], viewport: { width: 800, height: 600 }, timeoutMs: 30000 } } });
+                const jobOnly = { cannotProve: ['GET /orders: the retry branch runs only in a job'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'job_only' }] };
+                /** Each try in turn, with what base answers to it; the plan that stands at the end. */
+                const after = async (tries: Array<{ what: any; answers?: any[] }>, over: { plays?: number; gaps?: any[]; routes?: string[] } = {}) => {
+                    const rehearse = jest.fn();
+                    for (const t of tries) rehearse.mockResolvedValueOnce(t.answers ?? []);
+                    rehearse.mockResolvedValue([]);
+                    const state: any = { ...plannerState(), finalizing: true, roomToFix: true, rehearsals: over.plays ?? 0 };
+                    const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse }, challenge: async () => (over.gaps ?? []) as any }, { ...request, entryPoints: ['GET /orders', ...(over.routes ?? [])].map((id) => ({ id, kind: 'http_route' })) }, state), 'submit_plan');
+                    for (const [i, t] of tries.entries()) {
+                        if (i === tries.length - 1) state.roomToFix = false;
+                        await submit.execute(t.what);
+                    }
+                    return state.accepted;
+                };
+                const gaps = [{ probeId: 'orders', risk: 'r', scenario: 's' }];
+                const kinds = (plan: any) => plan.probes.map((p: any) => `${p.probe.id} ${p.probe.spec.kind}`);
+
+                it('keeps the line on what its own probe does not cover', async () => {
+                    const plan = await after([{ what: { probes: [orders, other('new', '/bad')], ...jobOnly }, answers: [doubtOf('new')] }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1 });
+                    expect(plan.cannotProve).toEqual(jobOnly.cannotProve);
+                    expect(plan.declinedCauses).toEqual([expect.objectContaining({ cause: 'job_only' })]);
+                });
+                it('keeps that line when the try is not played', async () => {
+                    const plan = await after([{ what: { probes: [orders] } }, { what: { probes: [orders, other('new')], ...jobOnly } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, gaps });
+                    expect(plan.cannotProve).toEqual(jobOnly.cannotProve);
+                });
+                it.each<[string, any[], any[], any[], number]>([
+                    ['a request of the same route', [orders, other('two')], [other('two')], [], TEST_PLANNER_LIMITS.liveRehearsals - 1],
+                    ['a screen of the same route', [orders, screenOf('screen')], [orders], [], TEST_PLANNER_LIMITS.liveRehearsals - 1],
+                    ['the probe a stronger one took the place of', [orders], [other('stronger'), other('new', '/bad')], [doubtOf('new')], 0],
+                ])('keeps that line when what comes back beside its own is %s', async (_what, first, last, answers, plays) => {
+                    const plan = await after([{ what: { probes: first } }, { what: { probes: last, ...jobOnly }, answers }], { plays, gaps });
+                    expect(plan.probes).toHaveLength(new Set([...first, ...last].map((p) => p.probe.id)).size);
+                    expect(plan.cannotProve).toEqual(jobOnly.cannotProve);
+                    expect(plan.declinedCauses).toEqual([expect.objectContaining({ cause: 'job_only' })]);
+                });
+                it('drops a line on a route only a probe that comes back covers', async () => {
+                    const elsewhere = { ...other('new', '/orders/1'), entryPoint: 'GET /orders/:id' };
+                    const plan = await after([{ what: { probes: [orders], cannotProve: ['GET /orders/:id: x'], cannotProveCauses: [{ entryPoint: 'GET /orders/:id', cause: 'other' }] } }, { what: { probes: [elsewhere], ...jobOnly } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, gaps, routes: ['GET /orders/:id'] });
+                    expect(plan.probes.map((p: any) => p.probe.id)).toEqual(['orders', 'new']);
+                    expect(plan.cannotProve).toEqual([]);
+                });
+                it('lets a played try turn a request into a screen', async () => {
+                    expect(kinds(await after([{ what: { probes: [other('x'), other('new', '/bad')] }, answers: [doubtOf('new')] }, { what: { probes: [screenOf('x'), other('new', '/bad')] }, answers: [doubtOf('new')] }]))).toEqual(['x browser', 'new http']);
+                });
+                it.each([
+                    ['before the questions', [{ what: { probes: [other('x'), other('new', '/bad')] }, answers: [doubtOf('new')] }, { what: { probes: [screenOf('x'), other('new')] } }]],
+                    ['after them', [{ what: { probes: [screenOf('x'), other('new')] } }, { what: { probes: [other('x'), other('new', '/bad')] }, answers: [doubtOf('new')] }]],
+                ])('never holds two probes of one id when a request and a screen swap %s', async (_when, tries) => {
+                    const ids = (await after([...tries, { what: { probes: [other('y', '/bad')] }, answers: [doubtOf('y')] }], { gaps })).probes.map((p: any) => p.probe.id);
+                    expect(ids).toEqual([...new Set(ids)]);
+                    expect(ids).toContain('x');
+                });
+                it('takes an empty plan before the questions, with its reason', async () => {
+                    const plan = await after([{ what: { probes: [orders, other('new', '/bad')] }, answers: [doubtOf('new')] }, { what: { probes: [], ...jobOnly } }]);
+                    expect(plan.probes).toEqual([]);
+                    expect(plan.cannotProve).toEqual(jobOnly.cannotProve);
+                });
+            });
+            it('is said to stay as it was played once no play is left', async () => {
+                const asked = async (rehearsals: number) => (await toolOf(testPlannerTools({ ...deps, live: live(), challenge: async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any }, request, { ...plannerState(), rehearsals }), 'submit_plan').execute(plan)).output;
+                expect(await asked(0)).not.toContain('will not play');
+                expect(await asked(TEST_PLANNER_LIMITS.liveRehearsals - 1)).toContain('will not play');
+            });
+            it('is replaced as a whole when nothing was ever played (no live machine)', async () => {
+                expect(await ended([{ what: { probes: [other('orders', '/orders/1')] } }], { machine: false })).toEqual(['orders /orders/1']);
             });
             it('gives way to a try base answers well', async () => {
                 expect(await ended([{ what: { probes: [other('better', '/orders/1')] } }])).toEqual(['better /orders/1']);
@@ -1425,6 +1535,9 @@ describe('a live plan (the base machine answers in the same conversation)', () =
 
         it('plays the corrected probe of the refused try', async () => {
             expect(await played([http('orders', '/orders')], [http('orders', '/api/orders'), broken])).toEqual(['orders /api/orders']);
+        });
+        it('does not edit a probe base has already answered well', async () => {
+            expect(await played([http('orders', '/orders'), http('list', '/list')], [http('list', '/wrong'), broken])).toEqual(['orders /orders', 'list /list']);
         });
         it('adds a new one, keeps what the try left out, and what an earlier refused try fixed', async () => {
             expect(await played([http('orders', '/orders'), http('list', '/list')], [http('orders', '/api/orders'), broken], [http('extra', '/extra'), broken])).toEqual(['orders /api/orders', 'list /list', 'extra /extra']);

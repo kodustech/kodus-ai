@@ -50,7 +50,7 @@ function store() {
         get: async () => undefined,
         saveLearned: async (_s, _d, sc) => void saved.push(sc),
         markUnavailable: async () => undefined,
-        clearUnavailable: async () => undefined,
+        clearUnavailable: async () => undefined, noteOpened: async () => undefined,
         markFailed: async (_s, _d, f) => void failed.push(f),
     };
     return { s, saved, failed };

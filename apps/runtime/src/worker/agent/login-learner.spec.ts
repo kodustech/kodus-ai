@@ -21,7 +21,7 @@ function harness(open: SessionOpenResult[]) {
         get: async () => undefined,
         saveLearned: async (_s, _d, sc) => void saved.push(sc),
         markUnavailable: async () => void unavailable.push(true),
-        clearUnavailable: async () => undefined,
+        clearUnavailable: async () => undefined, noteOpened: async () => undefined,
         markFailed: async (_s, _d, f) => void failed.push(f),
     };
     const wire: string[] = [];
@@ -92,7 +92,7 @@ describe('login learner', () => {
         const saved: unknown[] = [];
         const failed: unknown[] = [];
         const stop = new AbortController();
-        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async (_s, _d, f) => void failed.push(f) };
+        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, noteOpened: async () => undefined, markFailed: async (_s, _d, f) => void failed.push(f) };
         const r = await learnLogin({
             env: { openSession: async () => (stop.abort(), { status: 'open', durationMs: 1 }), exploreBrowser: async () => ({}) } as never,
             loop: async (_p, handle) => void (await handle('save_login', script)),
@@ -105,7 +105,7 @@ describe('login learner', () => {
     });
     it('a canary thrown by the guard aborts with nothing stored as learned', async () => {
         const saved: unknown[] = [];
-        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
+        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, noteOpened: async () => undefined, markFailed: async () => undefined };
         const r = await learnLogin({
             env: { exploreBrowser: async () => ({ status: 'ok', snapshot: 'x', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }), openSession: async () => ({ status: 'open', durationMs: 1 }) } as never,
             loop: async (_p, handle) => void (await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })),
@@ -124,7 +124,7 @@ describe('login learner', () => {
         const h = harness([{ status: 'open', durationMs: 1 }]);
         const claims = new Set<string>();
         const env = { exploreBrowser: async (c: string) => (claims.add(c), { status: 'observed', snapshot: 'x', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }), openSession: async (c: string) => (claims.add(c), { status: 'open', durationMs: 1 }) } as never;
-        await learnLogin({ env, loop: async (_p, handle) => { await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 }); await handle('save_login', script); }, store: { get: async () => undefined, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'the-base', runId: 'r', attempt: 1, loginPath: '/login', guard: (t) => t });
+        await learnLogin({ env, loop: async (_p, handle) => { await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 }); await handle('save_login', script); }, store: { get: async () => undefined, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, noteOpened: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'the-base', runId: 'r', attempt: 1, loginPath: '/login', guard: (t) => t });
         expect([...claims]).toEqual(['the-base']);
         void h;
     });
@@ -166,7 +166,7 @@ describe('login learner', () => {
     });
     it('a save passes when the learning began, so a newer script from another Run is not overwritten', async () => {
         let since: Date | undefined;
-        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, _sc, at) => void (since = at), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
+        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, _sc, at) => void (since = at), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, noteOpened: async () => undefined, markFailed: async () => undefined };
         const before = Date.now();
         const env = { exploreBrowser: async () => ({}), openSession: async () => ({ status: 'open', durationMs: 1 }) } as never;
         await learnLogin({ env, loop: async (_p, handle) => void (await handle('save_login', script)), store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard: (t) => t });
@@ -180,7 +180,7 @@ describe('login learner', () => {
             databaseTime: async () => dbNow,
             saveLearned: async (_s, _d, _sc, at) => void (seen.saved = at),
             markUnavailable: async (_s, _d, at) => void (seen.unreadableAt = at),
-            clearUnavailable: async () => undefined,
+            clearUnavailable: async () => undefined, noteOpened: async () => undefined,
             markFailed: async (_s, _d, _f, at) => void (seen.failedAt = at),
         };
         const args = (open: boolean, code = 'not_signed_in') => ({ env: { exploreBrowser: async () => ({}), openSession: async () => (open ? { status: 'open', durationMs: 1 } : { status: 'failed', code, step: 1, durationMs: 1 }) } as never, loop: async (_p: string, handle: (t: string, i: unknown) => Promise<string>) => void (await handle('save_login', script)), store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard: (t: string) => t });

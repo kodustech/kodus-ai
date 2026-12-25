@@ -2,11 +2,13 @@ import { Pool } from 'pg';
 
 import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
 
+import { attachLoginSessions, precheckLogins } from './login-sessions';
 import { PgLoginScriptsReader } from '@libs/runtime/api/infrastructure/pg-login-scripts.reader';
 
 import { applyRetention, ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
 import { isolatedDatabase } from '../../testing/isolated-database';
 import { PgLoginScripts } from './pg-login-scripts';
+import { RunRoles } from './probe-roles';
 
 // The worker's attempt start comes back in milliseconds (a JS Date): each event of a race lands in its own millisecond.
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -180,7 +182,7 @@ const scriptFor = (role: string, path = '/login') => ({
         const older = await store.databaseTime();
         await tick();
         // Another Run signs in with the same script, and learns nothing: verified_at does not move.
-        await store.clearUnavailable(scope, await store.databaseTime());
+        await store.noteOpened(scope, 'd1');
         const opened = (await row()).updated_at;
         await tick();
         await note(older);
@@ -189,12 +191,65 @@ const scriptFor = (role: string, path = '/login') => ({
         await note(await store.databaseTime());
         expect(await row()).toMatchObject(noted);
     });
+    describe('a sign-in with the stored script outside the precheck (another Run is planning)', () => {
+        const signIn = async (claimId: string, digest = 'd1') => {
+            const roles = new RunRoles({}, {}, undefined, { admin: { reference: 'sealed', emailReference: 'sealed-email' } } as never);
+            attachLoginSessions({ roles, scripts: store, scope: { organizationId: scope.organizationId, environmentId: scope.environmentId }, recipeDigest: digest, baseClaimId: 'base', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
+            expect(await roles.ensureSession({ openSession: async () => ({ status: 'open', durationMs: 1 }) } as never, claimId, scope.role, 'plan')).toEqual({ ok: true });
+        };
+        const row = async () => (await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows;
+        /** One Run's sign-in fails, `then` happens, and only then is that failure written. */
+        const failedBefore = async (then: () => Promise<void>) => {
+            await store.saveLearned(scope, 'd1', scriptFor(scope.role) as never);
+            await tick();
+            const older = await store.databaseTime();
+            await tick();
+            await then();
+            await tick();
+            await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, older);
+        };
+        it('on base, keeps the script an older failure would take out; a later failure still does', async () => {
+            await failedBefore(() => signIn('base'));
+            expect(await row()).toEqual([{ state: 'learned', failure_code: null }]);
+            await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, await store.databaseTime());
+            expect(await store.get(scope, 'd1')).toBeUndefined();
+        });
+        it('does not swallow a failure noted in the same millisecond, right after it', async () => {
+            await store.saveLearned(scope, 'd1', scriptFor(scope.role) as never);
+            await tick();
+            const roles = new RunRoles({}, {}, undefined, { admin: { reference: 'sealed', emailReference: 'sealed-email' } } as never);
+            const common = { roles, scripts: store, scope: { organizationId: scope.organizationId, environmentId: scope.environmentId }, recipeDigest: 'd1', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 };
+            attachLoginSessions({ ...common, baseClaimId: 'base' });
+            // The PR side reads the database's clock in the millisecond base's sign-in was recorded in.
+            const env = { openSession: async (c: string) => (c === 'base' ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'credential_unavailable', durationMs: 1 }) } as never;
+            const clock = jest.spyOn(store, 'databaseTime').mockImplementation(async () => {
+                const last = (await pool.query("SELECT date_trunc('milliseconds', updated_at) AS at FROM runtime.runtime_login_scripts")).rows[0].at as Date;
+                await pool.query("UPDATE runtime.runtime_login_scripts SET verified_at = verified_at - interval '1 hour'");
+                return last;
+            });
+            await precheckLogins({ ...common, env, used: [scope.role], claims: { base: 'base', pr: 'pr' } }).finally(() => clock.mockRestore());
+            expect(await row()).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
+        });
+        it('on the PR, does not: the script is judged on base', async () => {
+            await failedBefore(() => signIn('pr'));
+            expect(await row()).toEqual([{ state: 'failed', failure_code: 'not_signed_in' }]);
+        });
+        it('leaves a note that is on the row, which speaks of both sides', async () => {
+            await store.saveLearned(scope, 'd1', scriptFor(scope.role) as never);
+            await store.markUnavailable(scope, 'd1');
+            const noted = (await pool.query('SELECT updated_at FROM runtime.runtime_login_scripts')).rows;
+            await tick();
+            await signIn('base');
+            expect(await row()).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
+            expect((await pool.query('SELECT updated_at FROM runtime.runtime_login_scripts')).rows).toEqual(noted);
+        });
+    });
     it('a session opened under one recipe digest does not hide a failure under another', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         await tick();
         const learning = await store.databaseTime();
         await tick();
-        await store.clearUnavailable(scope, await store.databaseTime());
+        await store.noteOpened(scope, 'd1');
         await store.markFailed(scope, 'd2', { code: 'not_signed_in', step: 3 }, learning);
         expect((await pool.query('SELECT recipe_digest, state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ recipe_digest: 'd1', state: 'learned', failure_code: 'not_signed_in' }]);
         expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
@@ -252,6 +307,7 @@ const scriptFor = (role: string, path = '/login') => ({
         await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, began);
         expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin', '/newer'));
         expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+        await tick();
         await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, await store.databaseTime());
         expect(await store.get(scope, 'd1')).toBeUndefined();
         // With no `since` the failure is recorded as it always was.

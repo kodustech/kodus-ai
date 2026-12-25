@@ -37,7 +37,8 @@ async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, sn
     const store = new Map<string, unknown>();
     if (seeded) store.set('admin', script);
     const marked: unknown[] = [];
-    h.deps.loginScripts = { get: async (s) => store.get(s.role) as never, saveLearned: async (s, _d, sc) => void store.set(s.role, sc), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async (_s, _d, f) => void marked.push(f) } as LoginScripts;
+    const recorded: string[] = [];
+    h.deps.loginScripts = { get: async (s) => store.get(s.role) as never, saveLearned: async (s, _d, sc) => void store.set(s.role, sc), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async (_s, _d, f) => void marked.push(f), noteOpened: async (s) => void recorded.push(s.role) } as LoginScripts;
     h.deps.loginLoop = () => loop;
     const sides: string[] = [];
     const base = shopRunRequest({ configuredLogins: logins });
@@ -58,7 +59,7 @@ async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, sn
     tweak?.(h);
     await h.projection.upsert(req.runId, { runId: req.runId } as never).catch(() => undefined);
     const result = await runRuntimeRun(req, h.deps).catch((e) => ({ error: e }));
-    return { result, store, marked, sides, h, req, exploreClaims };
+    return { result, store, marked, recorded, sides, h, req, exploreClaims };
 }
 
 describe('learned login in a Run', () => {
@@ -94,6 +95,25 @@ describe('learned login in a Run', () => {
             });
             return opened;
         };
+        it.each([[true], [false]])('is recorded as working when the planner signs in with it, also on a machine that cannot learn (app secret %s)', async (holdsAppSecret) => {
+            let whilePlanning: number | undefined;
+            const out = await run(async () => undefined, ['open', 'open', 'open', 'open'], undefined, {}, true, 'probe', (h) => {
+                h.deps.pastPlans = undefined;
+                const noted: string[] = [];
+                h.deps.loginScripts!.noteOpened = async (s) => void noted.push(s.role);
+                const plan = h.deps.agent.plan.bind(h.deps.agent);
+                h.deps.agent.plan = async (input: any) => {
+                    if (input.signIn) await input.signIn(['admin']);
+                    else await input.roles.ensureSession(h.deps.env, input.baseClaimId, 'admin', 'plan');
+                    whilePlanning = noted.length;
+                    return plan(input);
+                };
+                const acquire = h.deps.env.acquire.bind(h.deps.env);
+                h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => ({ ...(await acquire(...a)), ...(holdsAppSecret ? { holdsAppSecret } : {}) }) as never;
+            });
+            expect(out.sides.length).toBeGreaterThan(0);
+            expect(whilePlanning).toBe(1);
+        });
         it('opens on a machine that cannot learn a login', async () => {
             expect(await planning({}, { holdsAppSecret: true })).toEqual({ ok: true });
         });
