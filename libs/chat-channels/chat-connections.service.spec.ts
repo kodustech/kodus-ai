@@ -27,13 +27,27 @@ function fakeRepository() {
         linkMember: async (m: any) => {
             members.set(`${m.chatUserId}@${m.organizationId}`, m.userId);
         },
+        findAccount: async (_: string, org: string, user: string) =>
+            [...members].some(
+                ([key, id]) => key.endsWith(`@${org}`) && id === user,
+            )
+                ? { chatUserName: 'Ana' }
+                : null,
+        disconnect: async (_: string, org: string, team: string) => {
+            const found = [...connections.values()].find(
+                (c) => c.organizationId === org && c.teamId === team,
+            );
+            connections.delete(found?.workspaceId);
+            return found ?? null;
+        },
         startAuthorization: async (a: any) => {
             authorizations.set(a.stateHash, a);
         },
-        takeAuthorization: async (hash: string, by: any) => {
+        takeAuthorization: async (platform: string, hash: string, by: any) => {
             const a = authorizations.get(hash);
             if (
                 !a ||
+                a.platform !== platform ||
                 a.userId !== by.userId ||
                 a.organizationId !== by.organizationId
             ) {
@@ -47,40 +61,51 @@ function fakeRepository() {
 
 const owner: ConnectingMember = {
     userId: 'owner',
+    email: 'owner@acme.test',
     organizationId: 'org-1',
     mayConnectWorkspace: true,
 };
 const dev = { ...owner, userId: 'dev', mayConnectWorkspace: false };
 const outsider = { ...owner, userId: 'other', organizationId: 'org-2' };
 
-function setup() {
+function setup(app: Record<string, unknown> = {}) {
     const repository = fakeRepository();
     const authorize = jest.fn(async (_: any): Promise<any> => ({
         user: { id: 'chat-ana', name: 'Ana' },
-        server: { id: 'server-1', name: 'Acme' },
+        workspace: { id: 'server-1', name: 'Acme' },
     }));
     const service = new ChatConnectionsService(
         repository as any,
         {
-            available: true,
-            clientSecret: 'secret',
-            redirectUri: 'https://kodus.test/chat/discord',
-            api: {
-                authorizationUrl: async (o: any) =>
-                    `https://discord.test/?state=${o.state}&bot=${o.addsBot}`,
-                authorize,
-            },
+            redirectUri: () => 'https://kodus.test/chat/discord',
+            get: () => ({
+                platform: 'discord',
+                name: 'Discord',
+                workspaceNoun: 'server',
+                available: true,
+                setUpUrl: () => 'https://discord.test/new',
+                signIn: {
+                    pageUrl: async (o: any) =>
+                        `https://discord.test/?state=${o.state}&for=${o.connects}`,
+                    finish: authorize,
+                },
+                ...app,
+            }),
         } as any,
     );
-    const start = async (...args: Parameters<typeof service.start>) =>
-        new URL(await service.start(...args)).searchParams;
+    const start = async (
+        who: ConnectingMember,
+        team: string,
+        what: 'workspace' | 'account',
+        from?: string,
+    ) =>
+        new URL(await service.start('discord', who, team, what, from))
+            .searchParams;
+    const finish = (who: ConnectingMember, state: string) =>
+        service.finish('discord', who, state, 'code');
     const connectServer = async (who = owner, team = 'team-1') =>
-        service.finish(
-            who,
-            (await start(who, team, 'workspace')).get('state'),
-            'code',
-        );
-    return { repository, authorize, service, start, connectServer };
+        finish(who, (await start(who, team, 'workspace')).get('state'));
+    return { repository, authorize, service, start, finish, connectServer };
 }
 
 describe('ChatConnectionsService', () => {
@@ -90,7 +115,7 @@ describe('ChatConnectionsService', () => {
         expect(await connectServer()).toEqual({
             connected: 'workspace',
             accountName: 'Ana',
-            serverName: 'Acme',
+            workspaceName: 'Acme',
         });
         expect(repository.connections.get('server-1')).toMatchObject({
             organizationId: 'org-1',
@@ -101,11 +126,11 @@ describe('ChatConnectionsService', () => {
     });
 
     it('connects only the account of everyone else, without adding the bot', async () => {
-        const { repository, service, start } = setup();
+        const { repository, finish, start } = setup();
         const url = await start(dev, 'team-1', 'account');
 
-        expect(url.get('bot')).toBe('false');
-        expect(await service.finish(dev, url.get('state'), 'code')).toEqual({
+        expect(url.get('for')).toBe('account');
+        expect(await finish(dev, url.get('state'))).toEqual({
             connected: 'account',
             accountName: 'Ana',
         });
@@ -114,34 +139,26 @@ describe('ChatConnectionsService', () => {
     });
 
     it('is finished only by who started it, and once', async () => {
-        const { repository, authorize, service, start } = setup();
+        const { repository, authorize, finish, start } = setup();
         const state = (await start(dev, 'team-1', 'account')).get('state');
 
-        await expect(service.finish(owner, state, 'code')).rejects.toThrow(
-            'expired',
-        );
+        await expect(finish(owner, state)).rejects.toThrow('expired');
         expect(authorize).not.toHaveBeenCalled();
         expect(repository.members.size).toBe(0);
 
-        await service.finish(dev, state, 'code');
-        await expect(service.finish(dev, state, 'code')).rejects.toThrow(
-            'expired',
-        );
+        await finish(dev, state);
+        await expect(finish(dev, state)).rejects.toThrow('expired');
     });
 
     it('checks the role to connect a server when starting and when finishing', async () => {
-        const { repository, service, start } = setup();
+        const { repository, finish, start } = setup();
 
         await expect(start(dev, 'team-1', 'workspace')).rejects.toThrow(
             'Only an owner',
         );
         const state = (await start(owner, 'team-1', 'workspace')).get('state');
         await expect(
-            service.finish(
-                { ...owner, mayConnectWorkspace: false },
-                state,
-                'code',
-            ),
+            finish({ ...owner, mayConnectWorkspace: false }, state),
         ).rejects.toThrow('Only an owner');
         expect(repository.connections.size).toBe(0);
         expect(repository.members.size).toBe(0);
@@ -164,8 +181,7 @@ describe('ChatConnectionsService', () => {
     });
 
     it('keeps one server per workspace, even with two started at once', async () => {
-        const { authorize, repository, service, start, connectServer } =
-            setup();
+        const { authorize, repository, finish, start, connectServer } = setup();
         const late = (await start(owner, 'team-1', 'workspace')).get('state');
         await connectServer();
 
@@ -174,22 +190,103 @@ describe('ChatConnectionsService', () => {
         );
         authorize.mockResolvedValue({
             user: { id: 'chat-ana', name: 'Ana' },
-            server: { id: 'server-2', name: 'Other' },
+            workspace: { id: 'server-2', name: 'Other' },
         });
-        await expect(service.finish(owner, late, 'code')).rejects.toThrow(
+        await expect(finish(owner, late)).rejects.toThrow(
             'already connected to Acme',
         );
         expect(repository.connections.has('server-2')).toBe(false);
     });
 
     it('does not connect anything when Discord refuses the code', async () => {
-        const { authorize, repository, service, start } = setup();
+        const { authorize, repository, finish, start } = setup();
         authorize.mockRejectedValue(new Error('invalid_grant'));
         const state = (await start(owner, 'team-1', 'workspace')).get('state');
 
-        await expect(service.finish(owner, state, 'code')).rejects.toThrow(
-            'did not confirm',
-        );
+        await expect(finish(owner, state)).rejects.toThrow('did not confirm');
         expect(repository.members.size).toBe(0);
+    });
+
+    describe('Slack', () => {
+        const acme = { id: 'T1', name: 'Acme', credential: 'xoxb-1' };
+
+        it('keeps the token of the workspace, never readable', async () => {
+            const { authorize, repository, service, connectServer } = setup();
+            authorize.mockResolvedValue({
+                user: { id: 'U1', name: 'Ana' },
+                workspace: { ...acme, kodyId: 'UKODY' },
+            });
+            await connectServer();
+
+            const stored = repository.connections.get('T1');
+            expect(JSON.stringify(stored)).not.toContain('xoxb-1');
+            expect(await service.workspace('slack', 'T1')).toEqual({
+                ...acme,
+                kodyId: 'UKODY',
+            });
+        });
+
+        it('connects at once when the install serves one workspace', async () => {
+            const { repository, service } = setup({
+                signIn: undefined,
+                only: async () => ({ id: 'T1', name: 'Acme' }),
+            });
+
+            await expect(
+                service.start('slack', dev, 'team-1', 'workspace'),
+            ).rejects.toThrow('Only an owner');
+            expect(
+                await service.start('slack', owner, 'team-1', 'workspace'),
+            ).toBeNull();
+            expect(repository.connections.get('T1').teamId).toBe('team-1');
+            await expect(
+                service.start('slack', outsider, 'team-9', 'workspace'),
+            ).rejects.toThrow('another Kodus organization');
+            await expect(
+                service.start('slack', dev, 'team-1', 'account'),
+            ).rejects.toThrow('by their email');
+        });
+
+        it('says who the member is there by their email', async () => {
+            const personWith = jest.fn(async () => ({ name: 'Ana P' }));
+            const { repository, service } = setup({ personWith });
+            repository.connections.set('T1', {
+                workspaceId: 'T1',
+                workspaceName: 'Acme',
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            });
+
+            expect(await service.view('slack', dev, 'team-1')).toMatchObject({
+                workspace: { id: 'T1', name: 'Acme' },
+                account: { name: 'Ana P', matchedByEmail: true },
+            });
+            personWith.mockRejectedValue(new Error('Slack is down'));
+            expect(await service.view('slack', dev, 'team-1')).toMatchObject({
+                account: null,
+            });
+        });
+
+        it('forgets a workspace that removed Kody, unless it is back', async () => {
+            const isIn = jest.fn(async () => true);
+            const { repository, service, connectServer } = setup({ isIn });
+            await connectServer();
+
+            await service.removedFrom('slack', 'server-1');
+            expect(repository.connections.size).toBe(1);
+            isIn.mockResolvedValue(false);
+            await service.removedFrom('slack', 'server-1');
+            expect(repository.connections.size).toBe(0);
+        });
+
+        it('disconnects even when it cannot leave', async () => {
+            const leave = jest.fn().mockRejectedValue(new Error('down'));
+            const { repository, service, connectServer } = setup({ leave });
+            await connectServer();
+
+            await service.disconnectWorkspace('slack', owner, 'team-1');
+            expect(leave).toHaveBeenCalled();
+            expect(repository.connections.size).toBe(0);
+        });
     });
 });

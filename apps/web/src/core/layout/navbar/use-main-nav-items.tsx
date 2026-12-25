@@ -233,7 +233,7 @@ export const useMainNavItems = () => {
             },
             {
                 id: "chat",
-                label: "Discord",
+                label: "Slack & Discord",
                 icon: MessageSquareIcon,
                 href: "/settings/chat",
                 visible: true,

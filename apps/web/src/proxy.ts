@@ -112,7 +112,7 @@ export const proxy = auth(async (req) => {
         // Trying to access a protected route, it redirects to login
         if (!authPaths.some((path) => pathname.startsWith(path))) {
             const signIn = new URL("/sign-in", req.url);
-            // Coming from Discord: come back here after signing in, or they
+            // Coming from Slack or Discord: come back here after signing in, or they
             // would have to find the way in the conversation again.
             if (pathname.startsWith("/chat/")) {
                 signIn.searchParams.set(

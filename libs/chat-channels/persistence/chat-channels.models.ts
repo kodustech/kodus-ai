@@ -34,6 +34,14 @@ export class ChatConnectionModel extends CoreDocument {
     /** Who connected it. */
     @Prop({ type: String, required: true })
     connectedBy: string;
+
+    /** Encrypted. Only where each chat workspace has its own (Slack). */
+    @Prop({ type: String })
+    credential?: string;
+
+    /** Kody's own user there. */
+    @Prop({ type: String })
+    kodyId?: string;
 }
 
 export const ChatConnectionSchema =
@@ -79,8 +87,8 @@ ChatMemberSchema.index(
 );
 
 /**
- * A member who left Kodus to authorize us in Discord and has not come back
- * yet. Only they can finish it, once: an authorization started by one person
+ * A member who left Kodus to authorize us in the chat platform and has not
+ * come back yet. Only they can finish it, once: an authorization started by one person
  * is never completed in the session of another.
  */
 @Schema({
@@ -89,7 +97,7 @@ ChatMemberSchema.index(
     autoIndex: true,
 })
 export class ChatAuthorizationModel extends CoreDocument {
-    /** The `state` Discord hands back, hashed. */
+    /** The `state` the platform hands back, hashed. */
     @Prop({ type: String, required: true })
     stateHash: string;
 

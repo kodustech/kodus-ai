@@ -2,23 +2,32 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { axiosAuthorized } from "src/core/utils/axios";
 import { pathToApiUrl } from "src/core/utils/helpers";
 
-export interface DiscordConnection {
-    /** Whether this install has a Discord application set up. */
+import type { ChatPlatform } from "./platforms";
+
+export interface ChatConnection {
+    /** Whether this install has an application of the platform set up. */
     available: boolean;
-    /** The address to register in Discord when setting one up. */
+    /** Where to create one. */
+    setUpUrl: string;
+    /** The address to register in it. */
     redirectUri: string;
-    server: { id: string; name: string } | null;
-    account: { name: string } | null;
+    workspace: { id: string; name: string } | null;
+    account: { name: string; matchedByEmail: boolean } | null;
+    /** Whether members can connect their account by signing in there. */
+    signIn: boolean;
 }
 
 export interface FinishedConnection {
     connected: "workspace" | "account";
     accountName: string;
-    serverName?: string;
+    workspaceName?: string;
 }
 
-const DISCORD = "/chat/discord";
-const key = (teamId?: string) => ["discord-connection", teamId];
+const key = (platform: ChatPlatform, teamId?: string) => [
+    "chat-connection",
+    platform,
+    teamId,
+];
 
 // Each of these works once: read again, it would fail.
 const ONCE = {
@@ -29,67 +38,92 @@ const ONCE = {
     refetchOnReconnect: false,
 } as const;
 
-const post = async <T>(path: string, body: object) => {
+const post = async <T>(platform: ChatPlatform, path: string, body: object) => {
     const { data } = await axiosAuthorized.post<{ data: T }>(
-        pathToApiUrl(`${DISCORD}${path}`),
+        pathToApiUrl(`/chat/${platform}${path}`),
         body,
     );
     return data;
 };
 
-export const useDiscordConnection = (teamId: string) =>
-    useQuery<DiscordConnection, Error>({
-        queryKey: key(teamId),
+export const useChatConnection = (platform: ChatPlatform, teamId: string) =>
+    useQuery<ChatConnection, Error>({
+        queryKey: key(platform, teamId),
         enabled: Boolean(teamId),
         queryFn: async () => {
             const { data } = await axiosAuthorized.fetcher<{
-                data: DiscordConnection;
-            }>(pathToApiUrl(DISCORD), { params: { teamId } });
+                data: ChatConnection;
+            }>(pathToApiUrl(`/chat/${platform}`), { params: { teamId } });
             return data;
         },
     });
 
-/** Starts connecting and leaves for Discord. */
-export const useConnectDiscord = (teamId: string) =>
-    useMutation<void, Error, "server" | "account">({
-        mutationFn: async (what) => {
-            const { url } = await post<{ url: string }>(`/${what}`, { teamId });
-            window.location.assign(url);
-        },
-    });
-
-export const useDisconnectDiscord = (teamId: string) => {
+/**
+ * Starts connecting and leaves for the platform. Stays here, already
+ * connected, when there is nothing to choose there: false.
+ */
+export const useConnectChat = (platform: ChatPlatform, teamId: string) => {
     const queryClient = useQueryClient();
-    return useMutation<void, Error, "server" | "account">({
+    return useMutation<boolean, Error, "workspace" | "account">({
         mutationFn: async (what) => {
-            await axiosAuthorized.deleted(pathToApiUrl(`${DISCORD}/${what}`), {
-                params: what === "server" ? { teamId } : {},
-            });
+            const { url } = await post<{ url: string | null }>(
+                platform,
+                `/${what}`,
+                { teamId },
+            );
+            if (url) window.location.assign(url);
+            else {
+                await queryClient.invalidateQueries({
+                    queryKey: key(platform, teamId),
+                });
+            }
+            return Boolean(url);
         },
-        onSettled: () =>
-            queryClient.invalidateQueries({ queryKey: key(teamId) }),
     });
 };
 
-/** The page of Discord for someone who came from a conversation there. */
-export const useDiscordAccountUrl = (teamId: string, serverId?: string) =>
+export const useDisconnectChat = (platform: ChatPlatform, teamId: string) => {
+    const queryClient = useQueryClient();
+    return useMutation<void, Error, "workspace" | "account">({
+        mutationFn: async (what) => {
+            await axiosAuthorized.deleted(
+                pathToApiUrl(`/chat/${platform}/${what}`),
+                { params: what === "workspace" ? { teamId } : {} },
+            );
+        },
+        onSettled: () =>
+            queryClient.invalidateQueries({ queryKey: key(platform, teamId) }),
+    });
+};
+
+/** The platform's page for someone who came from a conversation there. */
+export const useChatAccountUrl = (
+    platform: ChatPlatform,
+    teamId: string,
+    workspaceId?: string,
+) =>
     useQuery<string, Error>({
-        queryKey: ["discord-account-url", teamId, serverId],
+        queryKey: ["chat-account-url", platform, teamId, workspaceId],
         enabled: Boolean(teamId),
         queryFn: async () =>
             (
-                await post<{ url: string }>("/account", {
+                await post<{ url: string }>(platform, "/account", {
                     teamId,
-                    ...(serverId ? { serverId } : {}),
+                    ...(workspaceId ? { workspaceId } : {}),
                 })
             ).url,
         ...ONCE,
     });
 
-export const useFinishDiscord = (state?: string, code?: string) =>
+export const useFinishChat = (
+    platform: ChatPlatform,
+    state?: string,
+    code?: string,
+) =>
     useQuery<FinishedConnection, Error>({
-        queryKey: ["discord-finish", state],
+        queryKey: ["chat-finish", platform, state],
         enabled: Boolean(state && code),
-        queryFn: () => post<FinishedConnection>("/finish", { state, code }),
+        queryFn: () =>
+            post<FinishedConnection>(platform, "/finish", { state, code }),
         ...ONCE,
     });

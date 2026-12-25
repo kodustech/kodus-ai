@@ -9,71 +9,81 @@ import type { DataSource } from 'typeorm';
 import { createLogger } from '@libs/core/log/logger';
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
-import { ChatConversationService } from '../chat-conversation.service';
-import { DiscordApp } from './discord-app';
-import { openDiscordChat } from './discord-chat';
+import type { ChatApp } from './chat-app';
+import { ChatApps } from './chat-apps';
+import { openChat } from './chat-bridge';
+import { ChatConnectionsService } from './chat-connections.service';
+import { ChatConversationService } from './chat-conversation.service';
 
-const LOCK_KEY = 'chat-channels:discord';
 /** How often an API without the connection checks whether it is free. */
 const TAKEOVER_MS = 3_000;
-/** Wait after a connection that did not last: a bad token, Discord down. */
+/** Wait after a connection that did not last: a bad token, Slack down. */
 const RETRY_MS = 60_000;
 /** Answers still being written get this long to finish on shutdown. */
 const DRAIN_MS = 20_000;
 
 /**
- * Keeps Kody online in Discord. The bot connects out to Discord, so nothing
- * of the install has to be reachable from outside. One API holds the
- * connection at a time; when it stops, another one takes it.
+ * Keeps Kody online in every chat platform this install has set up. Kody
+ * connects out to them, so nothing of the install has to be reachable from
+ * outside. One API holds the connection to a platform at a time; when it
+ * stops, another one takes it.
  *
- * Without DISCORD_BOT_TOKEN nothing runs, and the SDK is not even loaded.
+ * With no platform set up nothing runs, and the SDK is not even loaded.
  */
 @Injectable()
-export class DiscordGatewayService
+export class ChatGatewayService
     implements OnApplicationBootstrap, BeforeApplicationShutdown
 {
-    private readonly logger = createLogger(DiscordGatewayService.name);
+    private readonly logger = createLogger(ChatGatewayService.name);
     private readonly stopping = new AbortController();
     /** Conversations being answered now. */
     private readonly answering = new Set<Promise<unknown>>();
-    private running?: Promise<void>;
-    private chat?: Awaited<ReturnType<typeof openDiscordChat>>;
+    private readonly chats = new Map<
+        string,
+        Awaited<ReturnType<typeof openChat>>
+    >();
+    private running: Promise<void>[] = [];
 
     constructor(
-        private readonly discord: DiscordApp,
+        private readonly apps: ChatApps,
         private readonly locks: DistributedLockService,
         private readonly conversation: ChatConversationService,
+        private readonly connections: ChatConnectionsService,
         @InjectDataSource()
         private readonly dataSource: DataSource,
     ) {}
 
     onApplicationBootstrap(): void {
-        if (this.discord.botToken) this.running = this.run();
+        this.running = this.apps.configured().map((app) => this.run(app));
     }
 
     /**
      * While the API still serves: the answers being written call it. The
-     * connection goes first, so another API takes it without waiting.
+     * connections go first, so another API takes them without waiting.
      */
     async beforeApplicationShutdown(): Promise<void> {
         this.stopping.abort();
-        await this.running;
+        await Promise.all(this.running);
         await Promise.race([
             Promise.allSettled([...this.answering]),
             pause(DRAIN_MS),
         ]);
-        await this.chat?.giveUp();
+        await Promise.all(
+            [...this.chats.values()].map((chat) => chat.giveUp()),
+        );
     }
 
-    private async run(): Promise<void> {
+    private async run(app: ChatApp): Promise<void> {
         const { signal } = this.stopping;
         while (!signal.aborted) {
             let wait = TAKEOVER_MS;
             try {
-                const lock = await this.locks.acquire(LOCK_KEY);
+                const lock = await this.locks.acquire(
+                    `chat-channels:${app.platform}`,
+                );
                 if (lock) {
                     try {
-                        await this.stayConnected(() => lock.isLost());
+                        await this.stayConnected(app, () => lock.isLost());
                         wait = lock.isLost() ? TAKEOVER_MS : RETRY_MS;
                     } finally {
                         await lock.release().catch(() => undefined);
@@ -82,8 +92,8 @@ export class DiscordGatewayService
             } catch (error) {
                 wait = RETRY_MS;
                 this.logger.error({
-                    message: 'Kody is offline in Discord: could not connect',
-                    context: DiscordGatewayService.name,
+                    message: `Kody is offline in ${app.name}: could not connect`,
+                    context: ChatGatewayService.name,
                     error,
                 });
             }
@@ -92,16 +102,19 @@ export class DiscordGatewayService
     }
 
     /** Resolves when the connection ends, for whatever reason. */
-    private async stayConnected(lostLock: () => boolean): Promise<void> {
+    private async stayConnected(
+        app: ChatApp,
+        lostLock: () => boolean,
+    ): Promise<void> {
         const end = new AbortController();
         const stop = () => end.abort();
         this.stopping.signal.addEventListener('abort', stop, { once: true });
         const watch = setInterval(() => lostLock() && stop(), 1_000);
         try {
-            const chat = await openDiscordChat({
-                token: this.discord.botToken,
-                api: this.discord.api,
+            const chat = await openChat({
+                app,
                 conversation: this.conversation,
+                connections: this.connections,
                 // The pool TypeORM already has open.
                 pool: (this.dataSource.driver as unknown as { master: unknown })
                     .master,
@@ -113,10 +126,10 @@ export class DiscordGatewayService
             });
             if (end.signal.aborted) return;
             this.logger.log({
-                message: 'Connecting Kody to Discord',
-                context: DiscordGatewayService.name,
+                message: `Connecting Kody to ${app.name}`,
+                context: ChatGatewayService.name,
             });
-            this.chat = chat;
+            this.chats.set(app.platform, chat);
             await chat.listen(end.signal);
         } finally {
             clearInterval(watch);

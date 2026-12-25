@@ -1,6 +1,7 @@
-export type ChatPlatform = 'discord';
+export const CHAT_PLATFORMS = ['slack', 'discord'] as const;
+export type ChatPlatform = (typeof CHAT_PLATFORMS)[number];
 
-/** Someone, in a chat workspace (a Discord server). */
+/** Someone, in a chat workspace (a Slack workspace, a Discord server). */
 export interface ChatIdentity {
     platform: ChatPlatform;
     /** The chat workspace's id on its platform. */

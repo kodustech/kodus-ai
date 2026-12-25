@@ -262,6 +262,7 @@
         "@ai-sdk/openai-compatible": "^3.0.103",
         "@casl/ability": "^7.1.4",
         "@chat-adapter/discord": "4.49.0",
+        "@chat-adapter/slack": "4.49.0",
         "@chat-adapter/state-pg": "4.49.0",
         "@dbos-inc/dbos-sdk": "5.7.0",
         "@fastify/cors": "^11.4.3",

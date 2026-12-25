@@ -4,11 +4,12 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AgentsModule } from '@libs/agents/modules/agents.module';
 import { IntegrationConfigModule } from '@libs/integrations/modules/config.module';
 import { AuthModule } from '@libs/identity/modules/auth.module';
+import { UserCoreModule } from '@libs/identity/modules/user-core.module';
 
-import { ChatConversationService } from './chat-conversation.service';
+import { ChatApps } from './chat-apps';
 import { ChatConnectionsService } from './chat-connections.service';
-import { DiscordApp } from './discord/discord-app';
-import { DiscordGatewayService } from './discord/discord-gateway.service';
+import { ChatConversationService } from './chat-conversation.service';
+import { ChatGatewayService } from './chat-gateway.service';
 import { CHAT_CHANNELS_MODELS } from './persistence/chat-channels.models';
 import { ChatChannelsRepository } from './persistence/chat-channels.repository';
 
@@ -18,14 +19,15 @@ import { ChatChannelsRepository } from './persistence/chat-channels.repository';
         forwardRef(() => AgentsModule),
         forwardRef(() => AuthModule),
         forwardRef(() => IntegrationConfigModule),
+        forwardRef(() => UserCoreModule),
         MongooseModule.forFeature(CHAT_CHANNELS_MODELS),
     ],
     providers: [
+        ChatApps,
         ChatChannelsRepository,
         ChatConnectionsService,
         ChatConversationService,
-        DiscordApp,
-        DiscordGatewayService,
+        ChatGatewayService,
     ],
     exports: [ChatConnectionsService],
 })

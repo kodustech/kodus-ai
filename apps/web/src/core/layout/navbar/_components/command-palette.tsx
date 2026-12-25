@@ -133,7 +133,7 @@ const PAGES: Array<{
         },
     },
     {
-        label: "Discord",
+        label: "Slack & Discord",
         href: "/settings/chat",
         icon: MessageSquareIcon,
         keywords: "chat talk kody bot connect",

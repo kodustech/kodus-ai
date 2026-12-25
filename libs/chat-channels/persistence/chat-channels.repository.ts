@@ -17,6 +17,8 @@ export type ChatConnection = Pick<
     | 'organizationId'
     | 'teamId'
     | 'connectedBy'
+    | 'credential'
+    | 'kodyId'
 >;
 
 export type ChatMember = Pick<
@@ -67,9 +69,13 @@ export class ChatChannelsRepository {
             .exec();
     }
 
-    /** Connects it, unless it already is: the connection there now. */
+    /**
+     * Connects it, unless it already is: the connection there now. The same
+     * one again renews its credential.
+     */
     async connect(connection: ChatConnection): Promise<ChatConnection> {
         const { platform, workspaceId, ...rest } = connection;
+        const { organizationId, teamId, credential, kodyId } = connection;
         const connectOnce = () =>
             this.connections
                 .findOneAndUpdate(
@@ -79,22 +85,30 @@ export class ChatChannelsRepository {
                 )
                 .lean<ChatConnection>()
                 .exec();
-        try {
-            return await connectOnce();
-        } catch (error) {
+        const connected = await connectOnce().catch((error) => {
             // Two at once: the other one inserted it first.
             if ((error as { code?: number }).code !== 11000) throw error;
             return connectOnce();
+        });
+        if (credential) {
+            await this.connections
+                .updateOne(
+                    { platform, workspaceId, organizationId, teamId },
+                    { $set: { credential, kodyId } },
+                )
+                .exec();
         }
+        return connected;
     }
 
     async disconnect(
         platform: ChatPlatform,
         organizationId: string,
         teamId: string,
-    ): Promise<void> {
-        await this.connections
-            .deleteOne({ platform, organizationId, teamId })
+    ): Promise<ChatConnection | null> {
+        return this.connections
+            .findOneAndDelete({ platform, organizationId, teamId })
+            .lean<ChatConnection>()
             .exec();
     }
 
@@ -161,11 +175,13 @@ export class ChatChannelsRepository {
 
     /** Takes what this member started, once. */
     async takeAuthorization(
+        platform: ChatPlatform,
         stateHash: string,
         by: Pick<ChatAuthorization, 'organizationId' | 'userId'>,
     ): Promise<ChatAuthorization | null> {
         return this.authorizations
             .findOneAndDelete({
+                platform,
                 stateHash,
                 organizationId: by.organizationId,
                 userId: by.userId,

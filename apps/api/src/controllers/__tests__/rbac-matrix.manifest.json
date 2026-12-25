@@ -121,9 +121,9 @@
     }
   },
   {
-    "key": "chat-connections.controller.ts#disconnectServer",
+    "key": "chat-connections.controller.ts#disconnectWorkspace",
     "httpMethod": "DELETE",
-    "urlPath": "/chat/discord/server",
+    "urlPath": "/chat/:platform/workspace",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",
@@ -132,9 +132,9 @@
     }
   },
   {
-    "key": "chat-connections.controller.ts#startServer",
+    "key": "chat-connections.controller.ts#startWorkspace",
     "httpMethod": "POST",
-    "urlPath": "/chat/discord/server",
+    "urlPath": "/chat/:platform/workspace",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",

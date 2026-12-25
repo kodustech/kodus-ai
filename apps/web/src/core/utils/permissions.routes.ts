@@ -26,7 +26,7 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
         // dedicated backend resource.
         "/cli/*",
         // Every member connects their own chat account; the page shows the
-        // server's buttons only to who may use them.
+        // workspace's buttons only to who may use them.
         "/settings/chat",
         "/chat/*",
     ],
@@ -48,7 +48,10 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
     // Kody Runtime screens. `/runtime` itself only redirects to the Runs.
     [ResourceType.RuntimeRun]: ["/runtime", "/runtime/runs/*"],
     // Proof Flows reads each environment's suite catalog (RuntimeEnvironment read).
-    [ResourceType.RuntimeEnvironment]: ["/runtime/environments/*", "/runtime/flows/*"],
+    [ResourceType.RuntimeEnvironment]: [
+        "/runtime/environments/*",
+        "/runtime/flows/*",
+    ],
     [ResourceType.OrganizationSettings]: [
         "/organization/*",
         "/byok/*",

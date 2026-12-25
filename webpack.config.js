@@ -143,9 +143,12 @@ module.exports = function (options, webpack) {
             // The chat SDK exports only to `import`: the `require` the line
             // below writes for every other package cannot load it.
             Object.fromEntries(
-                ['chat', '@chat-adapter/discord', '@chat-adapter/state-pg'].map(
-                    (name) => [name, `import ${name}`],
-                ),
+                [
+                    'chat',
+                    '@chat-adapter/discord',
+                    '@chat-adapter/slack',
+                    '@chat-adapter/state-pg',
+                ].map((name) => [name, `import ${name}`]),
             ),
             nodeExternals({
                 allowlist: [],

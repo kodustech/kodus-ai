@@ -1,21 +1,27 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { isChatPlatform } from "@services/chat-connections/platforms";
 
 import { ConnectClient } from "./page.client";
 
 export const metadata: Metadata = {
-    title: "Connect your Discord account",
+    title: "Connect your account",
 };
 
+type Param = string | string[] | undefined;
+
 /** Where Kody sends someone it does not know yet, from a conversation. */
-export default async function ConnectDiscordAccountPage({
+export default async function ConnectChatAccountPage({
     searchParams,
 }: {
-    searchParams: Promise<{ server?: string | string[] }>;
+    searchParams: Promise<{ platform?: Param; workspace?: Param }>;
 }) {
-    const { server } = await searchParams;
+    const { platform, workspace } = await searchParams;
+    if (!isChatPlatform(platform)) notFound();
     return (
         <ConnectClient
-            serverId={typeof server === "string" ? server : undefined}
+            platform={platform}
+            workspaceId={typeof workspace === "string" ? workspace : undefined}
         />
     );
 }

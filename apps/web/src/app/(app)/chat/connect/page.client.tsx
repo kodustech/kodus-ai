@@ -1,15 +1,29 @@
 "use client";
 
 import { useEffect } from "react";
-import { useDiscordAccountUrl } from "@services/chat-connections/hooks";
+import { useChatAccountUrl } from "@services/chat-connections/hooks";
+import {
+    CHAT_PLATFORMS,
+    type ChatPlatform,
+} from "@services/chat-connections/platforms";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { apiErrorMessage } from "src/core/utils/api-error";
 
 import { Problem, Shell, Waiting } from "../_components/shell";
 
-export function ConnectClient({ serverId }: { serverId?: string }) {
+export function ConnectClient({
+    platform,
+    workspaceId,
+}: {
+    platform: ChatPlatform;
+    workspaceId?: string;
+}) {
     const { teamId } = useSelectedTeamId();
-    const { data: url, error } = useDiscordAccountUrl(teamId, serverId);
+    const { data: url, error } = useChatAccountUrl(
+        platform,
+        teamId,
+        workspaceId,
+    );
 
     useEffect(() => {
         // Out of the history: going back returns to the conversation.
@@ -26,5 +40,5 @@ export function ConnectClient({ serverId }: { serverId?: string }) {
             </Shell>
         );
     }
-    return <Waiting>Taking you to Discord…</Waiting>;
+    return <Waiting>Taking you to {CHAT_PLATFORMS[platform].name}…</Waiting>;
 }

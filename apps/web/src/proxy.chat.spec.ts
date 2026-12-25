@@ -16,15 +16,15 @@ const signedOut = async (path: string) => {
     return new URL(response.headers.get("location")!);
 };
 
-describe("proxy: coming from Discord while signed out", () => {
-    it.each(["/chat/connect?server=123", "/chat/discord?code=a&state=b"])(
-        "comes back to %s after signing in",
-        async (path) => {
-            const to = await signedOut(path);
-            expect(to.pathname).toBe("/sign-in");
-            expect(to.searchParams.get("callbackUrl")).toBe(path);
-        },
-    );
+describe("proxy: coming from a chat while signed out", () => {
+    it.each([
+        "/chat/connect?platform=slack&workspace=T123",
+        "/chat/discord?code=a&state=b",
+    ])("comes back to %s after signing in", async (path) => {
+        const to = await signedOut(path);
+        expect(to.pathname).toBe("/sign-in");
+        expect(to.searchParams.get("callbackUrl")).toBe(path);
+    });
 
     it("leaves every other page as it was", async () => {
         const to = await signedOut("/settings/git?x=1");

@@ -19,6 +19,8 @@ function setup({
     connected = true,
     member = 'user-1' as string | null,
     session = 'jwt' as string | null,
+    app = { name: 'Discord', workspaceNoun: 'server', signIn: {} } as any,
+    withEmail = [] as { uuid: string }[],
 } = {}) {
     const chat = jest.fn(async (_input: any) => ({
         reply: 'I can start it.',
@@ -37,6 +39,7 @@ function setup({
         ],
     }));
     const answer = jest.fn();
+    const findByEmail = jest.fn(async (..._: any[]) => withEmail);
     const service = new ChatConversationService(
         {
             findConnection: async () =>
@@ -45,7 +48,10 @@ function setup({
                     : null,
             findMember: async () => member,
         } as any,
-        { webUrl: (path: string) => `https://kodus.test${path}` } as any,
+        {
+            webUrl: (path: string) => `https://kodus.test${path}`,
+            get: () => app,
+        } as any,
         { execute: chat } as any,
         { execute: answer } as any,
         {
@@ -54,6 +60,7 @@ function setup({
             ],
         } as any,
         { createMemberSession: async () => session } as any,
+        { findInOrganizationByEmailsIgnoringCase: findByEmail } as any,
     );
     const say = (text: string, who = from, threadId = 'th') =>
         service.reply({
@@ -61,7 +68,7 @@ function setup({
             threadId,
             text,
         });
-    return { service, chat, answer, say };
+    return { service, chat, answer, say, findByEmail };
 }
 
 describe('ChatConversationService', () => {
@@ -101,12 +108,12 @@ describe('ChatConversationService', () => {
         [
             'their account when they are not connected',
             { member: null },
-            '/chat/connect?server=server-1',
+            '/chat/connect?platform=discord&workspace=server-1',
         ],
         [
             'their account when it no longer has access',
             { session: null },
-            '/chat/connect?server=server-1',
+            '/chat/connect?platform=discord&workspace=server-1',
         ],
     ])('only shows the way to %s', async (_, state, path) => {
         const { chat, say } = setup(state);
@@ -118,6 +125,55 @@ describe('ChatConversationService', () => {
             }),
         ]);
         expect(chat).not.toHaveBeenCalled();
+    });
+
+    describe('in Slack, where people are known by their email', () => {
+        const app = {
+            name: 'Slack',
+            workspaceNoun: 'workspace',
+            emailOf: async () => 'Ana@acme.test',
+        };
+        const inSlack = { ...from, platform: 'slack' as const };
+
+        it('answers whoever has the email of a member', async () => {
+            const { chat, say, findByEmail } = setup({
+                member: null,
+                app,
+                withEmail: [{ uuid: 'user-9' }],
+            });
+            await say('hi', inSlack as any);
+
+            expect(findByEmail).toHaveBeenCalledWith(
+                ['Ana@acme.test'],
+                'org-1',
+            );
+            expect(chat).toHaveBeenCalledWith(
+                expect.objectContaining({ userId: 'user-9', channel: 'slack' }),
+            );
+        });
+
+        it.each([
+            ['nobody has it', app, []],
+            ['two accounts have it', app, [{ uuid: 'a' }, { uuid: 'b' }]],
+            [
+                'Slack does not vouch for it',
+                { ...app, emailOf: async () => undefined },
+                [{ uuid: 'user-9' }],
+            ],
+        ])('gives nothing away when %s', async (_, slack, withEmail) => {
+            const { chat, say } = setup({
+                member: null,
+                app: slack,
+                withEmail,
+            });
+            expect(await say('hi', inSlack as any)).toEqual([
+                {
+                    kind: 'text',
+                    text: expect.stringContaining('by their Slack email'),
+                },
+            ]);
+            expect(chat).not.toHaveBeenCalled();
+        });
     });
 
     it('keeps the conversation of each person in a thread apart', async () => {

@@ -1,3 +1,5 @@
+import type { ChatAuthorizationResult } from '../chat-app';
+
 const API = 'https://discord.com/api/v10';
 const TIMEOUT_MS = 10_000;
 
@@ -6,13 +8,6 @@ const TIMEOUT_MS = 10_000;
  * write in threads, read their history, react, and post cards and files.
  */
 const BOT_PERMISSIONS = '309237763136';
-
-/** What Discord vouches for when someone authorizes us. */
-export interface DiscordAuthorization {
-    user: { id: string; name: string };
-    /** The server they added the bot to, which they have to manage. */
-    server?: { id: string; name: string };
-}
 
 /** The part of Discord's API the chat SDK does not cover. */
 export class DiscordApi {
@@ -56,7 +51,7 @@ export class DiscordApi {
         code: string;
         redirectUri: string;
         clientSecret: string;
-    }): Promise<DiscordAuthorization> {
+    }): Promise<ChatAuthorizationResult> {
         const credentials = `${await this.applicationId()}:${options.clientSecret}`;
         const grant = await this.call<{
             access_token: string;
@@ -82,8 +77,9 @@ export class DiscordApi {
         });
         return {
             user: { id: user.id, name: user.global_name || user.username },
+            // The server they added the bot to, which they have to manage.
             ...(grant.guild
-                ? { server: { id: grant.guild.id, name: grant.guild.name } }
+                ? { workspace: { id: grant.guild.id, name: grant.guild.name } }
                 : {}),
         };
     }

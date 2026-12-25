@@ -32,7 +32,7 @@
     }
   },
   {
-    "route": "/chat/discord",
+    "route": "/chat/x",
     "expected": {
       "billing_manager": "allow",
       "repo_admin": "allow",

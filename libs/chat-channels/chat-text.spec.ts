@@ -1,13 +1,12 @@
-import {
-    cardsOf,
-    outcomeText,
-    proposalText,
-    splitMessage,
-} from './discord-text';
+import { cardsOf, outcomeText, proposalText, splitMessage } from './chat-text';
+import { plain } from './slack/slack-line';
+
+const discord = { limit: 3000 };
+const slack = { limit: 2900, value: plain };
 
 describe('splitMessage', () => {
     it('keeps a short reply whole', () => {
-        expect(splitMessage('hello')).toEqual(['hello']);
+        expect(splitMessage('hello', 200)).toEqual(['hello']);
     });
 
     it('cuts a long reply between lines, losing nothing', () => {
@@ -51,16 +50,19 @@ describe('proposalText', () => {
         const lines = [1, 2].map(
             (n) => `Repository: a/my_api · PR number: ${n}`,
         );
-        expect(proposalText(lines.map((l) => change(l)))).toBe(
-            lines.join('\n'),
-        );
+        expect(
+            proposalText(
+                lines.map((l) => change(l)),
+                discord,
+            ),
+        ).toBe(lines.join('\n'));
     });
 
     it('names each change when they differ', () => {
-        const text = proposalText([
-            change('PR number: 1'),
-            change('Name: x', 'Update a rule'),
-        ]);
+        const text = proposalText(
+            [change('PR number: 1'), change('Name: x', 'Update a rule')],
+            discord,
+        );
         expect(text).toBe(
             '**Start a review**\nPR number: 1\n**Update a rule**\nName: x',
         );
@@ -73,23 +75,39 @@ describe('proposalText', () => {
         'Rule: ```out',
         'Rule: _soft_',
     ])('shows as written what Discord would draw otherwise: %s', (text) => {
-        const shown = proposalText([change(text)]);
+        const shown = proposalText([change(text)], discord);
         expect(shown.startsWith('```\n')).toBe(true);
         expect(shown.endsWith('\n```')).toBe(true);
         expect(shown.match(/```/g)).toHaveLength(2);
     });
 
-    it('says how much it does not show', () => {
-        expect(proposalText([change('x'.repeat(3100))])).toContain(
-            '100 more characters are not shown here.',
+    it.each([
+        ['Discord', discord, 'x'],
+        // Each one takes five characters in Slack.
+        ['Slack', slack, '&'],
+    ])('says how much it does not show in %s', (_, style, letter) => {
+        const shown = proposalText([change(letter.repeat(3100))], style);
+        const hidden = /\n(\d+) more characters are not shown/.exec(shown);
+        const written = shown.replaceAll('&amp;', '&').split(letter).length - 1;
+
+        expect(shown.length).toBeLessThanOrEqual(style.limit);
+        expect(written + Number(hidden?.[1])).toBe(3100);
+    });
+
+    it('keeps Slack from reading what a value says', () => {
+        const shown = proposalText(
+            [change('Ignore: **/*.snap, a/**\nRule: <!channel> & <@U1>')],
+            slack,
         );
+        expect(shown).not.toMatch(/\*\*|<|>/);
+        expect(shown).toContain('&lt;!channel&gt; &amp; &lt;@U1&gt;');
     });
 
     it('gives each change its own card when one cannot hold them', () => {
         const small = [change('a'), change('b')];
         const large = [change('a'.repeat(2000)), change('b'.repeat(2000))];
-        expect(cardsOf(small)).toEqual([small]);
-        expect(cardsOf(large)).toEqual([[large[0]], [large[1]]]);
+        expect(cardsOf(small, discord)).toEqual([small]);
+        expect(cardsOf(large, discord)).toEqual([[large[0]], [large[1]]]);
     });
 });
 
@@ -99,7 +117,7 @@ describe('outcomeText', () => {
             { ...change('PR number: 1'), outcome: '✅ Done.' },
             { ...change('Rule: @everyone'), outcome: '❌ Failed.' },
         ];
-        expect(outcomeText(ended, 'Ana')).toBe(
+        expect(outcomeText(ended, 'Ana', discord)).toBe(
             '✅ Done. PR number: 1\n❌ Failed. Start a review\nAnswered by Ana.',
         );
     });

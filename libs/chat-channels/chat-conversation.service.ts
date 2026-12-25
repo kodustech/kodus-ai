@@ -18,11 +18,16 @@ import {
     IAuthService,
 } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
 import {
+    IUsersService,
+    USER_SERVICE_TOKEN,
+} from '@libs/identity/domain/user/contracts/user.service.contract';
+import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import type { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 
+import { ChatApps } from './chat-apps';
 import type {
     AnsweredChange,
     ChatAnswerOutcome,
@@ -32,8 +37,11 @@ import type {
     OutgoingChatMessage,
     ProposedChange,
 } from './chat-channels.types';
-import { DiscordApp } from './discord/discord-app';
-import { ChatChannelsRepository } from './persistence/chat-channels.repository';
+import { workspaceOf } from './chat-connections.service';
+import {
+    ChatChannelsRepository,
+    type ChatConnection,
+} from './persistence/chat-channels.repository';
 import {
     describeFields,
     namesRepository,
@@ -57,13 +65,15 @@ interface LinkedMember {
 export class ChatConversationService {
     constructor(
         private readonly repository: ChatChannelsRepository,
-        private readonly discord: DiscordApp,
+        private readonly apps: ChatApps,
         private readonly chatWithMember: ChatWithMemberUseCase,
         private readonly answerPendingAction: AnswerPendingActionUseCase,
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
         private readonly integrationConfig: IIntegrationConfigService,
         @Inject(AUTH_SERVICE_TOKEN)
         private readonly auth: IAuthService,
+        @Inject(USER_SERVICE_TOKEN)
+        private readonly users: IUsersService,
     ) {}
 
     async reply(message: IncomingChatMessage): Promise<OutgoingChatMessage[]> {
@@ -107,7 +117,7 @@ export class ChatConversationService {
         if ('missing' in member) {
             return {
                 settled: false,
-                text: `${from.userName}, I don't know who you are in Kodus yet. Mention me to connect your account.`,
+                text: `${from.userName}, I don't know who you are in Kodus yet. Mention me to find out how to change that.`,
             };
         }
 
@@ -187,23 +197,30 @@ export class ChatConversationService {
 
     /** How someone Kody cannot act for yet gets there. */
     private wayIn(
-        missing: 'server' | 'account',
-        { userName, workspaceId }: ChatIdentity,
+        missing: 'workspace' | 'account',
+        { platform, userName, workspaceId }: ChatIdentity,
     ): OutgoingChatMessage {
-        if (missing === 'server') {
+        const { name, signIn, workspaceNoun } = this.apps.get(platform);
+        if (missing === 'workspace') {
             return {
                 kind: 'link',
-                text: `Hi ${userName}! This server isn't connected to Kodus yet. An owner of your Kodus organization can connect it in the settings.`,
+                text: `Hi ${userName}! This ${workspaceNoun} isn't connected to Kodus yet. An owner of your Kodus organization can connect it in the settings.`,
                 label: 'Open Kodus settings',
-                url: this.discord.webUrl('/settings/chat'),
+                url: this.apps.webUrl('/settings/chat'),
+            };
+        }
+        if (!signIn) {
+            return {
+                kind: 'text',
+                text: `Hi ${userName}! I know people here by their ${name} email, and no member of this Kodus workspace has yours. Ask an owner of your Kodus organization to invite it.`,
             };
         }
         return {
             kind: 'link',
-            text: `Hi ${userName}! Connect your Discord account to Kodus so I know who you are, then ask me again.`,
+            text: `Hi ${userName}! Connect your ${name} account to Kodus so I know who you are, then ask me again.`,
             label: 'Connect my account',
-            url: this.discord.webUrl(
-                `/chat/connect?server=${encodeURIComponent(workspaceId)}`,
+            url: this.apps.webUrl(
+                `/chat/connect?${new URLSearchParams({ platform, workspace: workspaceId })}`,
             ),
         };
     }
@@ -211,14 +228,16 @@ export class ChatConversationService {
     /** Who this is in Kodus, with a session of their own to act with. */
     private async memberFor(
         who: ChatIdentity,
-    ): Promise<LinkedMember | { missing: 'server' | 'account' }> {
+    ): Promise<LinkedMember | { missing: 'workspace' | 'account' }> {
         const connection = await this.repository.findConnection(
             who.platform,
             who.workspaceId,
         );
-        if (!connection) return { missing: 'server' };
+        if (!connection) return { missing: 'workspace' };
         const { organizationId, teamId } = connection;
-        const userId = await this.repository.findMember(who, organizationId);
+        const userId =
+            (await this.repository.findMember(who, organizationId)) ??
+            (await this.memberByEmail(who, connection));
         // No session once they left the organization or lost their account.
         const token =
             userId &&
@@ -233,6 +252,26 @@ export class ChatConversationService {
                 ip: addressOf(userId),
             },
         };
+    }
+
+    /**
+     * Where the platform vouches for people's emails, whoever has a member's
+     * is that member. Looked up each time: it ends when either side changes.
+     */
+    private async memberByEmail(
+        who: ChatIdentity,
+        connection: ChatConnection,
+    ): Promise<string | undefined> {
+        const email = await this.apps
+            .get(who.platform)
+            .emailOf?.(who, workspaceOf(connection));
+        if (!email) return undefined;
+        const members = await this.users.findInOrganizationByEmailsIgnoringCase(
+            [email],
+            connection.organizationId,
+        );
+        // Two accounts that differ in letter case: nobody can tell which.
+        return members.length === 1 ? members[0].uuid : undefined;
     }
 }
 

@@ -1,46 +1,51 @@
-import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-
+import type { ChatApp, ChatSignIn } from '../chat-app';
 import { DiscordApi } from './discord-api';
+import { openDiscord } from './discord-line';
 
-/** The Discord application this install uses, from its settings. */
-@Injectable()
-export class DiscordApp {
-    readonly botToken?: string;
-    readonly clientSecret?: string;
-    /** Undefined while the install has no bot. */
-    readonly api?: DiscordApi;
+/** The Discord application this install uses. */
+export class DiscordApp implements ChatApp {
+    readonly platform = 'discord';
+    readonly name = 'Discord';
+    readonly workspaceNoun = 'server';
+    readonly configured: boolean;
+    readonly available: boolean;
+    readonly signIn?: ChatSignIn;
+    private readonly api: DiscordApi;
 
-    constructor(private readonly config: ConfigService) {
-        this.botToken = this.read('DISCORD_BOT_TOKEN');
-        this.clientSecret = this.read('DISCORD_CLIENT_SECRET');
-        if (this.botToken) this.api = new DiscordApi(this.botToken);
+    constructor(
+        private readonly keys: { botToken?: string; clientSecret?: string },
+    ) {
+        const { botToken, clientSecret } = keys;
+        this.api = new DiscordApi(botToken);
+        this.configured = Boolean(botToken);
+        this.available = Boolean(botToken && clientSecret);
+        if (!this.available) return;
+        this.signIn = {
+            pageUrl: ({ state, redirectUri, connects }) =>
+                this.api.authorizationUrl({
+                    state,
+                    redirectUri,
+                    addsBot: connects === 'workspace',
+                }),
+            finish: ({ code, redirectUri }) =>
+                this.api.authorize({ code, redirectUri, clientSecret }),
+        };
     }
 
-    /** Whether people can connect Discord from Kodus. */
-    get available(): boolean {
-        return Boolean(this.api && this.clientSecret);
+    setUpUrl(): string {
+        return 'https://discord.com/developers/applications';
     }
 
-    /** An address of the web app. */
-    webUrl(path: string): string {
-        // Self-hosted installs set NEXTAUTH_URL, cloud sets API_FRONTEND_URL.
-        const address =
-            this.read('API_FRONTEND_URL') || this.read('NEXTAUTH_URL');
-        if (!address) {
-            throw new Error(
-                'Neither API_FRONTEND_URL nor NEXTAUTH_URL is configured: one is needed to connect Discord.',
-            );
-        }
-        return new URL(path, address).toString();
+    /** Sent again after the wait it asks for (`retried`). */
+    ignores(_: string, { status }: { status?: number }): boolean {
+        return status === 429;
     }
 
-    /** Where Discord sends people back: registered in its portal as is. */
-    get redirectUri(): string {
-        return this.webUrl('/chat/discord');
-    }
-
-    private read(name: string): string | undefined {
-        return this.config.get<string>(name)?.trim() || undefined;
+    open({ logger }: Parameters<ChatApp['open']>[0]) {
+        return openDiscord({
+            token: this.keys.botToken,
+            api: this.api,
+            logger,
+        });
     }
 }
