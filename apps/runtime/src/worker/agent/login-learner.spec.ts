@@ -383,6 +383,8 @@ describe('a sign-in whose check says nothing about it', () => {
 });
 
 describe('a sign-in written without a look at its page', () => {
+    // A field whose password is being shown is no longer of type password.
+    const passwordGone = ':not(:has(input[type="password"])):not(:has(input[autocomplete="current-password"])):not(:has(input[name="password"])):not(:has(#password))';
     // Regression: where the machine refuses every look, a selector the model guessed and missed marked a working account as failed.
     const failedWith = (code: string, step = 1) => ({ status: 'failed', code, step, durationMs: 1 });
     const learn = async (over: { opens: unknown[]; looksRefused?: boolean; explore?: () => unknown; saves?: unknown[] }) => {
@@ -444,7 +446,9 @@ describe('a sign-in written without a look at its page', () => {
     // Behavior: an element the sign-in page shows too ("main") would make a session that never signed in look like one.
     it.each([[true], [false]])('asks the machine for the named element and for the form to be gone (looks refused: %s)', async (looksRefused) => {
         const h = await learn({ looksRefused, opens: [failedWith('not_signed_in'), { status: 'open', durationMs: 1 }], saves: [{ steps }, { steps, signedIn: 'main, nav' }] });
-        const asked = 'html:not(:has(input[type="password"])):not(:has(#email)):not(:has(#password)) :is(main, nav)';
+        const gone = passwordGone;
+        const asked = `html${gone} :is(main, nav)`;
+        expect(h.scripts[0]).toEqual({ steps, signedIn: `body${gone}` });
         expect(h.scripts[1]).toEqual({ steps, signedIn: asked });
         expect(h.saved).toEqual([{ steps, signedIn: asked }]);
     });
@@ -462,6 +466,31 @@ describe('a sign-in written without a look at its page', () => {
         const h = await learn({ looksRefused: true, opens: [failedWith('not_signed_in')], saves: [{ steps }] });
         expect(h.said[1]).toContain('not_signed_in');
         expect(h.said[1]).not.toContain('may keep a password field');
+    });
+    // A wrong password on such a form returns to its first page, which has an email field and no password field.
+    it.each([['click', { click: '#next' }], ['press', { press: 'Enter' }]])('asks for the email field to be gone too when the form asks for it on a page of its own (%s)', async (_how, next) => {
+        const twoPages = [steps[0], steps[1], next, steps[2], steps[3]];
+        const open = { status: 'open', durationMs: 1 };
+        const h = await learn({ looksRefused: true, opens: [open, open], saves: [{ steps: twoPages }, { steps: twoPages, signedIn: '#avatar' }] });
+        const gone = `${passwordGone}:not(:has(#email))`;
+        expect(h.scripts).toEqual([{ steps: twoPages, signedIn: `body${gone}` }, { steps: twoPages, signedIn: `html${gone} :is(#avatar)` }]);
+    });
+    // The runner waits for the first match on the page: a sign-out link in a closed menu made a working sign-in fail.
+    it('asks for an element that is visible at once, and says that the first match decides', async () => {
+        const h = await learn({ looksRefused: true, opens: [{ status: 'open', durationMs: 1 }, failedWith('not_signed_in')], saves: [{ steps }, { steps, signedIn: 'a[href*="logout"]' }] });
+        expect(h.prompts[0]).toContain('visible as soon as the user is signed in');
+        expect(h.prompts[0]).toContain('not the sign-out link');
+        expect(h.prompts[0]).not.toContain('commas');
+        for (const answer of [h.prompts[0], h.said[1], h.said[2]]) expect(answer).toContain('first match on the page');
+    });
+    it('reads a wait for the password field as the same page: a signed-in page may have an email field of its own', async () => {
+        const waits = [steps[0], steps[1], { waitFor: '#password' }, steps[2], steps[3]];
+        const h = await learn({ looksRefused: true, opens: [{ status: 'open', durationMs: 1 }], saves: [{ steps: waits }] });
+        expect(h.scripts).toEqual([{ steps: waits, signedIn: `body${passwordGone}` }]);
+    });
+    it('tells the model to submit with the keyboard: a guessed button may be the one that shows the password', async () => {
+        const h = await learn({ looksRefused: true, opens: [], saves: [] });
+        expect(h.prompts[0]).toContain('{"press":"Enter"}');
     });
     it('refuses a named element that is not a CSS selector, as anywhere else', async () => {
         const h = await learn({ looksRefused: true, opens: [], saves: [{ steps, signedIn: 'text=Sign out' }, { steps, signedIn: '//nav' }] });

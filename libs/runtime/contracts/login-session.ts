@@ -148,12 +148,27 @@ export const LearnedLoginDraftSchema = LearnedLoginSchema.partial({ signedIn: tr
 /** The selectors a sign-in fills. */
 export const filledSelectors = (steps: readonly LoginStep[]): string[] => [...new Set(steps.flatMap((s) => ('fill' in s ? [s.fill[0]] : [])))];
 
-const withoutForm = (root: string, steps: readonly LoginStep[]): string => `${root}${['input[type="password"]', ...filledSelectors(steps)].map((s) => `:not(:has(${s}))`).join('')}`;
+const without = (root: string, fields: readonly string[]): string => `${root}${[...new Set(['input[type="password"]', ...fields])].map((s) => `:not(:has(${s}))`).join('')}`;
 /** Shows once no field of the sign-in is on the page: what "signed in" looks like when nobody can name an element behind it. */
-export const formGoneSelector = (steps: readonly LoginStep[]): string => withoutForm('body', steps);
+export const formGoneSelector = (steps: readonly LoginStep[]): string => without('body', filledSelectors(steps));
 
-/** `signedIn` shown on a page with no field of the sign-in left: what an element named by a model that saw no page must meet, for the sign-in page may show it too. */
-export const signedInWithoutForm = (steps: readonly LoginStep[], signedIn: string): string => `${withoutForm('html', steps)} :is(${signedIn})`;
+/**
+ * The fields that tell the sign-in page from any other, for a script written by a model that saw no page: its selectors are broad,
+ * and many signed-in pages have an email field of their own. The password field does, except on a form that asks for the email on
+ * a page of its own (a click or a key between the two fills): a refused sign-in returns to that page, which shows the email field alone.
+ * A password field is also known by its name or autocomplete: the button that shows the password changes its type.
+ */
+const signInFields = (steps: readonly LoginStep[]): string[] => {
+    const filled = (field: LoginField) => steps.flatMap((s, at) => ('fill' in s && placeholderOf(s.fill[1])?.field === field ? [{ at, selector: s.fill[0] }] : []));
+    const passwords = filled('password');
+    const emails = filled('email').filter((e) => steps.some((s, i) => i > e.at && i < (passwords[0]?.at ?? 0) && !('fill' in s) && !('waitFor' in s)));
+    return ['input[autocomplete="current-password"]', 'input[name="password"]', ...[...passwords, ...emails].map((f) => f.selector)];
+};
+/** formGoneSelector for a script written unseen. */
+export const unseenFormGoneSelector = (steps: readonly LoginStep[]): string => without('body', signInFields(steps));
+
+/** `signedIn` shown on a page that is not the sign-in page: what an element named by a model that saw no page must meet, for the sign-in page may show it too. */
+export const signedInWithoutForm = (steps: readonly LoginStep[], signedIn: string): string => `${without('html', signInFields(steps))} :is(${signedIn})`;
 
 /** The session.open request that signs `role` in with a learned login, checked. */
 export function sessionRequestOf(role: string, { target, ...script }: LearnedLogin) {
