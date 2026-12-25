@@ -278,7 +278,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
     }
     if (last.status === 'failed') {
         // Only a failure of the sign-in itself says the script is wrong; an unreadable credential is the account's to fix, and a timeout or an unavailable runner says nothing.
-        if (last.code === 'credential_unavailable') await a.store.markUnavailable(scope, a.recipeDigest);
+        if (last.code === 'credential_unavailable') await a.store.markUnavailable(scope, a.recipeDigest, startedAt);
         else if (isLoginPathFailure(last.code)) await a.store.markFailed(scope, a.recipeDigest, { code: last.code, ...(last.step !== undefined ? { step: last.step } : {}) }, startedAt);
     }
     a.log?.info({ msg: 'login.learn.done', runId: a.runId, role: scope.role, status: last.status, explores, saves, misshapen, ...(last.status === 'skipped' ? { reason: last.reason } : {}), ...(last.status === 'failed' ? { code: last.code } : {}) });

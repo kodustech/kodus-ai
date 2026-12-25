@@ -15,32 +15,35 @@ import { stableStepId } from './step-id';
  */
 export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts; scope: Omit<LoginScope, 'role'>; recipeDigest: string; runId: string; attempt: number }): void {
     a.roles.attachSessions(async (env, claimId, role, stepId) => {
+        // The database's time before the sign-in is tried: a script another Run verifies meanwhile is newer than this failure.
+        const at = (await a.scripts.databaseTime?.()) ?? new Date();
+        const failed = (code: string, step?: number) => ({ ok: false as const, code, at, ...(step !== undefined ? { step } : {}) });
         const script = await a.scripts.get({ ...a.scope, role }, a.recipeDigest);
-        if (!script || !env.openSession) return { ok: false, code: 'unavailable' };
+        if (!script || !env.openSession) return failed('unavailable');
         const request = sessionRequestOf(role, script);
-        if (!request.success) return { ok: false, code: 'placeholder_refused' };
+        if (!request.success) return failed('placeholder_refused');
         // Every sign-in is its own step: a resumed workflow signs in again (safe: no data changes), and the hub and the cell keep a
         // step id once, so a repeated id would be refused (hub) or acknowledged without running (cell) instead of signing in.
         const r = await env.openSession(claimId, request.data, stableStepId(a.runId, a.attempt, `login:${role}:${claimId}:${stepId}:${randomUUID()}`));
         if ('status' in r && r.status === 'open') return { ok: true };
-        return 'status' in r ? { ok: false, code: r.code ?? 'runner_failed', ...(r.step !== undefined ? { step: r.step } : {}) } : { ok: false, code: 'unavailable' };
+        return 'status' in r ? failed(r.code ?? 'runner_failed', r.step) : failed('unavailable');
     });
 }
 
 /** Notes a sign-in that failed on base: the sign-in's own failures send the next Run back to learning; an unreadable credential is for the screen (the account must be saved again). */
 async function noteFailure(scripts: LoginScripts, scope: LoginScope, recipeDigest: string, failure: { code: string; step?: number }, since: Date): Promise<void> {
-    if (failure.code === 'credential_unavailable') await scripts.markUnavailable(scope, recipeDigest);
+    if (failure.code === 'credential_unavailable') await scripts.markUnavailable(scope, recipeDigest, since);
     else if (isLoginPathFailure(failure.code)) await scripts.markFailed(scope, recipeDigest, { code: failure.code as never, ...(failure.step !== undefined ? { step: failure.step } : {}) }, since);
 }
 
 /**
  * The accounts whose sign-in failed on base while the Run was planned and that the plan then dropped: no precheck reads them, so
- * without this a script the app outgrew would stay the learned one. `since`: the database's time before the planning.
+ * without this a script the app outgrew would stay the learned one.
  */
-export async function noteDroppedLogins(a: { roles: RunRoles; used: readonly string[]; scripts: LoginScripts; scope: Omit<LoginScope, 'role'>; recipeDigest: string; since: Date }): Promise<void> {
+export async function noteDroppedLogins(a: { roles: RunRoles; used: readonly string[]; scripts: LoginScripts; scope: Omit<LoginScope, 'role'>; recipeDigest: string }): Promise<void> {
     for (const role of a.roles.sessionRoleNames()) {
         const failure = a.used.includes(role) ? undefined : a.roles.sessionFailureOf(role);
-        if (failure) await noteFailure(a.scripts, { ...a.scope, role }, a.recipeDigest, failure, a.since);
+        if (failure?.at) await noteFailure(a.scripts, { ...a.scope, role }, a.recipeDigest, failure, failure.at);
     }
 }
 

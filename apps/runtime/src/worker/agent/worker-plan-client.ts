@@ -248,11 +248,11 @@ export class WorkerRunPlanClient implements RunPlanClient {
         };
         const base = call.live;
         const live: LivePlanner | undefined = base && {
+            // Whatever the machine says of itself reaches the planner as it is; only what runs there is wrapped.
+            ...base,
             exec: (commands) => orStop(base.exec(commands)),
             rehearse: (probes) => orStop(base.rehearse(probes, routeWords)),
             ...(base.browse ? { browse: (request) => orStop(base.browse!(request)) } : {}),
-            ...(base.knownAccess ? { knownAccess: base.knownAccess } : {}),
-            ...(base.holdsAppSecret ? { holdsAppSecret: true } : {}),
             ...(this.opts.maxTokensPerRun ? { maxTokensPerRun: this.opts.maxTokensPerRun } : {}),
         };
         const source = async (op: Record<string, unknown>) => {
@@ -452,14 +452,14 @@ export class WorkerRunPlanClient implements RunPlanClient {
         this.opts.log?.info({ msg: 'run.plan.finished', runId: call.runId, round: call.body.round, status: answer.status, steps: answer.steps, live: !!live, ms: Date.now() - startedAt, finderMs: finder.ms, finderReads: finder.graph?.reads ?? 0, finderStopped: finder.graph?.stopped ?? null, ...(failedWith ? { failedWith } : {}), ...answer.usage });
         if (stopped) throw stopped.error;
         if (call.signal?.aborted) throw call.signal.reason;
-        // A budget that ends while the agent corrects a submission leaves that submission standing, as a refused last one
+        // A budget, or the provider's quota, that ends while the agent corrects a submission leaves that submission standing, as a refused last one
         // does: its valid probes are still worth playing. With none, the budget is what ended the Run.
         // The same for the planning's own time.
         const outOfTime = !fatal && timeout.aborted;
-        const planStands = (outOfTime || fatal instanceof LlmBudgetExceededError) && answer.status === 'planned' && answer.plan.probes.length > 0;
+        const planStands = (outOfTime || fatal instanceof LlmBudgetExceededError || fatal instanceof LlmProviderQuotaError) && answer.status === 'planned' && answer.plan.probes.length > 0;
         if (fatal && !planStands) throw fatal;
         if (outOfTime && !planStands) throw new LlmUnavailableError(TIMED_OUT);
-        if (planStands) this.opts.log?.info({ msg: outOfTime ? 'run.plan.kept_past_time' : 'run.plan.kept_past_budget', runId: call.runId, round: call.body.round, probes: answer.status === 'planned' ? answer.plan.probes.length : 0 });
+        if (planStands) this.opts.log?.info({ msg: outOfTime ? 'run.plan.kept_past_time' : fatal instanceof LlmProviderQuotaError ? 'run.plan.kept_past_quota' : 'run.plan.kept_past_budget', runId: call.runId, round: call.body.round, probes: answer.status === 'planned' ? answer.plan.probes.length : 0 });
         if (incompleteUsage)
             answer.usage = {
                 ...answer.usage,

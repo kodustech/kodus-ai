@@ -445,8 +445,11 @@ export class RuntimeAgent {
         let nextExec = observations.length;
         let nextBrowse = browsed?.length ?? 0;
         // The app itself reads an account's credential once a probe uses it, and a command runs inside the app's container: from
-        // then on nothing the model writes runs there, and what was under way ends before the account is used.
-        let closed = false;
+        // then on no command of the model starts there, and a call under way ends before the account is used. A process a command left
+        // behind is not stopped: that takes a machine.reset, which drops what the planner made. A planning made again on that machine
+        // starts so, and is told as where the app holds a secret: only submissions reach the machine.
+        const usedBefore = input.roles?.mayBeInUse(input.baseClaimId) === true;
+        let closed = usedBefore;
         const running = new Set<Promise<unknown>>();
         const tracked = async <T>(work: Promise<T>): Promise<T> => {
             running.add(work);
@@ -457,7 +460,7 @@ export class RuntimeAgent {
             }
         };
         const planner: LivePlanner = {
-            ...(input.holdsAppSecret ? { holdsAppSecret: true } : {}),
+            ...(input.holdsAppSecret || usedBefore ? { holdsAppSecret: true } : {}),
             ...(knownAccess ? { knownAccess } : {}),
             closed: () => closed,
             exec: async (commands) => {
@@ -492,6 +495,7 @@ export class RuntimeAgent {
                 const named = rolesNamed(toPlay);
                 if (named.some((role) => input.roles?.heldByCell(role))) {
                     closed = true;
+                    input.roles?.noteInUse(input.baseClaimId);
                     await Promise.allSettled(running);
                 }
                 const sessions = new Set(input.roles?.sessionRoleNames());

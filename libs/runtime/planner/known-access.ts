@@ -50,7 +50,9 @@ const JOINER = /^[-_.:/@ ]{1,3}$/;
 const FIELD = /^[A-Za-z_][A-Za-z0-9_.[\]-]*$/;
 const HEADER = /^[A-Za-z][A-Za-z0-9-]*$/;
 const SEGMENT = /^[A-Za-z0-9._~:@-]+$/;
-const MEDIA = /^(?:application\/(?:[a-z0-9.-]{1,32}\+)?json|application\/x-www-form-urlencoded|application\/graphql|multipart\/form-data|text\/plain|\*\/\*)$/;
+/** A standard one with a JSON body, kept as it is; any other (`application/vnd.acme.v2+json`) is kept as plain JSON. */
+const JSON_MEDIA = /^application\/(?:(?:vnd\.api|hal|ld|problem|graphql-response|json-patch|merge-patch|scim)\+)?json$/;
+const MEDIA = /^(?:application\/(?:[a-z0-9.-]{1,64}\+)?json|application\/x-www-form-urlencoded|application\/graphql|multipart\/form-data|text\/plain|\*\/\*)$/;
 const SCHEME = /^(?:Bearer|Token|Basic|JWT|DPoP|Session|ApiKey|Api-Key) $/i;
 
 const kindOf = (value: string, field: string): Kind => {
@@ -79,10 +81,12 @@ const NAME_WORDS = new Set([
     ...'access accept accepted address age agree app application attributes authenticate authenticated authentication authenticity authjs authorization bearer birth birthday body cid city client code company confirm confirmation confirmed connect consent cookie country credential credentials csrf csrfmiddlewaretoken csrftoken current customer data date device display email expires family first firstname forgery form full fullname gender given grant handle headers host http identifier identity input invite invitation item items jsessionid jwt key keep kind lang language laravel last lastname locale login mail member middle middleware mobile mode mutation name new next nickname node nonce of old operation operationname order org organisation organization otp owner pass passphrase passwd payload person phone phpsessid pin plan policy postal privacy profile provider pwd query recaptcha redirect ref region remember repeat request response result results return role roles scope secret secure sess sessid sessionid sid state strategy street subject surname team tenant terms timezone to tos type uid url username uuid value variables verification verified workspace x xsrf zip'.split(' '),
 ]);
 const NAME_MAX_WORDS = 5;
+/** A name counts ("password2", "items[0]"); more digits are an id or a phone number. */
+const NAME_MAX_DIGITS = 2;
 /** Whether a name is made of known words, in any case style ("firstName", "user[email]", "password2"); `also` adds the repository's. */
 const isKnownName = (text: string, also?: ReadonlySet<string>): boolean => {
     const parts = wordsIn(text.replace(/([a-z0-9])([A-Z])/g, '$1 $2')).map((w) => w.replace(/\d+$/, '')).filter(Boolean);
-    return parts.length > 0 && parts.length <= NAME_MAX_WORDS && parts.every((w) => w.length === 1 || NAME_WORDS.has(w) || !!also?.has(w));
+    return (text.match(/\d/g)?.length ?? 0) <= NAME_MAX_DIGITS && parts.length > 0 && parts.length <= NAME_MAX_WORDS && parts.every((w) => w.length === 1 || NAME_WORDS.has(w) || !!also?.has(w));
 };
 
 /** The markers of one access, numbered per kind in the order the values first appear. */
@@ -180,16 +184,16 @@ function bodyStructure(body: string, contentType: string | undefined, markers: M
     return contentType === 'application/x-www-form-urlencoded' ? formStructure(body, markers) : markers.of(body, '', 'text');
 }
 
-/** Tells the markers which values a body sends as an email or a password. */
-function noteAccount(body: string, markers: Markers): void {
+/** Every value a body sends, JSON or form, with the field that holds it. What is nested deeper than an access keeps is not read. */
+function eachField(body: string, visit: (value: string, field: string) => void): void {
     const json = parsedJson(quoted(body));
     const walk = (v: unknown, field: string, depth: number): void => {
-        must(depth <= KNOWN_ACCESS_LIMITS.bodyDepth);
-        if (typeof v === 'string' || typeof v === 'number') markers.note(String(v), field);
+        if (depth > KNOWN_ACCESS_LIMITS.bodyDepth) return;
+        if (typeof v === 'string' || typeof v === 'number') visit(String(v), field);
         else if (v && typeof v === 'object') for (const [k, e] of Object.entries(v)) walk(e, Array.isArray(v) ? field : k, depth + 1);
     };
     if (json.ok) walk(json.value, '', 0);
-    else for (const [k, v] of new URLSearchParams(body)) markers.note(v, k);
+    else for (const [k, v] of new URLSearchParams(body)) visit(v, k);
 }
 
 function pathStructure(path: string, markers: Markers): string {
@@ -218,7 +222,7 @@ function headersStructure(headers: Record<string, string>, markers: Markers): Re
         const lower = key.toLowerCase();
         if (lower === 'content-type' || lower === 'accept') {
             const media = value.split(/[;,]/)[0].trim().toLowerCase();
-            if (MEDIA.test(media)) out[key] = media;
+            if (MEDIA.test(media)) out[key] = media.endsWith('json') && !JSON_MEDIA.test(media) ? 'application/json' : media;
         } else if (lower === 'cookie') {
             const pairs = value.split(';').map((pair) => pair.trim().split('=')).filter((p) => p.length === 2 && FIELD.test(p[0]) && p[0].length <= KNOWN_ACCESS_LIMITS.nameChars && SLOT.test(p[1]));
             for (const [cookie] of pairs) markers.must(cookie);
@@ -244,6 +248,9 @@ function captureStructure(capture: Record<string, string>, markers: Markers): Re
 
 const slotsIn = (...texts: Array<string | undefined>): string[] => texts.flatMap((t) => [...(t ?? '').matchAll(new RegExp(USES_CAPTURED, 'g'))].map((m) => m[0].slice(2, -2)));
 
+/** A text with each of its slots replaced, by the captured name it holds. */
+const mapSlots = (text: string, to: (name: string, slot: string) => string): string => text.replace(new RegExp(USES_CAPTURED, 'g'), (slot) => to(slot.slice(2, -2), slot));
+
 /** The access with a plain name for each captured value whose name no sign-in uses, wherever it shows. */
 function withPlainSlots(access: KnownAccess): KnownAccess {
     const names = [...new Set(access.given.flatMap((r) => Object.keys(r.capture ?? {})))];
@@ -256,7 +263,7 @@ function withPlainSlots(access: KnownAccess): KnownAccess {
         renamed.set(was, `value_${n}`);
     }
     if (!renamed.size) return access;
-    const text = (t: string) => t.replace(/\{\{([a-z][a-z0-9_]{0,31})\}\}/g, (slot, was) => (renamed.has(was) ? `{{${renamed.get(was)}}}` : slot));
+    const text = (t: string) => mapSlots(t, (was, slot) => (renamed.has(was) ? `{{${renamed.get(was)}}}` : slot));
     const all = (h: Record<string, string>) => Object.fromEntries(Object.entries(h).map(([k, v]) => [k, text(v)]));
     return {
         given: access.given.map((r) => ({
@@ -273,7 +280,7 @@ function withPlainSlots(access: KnownAccess): KnownAccess {
 function structureOf(from: KnownAccess, words?: ReadonlySet<string>): KnownAccess {
     const access = withPlainSlots(from);
     const markers = new Markers(words);
-    for (const r of access.given) noteAccount(r.body ?? '', markers);
+    for (const r of access.given) eachField(r.body ?? '', (value, field) => markers.note(value, field));
     const captured = new Set<string>();
     const known = (slots: string[]) => must(slots.every((s) => captured.has(s)));
     const given = access.given.map((r): GivenRequest => {
@@ -312,16 +319,8 @@ const carriesSession = (headers: Record<string, string>): boolean =>
 const ACCOUNT_SECRET = /pass(?:$|[-_]|wd|word|phrase|code)|pwd|secret|(?:^|[_.-])pin$/i;
 /** The passwords and secrets a request sends in its body; none for one a guest sends. */
 function accountSecretsOf(body: string | undefined): string[] {
-    if (!body) return [];
-    const json = parsedJson(quoted(body));
     const out: string[] = [];
-    const walk = (v: unknown, field: string, depth: number): void => {
-        if ((typeof v === 'string' || typeof v === 'number') && v !== '' && ACCOUNT_SECRET.test(field)) out.push(String(v));
-        // Deeper than what is kept: no field of it matters.
-        else if (v && typeof v === 'object' && depth < KNOWN_ACCESS_LIMITS.bodyDepth) for (const [k, e] of Object.entries(v)) walk(e, Array.isArray(v) ? field : k, depth + 1);
-    };
-    if (json.ok) walk(json.value, '', 0);
-    else for (const [k, v] of new URLSearchParams(body)) walk(v, k, 0);
+    if (body) eachField(body, (value, field) => void (value !== '' && ACCOUNT_SECRET.test(field) && out.push(value)));
     return out;
 }
 
@@ -340,38 +339,46 @@ const isSignUp = (r: GivenRequest): boolean => {
     return r.method === 'POST' && (SIGN_UP.test(last) || (SIGN_UP_BY.test(last) && SIGN_UP_VERB.test(before)));
 };
 
+/** The secrets of the account a captured value belongs to; of each one, when it was taken with values of several. */
+type Owners = ReadonlyArray<readonly string[]>;
+
+/** The headers with no captured value but those of a session. */
+const onlySlots = (headers: Record<string, string>, names: ReadonlyMap<string, Owners>): Record<string, string> =>
+    Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, mapSlots(v, (name, slot) => (names.has(name) ? slot : ''))]));
+
 /**
  * What a request sends as someone signed in is no account of its own: an administrator who creates a user, a password
- * confirmed again. It carries a value taken since an account was sent; one taken before is a guest's.
+ * confirmed again. It carries a value of a session: one taken since an account was sent, or for such a value (a code
+ * exchanged for a token), which is then of the same account. One taken before is a guest's.
  */
-function signedOutSecretsOf(given: readonly GivenRequest[]): string[][] {
-    const session = new Set<string>();
-    return given.map((r) => {
-        const own = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k, v.replace(/\{\{([a-z][a-z0-9_]{0,31})\}\}/g, (slot, name) => (session.has(name) ? slot : ''))]));
-        const signedIn = carriesSession(own);
+function signedOutSecretsOf(given: readonly GivenRequest[]): { sent: string[][]; session: ReadonlyMap<string, Owners> } {
+    const session = new Map<string, Owners>();
+    const sent = given.map((r) => {
+        const headers = onlySlots(r.headers ?? {}, session);
+        const signedIn = carriesSession(headers);
         const secrets = signedIn ? [] : accountSecretsOf(r.body);
+        const owners = secrets.length ? [secrets] : slotsIn(r.path, r.body, ...(signedIn ? Object.values(headers) : [])).flatMap((s) => session.get(s) ?? []);
         for (const name of Object.keys(r.capture ?? {})) {
-            if (signedIn || secrets.length) session.add(name);
+            if (owners.length) session.set(name, owners);
             else session.delete(name);
         }
         return secrets;
     });
+    return { sent, session };
 }
 
 /**
- * How well a way in stands by itself: undefined when it sends no account, so a token it took is a guest's and proves no
- * sign-in; true when it makes the account it signs in with: the same secret sent twice (an account made and then signed in
+ * How well a way in stands by itself: undefined when it sends no account, or `headers` carry only what a guest has, which
+ * proves no sign-in; true when it makes the account it signs in with: the same secret sent twice (an account made and then signed in
  * with, or a password and its confirmation), or one sent to a sign-up route. The session `headers` carry must be that
  * account's. Any other may need an account the application already had, whose values are not kept.
  */
 function makesItsAccount(given: readonly GivenRequest[], headers: Record<string, string>): boolean | undefined {
-    const sent = signedOutSecretsOf(given);
+    const { sent, session } = signedOutSecretsOf(given);
+    if (!carriesSession(onlySlots(headers, session))) return undefined;
     const all = sent.flat();
-    if (!all.length) return undefined;
     const made = new Set([...all.filter((s, i) => all.indexOf(s) !== i), ...given.flatMap((r, i) => (isSignUp(r) ? sent[i] : []))]);
-    const used = new Set(slotsIn(...Object.values(headers)));
-    const ofAnother = given.some((r, i) => sent[i].length > 0 && !sent[i].some((s) => made.has(s)) && Object.keys(r.capture ?? {}).some((n) => used.has(n)));
-    return made.size > 0 && !ofAnother;
+    return slotsIn(...Object.values(headers)).every((name) => (session.get(name) ?? []).every((account) => account.some((s) => made.has(s))));
 }
 
 /**
@@ -389,7 +396,7 @@ export function accessProvedBy(probes: readonly PlannedProbe[], answers: readonl
         // Before anything reads it: what is too long is not kept.
         if (JSON.stringify({ given: p.given, headers }).length > KNOWN_ACCESS_LIMITS.chars) continue;
         const own = makesItsAccount(p.given, headers);
-        if (own === undefined || !carriesSession(headers)) continue;
+        if (own === undefined) continue;
         const access = accessStructure({ given: p.given, headers }, words);
         if (access && (!best || (own !== best.own ? own : access.given.length < best.access.given.length))) best = { access, own };
     }

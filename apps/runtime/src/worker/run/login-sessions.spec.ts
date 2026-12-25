@@ -20,7 +20,7 @@ function setup(results: Record<string, 'open' | 'fail'>, code = 'not_signed_in')
     const marked: unknown[] = [];
     const notes: string[] = [];
     const failedSince: Array<Date | undefined> = [];
-    const scripts: LoginScripts = { get: async () => script as never, databaseTime: async () => dbNow, saveLearned: async () => undefined, markUnavailable: async () => void notes.push('unavailable'), clearUnavailable: async (_s, since) => void (notes.push('cleared'), failedSince.push(since)), markFailed: async (_s, _d, f, at) => void (marked.push(f), failedSince.push(at)) };
+    const scripts: LoginScripts = { get: async () => script as never, databaseTime: async () => dbNow, saveLearned: async () => undefined, markUnavailable: async (_s, _d, at) => void (notes.push('unavailable'), failedSince.push(at)), clearUnavailable: async (_s, since) => void (notes.push('cleared'), failedSince.push(since)), markFailed: async (_s, _d, f, at) => void (marked.push(f), failedSince.push(at)) };
     const env = {
         openSession: async (claimId: string) => {
             calls.push(claimId);
@@ -73,6 +73,8 @@ describe('login sessions in a Run', () => {
         expect(await precheckLogins(common(s))).toEqual([{ role: 'admin', code: 'credential_unavailable' }]);
         expect(s.marked).toEqual([]);
         expect(s.notes).toEqual(['unavailable']);
+        // The time of the sign-in: a script another Run verified since is newer than this note.
+        expect(s.failedSince).toEqual([dbNow]);
     });
     it.each(['timeout', 'unavailable', 'runner_failed'])('a transient base failure (%s) does not mark the script stale', async (code) => {
         const s = setup({ base: 'fail', pr: 'open' }, code);
