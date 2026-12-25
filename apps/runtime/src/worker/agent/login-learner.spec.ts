@@ -532,3 +532,99 @@ describe('a sign-in written without a look at its page', () => {
         expect(h.saved).toEqual([script]);
     });
 });
+
+describe('a sign-in form that the page does not show at once', () => {
+    const email = { fill: ['#email', loginPlaceholder('admin', 'email')] };
+    const rest = [email, { fill: ['#password', loginPlaceholder('admin', 'password')] }, { click: '#go' }];
+    type Step = Record<string, string>;
+    /** An app as the browser plays it: what each path shows, what each click opens, and what a session changes. A look stops at the first step the page cannot play. */
+    const appOf = (pages: Record<string, { out: string[]; in: string[] }>, opens: Record<string, string[]> = {}) => (req: { role?: string; steps: Step[] }) => {
+        let shown: string[] = [];
+        let done = 0;
+        for (const step of req.steps) {
+            if (step.goto) shown = [...(pages[step.goto]?.[req.role ? 'in' : 'out'] ?? [])];
+            else if (step.press) shown.push(...(opens[step.press] ?? []));
+            else if (!shown.includes(step.click ?? step.waitFor)) break;
+            else if (step.click) shown.push(...(opens[step.click] ?? []));
+            done++;
+        }
+        return { status: done === req.steps.length ? 'observed' : 'timeout', snapshot: '', candidates: [], actionsCompleted: done, durationMs: 1, cliCalls: 1, truncated: false };
+    };
+    const learn = async (saves: unknown[], app: (req: any) => unknown) => {
+        const saved: any[] = [];
+        const failed: unknown[] = [];
+        const looks: any[] = [];
+        const said: string[] = [];
+        const store = { get: async () => undefined, saveLearned: async (_s: unknown, _d: unknown, sc: unknown) => void saved.push(sc), markFailed: async (_s: unknown, _d: unknown, f: unknown) => void failed.push(f), markUnavailable: async () => undefined };
+        // The cell's own check passed: the form was off the page when it looked.
+        const env = { exploreBrowser: async (_c: string, req: unknown) => (looks.push(req), app(req)), openSession: async () => ({ status: 'open', durationMs: 1 }) };
+        const loop = async (_p: string, handle: any) => {
+            for (const s of saves) said.push(await handle('save_login', s));
+        };
+        const r = await learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/', guard: (t: string) => t } as never);
+        return { r, saved, failed, looks, said };
+    };
+    const modal = [{ goto: '/' }, { click: '#log-in' }, { waitFor: '#email' }, ...rest];
+    const opens = { '#log-in': ['#email', '.dialog'], '#with-email': ['#email'], k: ['#email'] };
+
+    it.each([
+        ['a dialog', modal, { '/': { out: ['#log-in'], in: ['#log-in'] } }],
+        ['a choice of how to sign in', [{ goto: '/login' }, { click: '#with-email' }, ...rest], { '/login': { out: ['#with-email'], in: ['#with-email'] } }],
+        ['a choice behind a notice the session closed', [{ goto: '/login' }, { click: '#accept' }, { click: '#with-email' }, ...rest], { '/login': { out: ['#accept', '#with-email'], in: ['#with-email'] } }],
+        ['a page after another', [{ goto: '/' }, { goto: '/login' }, ...rest], { '/': { out: [], in: [] }, '/login': { out: ['#email'], in: ['#email'] } }],
+        ['a key', [{ goto: '/' }, { press: 'k' }, ...rest], { '/': { out: [], in: [] } }],
+    ])('is not learned while the session still shows the way to it: %s', async (_what, asSteps, pages) => {
+        const h = await learn([{ steps: asSteps }], appOf(pages, opens));
+        expect(h.saved).toEqual([]);
+        // Nobody could tell: nothing is said about the account, and the model is asked for an element.
+        expect(h.failed).toEqual([]);
+        expect(h.r).toMatchObject({ status: 'failed', code: 'unavailable' });
+        expect(h.said[0]).toContain('signedIn');
+    });
+    it.each([
+        ['a dialog', modal, { '/': { out: ['#log-in'], in: ['#avatar'] } }],
+        ['a notice the session closed', [{ goto: '/login' }, { click: '#accept' }, ...rest], { '/login': { out: ['#accept', '#email'], in: ['#avatar'] } }],
+        ['a page after another', [{ goto: '/' }, { goto: '/login' }, ...rest], { '/': { out: [], in: [] }, '/login': { out: ['#email'], in: ['#avatar'] } }],
+    ])('is learned once the session shows no way to it: %s', async (_what, asSteps, pages) => {
+        const h = await learn([{ steps: asSteps }], appOf(pages, opens));
+        expect(h.r).toEqual({ status: 'learned' });
+        expect(h.saved).toHaveLength(1);
+    });
+    // A refused password may leave the app at its second step: the email is remembered and only the password is asked.
+    it('is not learned while the session is asked for the password alone', async () => {
+        const twoPages = [{ goto: '/login' }, email, { click: '#next' }, ...rest.slice(1)];
+        const h = await learn([{ steps: twoPages }], appOf({ '/login': { out: ['#email'], in: ['#password'] } }));
+        expect(h.saved).toEqual([]);
+        expect(h.failed).toEqual([]);
+        expect(h.r).toMatchObject({ status: 'failed', code: 'unavailable' });
+        expect((await learn([{ steps: twoPages }], appOf({ '/login': { out: ['#email'], in: ['#avatar'] } }))).saved).toHaveLength(1);
+    });
+    it('is learned when the app sends the session away from a page whose form a signed-out browser can open', async () => {
+        const signedOut = appOf({ '/': { out: ['#log-in'], in: [] } }, opens);
+        const refusesSession = (req: any) => (req.role ? { ...(signedOut(req) as object), status: 'blocked', actionsCompleted: 0 } : signedOut(req));
+        expect((await learn([{ steps: modal }], refusesSession)).r).toEqual({ status: 'learned' });
+    });
+    // The button that opened the form may be the one that signs out, once signed in.
+    it('clicks nothing with the session', async () => {
+        const h = await learn([{ steps: modal }], appOf({ '/': { out: ['#log-in'], in: ['#log-in'] } }, opens));
+        const withSession = h.looks.filter((l) => l.role);
+        expect(withSession.length).toBeGreaterThan(0);
+        for (const l of withSession) expect(l.steps.map((s: Step) => Object.keys(s)[0])).toEqual(['goto', 'waitFor']);
+    });
+    it('keeps a named element only when the opened form does not show it to a signed-out browser', async () => {
+        const app = appOf({ '/': { out: ['#log-in'], in: ['#log-in', '#avatar'] } }, opens);
+        expect((await learn([{ steps: modal }, { steps: modal, signedIn: '.dialog' }], app)).saved).toEqual([]);
+        expect((await learn([{ steps: modal }, { steps: modal, signedIn: '#avatar' }], app)).saved).toHaveLength(1);
+    });
+    it('takes a form it could not open again, or too long to open, for one it did not see', async () => {
+        const named = (asSteps: unknown[]) => [{ steps: asSteps }, { steps: asSteps, signedIn: '#avatar' }];
+        let out = 0;
+        const app = appOf({ '/': { out: ['#log-in'], in: ['#log-in'] } }, opens);
+        const flaky = (req: any) => (!req.role && ++out > 1 ? { ...(app(req) as object), status: 'timeout', actionsCompleted: 1 } : app(req));
+        expect((await learn(named(modal), flaky)).saved).toEqual([]);
+        const long = [{ goto: '/' }, ...Array.from({ length: 8 }, () => ({ waitFor: '#log-in' })), { click: '#log-in' }, email, rest[1]];
+        const h = await learn(named(long), app);
+        expect(h.saved).toEqual([]);
+        expect(h.r).toMatchObject({ code: 'unavailable' });
+    });
+});
