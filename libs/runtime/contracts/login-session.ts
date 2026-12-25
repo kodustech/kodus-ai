@@ -152,16 +152,23 @@ const without = (root: string, fields: readonly string[]): string => `${root}${[
 /** Shows once no field of the sign-in is on the page: what "signed in" looks like when nobody can name an element behind it. */
 export const formGoneSelector = (steps: readonly LoginStep[]): string => without('body', filledSelectors(steps));
 
+/** An email or password input named by its type, as the element the selector ends in: a click on it moves the focus and nothing else. No list: its first match may be a button. */
+const TYPED_FIELD = /^[^,]*\[type=(["']?)(?:email|password)\1\]$/;
+/** A step that cannot leave the page: a wait, a fill, the key that moves between fields, a click on a field. Any other may have. */
+const staysOnPage = (step: LoginStep, fields: readonly string[]): boolean =>
+    'fill' in step || 'waitFor' in step || ('press' in step && /^(?:Shift\+)?Tab$/.test(step.press)) || ('click' in step && (fields.includes(step.click) || TYPED_FIELD.test(step.click)));
+
 /**
  * The fields that tell the sign-in page from any other, for a script written by a model that saw no page: its selectors are broad,
  * and many signed-in pages have an email field of their own. The password field does, except on a form that asks for the email on
- * a page of its own (a click or a key between the two fills): a refused sign-in returns to that page, which shows the email field alone.
+ * a page of its own (a step between the two fills that may have left the page): a refused sign-in returns to that page, which shows the email field alone.
  * A password field is also known by its name or autocomplete: the button that shows the password changes its type.
  */
 const signInFields = (steps: readonly LoginStep[]): string[] => {
     const filled = (field: LoginField) => steps.flatMap((s, at) => ('fill' in s && placeholderOf(s.fill[1])?.field === field ? [{ at, selector: s.fill[0] }] : []));
     const passwords = filled('password');
-    const emails = filled('email').filter((e) => steps.some((s, i) => i > e.at && i < (passwords[0]?.at ?? 0) && !('fill' in s) && !('waitFor' in s)));
+    const fields = filledSelectors(steps);
+    const emails = filled('email').filter((e) => steps.some((s, i) => i > e.at && i < (passwords[0]?.at ?? 0) && !staysOnPage(s, fields)));
     return ['input[autocomplete="current-password"]', 'input[name="password"]', ...[...passwords, ...emails].map((f) => f.selector)];
 };
 /** formGoneSelector for a script written unseen. */

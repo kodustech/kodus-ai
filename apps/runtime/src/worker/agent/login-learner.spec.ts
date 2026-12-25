@@ -475,6 +475,36 @@ describe('a sign-in written without a look at its page', () => {
         const gone = `${passwordGone}:not(:has(#email))`;
         expect(h.scripts).toEqual([{ steps: twoPages, signedIn: `body${gone}` }, { steps: twoPages, signedIn: `html${gone} :is(#avatar)` }]);
     });
+    // Moving to the password field leaves the form where it is, however the step names the field.
+    it.each([
+        ['a click on the filled field', { click: '#password' }],
+        ['a click on the password field by its type', { click: 'form input[type="password"]' }],
+        ['a click on the email field by its type', { click: "input[type='email']" }],
+        ['Tab', { press: 'Tab' }],
+        ['Shift+Tab', { press: 'Shift+Tab' }],
+    ])('reads a move to another field as the same page (%s)', async (_how, move) => {
+        const onePage = [steps[0], steps[1], move, steps[2], steps[3]];
+        const open = { status: 'open', durationMs: 1 };
+        const h = await learn({ looksRefused: true, opens: [open, open], saves: [{ steps: onePage }, { steps: onePage, signedIn: '#avatar' }] });
+        expect(h.scripts).toEqual([{ steps: onePage, signedIn: `body${passwordGone}` }, { steps: onePage, signedIn: `html${passwordGone} :is(#avatar)` }]);
+    });
+    // What may have changed the page still counts, also after a move: a refused sign-in must not read as signed in.
+    it.each([
+        ['Tab, then Enter', [{ press: 'Tab' }, { press: 'Enter' }]],
+        ['Tab, then Space', [{ press: 'Tab' }, { press: 'Space' }]],
+        ['a button beside the field', [{ click: 'input[type="email"] + button' }]],
+        ['a submit input', [{ click: 'input[type="submit"]' }]],
+        ['a list whose first match may be a button', [{ click: 'button, input[type="password"]' }]],
+    ])('still asks for the email field to be gone after %s', async (_how, between) => {
+        const twoPages = [steps[0], steps[1], ...between, steps[2], steps[3]];
+        const h = await learn({ looksRefused: true, opens: [{ status: 'open', durationMs: 1 }], saves: [{ steps: twoPages }] });
+        expect(h.scripts).toEqual([{ steps: twoPages, signedIn: `body${passwordGone}:not(:has(#email))` }]);
+    });
+    it('tells the model to put a step between the two fills only for a password asked on a page of its own', async () => {
+        const h = await learn({ looksRefused: true, opens: [], saves: [] });
+        expect(h.prompts[0]).toContain('no step between the two fills');
+        expect((await learn({ opens: [], saves: [] })).prompts[0]).not.toContain('no step between the two fills');
+    });
     // The runner waits for the first match on the page: a sign-out link in a closed menu made a working sign-in fail.
     it('asks for an element that is visible at once, and says that the first match decides', async () => {
         const h = await learn({ looksRefused: true, opens: [{ status: 'open', durationMs: 1 }, failedWith('not_signed_in')], saves: [{ steps }, { steps, signedIn: 'a[href*="logout"]' }] });
