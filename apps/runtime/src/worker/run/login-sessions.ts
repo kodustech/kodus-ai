@@ -13,7 +13,17 @@ import { stableStepId } from './step-id';
  * signed in and the other not would read as a regression), and a failure on base marks the script stale so the next Run learns
  * again. After each machine.reset the cell has dropped the session; RunRoles.prepare opens it again, on that claim, through the same opener.
  */
-export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts; scope: Omit<LoginScope, 'role'>; recipeDigest: string; runId: string; attempt: number }): void {
+export function attachLoginSessions(a: {
+    roles: RunRoles;
+    scripts: LoginScripts;
+    scope: Omit<LoginScope, 'role'>;
+    recipeDigest: string;
+    /** The script is judged on base: only a session that opens there says it works. */
+    baseClaimId: string;
+    runId: string;
+    attempt: number;
+    log?: { info(o: Record<string, unknown>): void };
+}): void {
     a.roles.attachSessions(async (env, claimId, role, stepId) => {
         // The database's time before the sign-in is tried: a script another Run verifies meanwhile is newer than this failure.
         const at = (await a.scripts.databaseTime?.()) ?? new Date();
@@ -25,7 +35,14 @@ export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts;
         // Every sign-in is its own step: a resumed workflow signs in again (safe: no data changes), and the hub and the cell keep a
         // step id once, so a repeated id would be refused (hub) or acknowledged without running (cell) instead of signing in.
         const r = await env.openSession(claimId, request.data, stableStepId(a.runId, a.attempt, `login:${role}:${claimId}:${stepId}:${randomUUID()}`));
-        if ('status' in r && r.status === 'open') return { ok: true };
+        if ('status' in r && r.status === 'open') {
+            if (claimId === a.baseClaimId)
+                await a.scripts.noteOpened({ ...a.scope, role }, a.recipeDigest).catch((e: unknown) => {
+                    // The session is open whatever the store says; at worst an older failure costs one more learning.
+                    a.log?.info({ msg: 'login.session.not_recorded', runId: a.runId, role, error: e instanceof Error ? e.name : 'error' });
+                });
+            return { ok: true };
+        }
         return 'status' in r ? failed(r.code ?? 'runner_failed', r.step) : failed('unavailable');
     });
 }
@@ -83,8 +100,9 @@ export async function precheckLogins(a: {
         if (!('code' in bad)) continue;
         a.roles.withholdSession(role, bad);
         failures.push({ role, code: bad.code, ...(bad.step !== undefined ? { step: bad.step } : {}) });
-        // A failure on the base side: the saved script no longer signs in; the next Run learns again.
-        if (!base.ok || bad.code === 'credential_unavailable') await noteFailure(a.scripts, { ...a.scope, role }, a.recipeDigest, bad, attemptStarted);
+        // A failure on the base side: the saved script no longer signs in; the next Run learns again. Counted from the failed
+        // side's own start (`at`): base may have signed in, and been recorded, just before the PR side failed.
+        if (!base.ok || bad.code === 'credential_unavailable') await noteFailure(a.scripts, { ...a.scope, role }, a.recipeDigest, bad, bad.at ?? attemptStarted);
         a.log?.info({ msg: 'login.session.withheld', runId: a.runId, role, code: bad.code });
     }
     return failures;

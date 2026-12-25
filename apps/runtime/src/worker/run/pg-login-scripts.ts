@@ -10,12 +10,13 @@ const KEEPS_NOTE = "($4::timestamptz IS NOT NULL AND failure_code IS NOT NULL AN
 
 /**
  * The row's last sign-in that worked is newer than an attempt that began at `since`, so that attempt's failure is over: a script
- * verified after it, or a session opened after it with the stored script (clearUnavailable moves updated_at, and only while no
+ * verified after it, or a session opened after it with the stored script (clearUnavailable and noteOpened move updated_at, and only while no
  * note is on the row is updated_at the time of a sign-in). `sameSignIn`: what a session opened with the stored script must share
- * with the attempt to say anything about it.
+ * with the attempt to say anything about it. A session in the same millisecond as `since` (see KEEPS_NOTE) does not end the
+ * failure: base may open and the PR fail within one, and a failure kept by mistake costs one learning.
  */
 const signedInSince = (row: string, since: string, sameSignIn = 'true') =>
-    `(${since}::timestamptz IS NOT NULL AND (COALESCE(${row}.verified_at > ${since}::timestamptz, false) OR (${sameSignIn} AND ${row}.state = 'learned' AND ${row}.failure_code IS NULL AND ${row}.updated_at > ${since}::timestamptz)))`;
+    `(${since}::timestamptz IS NOT NULL AND (COALESCE(${row}.verified_at > ${since}::timestamptz, false) OR (${sameSignIn} AND ${row}.state = 'learned' AND ${row}.failure_code IS NULL AND date_trunc('milliseconds', ${row}.updated_at) > ${since}::timestamptz)))`;
 
 /**
  * runtime.runtime_login_scripts (docs/runtime/environment-login.md "Learned login"): one learned sign-in per
@@ -43,6 +44,12 @@ export interface LoginScripts {
      * credential, or a failure under another recipe digest), and the script counts as used (retention keeps a used script).
      */
     clearUnavailable(scope: LoginScope, since?: Date): Promise<void>;
+    /**
+     * The stored script signed in on base, whenever in the Run (a planner's rehearsal, the precheck, a replay after a reset): an
+     * attempt that began before this no longer counts against it. A note on the row stays: only clearUnavailable, which saw
+     * both sides, ends it, and until then an older failure still takes the script out (one more learning).
+     */
+    noteOpened(scope: LoginScope, recipeDigest: string): Promise<void>;
     /** A learning that gave up, or a replay that failed on base: the next Run learns again. */
     markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }, since?: Date): Promise<void>;
 }
@@ -108,6 +115,14 @@ export class PgLoginScripts implements LoginScripts {
                  updated_at = CASE WHEN ${KEEPS_NOTE} THEN updated_at ELSE now() END
              WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND state = 'learned'`,
             [scope.organizationId, scope.environmentId, scope.role, since ?? null],
+        );
+    }
+
+    async noteOpened(scope: LoginScope, recipeDigest: string): Promise<void> {
+        await this.pool.query(
+            `UPDATE runtime.runtime_login_scripts SET updated_at = now()
+             WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND recipe_digest = $4 AND state = 'learned' AND failure_code IS NULL`,
+            [scope.organizationId, scope.environmentId, scope.role, recipeDigest],
         );
     }
 
