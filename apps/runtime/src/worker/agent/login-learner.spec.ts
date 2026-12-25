@@ -1,4 +1,4 @@
-import { formGoneSelector, loginPlaceholder, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
+import { LoginScriptSchema, formGoneSelector, loginPlaceholder, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 
 import type { LoginScripts } from '../run/pg-login-scripts';
 import { explorePlaceholderProblem, learnLogin, loginPrompt, LOGIN_LEARNER_LIMITS, type LoginModelLoop } from './login-learner';
@@ -197,7 +197,7 @@ describe('the sign-in page of an app with several services', () => {
     // Behavior: an API exposed before the frontend answered 404, the model took it for the frontend, spent its rounds on the
     // other services and never opened the sign-in page where it is. Kody opens it on each service and says which one answered.
     const targets = [{ service: 'api', port: 3001 }, { service: 'web', port: 3000 }];
-    const learn = (over: { explore?: (req: any) => any; signal?: AbortSignal; guard?: (t: string) => string } = {}) => {
+    const learn = (over: { explore?: (req: any) => any; signal?: AbortSignal; guard?: (t: string) => string; saveOn?: { service: string; port: number } } = {}) => {
         const asked: any[] = [];
         const prompts: string[] = [];
         const saved: unknown[] = [];
@@ -210,7 +210,7 @@ describe('the sign-in page of an app with several services', () => {
         const loop: LoginModelLoop = async (prompt, handle) => {
             prompts.push(prompt);
             for (let i = 0; i < LOGIN_LEARNER_LIMITS.exploreRounds; i++) answers.push(await handle('explore', { steps: [{ goto: '/' }] }));
-            await handle('save_login', { target: targets[1], ...script });
+            await handle('save_login', { target: over.saveOn ?? targets[1], ...script });
         };
         const run = learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', targets, guard: over.guard ?? ((t) => t), ...(over.signal ? { signal: over.signal } : {}) } as never);
         return { run, asked, prompts, saved, answers };
@@ -225,6 +225,14 @@ describe('the sign-in page of an app with several services', () => {
         // A call with no target opens the first service: the answer says so.
         expect(h.answers[0]).toContain('Service api:3001.');
         expect(h.saved).toMatchObject([{ target: targets[1] }]);
+    });
+
+    // Regression: the release before reads only a script with no target, learned the sign-in again and could mark the row failed.
+    it('stores no target for the first service, which a script with none opens', async () => {
+        const h = learn({ saveOn: { ...targets[0] } });
+        expect(await h.run).toEqual({ status: 'learned' });
+        expect(h.saved).toEqual([script]);
+        expect(LoginScriptSchema.safeParse(h.saved[0]).success).toBe(true);
     });
 
     it('says what a blocked page most often means', async () => {

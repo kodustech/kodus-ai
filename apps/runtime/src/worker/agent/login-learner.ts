@@ -204,7 +204,10 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         if (saves >= savesAllowed()) return 'No save attempts left.';
         const draft = LearnedLoginDraftSchema.safeParse(input);
         if (!draft.success) return refused(shapeProblems(draft.error));
-        const { signedIn, ...rest } = draft.data;
+        const { signedIn, target, ...steps } = draft.data;
+        // The first service is what a script with no target opens, and the release before reads only such a script.
+        const first = a.targets?.[0];
+        const rest = target && !(target.service === first?.service && target.port === first.port) ? { ...steps, target } : steps;
         const script = { ...rest, signedIn: signedIn ?? formGoneSelector(rest.steps) };
         const request = sessionRequestOf(scope.role, script);
         if (!request.success) return refused(shapeProblems(request.error));

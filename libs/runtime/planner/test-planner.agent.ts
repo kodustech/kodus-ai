@@ -954,9 +954,11 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                     // The reader's questions never ask for an empty plan: the one it was asked about stands, with what was fixed since.
                     // Before them it is the planner's own answer: nothing it can request reaches the change.
                     if (!checked.probes.length) return state.challenged && state.sound ? state.sound : checked;
-                    if (!state.proven || (played && !doubtedIn(answers).size)) return checked;
-                    const has = new Set([...checked.probes, ...state.proven].map((p) => p.probe.id));
-                    return keeping(checked, [...state.proven, ...(state.screens ?? []).filter((s) => !has.has(s.probe.id))]);
+                    // Its own probes stand when base answered them all well, or when no play says which did.
+                    const stand = !state.proven || (played && !doubtedIn(answers).size) ? checked.probes : state.proven;
+                    const has = new Set([...checked.probes, ...stand].map((p) => p.probe.id));
+                    const screens = (state.screens ?? []).filter((s) => !has.has(s.probe.id));
+                    return stand === checked.probes && !screens.length ? checked : keeping(checked, [...stand, ...screens]);
                 };
                 if (!problems.length && live && state.rehearsals < TEST_PLANNER_LIMITS.liveRehearsals && checked.probes.some((p) => p.probe.spec.kind === 'http')) {
                     state.rehearsals++;

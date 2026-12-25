@@ -138,6 +138,8 @@ says it again until someone removes it or the route comes back.
 
 - What is stored is what `reproduction` already holds on the Run: the redacted spec, `purpose`, `expected`, the status
   or step count main answered. No response body, no header value the redactor marks, no canary.
+- A probe with more than 3 requests before it (`KEPT_CHECK_MAX_GIVEN`) cannot be kept (422): each later Run request carries the
+  check, and a worker of the release before refuses the whole request over it.
 - A probe that needed redaction cannot be kept. If the recorded spec carries a redaction marker (`[redacted…`), keeping
   it would replay a broken request; the API refuses with 422 instead of storing it. The secret a probe needs reaches
   the machine through the environment's secrets and roles, never through the probe.
