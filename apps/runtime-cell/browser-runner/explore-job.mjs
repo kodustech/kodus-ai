@@ -43,7 +43,6 @@ function command(step,origin){
     const kind=kindOf(step),v=step[kind];
     if(kind==='goto')return ['open',new URL(v,origin).href];
     if(kind==='fill'||kind==='select')return [kind,...v];
-    if(kind==='waitFor')return ['wait',v];
     return [kind,v];
 }
 const cssString=value=>value.replace(/[\0-\x1f\x7f"\\]/g,c=>'\\'+c.codePointAt(0).toString(16)+' ');
@@ -66,6 +65,17 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
     let expected;
     const closedWorld=async()=>{active();const current=await scope(browser);if(current.contexts.length!==1||current.targets.length!==1||current.targets[0].browserContextId!==current.contexts[0]){deny();stop('blocked');}if(expected&&(current.targets[0].targetId!==expected.target||current.contexts[0]!==expected.context)){deny();stop('blocked');}return current;};
     const cli=async(tokens,{maxBytes}={})=>{active();if(result.cliCalls>=199)stop('failed');await closedWorld();result.cliCalls++;const response=await client.command(tokens,{timeoutMs:Math.min(5000,remaining()),...(maxBytes?{maxBytes}:{})});active();await closedWorld();return response;};
+    // A wait goes through the page, as in the sign-in and the replay: the CLI looks an element up in the document alone, and
+    // one it cannot see (in an open shadow root) would read as absent.
+    const shown=async selector=>{
+        await closedWorld();
+        // Listened for before the wait starts: a refusal during it ends it at once.
+        const aborted=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(controller.signal.reason),{once:true}));
+        const wait=page.locator(selector).first().waitFor({state:'visible',timeout:Math.min(5000,remaining())});
+        try{await Promise.race([wait,aborted]);}
+        catch(error){active();stop(error?.name==='TimeoutError'?'timeout':'failed');}
+        active();await closedWorld();
+    };
     const execute=async()=>{
         work=await mkdtemp(join(workRoot,'browser-explore-'));active();
         await mkdir(join(work,'home'),{mode:0o700});await mkdir(join(work,'sockets'),{mode:0o700});active();
@@ -86,7 +96,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         const selectors=request.steps.flatMap(step=>{const kind=kindOf(step);return ['click','waitFor'].includes(kind)?[step[kind]]:['fill','select'].includes(kind)?[step[kind][0]]:[];});
         if(selectors.length){const parser=await context.newCDPSession(page);try{const {root}=await parser.send('DOM.getDocument',{depth:0});for(const selector of selectors){try{await parser.send('DOM.querySelector',{nodeId:root.nodeId,selector});}catch{stop('blocked');}active();}}finally{await parser.detach().catch(()=>{});}}
         client=clientFactory({endpoint:await getEndpoint(),home:join(work,'home'),socketDir:join(work,'sockets'),signal:controller.signal});active();
-        for(const step of request.steps){await cli(command(step,app.origin));result.actionsCompleted++;}
+        for(const step of request.steps){await (kindOf(step)==='waitFor'?shown(step.waitFor):cli(command(step,app.origin)));result.actionsCompleted++;}
         const observed=await cli(['snapshot','-i']);
         if(typeof observed.snapshot!=='string'||!observed.refs||typeof observed.refs!=='object'||Array.isArray(observed.refs))stop('failed');
         const snapshot=mask(observed.snapshot);result.snapshot=cut(snapshot,8000);result.truncated=snapshot.length>8000;

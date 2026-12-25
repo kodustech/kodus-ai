@@ -202,3 +202,29 @@ test('exploration masks the account values in the text it reads back, and drops 
  assert.equal(result.candidates[0].name,'Hello [redacted:login]');
  assert.equal(result.truncated,true);
 });
+// The sign-in and the replay find an element through the page, open shadow roots included; the CLI's own wait does not look there.
+const waits=()=>({...req(),steps:[{goto:'/'},{waitFor:'#name'}]});
+function withWait(wait){const f=fake();f.page.locator=selector=>({count:async()=>0,first:()=>({waitFor:async options=>{f.calls.push(['page.wait',selector,options]);return wait?.(f)}})});return f;}
+test('a wait asks the page, as the sign-in and the replay do, never the CLI',async()=>{
+ const f=withWait();const result=await run(f,waits());
+ assert.equal(result.status,'observed');assert.equal(result.actionsCompleted,2);
+ const [,selector,options]=f.calls.find(x=>x[0]==='page.wait');
+ assert.equal(selector,'#name');assert.equal(options.state,'visible');assert.ok(options.timeout>0&&options.timeout<=3000);
+ assert.ok(!f.calls.some(x=>x[0]==='cli'&&x[1][0]==='wait'));
+});
+test('a wait for an element that never shows ends the exploration, with nothing of the error',async()=>{
+ for(const [name,status] of [['TimeoutError','timeout'],['Error','failed']]){
+  const result=await run(withWait(()=>{const e=new Error('PRIVATE page');e.name=name;throw e}),waits());
+  assert.equal(result.status,status);assert.equal(result.actionsCompleted,1);assert.equal(result.snapshot,'');assert.ok(!JSON.stringify(result).includes('PRIVATE'));
+ }
+});
+test('a request the guard refuses ends a wait at once, as blocked',async()=>{
+ let refuse;const f=withWait(async()=>{await refuse();return new Promise(()=>{})});
+ const route=f.context.route;f.context.route=async(pattern,handler)=>{refuse=()=>handler({request:()=>({url:()=>'http://other.kody.internal:3000/leak',frame:()=>({page:()=>f.page})}),abort:async()=>{},fetch:async()=>{},fulfill:async()=>{}});return route(pattern,handler)};
+ const started=performance.now();const result=await run(f,waits());
+ assert.equal(result.status,'blocked');assert.equal(result.actionsCompleted,1);assert.ok(performance.now()-started<2000);
+});
+test('a page opened during a wait is refused',async()=>{
+ const f=withWait(x=>{x.browser.newBrowserCDPSession=async()=>({send:async m=>m==='Target.getBrowserContexts'?{browserContextIds:['ctx']}:{targetInfos:[0,1].map(n=>({type:'page',targetId:'page'+n,browserContextId:'ctx'}))},detach:async()=>{}})});
+ assert.equal((await run(f,waits())).status,'blocked');
+});
