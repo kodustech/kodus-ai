@@ -69,14 +69,32 @@ describe('learned login in a Run', () => {
         expect(out.sides.length).toBeGreaterThanOrEqual(3);
         expect(new Set(out.sides).size).toBe(2);
     });
-    it.each([[false, true], [true, false]])('tells the planner a role with no script is still learned, unless this machine cannot (app secret %s)', async (holdsAppSecret, learns) => {
+    // Regression: an environment with a secret for the app never learned a sign-in, though its machine opens sessions.
+    it('learns on a machine whose app holds a secret, where no page can be looked at', async () => {
+        const said: string[] = [];
+        const { signedIn, ...draft } = script;
+        const out = await run(async (_p, handle) => {
+            said.push(await handle('explore', { steps: [{ goto: '/login' }] }), await handle('save_login', draft), await handle('save_login', { ...draft, signedIn }));
+        }, ['open', 'open', 'open', 'open'], undefined, {}, false, 'probe', (h) => {
+            h.deps.env.exploreBrowser = async () => ({ code: 'credential_scope' }) as never;
+            const acquire = h.deps.env.acquire.bind(h.deps.env);
+            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => ({ ...(await acquire(...a)), holdsAppSecret: true }) as never;
+        });
+        expect(said[0]).toContain('could not run');
+        expect(said[2]).toBe('Signed in. Done.');
+        expect(out.store.get('admin')).toEqual(script);
+        expect(out.marked).toEqual([]);
+        expect(new Set(out.sides).size).toBe(2);
+    });
+    it.each([['an ordinary machine', {}, true], ['a machine whose app holds a secret', { holdsAppSecret: true }, true], ['a worker with no model to learn with', {}, false]])('tells the planner whether a role with no script is still learned: %s', async (_what, claim, learns) => {
         const seen: boolean[] = [];
         await run(async () => undefined, [], undefined, {}, false, 'probe', (h) => {
             h.deps.pastPlans = undefined;
+            if (!learns) h.deps.loginLoop = undefined;
             const plan = h.deps.agent.plan.bind(h.deps.agent);
             h.deps.agent.plan = async (input: any) => (seen.push(input.roles.stillLearned('admin')), plan(input));
             const acquire = h.deps.env.acquire.bind(h.deps.env);
-            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => ({ ...(await acquire(...a)), ...(holdsAppSecret ? { holdsAppSecret } : {}) }) as never;
+            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => ({ ...(await acquire(...a)), ...claim }) as never;
         });
         expect(seen[0]).toBe(learns);
     });
@@ -95,7 +113,7 @@ describe('learned login in a Run', () => {
             });
             return opened;
         };
-        it.each([[true], [false]])('is recorded as working when the planner signs in with it, also on a machine that cannot learn (app secret %s)', async (holdsAppSecret) => {
+        it.each([[true], [false]])('is recorded as working when the planner signs in with it, also on a machine whose app holds a secret (%s)', async (holdsAppSecret) => {
             let whilePlanning: number | undefined;
             const out = await run(async () => undefined, ['open', 'open', 'open', 'open'], undefined, {}, true, 'probe', (h) => {
                 h.deps.pastPlans = undefined;
@@ -114,7 +132,7 @@ describe('learned login in a Run', () => {
             expect(out.sides.length).toBeGreaterThan(0);
             expect(whilePlanning).toBe(1);
         });
-        it('opens on a machine that cannot learn a login', async () => {
+        it('opens on a machine whose app holds a secret', async () => {
             expect(await planning({}, { holdsAppSecret: true })).toEqual({ ok: true });
         });
         it.each([{ fork: true }, { authorIsBot: true }])('is not even known to the planner of a pull request nobody in the organization reviewed (%j)', async (pr) => {

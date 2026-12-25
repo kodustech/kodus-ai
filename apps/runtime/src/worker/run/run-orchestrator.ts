@@ -2509,11 +2509,7 @@ function canLearnLogins(run: RunScope, base: Claim): boolean {
         deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, reason: 'cell_without_login_sessions' });
         return false;
     }
-    // Learning explores the login page in a browser, which this machine refuses.
-    if (base.holdsAppSecret) {
-        deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, reason: 'app_holds_secret' });
-        return false;
-    }
+    // A machine whose app holds a secret refuses only the looks at the page: it signs in, and that is what checks a script.
     return true;
 }
 

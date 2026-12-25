@@ -1459,6 +1459,19 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                     expect(plan.probes.map((p: any) => p.probe.id)).toEqual(['orders', 'new']);
                     expect(plan.cannotProve).toEqual([]);
                 });
+                it.each<[string, any, any[], number]>([
+                    ['base answers well', other('twice'), [], 0],
+                    ['base doubts', other('twice', '/bad'), [doubtOf('twice')], 0],
+                    ['base never plays', other('twice'), [], TEST_PLANNER_LIMITS.liveRehearsals - 1],
+                ])('keeps the screen the reader was asked about when a try that %s leaves it out', async (_what, twice, answers, plays) => {
+                    const plan = await after([{ what: { probes: [orders, screenOf('screen')] } }, { what: { probes: [orders, twice] }, answers }], { plays, gaps });
+                    expect(kinds(plan).sort()).toEqual(['orders http', 'screen browser', 'twice http']);
+                });
+                it('takes no probe base answered well out of a full plan to keep a screen', async () => {
+                    const many = Array.from({ length: RUN_PLAN_LIMITS.maxProbes }, (_, i) => other(`n${i}`));
+                    const plan = await after([{ what: { probes: [orders, screenOf('screen')] } }, { what: { probes: many } }], { gaps });
+                    expect(plan.probes.map((p: any) => p.probe.id)).toEqual(many.map((p) => p.probe.id));
+                });
                 it('lets a played try turn a request into a screen', async () => {
                     expect(kinds(await after([{ what: { probes: [other('x'), other('new', '/bad')] }, answers: [doubtOf('new')] }, { what: { probes: [screenOf('x'), other('new', '/bad')] }, answers: [doubtOf('new')] }]))).toEqual(['x browser', 'new http']);
                 });
