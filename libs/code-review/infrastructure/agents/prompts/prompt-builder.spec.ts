@@ -239,6 +239,25 @@ describe('buildUserPrompt', () => {
         expect(block).toContain('x'.repeat(600) + '…');
     });
 
+    // #2807: an earlier suggestion's text often carries emoji; a clip at 600
+    // UTF-16 units through one leaves a lone high surrogate, and providers
+    // that validate UTF-16 reject the whole follow-up review request.
+    it('never clips a suggestion\'s text inside a surrogate pair', () => {
+        const block = formatPreviousDecisions([
+            {
+                suggestionId: 'sug-78',
+                relevantFile: 'src/a.ts',
+                suggestionContent: 'x'.repeat(599) + '\u{1F44D}' + 'x'.repeat(100),
+                label: 'bug',
+                outcome: 'not_implemented',
+                decidedAt: '2026-01-01T00:00:00.000Z',
+            },
+        ]);
+
+        expect(block).toContain('x'.repeat(599) + '…');
+        expect(block).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    });
+
     // #2097: the Kody Rules judge reports what it sees; its findings go
     // through the repeat check.
     it('tells the rule judge to report everything when repeats are checked later', () => {
