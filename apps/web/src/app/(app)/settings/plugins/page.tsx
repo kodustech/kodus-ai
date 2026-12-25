@@ -12,6 +12,7 @@ import { getMCPConnections, getMCPPlugins } from "@services/mcp-manager/fetch";
 import { MCP_CONNECTION_STATUS } from "@services/mcp-manager/types";
 import type { AwaitedReturnType } from "src/core/types";
 
+import { PluginTabs } from "./_components/plugin-tabs";
 import { PluginsGrid } from "./_components/plugins-grid";
 
 export default async function PluginsPage() {
@@ -61,42 +62,47 @@ export default async function PluginsPage() {
                     </div>
 
                     <Page.Description>
-                        Connect Kody to external tools and APIs to enhance your
-                        code reviews with real-world context
+                        Connect tools for code review, and the chat where your
+                        team talks to Kody.
                     </Page.Description>
                 </Page.TitleContainer>
             </Page.Header>
 
             <Page.Content>
-                {hasMCPError ? (
-                    <div className="flex flex-col items-center justify-center py-12">
-                        <p className="text-center text-gray-600">
-                            Could not load plugins
-                        </p>
-                    </div>
-                ) : (
-                    <PluginsGrid
-                        plugins={sortedPlugins}
-                        orderedActiveIntegrationIds={
-                            orderedActiveIntegrationIds
-                        }
-                    />
-                )}
-                <Card className="flex flex-col items-center justify-center border-2 border-dashed border-gray-300 p-6">
-                    <CardHeader className="text-center">
-                        <CardTitle className="text-text-primary">
-                            Add Custom Plugin
-                        </CardTitle>
-                        <CardDescription className="text-text-secondary">
-                            Create and configure your own plugin.
-                        </CardDescription>
-                    </CardHeader>
-                    <Link href="/settings/plugins/custom">
-                        <Button size="md" variant="primary" className="mt-4">
-                            Add Plugin
-                        </Button>
-                    </Link>
-                </Card>
+                <PluginTabs>
+                    {hasMCPError ? (
+                        <div className="flex flex-col items-center justify-center py-12">
+                            <p className="text-center text-gray-600">
+                                Could not load plugins
+                            </p>
+                        </div>
+                    ) : (
+                        <PluginsGrid
+                            plugins={sortedPlugins}
+                            orderedActiveIntegrationIds={
+                                orderedActiveIntegrationIds
+                            }
+                        />
+                    )}
+                    <Card className="flex flex-col items-center justify-center border-2 border-dashed border-gray-300 p-6">
+                        <CardHeader className="text-center">
+                            <CardTitle className="text-text-primary">
+                                Add Custom Plugin
+                            </CardTitle>
+                            <CardDescription className="text-text-secondary">
+                                Create and configure your own plugin.
+                            </CardDescription>
+                        </CardHeader>
+                        <Link href="/settings/plugins/custom">
+                            <Button
+                                size="md"
+                                variant="primary"
+                                className="mt-4">
+                                Add Plugin
+                            </Button>
+                        </Link>
+                    </Card>
+                </PluginTabs>
             </Page.Content>
         </Page.Root>
     );

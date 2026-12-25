@@ -2,6 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
 import { passwordStamp } from './email-link-token';
 
 import { AuthService } from './auth.service';
@@ -62,6 +63,36 @@ describe('AuthService sessions', () => {
             expect(authRepository.revokeAllForUser).toHaveBeenCalledWith(
                 'user-1',
             );
+        });
+    });
+
+    describe('a session to act for a member in chat', () => {
+        it('is one the API takes as theirs, for 15 minutes', async () => {
+            const { service, user } = makeService();
+            user.status = STATUS.ACTIVE;
+
+            const token = await service.createMemberSession('user-1', 'org-1');
+
+            const payload = jwt.verify(token, { secret });
+            expect(sessionMatchesUser(payload, user, secret)).toBe(true);
+            expect(payload.exp - payload.iat).toBe(15 * 60);
+        });
+
+        it('is refused to an account that is not an active one of the organization', async () => {
+            const { service, user } = makeService();
+            await expect(
+                service.createMemberSession('user-1', 'org-1'),
+            ).resolves.toBeNull();
+
+            user.status = STATUS.ACTIVE;
+            await expect(
+                service.createMemberSession('user-1', 'org-2'),
+            ).resolves.toBeNull();
+
+            user.status = STATUS.REMOVED;
+            await expect(
+                service.createMemberSession('user-1', 'org-1'),
+            ).resolves.toBeNull();
         });
     });
 

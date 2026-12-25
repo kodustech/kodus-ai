@@ -106,6 +106,8 @@ import { UsersController } from './controllers/user.controller';
 import { CronModule } from './cron/cron.module';
 import { CentralizedConfigModule } from '@libs/centralized-config/modules/centralized-config.module';
 import { LangfuseShutdownProvider } from '@libs/core/log/langfuse-shutdown.provider';
+import { ChatChannelsModule } from '@libs/chat-channels/chat-channels.module';
+import { ChatConnectionsController } from './controllers/chat-connections.controller';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { NotificationController } from './controllers/notification.controller';
 import { SelfHostedDoctorModule } from './doctor/self-hosted-doctor.module';
@@ -169,6 +171,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         PlatformDataModule,
         AIEngineModule,
         AgentsModule,
+        ChatChannelsModule,
         CodebaseModule,
         PullRequestsModule,
         PullRequestMessagesModule,
@@ -223,6 +226,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         TeamCliKeyController,
         TeamMembersController,
         AgentController,
+        ChatConnectionsController,
         AuthController,
         TokenUsageController,
         SpendLimitController,

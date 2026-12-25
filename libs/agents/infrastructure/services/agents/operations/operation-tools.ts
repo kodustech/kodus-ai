@@ -12,12 +12,22 @@ import type { OperationResult } from './member-api.client';
 
 export const FIND_OPERATIONS_TOOL = 'kodusFindOperations';
 export const CALL_OPERATION_TOOL = 'kodusCallOperation';
+export const WITHDRAW_TOOL = 'kodusWithdrawChange';
 
 const RESULTS = 10;
 /** The best matches come with their input, so most calls need one search. */
 const DETAILED_RESULTS = 3;
+/** Enough of a waiting change to tell it from another. */
+const WAITING_CHARS = 600;
 /** What one answer may put in the model's window. */
 const MAX_RESULT_CHARS = 24_000;
+
+/** A change they were asked to confirm, and have not answered. */
+export interface WaitingChange {
+    id: string;
+    title: string;
+    request: OperationRequest;
+}
 
 export interface OperationToolsDeps {
     operations: readonly Operation[];
@@ -25,12 +35,16 @@ export interface OperationToolsDeps {
     read: (request: OperationRequest) => Promise<OperationResult>;
     /** Keeps a change until the member confirms it. */
     propose: (operation: Operation, request: OperationRequest) => Promise<void>;
+    /** From earlier in the conversation. */
+    waiting: readonly WaitingChange[];
+    /** Takes back changes that are waiting; false when one no longer was. */
+    withdraw: (ids: string[]) => Promise<boolean>;
 }
 
 /**
- * The two tools that put the whole API in front of the agent: find an
- * operation, call it. A read answers right away. A change is never run here:
- * it is kept, whole, for the member to confirm.
+ * The tools that put the whole API in front of the agent: find an operation,
+ * call it. A read answers right away. A change is never run here: it is kept,
+ * whole, for the member to confirm. While one waits, a third takes it back.
  */
 export function buildOperationTools(
     deps: OperationToolsDeps,
@@ -132,16 +146,60 @@ export function buildOperationTools(
                 }
             },
         }),
+        ...(deps.waiting.length ? { [WITHDRAW_TOOL]: withdrawTool(deps) } : {}),
     };
 }
 
-/** How the agent works with the two tools, for the user turn. */
-export const OPERATIONS_GUIDANCE = [
+function withdrawTool({ waiting, withdraw }: OperationToolsDeps): Tool {
+    return tool({
+        description:
+            'Take back changes that wait for their confirmation, so they can no longer be confirmed. It undoes nothing that already ran.',
+        inputSchema: jsonSchema({
+            type: 'object',
+            properties: {
+                ids: {
+                    type: 'array',
+                    items: { type: 'string', enum: waiting.map((w) => w.id) },
+                },
+            },
+            required: ['ids'],
+        }),
+        execute: async (args: unknown) => {
+            const { ids = [] } = (args ?? {}) as { ids?: string[] };
+            const known = ids.filter((id) => waiting.some((w) => w.id === id));
+            if (!known.length || known.length < ids.length) {
+                return `NOT done: only these are waiting: ${waiting.map((w) => w.id).join(', ')}.`;
+            }
+            return (await withdraw(known))
+                ? 'Done: they can no longer be confirmed.'
+                : 'At least one had already been answered or expired. The others can no longer be confirmed.';
+        },
+    });
+}
+
+/** How the agent works with the tools, for the user turn. */
+export function operationsGuidance(waiting: readonly WaitingChange[]): string {
+    if (!waiting.length) return OPERATIONS_GUIDANCE;
+    return [
+        OPERATIONS_GUIDANCE,
+        '',
+        'WAITING FOR THEIR CONFIRMATION, from earlier in this conversation:',
+        ...waiting.map(({ id, title, request }) => {
+            const call = `${request.method} ${request.url} ${JSON.stringify(request.body ?? {})}`;
+            return `- ${id}: ${title}. ${call.slice(0, WAITING_CHARS)}`;
+        }),
+        `- When their latest message drops one or changes what it should do, take it back with ${WITHDRAW_TOOL} first, then propose the new one if there is one.`,
+        '- When they agree in words ("yes", "confirm"), nothing runs: do not propose it again, tell them to press Confirm where it was shown.',
+    ].join('\n');
+}
+
+const OPERATIONS_GUIDANCE = [
     'WHAT YOU CAN DO HERE:',
     `- You are talking to a member of the workspace in a chat, outside any pull request. Almost everything the Kodus web app does is available through ${FIND_OPERATIONS_TOOL} and ${CALL_OPERATION_TOOL}. For anything about their workspace, look it up instead of answering from memory; for greetings or general questions, just reply.`,
+    '- You are Kody: reviews, comments and test environments are what you do, so say "I", never "Kody" or "the assistant". They see a chat, not the API: never name operations, routes, fields, ids or status codes.',
     '- Never invent an id. Read it from an operation first: repositories, teams and rules all have one that lists them.',
-    '- An empty answer is an answer: if the operation that lists something returns nothing, say there is none instead of trying one operation after another.',
-    '- Before changing a setting, read its current value, and change only what was asked.',
+    '- An empty answer is an answer: if the operation that lists something returns nothing, say you see none instead of trying one operation after another. What you see is what their role and repositories let them see: do not say that nothing exists or is connected.',
+    '- Before changing a setting, read its current value, and change only what was asked. When one operation does just that (a status, a name), use it instead of sending the whole thing again.',
     `- When their latest message asks for a change, call the operation: that is what shows them the confirmation. Do not ask in words first, and ask a question only when you cannot tell what they want. It runs after they confirm, never in this turn: say what will change once they do, never that it changed, started or is queued.`,
     '- When they only ask about something, answer and propose nothing.',
     '- Keys, passwords and tokens are never set from a chat. When a message carries one or asks to set one, do not look further, use it, repeat it or ask for it: say it was not saved, and that it is set in the Kodus web app.',

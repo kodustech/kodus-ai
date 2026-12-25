@@ -135,6 +135,7 @@ export class GetPRsByRepoUseCase implements IUseCase {
                 pull_number: pr.number,
                 title: pr?.message || pr?.title,
                 url: pr.prURL,
+                state: pr.state,
             };
         });
 

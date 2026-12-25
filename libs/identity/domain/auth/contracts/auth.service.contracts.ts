@@ -31,6 +31,15 @@ export interface IAuthService {
         userEntity: Partial<IUser>,
         authProvider: AuthProvider,
     ): Promise<any>;
+    /**
+     * A short session for Kodus itself to act as a member who is not at the
+     * browser (chat). It cannot be renewed. Null when the account is not an
+     * active one of that organization.
+     */
+    createMemberSession(
+        userId: string,
+        organizationId: string,
+    ): Promise<string | null>;
     logout(refreshToken: string): Promise<{ success: true }>;
     refreshToken(oldRefreshToken: string): Promise<any>;
     hashPassword(password: string, saltOrRounds: number): Promise<string>;

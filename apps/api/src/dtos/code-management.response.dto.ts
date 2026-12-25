@@ -125,6 +125,9 @@ export class CodeManagementPullRequestDto {
 
     @ApiProperty()
     url: string;
+
+    @ApiProperty({ enum: ['open', 'closed', 'merged'] })
+    state: string;
 }
 
 export class CodeManagementPullRequestsResponseDto extends ApiResponseBaseDto {

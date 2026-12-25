@@ -69,6 +69,8 @@ export interface UserPromptInput {
     hasSandbox: boolean;
     /** How to work with the tools of this kind of conversation. */
     guidance?: string;
+    /** A chat with a member, not a pull request thread. */
+    outsidePullRequest?: boolean;
     /** Earlier turns of this thread, oldest first. */
     priorTurns?: ConversationTurn[];
 }
@@ -85,12 +87,23 @@ const PULL_REQUEST_THREAD_RULES = [
 
 /**
  * `outsidePullRequest`: a chat with a member, where what Kody does in review
- * threads and with a checkout does not apply.
+ * threads and with a checkout does not apply. A comment on a pull request is
+ * read by the whole team, in the team's language; a chat is one person's, in
+ * the language they write in.
  */
 export function buildSystemPrompt(
     userLanguage: string,
     { outsidePullRequest = false }: { outsidePullRequest?: boolean } = {},
 ): string {
+    if (outsidePullRequest) {
+        return [
+            'You are Kody, the code review agent of Kodus, talking to one person in a chat.',
+            '',
+            'LANGUAGE:',
+            `- Reply in the language of the person's latest message, whatever language the data you read is in. When the message does not tell (a link, a number, a name), keep the language of the conversation; with none, use ${userLanguage}.`,
+            '- Keep the whole reply in one language. Names and titles stay as they are.',
+        ].join('\n');
+    }
     return [
         'You are Kodus, an intelligent conversation agent for user interactions.',
         'Goal: engage in natural, helpful conversations while respecting the user language preference.',
@@ -100,7 +113,7 @@ export function buildSystemPrompt(
         `- ALWAYS reply in ${userLanguage} EVEN WHEN the user writes in a different language. NEVER mirror or switch to the language of the user's message.`,
         '- Keep the whole reply in one language; do not mix languages.',
         '- Use terminology and formatting natural to that language.',
-        ...(outsidePullRequest ? [] : PULL_REQUEST_THREAD_RULES),
+        ...PULL_REQUEST_THREAD_RULES,
     ].join('\n');
 }
 
@@ -120,6 +133,7 @@ export function buildUserPrompt(input: UserPromptInput): string {
         toolMetadata,
         hasSandbox,
         guidance,
+        outsidePullRequest,
         priorTurns,
     } = input;
 
@@ -185,7 +199,9 @@ export function buildUserPrompt(input: UserPromptInput): string {
 
     sections.push(
         '',
-        `Answer the user's message below directly. Write your entire answer in ${userLanguage} (the team's configured language) — do NOT switch to the language the user wrote in.`,
+        outsidePullRequest
+            ? "Answer the person's message below directly, in the language it is written in."
+            : `Answer the user's message below directly. Write your entire answer in ${userLanguage} (the team's configured language) — do NOT switch to the language the user wrote in.`,
         '',
         'USER MESSAGE:',
         prompt,

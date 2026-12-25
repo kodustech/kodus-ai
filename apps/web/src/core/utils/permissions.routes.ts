@@ -25,6 +25,8 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
         // CLI device-authorize flow: open to every authenticated role, no
         // dedicated backend resource.
         "/cli/*",
+        // Every member connects their own chat account.
+        "/chat/*",
     ],
     [ResourceType.Billing]: ["/settings/subscription/*", "/choose-plan"],
     // `/review-suggestions` is the cockpit's suggestions explorer (a drill-down
@@ -44,7 +46,10 @@ export const resourceRoutes: Partial<Record<ResourceType, string[]>> = {
     // Kody Runtime screens. `/runtime` itself only redirects to the Runs.
     [ResourceType.RuntimeRun]: ["/runtime", "/runtime/runs/*"],
     // Proof Flows reads each environment's suite catalog (RuntimeEnvironment read).
-    [ResourceType.RuntimeEnvironment]: ["/runtime/environments/*", "/runtime/flows/*"],
+    [ResourceType.RuntimeEnvironment]: [
+        "/runtime/environments/*",
+        "/runtime/flows/*",
+    ],
     [ResourceType.OrganizationSettings]: [
         "/organization/*",
         "/byok/*",

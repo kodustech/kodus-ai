@@ -17,6 +17,11 @@ export const CONVERSATION_PROVIDER_ERROR_MESSAGE =
     'I hit a technical issue while processing this and could not generate ' +
     'a reply. Please try again in a few minutes.';
 
+/** Shown to a member whose question ran out of time (`MEMBER_RUN_TIMEOUT_MS`). */
+export const CONVERSATION_TIMEOUT_MESSAGE =
+    'This took too long and I stopped before finishing. Ask me again, or one ' +
+    'thing at a time.';
+
 function isContentEnvelope(value: unknown): value is { content: unknown } {
     return !!value && typeof value === 'object' && 'content' in value;
 }

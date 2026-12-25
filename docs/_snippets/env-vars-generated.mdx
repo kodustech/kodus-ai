@@ -412,6 +412,17 @@
 | `WORKFLOW_QUEUE_CIRCUIT_BREAKER_FAILURE_THRESHOLD` | – | number | ⚙️ Both (opt-in) | Circuit breaker: open after N consecutive handler failures. |
 | `WORKFLOW_QUEUE_CIRCUIT_BREAKER_TIMEOUT_MS` | – | number | ⚙️ Both (opt-in) | Circuit breaker: hold open for this long (ms) before half-open probe. |
 
+## Slack and Discord
+
+| Variable | Required | Type | Scope | Description |
+| --- | --- | --- | --- | --- |
+| `DISCORD_BOT_TOKEN` | – | secret | ⚙️ Both | Token of the Discord bot people talk to Kody through. Empty: Kody is not in Discord. The bot connects out, so the install needs no public address. In Discord's developer portal, turn on the bot's Message Content Intent and leave the application's Interactions Endpoint URL empty. |
+| `DISCORD_CLIENT_SECRET` | – | secret | ⚙️ Both | Client secret of the same Discord application (OAuth2 page), so people can connect Discord in Kodus's settings. On that page, add the redirect <web address>/chat/discord. It is opened by the person's browser, so it does not have to be reachable from the internet. |
+| `SLACK_APP_TOKEN` | – | secret | ⚙️ Both | App-level token (xapp-) of the Slack application people talk to Kody through, with the connections:write scope. Empty: Kody is not in Slack. It opens the connection to Slack (Socket Mode), so the install needs no public address. Plugins, Slack & Discord links to Slack's page that creates the application with everything filled in. Set SLACK_BOT_TOKEN too, or the client id and secret. |
+| `SLACK_BOT_TOKEN` | – | secret | ⚙️ Both | Bot token (xoxb-) of that application, installed in your Slack workspace. For an install that serves a single Slack workspace. |
+| `SLACK_CLIENT_ID` | – | string | ⚙️ Both | Client id and secret of that application, instead of the bot token, for an install that serves several Slack workspaces: each owner adds Kody to theirs from Kodus's settings. Slack takes only an https redirect, <web address>/chat/slack, so the web app has to be served over https. |
+| `SLACK_CLIENT_SECRET` | – | secret | ⚙️ Both |  |
+
 ## Misc runtime flags
 
 | Variable | Required | Type | Scope | Description |

@@ -30,7 +30,7 @@ describe('ChatWithMemberUseCase', () => {
         const useCase = new ChatWithMemberUseCase(
             agent as any,
             { list: () => buildOperationCatalog(documentFixture) } as any,
-            { create } as any,
+            { create, listPending: async () => [] } as any,
         );
 
         const result = await useCase.execute({
@@ -61,6 +61,11 @@ describe('ChatWithMemberUseCase', () => {
                     id: 'a1',
                     title: 'Update a rule',
                     detail: 'PUT /kody-rules/r1\n{\n  "title": "x",\n  "severity": "high"\n}',
+                    fields: [
+                        { name: 'ruleId', value: 'r1' },
+                        { name: 'title', value: 'x' },
+                        { name: 'severity', value: 'high' },
+                    ],
                     expiresAt: new Date(0),
                 },
             ],
@@ -92,7 +97,7 @@ describe('ChatWithMemberUseCase', () => {
         const { actions } = await new ChatWithMemberUseCase(
             agent as any,
             { list: () => buildOperationCatalog(documentFixture) } as any,
-            { create } as any,
+            { create, listPending: async () => [] } as any,
         ).execute({
             message: 'rename the rule',
             userId: 'user-1',
@@ -102,5 +107,52 @@ describe('ChatWithMemberUseCase', () => {
             session: { authorization: 'Bearer member' },
         });
         expect(actions.map((a) => a.id)).toEqual(['a1']);
+    });
+
+    it('replaces a change still waiting when the same one is asked for again', async () => {
+        const request = {
+            operationId: 'KodyRulesController_update',
+            method: 'PUT',
+            url: '/kody-rules/r1',
+            body: { title: 'x' },
+        };
+        const claim = jest.fn(async () => ({}));
+        const listPending = jest.fn(async () => [
+            { id: 'old', title: 'Update a rule', request },
+            { id: 'other', title: 'Update a rule', request: { url: '/y' } },
+        ]);
+        const agent = {
+            execute: jest.fn(async ({ memberOperations }: any) => {
+                await memberOperations.tools[CALL_OPERATION_TOOL].execute(
+                    {
+                        operation: request.operationId,
+                        path: { ruleId: 'r1' },
+                        body: request.body,
+                    },
+                    {},
+                );
+                return 'ok';
+            }),
+        };
+        const owner = { organizationId: 'org-1', userId: 'user-1' };
+        const { actions } = await new ChatWithMemberUseCase(
+            agent as any,
+            { list: () => buildOperationCatalog(documentFixture) } as any,
+            {
+                create: async (_: unknown, a: object) => ({ id: 'new', ...a }),
+                listPending,
+                claim,
+            } as any,
+        ).execute({
+            message: 'rename the rule',
+            userId: 'user-1',
+            organizationAndTeamData: { organizationId: 'org-1' },
+            threadId: 'th',
+            channel: 'web',
+            session: { authorization: 'Bearer member' },
+        });
+        expect(listPending).toHaveBeenCalledWith(owner, 'th');
+        expect(claim.mock.calls).toEqual([[owner, 'old', 'cancelled']]);
+        expect(actions.map((a) => a.id)).toEqual(['new']);
     });
 });

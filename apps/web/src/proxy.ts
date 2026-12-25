@@ -111,7 +111,20 @@ export const proxy = auth(async (req) => {
     if (!isAuthenticated) {
         // Trying to access a protected route, it redirects to login
         if (!authPaths.some((path) => pathname.startsWith(path))) {
-            return NextResponse.redirect(new URL("/sign-in", req.url));
+            const signIn = new URL("/sign-in", req.url);
+            // Coming from Slack or Discord: come back here after signing in, or they
+            // would have to find the way in the conversation again.
+            if (
+                pathname.startsWith("/chat/") ||
+                (pathname === "/settings/plugins" &&
+                    req.nextUrl.searchParams.get("tab") === "chat")
+            ) {
+                signIn.searchParams.set(
+                    "callbackUrl",
+                    `${pathname}${req.nextUrl.search}`,
+                );
+            }
+            return NextResponse.redirect(signIn);
         }
 
         // If it is a public route, allow access

@@ -51,6 +51,14 @@ describe('buildSystemPrompt', () => {
         expect(prompt).toContain('LANGUAGE REQUIREMENTS (NON-NEGOTIABLE)');
     });
 
+    it('answers a member in a chat in the language they write in', () => {
+        const prompt = buildSystemPrompt('pt-BR', { outsidePullRequest: true });
+        expect(prompt).toContain("language of the person's latest message");
+        expect(prompt).toContain('use pt-BR');
+        expect(prompt).not.toContain('NEVER mirror');
+        expect(prompt).not.toContain('Forgejo');
+    });
+
     it('says the review resolves implemented threads silently after a push', () => {
         const prompt = buildSystemPrompt('en-US');
 

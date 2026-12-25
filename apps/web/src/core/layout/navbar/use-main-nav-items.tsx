@@ -225,9 +225,14 @@ export const useMainNavItems = () => {
                 id: "plugins",
                 label: "Plugins",
                 icon: BlocksIcon,
-                href: "/settings/plugins",
-                visible: canReadPlugins && isMCPAvailable,
+                // Without the MCP manager there are no tools to connect, but
+                // Slack and Discord still are.
+                href: isMCPAvailable
+                    ? "/settings/plugins"
+                    : "/settings/plugins?tab=chat",
+                visible: canReadPlugins,
                 badge: BETA_BADGE,
+                matcher: (path) => path.startsWith("/settings/plugins"),
             },
         ];
 

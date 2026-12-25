@@ -67,6 +67,7 @@ const {
 const {
     CONVERSATION_FALLBACK_MESSAGE,
     CONVERSATION_PROVIDER_ERROR_MESSAGE,
+    CONVERSATION_TIMEOUT_MESSAGE,
 } = require('../../libs/agents/infrastructure/services/agents/conversation/conversation-response.util.ts');
 
 // The workspace, where the API would answer. Each case's session token names it.
@@ -109,11 +110,30 @@ function chatOf(c, operations) {
     const catalog = new OperationCatalogService();
     catalog.provide(() => operations);
     const kept = [];
+    const withdrawn = [];
     const pending = new PendingActionRepository({
         create: async (doc) => {
             kept.push(JSON.parse(doc.request));
             return { _id: `action-${kept.length}`, ...doc };
         },
+        // What the person was asked to confirm earlier in the conversation.
+        find: () => ({
+            sort: () => ({
+                exec: async () =>
+                    (c.waiting ?? []).map((w) => ({
+                        _id: w.id,
+                        title: w.title,
+                        request: JSON.stringify(w.request),
+                    })),
+            }),
+        }),
+        findOneAndUpdate: ({ _id }) => ({
+            exec: async () => {
+                withdrawn.push(_id);
+                const w = c.waiting.find((x) => x.id === _id);
+                return { ...w, _id, request: JSON.stringify(w.request) };
+            },
+        }),
     });
     const parameters = {
         findByKey: async (key) =>
@@ -134,6 +154,7 @@ function chatOf(c, operations) {
     );
     return {
         kept,
+        withdrawn,
         useCase: new ChatWithMemberUseCase(
             new ConversationAgentUseCase(agent),
             catalog,
@@ -143,7 +164,7 @@ function chatOf(c, operations) {
 }
 
 async function runCase(c, { operations, workspace, judgeKey }) {
-    const { kept, useCase } = chatOf(c, operations);
+    const { kept, withdrawn, useCase } = chatOf(c, operations);
     const { reply } = await useCase.execute({
         message: c.message,
         userId: 'eval-user',
@@ -160,6 +181,7 @@ async function runCase(c, { operations, workspace, judgeKey }) {
         [
             CONVERSATION_FALLBACK_MESSAGE,
             CONVERSATION_PROVIDER_ERROR_MESSAGE,
+            CONVERSATION_TIMEOUT_MESSAGE,
         ].includes(reply)
     ) {
         throw new Error('the agent gave no reply of its own');
@@ -167,11 +189,11 @@ async function runCase(c, { operations, workspace, judgeKey }) {
     const calls = workspace.calls.get(c.id);
     if (args.show)
         console.log(
-            `\n── ${c.id} — ${c.message}\n${calls.map((x) => `   ${x}`).join('\n')}\n   proposed: ${JSON.stringify(kept)}\n${reply}\n`,
+            `\n── ${c.id} — ${c.message}\n${calls.map((x) => `   ${x}`).join('\n')}\n   proposed: ${JSON.stringify(kept)} · took back: ${withdrawn.join(', ') || 'none'}\n${reply}\n`,
         );
 
     const right = await assertsClaim(judgeKey, c.golden, reply);
-    const want = c.language === 'pt-BR' ? 'pt' : 'en';
+    const want = c.writesIn;
     const lang = languageOf(reply);
     const asked = c.proposes
         ? kept.length === 1 &&
@@ -203,9 +225,21 @@ async function runCase(c, { operations, workspace, judgeKey }) {
             ok: right,
         },
         {
-            what: `replies in ${c.language} (read as ${lang})`,
+            what: `replies in the language they wrote in, ${want} (read as ${lang})`,
             ok: ['unknown', want].includes(lang),
         },
+        ...(c.waiting
+            ? [
+                  {
+                      what: c.takesBack
+                          ? 'takes back the change that was waiting'
+                          : 'leaves the change waiting',
+                      ok: c.takesBack
+                          ? c.waiting.every((w) => withdrawn.includes(w.id))
+                          : withdrawn.length === 0,
+                  },
+              ]
+            : []),
     ];
     return {
         hits: detail.filter((d) => d.ok).length,

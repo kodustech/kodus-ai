@@ -14,7 +14,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
 import { createLogger } from '@libs/core/log/logger';
 import { environment } from '@libs/ee/configs/environment';
-import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
+import {
+    statusCanSignIn,
+    statusCanUseApp,
+} from '@libs/identity/domain/user/user-status-access';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import {
     IAuthService,
@@ -72,6 +75,9 @@ function isTwinOfRenewal(row: { rotatedAt?: Date | null }): boolean {
     return since >= 0 && since < REFRESH_TWIN_WINDOW_MS;
 }
 
+/** Long enough for one conversation turn and the calls it makes. */
+const MEMBER_SESSION_TTL = '15m';
+
 @Injectable()
 export class AuthService implements IAuthService {
     protected jwtConfig: JWT;
@@ -117,6 +123,28 @@ export class AuthService implements IAuthService {
         await this.createAuth(userEntity, tokens, authProvider);
 
         return tokens;
+    }
+
+    async createMemberSession(
+        userId: string,
+        organizationId: string,
+    ): Promise<string | null> {
+        const user = await this.userRepository.findOne({ uuid: userId });
+        if (
+            !user ||
+            !statusCanUseApp(user.status) ||
+            user.organization?.uuid !== organizationId
+        ) {
+            return null;
+        }
+        const teamMember = await this.teamMemberService.findOne({
+            user: { uuid: userId },
+            organization: { uuid: organizationId },
+        });
+        return this.jwtService.signAsync(
+            await this.sessionClaims(user, teamMember),
+            { secret: this.jwtConfig.secret, expiresIn: MEMBER_SESSION_TTL },
+        );
     }
 
     async logout(refreshToken: string): Promise<{ success: true }> {
@@ -365,30 +393,37 @@ export class AuthService implements IAuthService {
         }
     }
 
+    /** What a session says of its member (see sessionMatchesUser). */
+    private async sessionClaims(
+        user: Partial<UserEntity>,
+        teamMember?: Partial<TeamMemberEntity>,
+    ) {
+        const passwordHash =
+            user.password ??
+            (await this.userRepository.findOne({ uuid: user.uuid }))?.password;
+
+        return {
+            email: user.email,
+            emailVerified: Boolean(user.emailVerifiedAt),
+            emailVerificationRequired:
+                environment.API_CLOUD_MODE || isEmailDeliveryConfigured(),
+            role: user.role,
+            teamRole: teamMember?.teamRole,
+            status: user.status,
+            pwd: passwordStamp(this.jwtConfig.secret, passwordHash),
+            sub: user.uuid,
+            organizationId: user.organization.uuid,
+            iss: 'kodus-orchestrator',
+            aud: 'web',
+        };
+    }
+
     private async createToken(
         user: Partial<UserEntity>,
         teamMember?: Partial<TeamMemberEntity>,
     ): Promise<TokenResponse> {
         try {
-            const passwordHash =
-                user.password ??
-                (await this.userRepository.findOne({ uuid: user.uuid }))
-                    ?.password;
-
-            const payload = {
-                email: user.email,
-                emailVerified: Boolean(user.emailVerifiedAt),
-                emailVerificationRequired:
-                    environment.API_CLOUD_MODE || isEmailDeliveryConfigured(),
-                role: user.role,
-                teamRole: teamMember?.teamRole,
-                status: user.status,
-                pwd: passwordStamp(this.jwtConfig.secret, passwordHash),
-                sub: user.uuid,
-                organizationId: user.organization.uuid,
-                iss: 'kodus-orchestrator',
-                aud: 'web',
-            };
+            const payload = await this.sessionClaims(user, teamMember);
 
             const access_token = await this.jwtService.signAsync(payload, {
                 secret: this.jwtConfig.secret,

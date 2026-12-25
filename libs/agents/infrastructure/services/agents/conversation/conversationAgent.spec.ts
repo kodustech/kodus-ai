@@ -43,6 +43,7 @@ import { MockLanguageModelV3 } from 'ai/test';
 import { ConversationAgentProvider } from './conversationAgent';
 import {
     CONVERSATION_FALLBACK_MESSAGE,
+    CONVERSATION_TIMEOUT_MESSAGE,
     CONVERSATION_PROVIDER_ERROR_MESSAGE,
 } from './conversation-response.util';
 
@@ -776,5 +777,32 @@ describe('ConversationAgentProvider with member operations', () => {
         );
         expect(calls.at(-1).tools ?? []).toEqual([]);
         expect(JSON.stringify(calls[0].prompt)).not.toContain('Forgejo');
+    });
+
+    it('stops waiting for a model that hangs, and says so', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            let called = () => undefined as void;
+            const asked = new Promise<void>((resolve) => (called = resolve));
+            modelRef.model = new MockLanguageModelV3({
+                doGenerate: ({ abortSignal }: any) => {
+                    called();
+                    return new Promise((_, reject) =>
+                        abortSignal.addEventListener('abort', () =>
+                            reject(abortSignal.reason),
+                        ),
+                    );
+                },
+            });
+            const reply = build().provider.execute('hi', {
+                ...ctx,
+                memberOperations: { guidance: '', tools: {} },
+            });
+            await asked;
+            await jest.advanceTimersByTimeAsync(3 * 60 * 1000);
+            expect(await reply).toContain(CONVERSATION_TIMEOUT_MESSAGE);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 });

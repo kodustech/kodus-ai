@@ -38,6 +38,7 @@ import {
     KeyRoundIcon,
     ListChecksIcon,
     LockIcon,
+    MessageSquareIcon,
     MessageSquareTextIcon,
     PuzzleIcon,
     ScanSearchIcon,
@@ -126,6 +127,16 @@ const PAGES: Array<{
         href: "/settings/plugins",
         icon: PuzzleIcon,
         keywords: "mcp integrations tools",
+        permission: {
+            action: Action.Read,
+            resource: ResourceType.PluginSettings,
+        },
+    },
+    {
+        label: "Slack & Discord",
+        href: "/settings/plugins?tab=chat",
+        icon: MessageSquareIcon,
+        keywords: "plugins chat talk kody bot connect",
         permission: {
             action: Action.Read,
             resource: ResourceType.PluginSettings,

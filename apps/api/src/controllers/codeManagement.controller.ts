@@ -537,7 +537,7 @@ export class CodeManagementController {
     @ApiOperation({
         summary: 'List pull requests',
         description:
-            'Returns pull requests for the team with optional filters.',
+            'Pull requests of the last 30 days, open, closed and merged unless `state` is given: up to 20 per repository.',
     })
     @ApiQuery({ name: 'teamId', required: true })
     @ApiQuery({ name: 'number', required: false, type: Number })
@@ -546,6 +546,7 @@ export class CodeManagementController {
     @ApiQuery({ name: 'repositoryId', required: false })
     @ApiQuery({ name: 'repositoryName', required: false })
     @ApiQuery({ name: 'repository', required: false })
+    @ApiQuery({ name: 'state', required: false, enum: PullRequestState })
     @ApiOkResponse({ type: CodeManagementPullRequestsResponseDto })
     public async getPRs(
         @Query()
@@ -557,6 +558,7 @@ export class CodeManagementController {
             repositoryId?: string;
             repositoryName?: string;
             repository?: string;
+            state?: PullRequestState;
         },
     ) {
         // A member granted some connections names one of their
@@ -587,6 +589,7 @@ export class CodeManagementController {
             repositoryId: query.repositoryId,
             repositoryName: query.repositoryName,
             repository: query.repository,
+            state: query.state,
         });
     }
 
@@ -602,7 +605,7 @@ export class CodeManagementController {
     @ApiOperation({
         summary: 'List pull requests by repository',
         description:
-            'Returns pull requests for a repository with filter options.',
+            'Pull requests of a repository, up to 20: of the last 30 days unless dates are given, in any state unless `state` is given.',
     })
     @ApiQuery({ name: 'teamId', required: true })
     @ApiQuery({ name: 'repositoryId', required: true })
@@ -612,7 +615,7 @@ export class CodeManagementController {
     @ApiQuery({ name: 'author', required: false })
     @ApiQuery({ name: 'branch', required: false })
     @ApiQuery({ name: 'title', required: false })
-    @ApiQuery({ name: 'state', required: false })
+    @ApiQuery({ name: 'state', required: false, enum: PullRequestState })
     @ApiOkResponse({ type: CodeManagementPullRequestsResponseDto })
     public async getPRsByRepo(
         @Query()

@@ -121,6 +121,28 @@
     }
   },
   {
+    "key": "chat-connections.controller.ts#disconnectWorkspace",
+    "httpMethod": "DELETE",
+    "urlPath": "/chat/:platform/workspace",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "chat-connections.controller.ts#startWorkspace",
+    "httpMethod": "POST",
+    "urlPath": "/chat/:platform/workspace",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "cli-reviews.controller.ts#detail",
     "httpMethod": "GET",
     "urlPath": "/cli-reviews/:executionUuid",
