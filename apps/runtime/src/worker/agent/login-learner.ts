@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 
 import type { z } from 'zod';
-import { BrowserExploreRequestSchema, type BrowserExploreRequest } from '@libs/runtime/contracts/browser-exploration';
+import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, type BrowserExploreRequest } from '@libs/runtime/contracts/browser-exploration';
 import {
     LOGIN_PLACEHOLDER_ANYWHERE,
     LearnedLoginDraftSchema,
@@ -113,6 +113,16 @@ export function explorePlaceholderProblem(_role: string, request: unknown): stri
     return walk(request) ? 'the exploration runs signed out: placeholders go only in save_login' : undefined;
 }
 
+/**
+ * How a sign-in reaches its form: the page the form is on (the last one opened before the first fill), what it clicks there to
+ * show the form (a dialog, a choice of how to sign in), whether it presses a key there, and all of these steps in order.
+ */
+function wayToForm(steps: LearnedLogin['steps']) {
+    const before = steps.slice(0, steps.findIndex((s) => 'fill' in s));
+    const played = before.slice(before.map((s) => 'goto' in s).lastIndexOf(true));
+    return { page: played[0], clicks: [...new Set(played.flatMap((s) => ('click' in s ? [s.click] : [])))], pressed: played.some((s) => 'press' in s && s.press !== 'Tab'), played };
+}
+
 export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
     const { env, scope } = a;
     if (!env.exploreBrowser || !env.openSession) {
@@ -159,12 +169,13 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
      * page answered with a redirect, as many apps answer a signed-out one. `refused_at_once`: before the page had opened.
      */
     type Seen = 'shown' | 'absent' | 'unknown' | 'not_run' | 'refused' | 'refused_at_once' | 'shown_then_refused';
-    const seenOn = async ({ steps, target }: LearnedLogin, selector: string, as: { role?: string }, step: string): Promise<Seen> => {
+    const seenOn = async ({ steps, target }: LearnedLogin, selector: string, as: { role?: string }, step: string, played = [wayToForm(steps).page]): Promise<Seen> => {
         if (a.looksRefused) return 'not_run';
+        if (played.length >= BROWSER_EXPLORE_LIMITS.actions) return 'unknown';
         const request = BrowserExploreRequestSchema.parse({
             ...as,
             ...(target ? { target } : {}),
-            steps: [steps[0], { waitFor: selector }],
+            steps: [...played, { waitFor: selector }],
             viewport: { width: 1280, height: 800 },
             timeoutMs: 15_000,
         });
@@ -173,11 +184,11 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         const status = 'status' in r ? r.status : (r as EnvError).code;
         let seen: Seen = 'absent';
         if (!('status' in r)) seen = 'not_run';
-        // Both steps played: the element was there, whatever ended the look after it.
-        else if (r.actionsCompleted === 2) seen = r.status === 'blocked' ? 'shown_then_refused' : 'shown';
+        // Every step played: the element was there, whatever ended the look after it.
+        else if (r.actionsCompleted === played.length + 1) seen = r.status === 'blocked' ? 'shown_then_refused' : 'shown';
         else if (r.status === 'blocked') seen = r.actionsCompleted === 0 ? 'refused_at_once' : 'refused';
-        // The page never opened: no page was seen, which is not "not there".
-        else if (r.status === 'unavailable' || r.actionsCompleted === 0) seen = 'unknown';
+        // The page never opened, or not as far as the element: it was not seen, which is not "not there".
+        else if (r.status === 'unavailable' || r.actionsCompleted < played.length) seen = 'unknown';
         a.log?.info({ msg: 'login.learn.checked', runId: a.runId, role: scope.role, check: step, status, seen });
         return seen;
     };
@@ -187,15 +198,29 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
      * The page is never shown to the model. A form that shows proves nothing either way: many apps draw it for a signed-in user
      * too. A page refused to the session at once, twice, and shown whole with its form to a signed-out browser in between is an app
      * that sends a signed-in user elsewhere: only the session differs. Any other refused look needs an element named.
+     * Every field counts, for an app that remembers the email asks for the password alone. A form the script had to open is not
+     * on the page by itself: what it clicked to open it must be gone too. The session clicks
+     * nothing: a notice it already closed would stop the replay, and the button that signs in may be the one that signs out.
      */
     const formGone = async (login: LearnedLogin): Promise<boolean> => {
-        const form = filledSelectors(login.steps)[0];
+        const [form, ...fields] = filledSelectors(login.steps);
+        const { clicks, pressed, played } = wayToForm(login.steps);
         const seen = await seenOn(login, form, { role: scope.role }, 'check');
-        if (seen !== 'refused_at_once') return seen === 'absent';
-        return (await seenOn(login, form, {}, 'check-signed-out')) === 'shown' && (await seenOn(login, form, { role: scope.role }, 'check-again')) === 'refused_at_once';
+        if (seen !== 'refused_at_once') {
+            // What a key opened cannot be looked for.
+            if (seen !== 'absent' || pressed) return false;
+            // One look each: in a list, a hidden first match would cover a visible one.
+            for (const [i, other] of [...fields, ...clicks].entries()) if ((await seenOn(login, other, { role: scope.role }, `check-rest:${i}`)) !== 'absent') return false;
+            return true;
+        }
+        return (await seenOn(login, form, {}, 'check-signed-out', played)) === 'shown' && (await seenOn(login, form, { role: scope.role }, 'check-again')) === 'refused_at_once';
     };
-    /** Whether an element named after an unsettled check tells a session from none: a signed-out sign-in page must not show it. Where the machine runs no look (it holds another credential) or the browser's guard refuses it, the sign-in's own wait for the element decides, as for one named at first. */
-    const tellsSession = async (login: LearnedLogin, signedIn: string): Promise<boolean> => ['absent', 'not_run', 'refused', 'refused_at_once'].includes(await seenOn(login, signedIn, {}, 'signed-out'));
+    /** Whether an element named after an unsettled check tells a session from none: a signed-out sign-in page must not show it, before the form is opened or after. Where the machine runs no look (it holds another credential) or the browser's guard refuses it, the sign-in's own wait for the element decides, as for one named at first. */
+    const tellsSession = async (login: LearnedLogin, signedIn: string): Promise<boolean> => {
+        const passes = (seen: Seen) => ['absent', 'not_run', 'refused', 'refused_at_once'].includes(seen);
+        const { clicks, pressed, played } = wayToForm(login.steps);
+        return passes(await seenOn(login, signedIn, {}, 'signed-out')) && (!(clicks.length || pressed) || passes(await seenOn(login, signedIn, {}, 'signed-out-form', played)));
+    };
     let unsettled = false;
     /** The steps that opened a session nobody could tell is signed in: a later failure of the same steps is not the account's. */
     const openedWith = new Set<string>();
