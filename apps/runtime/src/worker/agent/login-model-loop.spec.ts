@@ -58,7 +58,7 @@ function store() {
 
 const env = (open: SessionOpenResult = { status: 'open', carries: ['cookies'], durationMs: 5 }) =>
     ({
-        exploreBrowser: async () => ({ status: 'ok', snapshot: 'a sign-in form', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }),
+        exploreBrowser: async () => ({ status: 'observed', snapshot: 'a sign-in form', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }),
         openSession: async () => open,
     }) as never;
 
@@ -180,7 +180,7 @@ describe('worker login loop through the model-turn frames', () => {
         const turnIds: string[][] = [];
         let durationMs = 0;
         const explored = {
-            exploreBrowser: async () => ({ status: 'ok', snapshot: 'a sign-in form', candidates: [], actionsCompleted: 1, durationMs: ++durationMs, cliCalls: 1, truncated: false }),
+            exploreBrowser: async () => ({ status: 'observed', snapshot: 'a sign-in form', candidates: [], actionsCompleted: 1, durationMs: ++durationMs, cliCalls: 1, truncated: false }),
             openSession: async () => ({ status: 'open', carries: ['cookies'], durationMs: 5 }),
         } as never;
         for (let execution = 0; execution < 2; execution++) {

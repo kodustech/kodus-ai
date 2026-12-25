@@ -147,6 +147,11 @@ export interface Claim {
      */
     holdsAppSecret?: true;
     /**
+     * The claim holds a credential other than a login's: its cell refuses every browser exploration on it (credential_scope,
+     * the cell's onlyLoginBindings), which reaches the worker as `transport_lost`. A sign-in (session.open) still runs.
+     */
+    refusesLooks?: true;
+    /**
      * The Run's drawn identifiers the cell set in this claim's workload (AcquireRequest.identity);
      * absent when it did not (an older cell, a setup): the workload keeps the recipe's own values.
      */

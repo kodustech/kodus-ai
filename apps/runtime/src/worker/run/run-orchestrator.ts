@@ -2509,7 +2509,7 @@ function canLearnLogins(run: RunScope, base: Claim): boolean {
         deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, reason: 'cell_without_login_sessions' });
         return false;
     }
-    // A machine whose app holds a secret refuses only the looks at the page: it signs in, and that is what checks a script.
+    // A machine that holds another credential refuses only the looks at the page (Claim.refusesLooks): it signs in, and that is what checks a script.
     return true;
 }
 
@@ -2595,6 +2595,7 @@ async function learnOneLogin(run: RunScope, base: Claim, role: string, recipeDig
             attempt: req.attempt,
             loginPath: req.configuredLogins?.[role]?.loginPath ?? '/login',
             targets: req.environment.expose.filter((e) => e.kind === 'http').map(({ service, port }) => ({ service, port })),
+            ...(base.refusesLooks ? { looksRefused: true } : {}),
             // Everything the model reads. The worker holds no value of a configured login, so it cannot mask one: the exploration
             // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
             // What the worker adds is the canary check: a canary in the text stops the learning.

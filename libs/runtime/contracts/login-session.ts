@@ -148,8 +148,12 @@ export const LearnedLoginDraftSchema = LearnedLoginSchema.partial({ signedIn: tr
 /** The selectors a sign-in fills. */
 export const filledSelectors = (steps: readonly LoginStep[]): string[] => [...new Set(steps.flatMap((s) => ('fill' in s ? [s.fill[0]] : [])))];
 
+const withoutForm = (root: string, steps: readonly LoginStep[]): string => `${root}${['input[type="password"]', ...filledSelectors(steps)].map((s) => `:not(:has(${s}))`).join('')}`;
 /** Shows once no field of the sign-in is on the page: what "signed in" looks like when nobody can name an element behind it. */
-export const formGoneSelector = (steps: readonly LoginStep[]): string => `body${['input[type="password"]', ...filledSelectors(steps)].map((s) => `:not(:has(${s}))`).join('')}`;
+export const formGoneSelector = (steps: readonly LoginStep[]): string => withoutForm('body', steps);
+
+/** `signedIn` shown on a page with no field of the sign-in left: what an element named by a model that saw no page must meet, for the sign-in page may show it too. */
+export const signedInWithoutForm = (steps: readonly LoginStep[], signedIn: string): string => `${withoutForm('html', steps)} :is(${signedIn})`;
 
 /** The session.open request that signs `role` in with a learned login, checked. */
 export function sessionRequestOf(role: string, { target, ...script }: LearnedLogin) {
