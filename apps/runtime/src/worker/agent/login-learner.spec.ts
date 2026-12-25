@@ -1,4 +1,4 @@
-import { LoginScriptSchema, formGoneSelector, loginPlaceholder, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
+import { LoginScriptSchema, formGoneSelector, loginPlaceholder, signedInWithoutForm, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 
 import type { LoginScripts } from '../run/pg-login-scripts';
 import { explorePlaceholderProblem, learnLogin, loginPrompt, LOGIN_LEARNER_LIMITS, type LoginModelLoop } from './login-learner';
@@ -28,7 +28,7 @@ function harness(open: SessionOpenResult[]) {
     const env = {
         exploreBrowser: async (_c: string, req: unknown) => {
             wire.push(JSON.stringify(req));
-            return { status: 'ok', snapshot: `page with ${PASSWORD} typed`, candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false };
+            return { status: 'observed', snapshot: `page with ${PASSWORD} typed`, candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false };
         },
         openSession: async (_c: string, req: unknown) => {
             wire.push(JSON.stringify(req));
@@ -107,7 +107,7 @@ describe('login learner', () => {
         const saved: unknown[] = [];
         const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, noteOpened: async () => undefined, markFailed: async () => undefined };
         const r = await learnLogin({
-            env: { exploreBrowser: async () => ({ status: 'ok', snapshot: 'x', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }), openSession: async () => ({ status: 'open', durationMs: 1 }) } as never,
+            env: { exploreBrowser: async () => ({ status: 'observed', snapshot: 'x', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }), openSession: async () => ({ status: 'open', durationMs: 1 }) } as never,
             loop: async (_p, handle) => void (await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })),
             store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login',
             guard: () => { throw new Error('canary'); },
@@ -379,5 +379,97 @@ describe('a sign-in whose check says nothing about it', () => {
         const out = { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 };
         expect((await learn([{ steps }], () => page('timeout', 1), [out])).said[0]).toContain('signedIn');
         expect((await learn([named], () => page('timeout', 1), [out])).said[0]).not.toContain('signedIn:');
+    });
+});
+
+describe('a sign-in written without a look at its page', () => {
+    // Regression: where the machine refuses every look, a selector the model guessed and missed marked a working account as failed.
+    const failedWith = (code: string, step = 1) => ({ status: 'failed', code, step, durationMs: 1 });
+    const learn = async (over: { opens: unknown[]; looksRefused?: boolean; explore?: () => unknown; saves?: unknown[] }) => {
+        const looked: unknown[] = [];
+        const scripts: unknown[] = [];
+        const prompts: string[] = [];
+        const said: string[] = [];
+        const saved: unknown[] = [];
+        const failed: unknown[] = [];
+        const unavailable: boolean[] = [];
+        const env = { exploreBrowser: async (_c: string, r: unknown) => (looked.push(r), (over.explore ?? (() => ({ code: 'transport_lost', stepId: 's' })))()), openSession: async (_c: string, r: any) => (scripts.push(r.script), over.opens.shift()) };
+        const store = { get: async () => undefined, saveLearned: async (_s: unknown, _d: unknown, x: unknown) => void saved.push(x), markFailed: async (_s: unknown, _d: unknown, f: unknown) => void failed.push(f), markUnavailable: async () => void unavailable.push(true) };
+        const loop: LoginModelLoop = async (prompt, handle) => {
+            prompts.push(prompt);
+            said.push(await handle('explore', { steps: [{ goto: '/login' }] }));
+            for (const s of over.saves ?? [script, script]) said.push(await handle('save_login', s));
+        };
+        const r = await learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', targets: [{ service: 'web', port: 3000 }], guard: (t: string) => t, ...(over.looksRefused ? { looksRefused: true } : {}) } as never);
+        return { r, looked, scripts, prompts, said, saved, failed, unavailable };
+    };
+
+    it.each(['login_page', 'field_missing', 'not_a_password_field', 'step_failed', 'not_signed_in'])('marks no failure on the account for %s', async (code) => {
+        for (const looksRefused of [true, false]) {
+            const h = await learn({ looksRefused, opens: [failedWith(code), failedWith(code)] });
+            expect(h.failed).toEqual([]);
+            expect(h.saved).toEqual([]);
+            expect(h.r).toMatchObject({ status: 'failed', code });
+        }
+    });
+    // The runner empties what it saw of a look that did not end as observed.
+    it.each(['unavailable', 'blocked', 'timeout', 'failed'])('marks nothing when every look ended %s, which shows the model nothing', async (status) => {
+        const h = await learn({ opens: [failedWith('field_missing'), failedWith('field_missing')], explore: () => ({ status, snapshot: '', candidates: [], actionsCompleted: 0 }) });
+        expect(h.failed).toEqual([]);
+    });
+    it('still marks the account once one look showed the model a page', async () => {
+        let looks = 0;
+        const h = await learn({ opens: [failedWith('field_missing'), failedWith('field_missing')], explore: () => (looks++ ? { status: 'observed', snapshot: 'textbox Email', candidates: [], actionsCompleted: 1 } : { code: 'transport_lost', stepId: 's' }) });
+        expect(h.failed).toEqual([{ code: 'field_missing', step: 1 }]);
+    });
+    it('still says that the credential could not be read', async () => {
+        const h = await learn({ looksRefused: true, opens: [failedWith('credential_unavailable')] });
+        expect(h.unavailable).toEqual([true]);
+    });
+    it('asks a machine that refuses looks for none, tells the model so, and keeps a sign-in that works', async () => {
+        const { signedIn, ...draft } = script;
+        const open = { status: 'open', durationMs: 1 };
+        const h = await learn({ looksRefused: true, opens: [open, open], saves: [draft, { ...draft, signedIn }] });
+        expect(h.looked).toEqual([]);
+        expect(h.prompts[0]).toContain('cannot see the page');
+        // The first save tells whether the steps work; only one that names an element can be kept here.
+        expect(h.prompts[0]).toContain('Leave signedIn out of the first save');
+        expect(h.prompts[0]).not.toContain('Kody checks by itself');
+        expect(h.prompts[0]).not.toMatch(/use it only to look at the page|Look at the page with explore|Tools: explore/);
+        expect(h.said[0]).toContain('save_login');
+        expect(h.said[0]).not.toContain('transport_lost');
+        expect(h.saved).toEqual([{ ...draft, signedIn: signedInWithoutForm(steps as never, signedIn) }]);
+        expect(h.failed).toEqual([]);
+    });
+    // Behavior: an element the sign-in page shows too ("main") would make a session that never signed in look like one.
+    it.each([[true], [false]])('asks the machine for the named element and for the form to be gone (looks refused: %s)', async (looksRefused) => {
+        const h = await learn({ looksRefused, opens: [failedWith('not_signed_in'), { status: 'open', durationMs: 1 }], saves: [{ steps }, { steps, signedIn: 'main, nav' }] });
+        const asked = 'html:not(:has(input[type="password"])):not(:has(#email)):not(:has(#password)) :is(main, nav)';
+        expect(h.scripts[1]).toEqual({ steps, signedIn: asked });
+        expect(h.saved).toEqual([{ steps, signedIn: asked }]);
+    });
+    it('marks nothing for a save written unseen, though a later look showed a page', async () => {
+        const failed: unknown[] = [];
+        let looks = 0;
+        const env = { exploreBrowser: async () => (looks++ ? { status: 'observed', snapshot: 'textbox Email', candidates: [], actionsCompleted: 1 } : { code: 'transport_lost', stepId: 's' }), openSession: async () => failedWith('field_missing') };
+        const store = { get: async () => undefined, saveLearned: async () => undefined, markFailed: async (_s: unknown, _d: unknown, f: unknown) => void failed.push(f), markUnavailable: async () => undefined };
+        const loop: LoginModelLoop = async (_p, handle) => void (await handle('save_login', script), await handle('explore', { steps: [{ goto: '/login' }] }));
+        await learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', targets: [{ service: 'web', port: 3000 }], guard: (t: string) => t } as never);
+        expect(looks).toBe(2);
+        expect(failed).toEqual([]);
+    });
+    it('does not suggest that an element would pass over a password field left on the page', async () => {
+        const h = await learn({ looksRefused: true, opens: [failedWith('not_signed_in')], saves: [{ steps }] });
+        expect(h.said[1]).toContain('not_signed_in');
+        expect(h.said[1]).not.toContain('may keep a password field');
+    });
+    it('refuses a named element that is not a CSS selector, as anywhere else', async () => {
+        const h = await learn({ looksRefused: true, opens: [], saves: [{ steps, signedIn: 'text=Sign out' }, { steps, signedIn: '//nav' }] });
+        expect(h.scripts).toEqual([]);
+        expect(h.said[1]).toContain('Refused, not run');
+    });
+    it('asks for the named element alone when the model saw a page', async () => {
+        const h = await learn({ opens: [{ status: 'open', durationMs: 1 }], saves: [script], explore: () => ({ status: 'observed', snapshot: 'textbox Email', candidates: [], actionsCompleted: 1 }) });
+        expect(h.saved).toEqual([script]);
     });
 });

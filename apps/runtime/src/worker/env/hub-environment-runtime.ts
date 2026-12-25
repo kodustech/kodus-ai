@@ -587,7 +587,12 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         // The border with the hub (docs §5): a kind this worker does not know reads unknown, and every blocker carries the catalog's card.
         if (isBlocked(out)) return typedBlocked(out);
         // From the same list the claim was sent with: what its cell will refuse is known before anything is planned on it.
-        return this.bindingsOf(asked).some((b) => b.consumer === 'app') ? { ...out, holdsAppSecret: true } : out;
+        const bindings = this.bindingsOf(asked);
+        return {
+            ...out,
+            ...(bindings.some((b) => b.consumer === 'app') ? { holdsAppSecret: true as const } : {}),
+            ...(bindings.some((b) => b.consumer !== 'login') ? { refusesLooks: true as const } : {}),
+        };
     }
 
     private async acquireUntyped(req: AcquireRequest, opts: AcquireOptions): Promise<Claim | Blocked> {

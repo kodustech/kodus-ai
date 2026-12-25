@@ -1,5 +1,5 @@
 import { ConfiguredLoginsSchema, type ConfiguredLogins } from '@libs/runtime/contracts/environment-bindings';
-import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
+import { loginPlaceholder, signedInWithoutForm } from '@libs/runtime/contracts/login-session';
 import { shopRunRequest } from '../../e2e/fixtures';
 import type { LoginModelLoop } from '../agent/login-learner';
 import { runRuntimeRun } from './run-orchestrator';
@@ -82,9 +82,22 @@ describe('learned login in a Run', () => {
         });
         expect(said[0]).toContain('could not run');
         expect(said[2]).toBe('Signed in. Done.');
-        expect(out.store.get('admin')).toEqual(script);
+        expect(out.store.get('admin')).toEqual({ ...draft, signedIn: signedInWithoutForm(draft.steps as never, signedIn) });
         expect(out.marked).toEqual([]);
         expect(new Set(out.sides).size).toBe(2);
+    });
+    // Regression: the model guessed a selector on a page it could not see, and the account screen said its sign-in failed.
+    it('marks nothing on the account when a sign-in written on a machine that refuses looks does not open', async () => {
+        const looked: unknown[] = [];
+        const out = await run(async (_p, handle) => void (await handle('save_login', script), await handle('save_login', script)), ['fail', 'fail', 'fail', 'fail'], undefined, {}, false, 'probe', (h) => {
+            h.deps.env.exploreBrowser = async (_c: string, r: unknown) => (looked.push(r), { code: 'transport_lost', stepId: 's' }) as never;
+            const acquire = h.deps.env.acquire.bind(h.deps.env);
+            h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => ({ ...(await acquire(...a)), refusesLooks: true }) as never;
+        });
+        expect(out.sides.length).toBeGreaterThan(0);
+        expect(looked).toEqual([]);
+        expect(out.marked).toEqual([]);
+        expect(out.store.size).toBe(0);
     });
     it.each([['an ordinary machine', {}, true], ['a machine whose app holds a secret', { holdsAppSecret: true }, true], ['a worker with no model to learn with', {}, false]])('tells the planner whether a role with no script is still learned: %s', async (_what, claim, learns) => {
         const seen: boolean[] = [];
