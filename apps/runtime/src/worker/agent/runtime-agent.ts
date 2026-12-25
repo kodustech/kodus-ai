@@ -447,9 +447,8 @@ export class RuntimeAgent {
         // The app itself reads an account's credential once a probe uses it, and a command runs inside the app's container: from
         // then on no command of the model starts there, and a call under way ends before the account is used. A process a command left
         // behind is not stopped: that takes a machine.reset, which drops what the planner made. A planning made again on that machine
-        // starts so, and is told as where the app holds a secret: only submissions reach the machine.
-        const usedBefore = input.roles?.mayBeInUse(input.baseClaimId) === true;
-        let closed = usedBefore;
+        // starts so: only submissions reach the machine. That is not `holdsAppSecret`, which also refuses browser probes and tests.
+        let closed = input.roles?.mayBeInUse(input.baseClaimId) === true;
         const running = new Set<Promise<unknown>>();
         const tracked = async <T>(work: Promise<T>): Promise<T> => {
             running.add(work);
@@ -460,7 +459,7 @@ export class RuntimeAgent {
             }
         };
         const planner: LivePlanner = {
-            ...(input.holdsAppSecret || usedBefore ? { holdsAppSecret: true } : {}),
+            ...(input.holdsAppSecret ? { holdsAppSecret: true } : {}),
             ...(knownAccess ? { knownAccess } : {}),
             closed: () => closed,
             exec: async (commands) => {

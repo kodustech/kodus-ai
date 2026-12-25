@@ -1328,9 +1328,55 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         };
         const doubt = [{ probeId: 'orders', request: 'POST /orders', status: 404, doubts: ['base answered 404'] }];
 
-        it('asks the second reader while its answer can still be used, never in the last two steps', async () => {
+        it('asks the second reader while a step is left to use its answer, never in the last one', async () => {
             expect((await submitted(5, [])).asked).toBe(1);
-            expect(await submitted(2, [])).toEqual({ output: 'Accepted.', asked: 0 });
+            expect(await submitted(2, [])).toEqual({ output: 'Accepted.', asked: 1 });
+            expect(await submitted(1, [])).toEqual({ output: 'Accepted.', asked: 0 });
+        });
+        it.each([[true, true], [true, false], [false, true]])('sends its gaps back only while a fix fits, and asks for no search once only submit_plan is left (finalizing %s, room %s)', async (finalizing, roomToFix) => {
+            const challenge = jest.fn(async () => [{ probeId: 'orders', risk: 'r', scenario: 'the same order sent twice' }]) as any;
+            const state = { ...plannerState(), finalizing, roomToFix };
+            const { output } = await toolOf(testPlannerTools({ ...deps, live: live(), challenge }, request, state), 'submit_plan').execute(plan);
+            expect(challenge).toHaveBeenCalledTimes(finalizing && !roomToFix ? 0 : 1);
+            if (finalizing && !roomToFix) return expect(output).toBe('Accepted.');
+            expect(output).toContain('the same order sent twice');
+            expect(output.includes('Check each against the code')).toBe(!finalizing);
+            // The plan it had stands if the last try is refused.
+            expect(state.sound?.probes).toHaveLength(1);
+        });
+        describe('the plan base answered well, after the second reader asks for more', () => {
+            const orders = plan.probes[0];
+            const other = (id: string, path = '/orders') => ({ ...orders, probe: { ...orders.probe, id, spec: { ...orders.probe.spec, path } } });
+            const doubtOf = (id: string) => ({ probeId: id, request: 'POST /x', status: 404, doubts: ['base answered 404'] });
+            /** The first submission is clean, the reader has a gap, and the next ones come with `left` steps to go. */
+            const ended = async (tries: Array<{ what: any; answers?: any[]; room?: boolean }>) => {
+                const rehearse = jest.fn().mockResolvedValueOnce([]);
+                const challenge = async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any;
+                const state: any = { ...plannerState(), finalizing: true, roomToFix: true };
+                const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse }, challenge }, request, state), 'submit_plan');
+                await submit.execute(plan);
+                for (const t of tries) {
+                    state.roomToFix = !!t.room;
+                    rehearse.mockResolvedValueOnce(t.answers ?? []);
+                    await submit.execute(t.what);
+                }
+                return ((state.accepted ?? state.sound).probes as any[]).map((p) => `${p.probe.id} ${p.probe.spec.path}`);
+            };
+            it('stands when the last try drops every probe', async () => {
+                expect(await ended([{ what: { probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] } }])).toEqual(['orders /orders']);
+            });
+            it('keeps the probe that worked when the last try made it worse, and what else that try adds', async () => {
+                expect(await ended([{ what: { probes: [other('orders', '/wrong'), other('twice')] }, answers: [doubtOf('orders')] }])).toEqual(['orders /orders', 'twice /orders']);
+            });
+            it('comes back beside a new probe base doubts', async () => {
+                expect(await ended([{ what: { probes: [other('new', '/wrong')] }, answers: [doubtOf('new')] }])).toEqual(['orders /orders', 'new /wrong']);
+            });
+            it('is not lost when a doubted try is sent back and no other follows', async () => {
+                expect(await ended([{ what: { probes: [other('orders', '/wrong')] }, answers: [doubtOf('orders')], room: true }])).toEqual(['orders /orders']);
+            });
+            it('gives way to a try base answers well', async () => {
+                expect(await ended([{ what: { probes: [other('better', '/orders/1')] } }])).toEqual(['better /orders/1']);
+            });
         });
         it('sends a doubted plan back once more without naming a tool that is gone, and lets it stand in the last step', async () => {
             const { output } = await submitted(2, doubt);
@@ -1478,6 +1524,45 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             const prompt = testPlannerPrompt({ repositoryName: 'r', baseSha: 'b', entries, request: { ...request, entryPoints: [{ id: 'unmapped:src/a.ts', kind: 'unmapped' }], ...over } as any });
             expect(prompt).toContain('entryCandidates');
             expect(prompt).not.toContain('exec_on_base');
+        });
+    });
+
+    describe('on a machine where an account may be in use from the start', () => {
+        const ui = { ...request, roles: [{ name: 'member', kind: 'session' }], changedPaths: ['src/page.tsx'], targets: [{ service: 'app', port: 3000, kind: 'http' }], browserExploration: { v: 1, left: 2 } } as any;
+        const machine = () => ({ ...live(), browse: jest.fn(), closed: () => true });
+        const page = { entryPoint: 'GET /orders', probe: { id: 'page', purpose: 'p', expected: 'e', compare: ['dom'], spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'a' }], viewport: { width: 800, height: 600 }, timeoutMs: 30000 } } };
+        const tests = [{ id: 't', path: 'a.spec.ts', command: 'jest a.spec.ts', entryPoint: 'GET /orders' }];
+        const planned = async (l: any) => {
+            let spec: any;
+            let prompt = '';
+            const runner = { run: async (s: any, i: any) => {
+                if (s.id.endsWith('-challenger')) return { status: 'completed', steps: [], usage: {} };
+                spec = s;
+                prompt = i.prompt;
+                await s.tools.get('submit_plan').execute({ probes: [page], tests });
+                return { status: 'completed', steps: [], trace: [], usage: {} };
+            } } as any;
+            const r: any = await planTests({ ...deps, runner, live: l } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request: ui } as any);
+            return { r, system: spec.systemPrompt as string, prompt, names: spec.tools.list().map((t: any) => t.name) };
+        };
+
+        it('keeps its browser probes and its repository tests, with no false reason', async () => {
+            const { r, system, prompt } = await planned(machine());
+            expect(r.plan.probes.map((p: any) => p.probe.id)).toEqual(['page']);
+            expect(r.plan.tests).toHaveLength(1);
+            expect(system).toContain('Browser probe item:');
+            for (const text of [system, prompt]) expect(text).not.toMatch(/holds a secret|App variable/);
+        });
+        it('is offered no command and no browser, and is told so', async () => {
+            const { system, prompt, names } = await planned(machine());
+            expect(names).not.toContain('exec_on_base');
+            expect(names).not.toContain('browser_explore');
+            expect(system).toContain('There is no exec_on_base');
+            expect(system).toContain('Submit early');
+            expect(prompt).not.toMatch(/exec_on_base|browser_explore/);
+            // One that is open still has both.
+            const open = await planned({ ...machine(), closed: () => false });
+            expect(open.names).toEqual(expect.arrayContaining(['exec_on_base', 'browser_explore']));
         });
     });
 
