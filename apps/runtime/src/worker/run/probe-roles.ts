@@ -48,6 +48,13 @@ const forms = (value: string): string[] => {
     return [value, b64, b64.replace(/=+$/, ''), Buffer.from(value).toString('base64url')];
 };
 
+/** Why an account's session did not open. `at`: the database's time before it was tried. */
+export interface SessionFailure {
+    code: string;
+    step?: number;
+    at?: Date;
+}
+
 /** The role values of one Run, and the one place that reads them. */
 export class RunRoles {
     private readonly cache = new Map<string, string>();
@@ -63,7 +70,7 @@ export class RunRoles {
     private readonly sessionRoles: Set<string>;
     /** Role names defined both as a configured login and as a recipe or header role: the login won. */
     readonly loginOverrides: string[];
-    private readonly sessionFailures = new Map<string, { code: string; step?: number }>();
+    private readonly sessionFailures = new Map<string, SessionFailure>();
     constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}, login?: RecipeLogin, logins: ConfiguredLogins = {}) {
         this.login = login;
         // A role name in both the environment's configured logins and the recipe's `roles:` (or the configured header roles) is a
@@ -113,7 +120,25 @@ export class RunRoles {
         return this.sessionRoles.has(role) || this.cellRoles.has(role);
     }
 
-    private sessionOpener?: (env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string) => Promise<{ ok: true } | { ok: false; code: string; step?: number }>;
+    private readonly startedHere = new Set<string>();
+    private readonly inUse = new Set<string>();
+
+    /** This process started the claim's machine, so it knows every account used on it. */
+    noteStartedHere(claimId: string): void {
+        this.startedHere.add(claimId);
+    }
+
+    /** An account the cell holds is about to be used on the claim. A machine.reset does not undo it: a reset of the data alone keeps the app. */
+    noteInUse(claimId: string): void {
+        this.inUse.add(claimId);
+    }
+
+    /** Whether the app on the claim may have read an account's credential: one was used, or a Run that resumed cannot know. */
+    mayBeInUse(claimId: string): boolean {
+        return this.sessionRoles.size + this.cellRoles.size > 0 && (this.inUse.has(claimId) || !this.startedHere.has(claimId));
+    }
+
+    private sessionOpener?: (env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string) => Promise<{ ok: true } | ({ ok: false } & SessionFailure)>;
     private readonly openedSessions = new Set<string>();
 
     /** How a login role's session opens on a claim (the stored script; login-sessions.ts). */
@@ -127,16 +152,17 @@ export class RunRoles {
     }
 
     /** Opens the role's session on the claim unless it is open; a failure withholds the role (both sides, as the caller decides). */
-    async ensureSession(env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string): Promise<{ ok: true } | { ok: false; code: string; step?: number }> {
+    async ensureSession(env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string): Promise<{ ok: true } | ({ ok: false } & SessionFailure)> {
         const key = `${claimId}\0${role}`;
         if (this.openedSessions.has(key)) return { ok: true };
+        this.noteInUse(claimId);
         const r = this.sessionOpener ? await this.sessionOpener(env, claimId, role, stepId) : { ok: false as const, code: 'unavailable' };
         if (r.ok) this.openedSessions.add(key);
         return r;
     }
 
     /** A login role whose session did not open on a side: withheld on both sides, with the closed code and the step. */
-    withholdSession(role: string, failure: { code: string; step?: number }): void {
+    withholdSession(role: string, failure: SessionFailure): void {
         this.sessionFailures.set(role, failure);
     }
 
@@ -172,7 +198,7 @@ export class RunRoles {
         return code === 'timeout' || code === 'runner_failed' || (code === 'unavailable' && this.stillLearned(role)) ? { retried: true } : {};
     }
 
-    sessionFailureOf(role: string): { code: string; step?: number } | undefined {
+    sessionFailureOf(role: string): SessionFailure | undefined {
         return this.sessionFailures.get(role);
     }
 
@@ -342,6 +368,7 @@ export class RunRoles {
         if (this.cellRoles.has(name)) {
             if (role.service !== spec.target.service) return { failure: `role "${name}" is restricted to service "${role.service}"` };
             // The cell resolves this handle after claim and service authorization.
+            this.noteInUse(args.claimId);
             return { probe: args.probe };
         }
         const got = await this.read(args.env, args.claimId, name, role, args.stepId);

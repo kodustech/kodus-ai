@@ -301,6 +301,13 @@ interface RoomBudget {
     onWait: (side: 'base' | 'pr', w: { blocked: Blocked; waitedMs: number }) => Promise<void>;
 }
 
+/** The claims whose acquire ran in this process, by the Run's request: a resumed workflow reads its acquire from the record. */
+const startedHere = new WeakMap<RuntimeRunRequested, Set<string>>();
+const noteStarted = <C extends Claim | Blocked>(req: RuntimeRunRequested, claim: C): C => {
+    if (!isBlocked(claim)) startedHere.set(req, (startedHere.get(req) ?? new Set<string>()).add(claim.claimId));
+    return claim;
+};
+
 /**
  * One acquire as one durable step; a thrown error (lost cell) comes back as
  * a value. A claim refused for room (no slot, no memory) is asked again
@@ -324,7 +331,7 @@ async function tryAcquire(
             const env = await creditedEnv(deps, req, request);
             const waitedFrom = deps.now().toISOString();
             if (!room || room.noCapacityWait) {
-                const claim = await env.acquire(request);
+                const claim = noteStarted(req, await env.acquire(request));
                 return withRound(deps, req, side, attempt, { claim, readyAt: deps.now().toISOString(), waitedFrom, ...(isCapacityWait(claim) ? {} : { admittedAt: waitedFrom }), rounds: 1 });
             }
             const r = await acquireWaitingForRoom(env, request, {
@@ -335,7 +342,7 @@ async function tryAcquire(
                 onWait: (w) => room.onWait(side, w),
             });
             const admittedAt = isCapacityWait(r.claim) ? undefined : new Date(Date.parse(waitedFrom) + r.waitedMs).toISOString();
-            return withRound(deps, req, side, attempt, { claim: r.claim, readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}), waitedFrom, ...(admittedAt ? { admittedAt } : {}), rounds: r.rounds });
+            return withRound(deps, req, side, attempt, { claim: noteStarted(req, r.claim), readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}), waitedFrom, ...(admittedAt ? { admittedAt } : {}), rounds: r.rounds });
         });
     } catch (e) {
         if (isCancellation(e)) throw e;
@@ -1685,6 +1692,7 @@ function statedByAuthor(req: RuntimeRunRequested): { title?: string; description
 /** What the agent plans from: the diff, the base machine it may explore, the Run's canaries and evidence. */
 function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPoints'], signal: AbortSignal | undefined): Parameters<RunDeps['agent']['plan']>[0] {
     const { deps, req, canaries } = run;
+    if (startedHere.get(req)?.has(base.claimId)) run.roles?.noteStartedHere(base.claimId);
     // The planner's retries stop before the Run's 45 minutes, and before the base machine's hard ceiling.
     const deadline = Math.min(Date.parse(run.roomAt ?? run.startedAt.at) + RUN_TIMEOUT_MS, Date.parse(base.hardExpiresAt));
     return {
@@ -2066,7 +2074,6 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     try {
         const loginDigest = loginDigestOf(req);
         attachLogins(run);
-        const planningFrom = run.roles?.sessionRoleNames().length ? ((await deps.loginScripts?.databaseTime?.()) ?? new Date()) : undefined;
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
@@ -2078,12 +2085,13 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
                 ...[(p as { probe?: { spec?: { role?: string } } }).probe?.spec?.role ?? (p as { spec?: { role?: string } }).spec?.role ?? []].flat(),
                 ...((p as { given?: ReadonlyArray<{ role?: string }> }).given ?? []).flatMap((g) => g.role ?? []),
             ]);
-            if (planningFrom && !providedPlan) await noteDroppedLogins({ roles: run.roles, used, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, since: planningFrom });
+            const logins = { roles: run.roles, used, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest };
+            if (!providedPlan) await noteDroppedLogins(logins);
             // Learn first, on the BASE claim only, a role whose stored script is missing or stale; a fork's or a bot's Run has no roles at all.
             if (used.length && (deps.loginModel || deps.loginLoop))
                 await learnUsedLogins(run, ready, used, loginDigest);
             if (used.length)
-                await precheckLogins({ env: deps.env, roles: run.roles, used, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}),
+                await precheckLogins({ ...logins, env: deps.env, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}),
                     // Each sign-in waits up to its own timeout: a stopped or late Run does not start the next role's.
                     stopped: () => deps.cancellationSignal?.()?.aborted === true || (run.deadlineAt !== undefined && deps.now().getTime() >= run.deadlineAt) });
         }

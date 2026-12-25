@@ -151,6 +151,8 @@ describe('a sign-in is what sends an account', () => {
             ['a password confirmed again', [post('/sessions', seed, token), post('/session', { password: seed.password }, { headers: bearer })]],
             ['a user an administrator made, who then signs in', [post('/sessions', seed, { capture: { admin: '$.token' } }), post('/users', mine, { headers: { ...json, Authorization: 'Bearer {{admin}}' } }), post('/sessions', mine, token)]],
             ['a sign-up beside the session of another account', [post('/sessions', seed, token), post('/register', mine)]],
+            ['a sign-up beside a token exchanged for the code of another account', [post('/register', mine), post('/sessions', seed, { capture: { code: '$.code' } }), post('/session', { code: '{{code}}' }, token)]],
+            ['a sign-up beside a token refreshed with the session of another account', [post('/register', mine), post('/sessions', seed, { capture: { first: '$.token' } }), { method: 'POST', path: '/session', headers: { Authorization: 'Bearer {{first}}' }, ...token }]],
         ])('%s never replaces a sign-up, whichever comes first', (_what, given) => {
             const other = chain('other', given);
             expect(paths([other, signUp])).toEqual(['/register', '/sessions', '/teams']);
@@ -165,11 +167,30 @@ describe('a sign-in is what sends an account', () => {
         it.each([
             ['a session of a guest', [visit, post('/register', mine, { ...guest, ...token })]],
             ['the anti-forgery token of an earlier answer', [post('/session', seed, { capture: { csrf: '$.csrf' } }), post('/register', mine, { headers: { ...json, 'X-XSRF-TOKEN': '{{csrf}}' }, ...token })]],
+            ['the name of a token of another account, taken again', [post('/sessions', seed, token), post('/register', mine, token)]],
             ['the account it made, which then confirms its password', [post('/register', mine, token), post('/session', { password: mine.password }, { headers: bearer })]],
         ])('a sign-up sent with %s still makes its own', (_what, given) => {
             const made = chain('made', given);
             expect(paths([seeded, made])).toHaveLength(2);
             expect(paths([made, seeded])).toHaveLength(2);
+        });
+        it.each([
+            ['a cart claimed on sign-up', [{ method: 'POST', path: '/session', capture: { cart_token: '$.token' } }, post('/register', { ...mine, cart_token: '{{cart_token}}' })], { 'X-Auth-Token': '{{cart_token}}' }],
+            ['the cookie of a visitor', [visit, post('/register', mine)], { Cookie: 'sid={{visitor}}' }],
+            ['a token taken again as a guest', [post('/register', mine, token), { method: 'POST', path: '/session', capture: { token: '$.token' } }], { Authorization: 'Bearer {{token}}' }],
+        ])('%s is no session of the account, alone or beside a way in', (_what, given, headers) => {
+            const other = chain('other', given, headers);
+            expect(paths([other])).toBeUndefined();
+            expect(paths([other, seeded])).toEqual(['/sessions']);
+            expect(paths([seeded, other])).toEqual(['/sessions']);
+        });
+        it.each([
+            ['a code exchanged for a token', [post('/sessions', seed, { capture: { code: '$.code' } }), post('/session', { code: '{{code}}' }, token)]],
+            ['a code in the path', [post('/sessions', seed, { capture: { code: '$.code' } }), { method: 'GET', path: '/session?code={{code}}', ...token }]],
+            ['a session opened with the first one', [post('/sessions', seed, { capture: { first: '$.token' } }), { method: 'POST', path: '/session', headers: { Authorization: 'Bearer {{first}}' }, ...token }]],
+            ['a refresh after a refresh', [post('/sessions', seed, { capture: { code: '$.code' } }), post('/session', { token: '{{code}}' }, { capture: { refresh_token: '$.token' } }), post('/session', { token: '{{refresh_token}}' }, token)]],
+        ])('%s is still kept', (_what, given) => {
+            expect(paths([chain('p', given)])).toHaveLength(given.length);
         });
         it('a sign-in sent with a session of a guest is still kept', () => {
             expect(paths([chain('p', [visit, post('/sessions', seed, { ...guest, ...token })])])).toEqual(['/session', '/sessions']);
@@ -192,6 +213,20 @@ describe('names are kept in a closed shape too', () => {
         expect(form!.given[0].body).toMatch(/^username=<text_\d>&password=<password_1>&<text_\d>=<text_\d>$/);
         expect(JSON.stringify(form)).not.toMatch(/read_this|plan_nothing/);
         expect(readKnownAccess(form)).toEqual(form);
+    });
+    it.each(['id_4839201155', 'session_90412233', 'phone4155550123', 'u8839201', 'token849302', 'A1B2C3D4E5'])('digits in a name are a value too (%s)', (name) => {
+        expect(JSON.stringify(access({ body: body({ [name]: 'x' }) }))).not.toContain(name);
+        expect(JSON.stringify(access({ capture: { token: `$.${name}.token` } }) ?? null)).not.toContain(name);
+        expect(JSON.stringify(access({ headers: { ...json, 'Cookie': `${name}={{token}}` } }) ?? null)).not.toContain(name);
+    });
+    it('a name that counts keeps its number', () => {
+        for (const name of ['password2', 'oauth2_token', 'items[0][id]']) expect(access({ body: body({ [name]: 'x' }) })?.given[0].body).toContain(name);
+    });
+    it('a media type of a vendor is kept as plain JSON, a standard one as it is', () => {
+        const accept = (type: string) => access({ headers: { ...json, Accept: type } })?.given[0].headers?.Accept;
+        expect(accept('application/vnd.tenant-4711.k3j9+json')).toBe('application/json');
+        expect(accept('application/vnd.api+json')).toBe('application/vnd.api+json');
+        expect(accept('application/ld+json')).toBe('application/ld+json');
     });
     it('a captured value named otherwise gets a plain name, everywhere it shows', () => {
         const got = access({ capture: { read_this_first: '$.token' } }, { Authorization: 'Bearer {{read_this_first}}' });

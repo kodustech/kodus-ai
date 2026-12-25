@@ -1308,6 +1308,53 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         expect(rehearse).toHaveBeenCalledTimes(plays);
     });
 
+    describe('near the end of the steps', () => {
+        const plan = { probes: [{ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'POST', path: '/orders', timeoutMs: 30000 } } }] };
+        /** What submit_plan answers `left` steps before the end, as the harness runs it: every policy first, then the step's tool. */
+        const submitted = async (left: number, answers: any[], what: any = plan) => {
+            const asked: string[] = [];
+            let output = '';
+            const runner = { run: async (spec: any) => {
+                if (spec.id.endsWith('-challenger')) {
+                    asked.push(spec.id);
+                    return { status: 'completed', steps: [], usage: {} };
+                }
+                for (const policy of spec.policies) policy.prepareStep?.({ stepNumber: spec.maxSteps - left, maxSteps: spec.maxSteps, steps: [], messages: [] });
+                output = (await spec.tools.get('submit_plan').execute(what)).output;
+                return { status: 'max_steps', steps: [], trace: [], usage: {} };
+            } } as any;
+            await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => answers) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request } as any);
+            return { output, asked: asked.length };
+        };
+        const doubt = [{ probeId: 'orders', request: 'POST /orders', status: 404, doubts: ['base answered 404'] }];
+
+        it('asks the second reader while its answer can still be used, never in the last two steps', async () => {
+            expect((await submitted(5, [])).asked).toBe(1);
+            expect(await submitted(2, [])).toEqual({ output: 'Accepted.', asked: 0 });
+        });
+        it('sends a doubted plan back once more without naming a tool that is gone, and lets it stand in the last step', async () => {
+            const { output } = await submitted(2, doubt);
+            expect(output).toContain('raises a doubt');
+            expect(output).not.toContain('exec_on_base');
+            expect((await submitted(1, doubt)).output).toBe('Accepted.');
+        });
+        it('never asks for commands or searches it can no longer make', async () => {
+            expect((await submitted(5, [], declined)).output).toContain('exec_on_base');
+            expect((await submitted(2, [], declined)).output).toBe('Accepted.');
+        });
+    });
+
+    it('says that a record of its own request may be there already, and that a request changed to show something else is a new probe', async () => {
+        const plan = { probes: [{ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'POST', path: '/orders', timeoutMs: 30000 } } }] };
+        const submit = (over: any, answers: any[]) => toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse: jest.fn(async () => answers) }, ...over }, request, plannerState()), 'submit_plan').execute(plan);
+        const doubted = (await submit({}, [{ probeId: 'orders', request: 'POST /orders', status: 422, doubts: ['base answered 422'] }])).output;
+        expect(doubted).toContain('new values to the records its requests create, the given ones and the probes');
+        const read = (await submit({ challenge: async () => [{ probeId: 'orders', wouldMiss: 'the same order sent twice' }] }, [])).output;
+        expect(read).toContain('new values in the records its requests create, the given ones and the probes');
+        // Kody keeps the first status of an id (keepFirstStatuses): a probe that now expects another answer needs its own.
+        expect(read).toContain('give it a new id');
+    });
+
     it('keeps a doubted plan the checks passed, whatever the next try is', async () => {
         const doubt = { probeId: 'orders', request: 'GET /orders', doubts: ['base answered 401'] };
         const state = plannerState();
@@ -1364,6 +1411,14 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         });
     });
 
+    it('is never told to answer a doubt with a browser probe where no browser opens', () => {
+        const recon = { probes: [], answers: [] };
+        const prompt = (over: any) => testPlannerPrompt({ repositoryName: 'r', baseSha: 'b', request: { ...request, round: 1, recon, ...over } as any });
+        expect(prompt({})).toContain('a browser probe with expectText');
+        expect(prompt({ holdsAppSecret: true })).not.toContain('browser probe');
+        expect(prompt({ holdsAppSecret: true })).toContain('bodyIncludes with the text base shows');
+    });
+
     it('is told of the secret by the request too, when the planner has no machine beside it', () => {
         const ui = { ...request, holdsAppSecret: true, changedPaths: ['src/page.tsx'], targets: [{ service: 'app', port: 3000, kind: 'http' }], execLeft: 0 } as any;
         const submit = toolOf(testPlannerTools(deps, ui, plannerState()), 'submit_plan');
@@ -1383,6 +1438,47 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         expect(system).toContain('The first plan Kody accepts ends the round');
         expect(testPlannerSystemPrompt(['src/page.tsx'], 'secret')).toContain('Submit early');
         expect(system).not.toContain('Browser probe item:');
+    });
+
+    describe('what it is told to use', () => {
+        const none = (cause: string) => ({ probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause }] });
+        const sentBack = async (cause: string, over: any, machine?: any) => {
+            const result = await toolOf(testPlannerTools({ ...deps, ...(machine ? { live: machine } : {}) }, { ...request, ...over }, plannerState()), 'submit_plan').execute(none(cause));
+            expect(result.isError).toBe(true);
+            return result.output;
+        };
+        it.each(['needs_login', 'could_not_trace'])('never names the commands where there are none (%s)', async (cause) => {
+            expect(await sentBack(cause, { holdsAppSecret: true })).not.toContain('exec_on_base');
+            expect(await sentBack(cause, {})).not.toContain('exec_on_base');
+            expect(await sentBack(cause, {}, { ...live(), holdsAppSecret: true })).not.toContain('exec_on_base');
+            expect(await sentBack(cause, {}, { ...live(), closed: () => true })).not.toContain('exec_on_base');
+        });
+        it('names them where there are some', async () => {
+            expect(await sentBack('needs_login', { execLeft: 3 })).toContain('exec_on_base');
+            expect(await sentBack('needs_login', {}, live())).toContain('exec_on_base');
+        });
+        it('never names them once they are spent', async () => {
+            const state = { ...plannerState(), execs: TEST_PLANNER_LIMITS.liveCommands };
+            const result = await toolOf(testPlannerTools({ ...deps, live: live() }, request, state), 'submit_plan').execute(none('needs_login'));
+            expect(result.output).not.toContain('exec_on_base');
+        });
+        it('submits first only where base answers inside the round', () => {
+            const entries = { 'src/a.ts': [{ route: 'POST /a', file: 'src/r.ts', chain: ['src/a.ts', 'src/r.ts'], handlerCallsChangedFunction: 'yes' }] } as any;
+            const prompt = (over: any, mode?: any) => testPlannerPrompt({ repositoryName: 'r', baseSha: 'b', entries, request: { ...request, entryPoints: [{ id: 'unmapped:src/a.ts', kind: 'unmapped' }], ...over }, ...(mode ? { mode } : {}) });
+            const rounds = prompt({ holdsAppSecret: true });
+            expect(rounds).toContain('entryCandidates');
+            expect(rounds).not.toContain('Submit first');
+            expect(rounds).toContain('one finished plan');
+            expect(prompt({ holdsAppSecret: true }, 'secret')).toContain('Submit first a probe of the best candidate');
+            expect(prompt({ execLeft: 3 })).toContain('Your first exec_on_base call');
+            expect(prompt({}, 'live')).toContain('Your first exec_on_base call');
+        });
+        it.each([['none is left', { execLeft: 0 }], ['the last round is on', { execLeft: 3, round: RUN_PLAN_LIMITS.maxExecRounds }]])('never asks for a command when %s', (_what, over) => {
+            const entries = { 'src/a.ts': [{ route: 'POST /a', file: 'src/r.ts', chain: ['src/a.ts', 'src/r.ts'], handlerCallsChangedFunction: 'yes' }] } as any;
+            const prompt = testPlannerPrompt({ repositoryName: 'r', baseSha: 'b', entries, request: { ...request, entryPoints: [{ id: 'unmapped:src/a.ts', kind: 'unmapped' }], ...over } as any });
+            expect(prompt).toContain('entryCandidates');
+            expect(prompt).not.toContain('exec_on_base');
+        });
     });
 
     it('offers no command, no browser and no repository test when the app holds a secret, and still plays a submission', async () => {

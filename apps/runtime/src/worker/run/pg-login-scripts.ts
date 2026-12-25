@@ -27,8 +27,8 @@ export interface LoginScripts {
      * one and stays (the later verified script wins, never the later writer).
      */
     saveLearned(scope: LoginScope, recipeDigest: string, script: LearnedLogin, since?: Date): Promise<void>;
-    /** The cell could not read the account's credential (an account saved before its email moved to the vault): the script is fine, the account must be saved again. The screen shows it; the script stays in use. */
-    markUnavailable(scope: LoginScope, recipeDigest: string): Promise<void>;
+    /** The cell could not read the account's credential (an account saved before its email moved to the vault): the script is fine, the account must be saved again. The screen shows it; the script stays in use. `since`: as in markFailed. */
+    markUnavailable(scope: LoginScope, recipeDigest: string, since?: Date): Promise<void>;
     /**
      * A session opened with the stored script on both sides: any failure note on the learned row is over (an unreadable
      * credential, or a failure under another recipe digest), and the script counts as used (retention keeps a used script).
@@ -72,15 +72,17 @@ export class PgLoginScripts implements LoginScripts {
         );
     }
 
-    async markUnavailable(scope: LoginScope, recipeDigest: string): Promise<void> {
-        // A learned row keeps its state and script: only the note is added. With no row, a failed one records it.
+    async markUnavailable(scope: LoginScope, recipeDigest: string, since?: Date): Promise<void> {
+        // A learned row keeps its state and script: only the note is added. With no row, a failed one records it. A script verified after `since` was
+        // signed in with a credential that was read, so the older attempt's note is over.
         await this.pool.query(
             `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, state, failure_code, updated_at)
              VALUES ($1, $2, $3, $4, 'failed', 'credential_unavailable', now())
              ON CONFLICT (organization_id, environment_id, role) DO UPDATE
              SET failure_code = 'credential_unavailable', failure_step = NULL, updated_at = now()
-             WHERE runtime.runtime_login_scripts.state = 'learned' OR runtime.runtime_login_scripts.failure_code = 'credential_unavailable'`,
-            [scope.organizationId, scope.environmentId, scope.role, recipeDigest],
+             WHERE (runtime.runtime_login_scripts.state = 'learned' OR runtime.runtime_login_scripts.failure_code = 'credential_unavailable')
+               AND ($5::timestamptz IS NULL OR runtime.runtime_login_scripts.verified_at IS NULL OR runtime.runtime_login_scripts.verified_at <= $5::timestamptz)`,
+            [scope.organizationId, scope.environmentId, scope.role, recipeDigest, since ?? null],
         );
     }
 

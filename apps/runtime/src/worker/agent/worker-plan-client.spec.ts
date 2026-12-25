@@ -34,6 +34,7 @@ import { CanaryLeakError } from '../canary/canary';
 import { configureDegrade } from '../../shared/observability/degrade';
 import { CanaryGuardedRunPlanClient } from './http-run-plan';
 import { RuntimeAgent } from './runtime-agent';
+import { runRolesOf } from '../run/probe-roles';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 
 const plan = {
@@ -406,21 +407,23 @@ describe('worker-hosted planner through production gateway', () => {
         },
     );
     // Behavior: the checks refused part of a plan, the budget ended before the correction, and the Run threw the good probes away.
-    it.each([
+    describe.each([
+        ['budget', { code: 'llm_budget_exceeded', message: 'The LLM budget is spent', details: { scope: 'run', spent: 9, limit: 10 } }, LlmBudgetExceededError],
+        ["provider's quota", { code: 'llm_quota_exhausted', message: 'x', resetsAt: '2026-12-03T14:30:45.000Z' }, LlmProviderQuotaError],
+    ] as const)('a %s spent on the correction of a plan', (_what, spent, refusal) => it.each([
         ['keeps the valid probes of the refused submission', [plan.probes[0], { ...plan.probes[0], probe: { ...plan.probes[0].probe, purpose: undefined } }], 1],
-        ['ends on the budget when that submission holds no valid probe', [{ ...plan.probes[0], probe: { ...plan.probes[0].probe, purpose: undefined } }], 0],
-    ])('a budget spent on the correction of a plan %s', async (_label, probes, kept) => {
+        ['ends the Run when that submission holds no valid probe', [{ ...plan.probes[0], probe: { ...plan.probes[0].probe, purpose: undefined } }], 0],
+    ] as const)('%s', async (_label, probes, kept) => {
         const h = await fixture();
         script([{ tool: 'submit_plan', input: { ...plan, probes } }]);
         let turns = 0;
-        const spent = { code: 'llm_budget_exceeded', message: 'The LLM budget is spent', details: { scope: 'run', spent: 9, limit: 10 } };
         const fetch = async (url: string, init: RequestInit) =>
             url.endsWith('/model-turn') && ++turns > 1 ? new Response(JSON.stringify(spent), { status: 429, headers: { 'content-type': 'application/json' } }) : h.fetch(url, init);
         const planned = new WorkerRunPlanClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch: fetch as typeof h.fetch }).plan(h.call);
         if (kept) await expect(planned).resolves.toMatchObject({ status: 'planned', plan: { probes: [{ probe: { id: 'orders' } }] } });
-        else await expect(planned).rejects.toBeInstanceOf(LlmBudgetExceededError);
+        else await expect(planned).rejects.toBeInstanceOf(refusal);
         expect(turns).toBe(2);
-    });
+    }));
     it('forwards caller cancellation to an active model turn and preserves the cancellation reason', async () => {
         const h = await fixture(),
             controller = new AbortController();
@@ -990,6 +993,26 @@ describe('a planner that works on the running base machine', () => {
         expect(new Set(execs.map((e) => e.stepId)).size).toBe(3);
         expect(logged.filter((l) => l.msg === 'run.plan.step').map((l) => l.tool)).toEqual(['exec_on_base', 'exec_on_base', 'submit_plan', 'exec_on_base', 'challenge_plan', 'submit_plan']);
         expect(JSON.stringify(logged)).not.toContain('curl');
+    });
+
+    it('tells the model that commands are off once a submission used an account of the environment', async () => {
+        const h = await fixture();
+        const roles = runRolesOf(undefined, { admin: { service: 'api', header: 'X-Admin' } } as any)!;
+        roles.noteStartedHere('base');
+        const asAdmin = structuredClone(plan) as any;
+        asAdmin.probes[0].probe.spec.role = 'admin';
+        const calls = script([
+            { tool: 'exec_on_base', input: { commands: ['before'] } },
+            { tool: 'submit_plan', input: asAdmin },
+            { tool: 'exec_on_base', input: { commands: ['after'] } },
+            { tool: 'submit_plan', input: signedIn('proof-9@example.com') },
+        ]);
+        await agentOf(h, machine('ok')).plan({ ...agentInput(h), roles } as any);
+        expect(execs.map((e) => e.command).filter((c) => c === 'before' || c === 'after')).toEqual(['before']);
+        const [doubt, refused] = [calls[2], calls[3]].map((c) => JSON.stringify(c.prompt.at(-1)));
+        expect(doubt).toContain('raises a doubt');
+        expect(doubt).not.toContain('exec_on_base');
+        expect(refused).toContain('Commands and the browser are off');
     });
 
     it('plans again after a resume without the gateway or the machine answering from the first planning', async () => {

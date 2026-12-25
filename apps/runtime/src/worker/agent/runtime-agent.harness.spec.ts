@@ -595,7 +595,12 @@ describe('test accounts in a live rehearsal', () => {
 
 describe('what a live planner may run once an account of the environment is in use on base', () => {
     const http = (over: any = {}) => ({ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 1000, ...over.spec } }, ...(over.given ? { given: over.given } : {}) }) as any;
-    const accounts = () => runRolesOf(undefined, { admin: { service: 'app', header: 'X-Admin' } } as any, undefined, { member: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } } as any)!;
+    const declared = () => runRolesOf(undefined, { admin: { service: 'app', header: 'X-Admin' } } as any, undefined, { member: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } } as any)!;
+    const accounts = () => {
+        const roles = declared();
+        roles.noteStartedHere('base');
+        return roles;
+    };
     const request = { steps: [{ goto: '/' }], viewport: { width: 1280, height: 800 }, timeoutMs: 1_000 };
     async function live(act: (live: any, e: any, order: string[]) => Promise<void>, roles: any = accounts()) {
         const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
@@ -638,6 +643,30 @@ describe('what a live planner may run once an account of the environment is in u
         });
         expect(order).toEqual(['command ended', 'sign-in']);
         expect(e.execs.map((x: any) => x.command)).toEqual(['slow']);
+    });
+
+    it('a planning made again on the machine where the account was used starts with commands and the browser off', async () => {
+        const roles = accounts();
+        await live(async (l) => void (await l.rehearse([http({ spec: { role: 'admin' } })])), roles);
+        const { e } = await live(async (l) => {
+            expect(l.closed()).toBe(true);
+            // Told from the start, as where the app holds a secret: no text or tool offers a command.
+            expect(l.holdsAppSecret).toBe(true);
+            await l.exec(['after']);
+            await l.browse({ ...request, role: 'member' });
+            expect(await l.rehearse([http()])).toHaveLength(1);
+        }, roles);
+        expect(e.execs).toEqual([]);
+        expect(e.exploreBrowser).not.toHaveBeenCalled();
+    });
+
+    it('so does one in a process that did not start the machine: what ran there before is not known', async () => {
+        const unknown = runRolesOf(undefined, { admin: { service: 'app', header: 'X-Admin' } } as any)!;
+        const { e } = await live(async (l) => void (await l.exec(['after'])), unknown);
+        expect(e.execs).toEqual([]);
+        // With no account of the environment there is nothing to protect.
+        const none = await live(async (l) => void (await l.exec(['after'])), runRolesOf({ staff: { service: 'app', header: 'X-Staff', env: 'STAFF' } } as any)!);
+        expect(none.e.execs.map((x: any) => x.command)).toContain('after');
     });
 
     it('a plan that uses no account keeps its commands and its browser', async () => {

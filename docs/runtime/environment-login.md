@@ -58,7 +58,8 @@ sequenceDiagram
 2. **Learning.** When the plan's probes or given requests use an Email & Password account's role and no script is stored
    for the current recipe digest, the worker runs the login learner on the base claim after planning and before the
    replay (a live planner's rehearsal does it earlier, when a submission first uses the account: from then on the planner has no
-   command and no browser on base, and one under way ends first), with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
+   command and no browser on base, and one under way ends first; a process an earlier command left behind is not stopped, and a
+   planning made again on that machine starts without them), with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
    not learned, and a fork's or a bot's Run learns nothing (`learnUsedLogins` in `run-orchestrator.ts`). The learner is
    a model loop through the product's model-turn gateway (its own toolset, `runtime-login-v1`: the gateway refuses a
    planner tool in it and these tools anywhere else) with two tools:

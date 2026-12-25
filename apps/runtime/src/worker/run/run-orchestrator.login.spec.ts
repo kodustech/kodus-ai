@@ -109,12 +109,32 @@ describe('learned login in a Run', () => {
                 h.deps.loginScripts!.markUnavailable = async (s) => void unreadable.push(s.role);
                 const plan = h.deps.agent.plan.bind(h.deps.agent);
                 // The plan was told not to name the account again, and names it nowhere.
-                h.deps.agent.plan = async (input: any) => (input.roles.withholdSession('admin', failure), plan(input));
+                h.deps.agent.plan = async (input: any) => (input.roles.withholdSession('admin', { ...failure, at: new Date() }), plan(input));
             });
             return { marked: out.marked, unreadable };
         };
         it('is learned again by the next Run, though the plan dropped the account', async () => {
             expect(await dropped({ code: 'not_signed_in', step: 2 })).toEqual({ marked: [{ code: 'not_signed_in', step: 2 }], unreadable: [] });
+        });
+        it('never counts against a script another Run verified after the sign-in was tried', async () => {
+            let clock = 0;
+            let verified = Infinity;
+            const since: Array<number | undefined> = [];
+            await run(async () => undefined, ['fail'], undefined, {}, true, 'probe', (h) => {
+                h.deps.pastPlans = undefined;
+                h.deps.loginScripts!.databaseTime = async () => new Date(++clock);
+                h.deps.loginScripts!.markFailed = async (_s, _d, _f, at) => void since.push(at?.getTime());
+                const plan = h.deps.agent.plan.bind(h.deps.agent);
+                h.deps.agent.plan = async (input: any) => {
+                    const opened = await input.roles.ensureSession(h.deps.env, input.baseClaimId, 'admin', 'plan');
+                    input.roles.withholdSession('admin', opened);
+                    // The other Run learns while this one is still planning.
+                    verified = ++clock;
+                    return plan(input);
+                };
+            });
+            expect(since).toHaveLength(1);
+            expect(since[0]).toBeLessThan(verified);
         });
         it('notes a credential that could not be read', async () => {
             expect(await dropped({ code: 'credential_unavailable' })).toEqual({ marked: [], unreadable: ['admin'] });
@@ -287,5 +307,38 @@ describe('learned login in a Run', () => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, pr, true);
         expect(out.exploreClaims).toEqual([]);
         expect(out.sides).toEqual([]);
+    });
+});
+
+describe('what a planning knows of the accounts used on its base machine', () => {
+    it('nothing was used where this process started the machine; a resumed Run cannot tell', async () => {
+        const h = inMemoryRunDeps();
+        const req = shopRunRequest({ configuredLogins: logins });
+        const acquire = h.deps.env.acquire.bind(h.deps.env);
+        h.deps.env.acquire = async (...a: Parameters<typeof acquire>) => {
+            const c = await acquire(...a);
+            return 'claimId' in c ? { ...c, capabilities: { ...c.capabilities, environmentBindings: 'v1' as const, loginSessions: 'v1' as const } } : c;
+        };
+        const seen: unknown[] = [];
+        h.deps.agent = { plan: async (input: any) => (seen.push(input.roles.mayBeInUse(input.baseClaimId)), Promise.reject(new Error('stop here'))) } as never;
+        const record = new Map<string, unknown>();
+        const play = async (resumed: boolean) => {
+            // As DBOS: a recorded step answers from its record, and one that threw or never ended runs again.
+            h.deps.step = (async (name: string, fn: () => Promise<unknown>) => {
+                if (resumed && name.startsWith('acquire:') && record.has(name)) return structuredClone(record.get(name));
+                const out = await fn();
+                record.set(name, structuredClone(out));
+                return out;
+            }) as never;
+            await h.projection.upsert(req.runId, { runId: req.runId } as never).catch(() => undefined);
+            await runRuntimeRun(structuredClone(req), h.deps).catch(() => undefined);
+        };
+        await play(false);
+        const fresh = seen.splice(0);
+        await play(true);
+        expect(fresh.length).toBeGreaterThan(0);
+        expect(fresh.every((v) => v === false)).toBe(true);
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.every((v) => v === true)).toBe(true);
     });
 });

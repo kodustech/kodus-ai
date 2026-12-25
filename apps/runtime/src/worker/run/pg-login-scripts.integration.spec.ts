@@ -155,6 +155,21 @@ const scriptFor = (role: string, path = '/login') => ({
         await store.clearUnavailable(scope);
         expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
     });
+    it('an unreadable credential of an attempt that began before a newer script was verified leaves no note; a later attempt notes it', async () => {
+        const row = async () => (await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows;
+        const began = await store.databaseTime();
+        await tick();
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markUnavailable(scope, 'd1', began);
+        expect(await row()).toEqual([{ state: 'learned', failure_code: null }]);
+        await tick();
+        await store.markUnavailable(scope, 'd1', await store.databaseTime());
+        expect(await row()).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
+        // A failure of the sign-in itself still stands, whatever the time.
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 });
+        await store.markUnavailable(scope, 'd1', await store.databaseTime());
+        expect(await row()).toEqual([{ state: 'failed', failure_code: 'not_signed_in' }]);
+    });
     it('a session that began before a newer failure was noted leaves that note', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         const began = await store.databaseTime();
