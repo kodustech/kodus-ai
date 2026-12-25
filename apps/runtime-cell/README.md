@@ -103,7 +103,7 @@ The replay adapter is currently docker-gvisor and uses Playwright directly. Obsc
 
 `-browser-explore` is off by default. It requires docker-gvisor and a compatible pinned `-gvisor-browser-image`; startup checks the image's exploration protocol/version labels. Upgrade the product planner API before enabling it. The separate `browserExplore` hello capability does not follow from ordinary `browser` replay support.
 
-The cell accepts `browser.explore` only for an active base-side Runtime claim and a hub that negotiated the feature. A fresh runner executes at most ten closed CSS actions with local agent-browser/Chromium, returns a bounded redacted snapshot and selector candidates, then exits. It shares the claim's step/container resource limits. It never returns a replay `ProbeResult` or decides a verdict.
+The cell accepts `browser.explore` only for an active base-side Runtime claim and a hub that negotiated the feature. A fresh runner opens each path and reads the page with local agent-browser/Chromium, plays the other steps and counts a candidate's matches through Playwright as a replay does (at most ten closed CSS actions in all), returns a bounded redacted snapshot and selector candidates, then exits. It shares the claim's step/container resource limits. It never returns a replay `ProbeResult` or decides a verdict.
 
 A blocked navigation or failed native command ends that job; no daemon/session recovery is attempted. Redirects, WebSockets, service workers and iframe selector conversion are unsupported. No external browser provider, account, token or engine selection is exposed.
 
