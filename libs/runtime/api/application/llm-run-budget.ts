@@ -46,9 +46,22 @@ export async function liveRunFor(runs: RunProjectionReader, claims: RunTokenClai
     return run;
 }
 
-/** Who pays for the org's calls now; no resolver, or one that fails, is the managed model (its maximum is the safe one). */
+let missingPayerLogged = false;
+
+/**
+ * Who pays for the org's calls now; no resolver, or one that fails, is the
+ * managed model (its maximum is the safe one). A caller built without the
+ * resolver says so in the log, once.
+ */
 export async function llmPayerOf(payer: RuntimeLlmPayerResolver | undefined, organizationId: string): Promise<LlmPaidBy> {
-    return (await payer?.paidBy(organizationId).catch(() => 'kodus' as const)) ?? 'kodus';
+    if (!payer) {
+        if (!missingPayerLogged) {
+            missingPayerLogged = true;
+            logger.warn({ message: 'No Runtime LLM payer resolver is wired: every org gets the managed day maximum', context: 'RuntimeLlmBudget' });
+        }
+        return 'kodus';
+    }
+    return payer.paidBy(organizationId).catch(() => 'kodus' as const);
 }
 
 /**

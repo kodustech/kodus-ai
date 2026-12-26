@@ -9,6 +9,7 @@ import { LLM } from '@libs/llm/llm';
 import { LLM_TASK, type LlmTask } from '@libs/llm/llm-tasks';
 import type { ReasoningEffort } from '@libs/llm/reasoning-options';
 import { hasManagedModelKey } from '@libs/llm/managed-slot';
+import { isPlatformFundedProvider } from '@libs/llm/platform-funded-provider';
 import { createLogger } from '@libs/core/log/logger';
 import type { PermissionValidationService, ValidationResult } from '@libs/ee/shared/services/permissionValidation.service';
 
@@ -179,7 +180,8 @@ export class ByokRuntimeAgentRunnerFactory implements RuntimeAgentRunnerFactory 
 /**
  * Who pays for the org's Runtime calls, from the same slot the gateway and the
  * agent runner resolve (LLM_TASK.runtime of the org's BYOK, an org-wide
- * setting): a slot is the org's own key, none falls to the managed model. It
+ * setting): a slot is the org's own key, unless it or its fallback runs on
+ * Kodus credits (a platform-funded provider); none falls to the managed model. It
  * reads the slot only, without the permission gate (a refused org makes no
  * call to budget). A lookup that fails answers kodus: the managed maximum is
  * the safe one.
@@ -190,7 +192,8 @@ export const slotPayerResolver = (svc: Pick<PermissionValidationService, 'resolv
         async paidBy(organizationId) {
             try {
                 const slot = await svc.resolveTaskSlot({ organizationId } as Parameters<PermissionValidationService['resolveTaskSlot']>[0], LLM_TASK.runtime);
-                return slot ? 'customer' : 'kodus';
+                // A kodus credential (Kodus credits) resolves to a real slot but runs on Kodus's keys, and so does a fallback on one.
+                return slot && !isPlatformFundedProvider(slot.provider) && !isPlatformFundedProvider(slot.fallback?.provider) ? 'customer' : 'kodus';
             } catch (error) {
                 logger.warn({ message: 'Runtime LLM slot could not be read; the managed maximum applies', context: 'RuntimeLlmPayer', error: error instanceof Error ? error : undefined, metadata: { organizationId } });
                 return 'kodus';

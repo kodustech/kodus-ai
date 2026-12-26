@@ -87,6 +87,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
     assertProductionSecret('API_RUNTIME_EVIDENCE_SIGNING_SECRET', env.API_RUNTIME_EVIDENCE_SIGNING_SECRET, production);
     const evidenceStore = env.API_RUNTIME_EVIDENCE_STORE === 's3' ? 's3' : 'file';
     const perOrgPerDay = int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, 5_000_000);
+    const maxOrgPerDay = int(env.API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX, perOrgPerDay);
     return {
         a2aBaseUrl: env.API_RUNTIME_A2A_BASE_URL || undefined,
         runTokenSecret: env.API_RUNTIME_RUN_TOKEN_SECRET || undefined,
@@ -102,9 +103,9 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
             perPullRequest: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 3 * DEFAULT_MAX_TOKENS_PER_RUN),
             perOrgPerDay,
             // The most an org may set as its own day (Settings); unset, blank or malformed, the day above (an org may only lower it).
-            maxOrgPerDay: int(env.API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX, perOrgPerDay),
-            // The same for an org on its own key (it pays its provider); unset, the ceiling the API always took.
-            maxOrgPerDayOwnKey: int(env.API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY, 1_000_000_000_000),
+            maxOrgPerDay,
+            // The same for an org on its own key (it pays its provider); unset, blank or malformed, the managed one (a deploy changes nothing).
+            maxOrgPerDayOwnKey: int(env.API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY, maxOrgPerDay),
             // The recipe author reads up to RECIPE_AUTHOR_LIMITS.maxTokens (400k) per run; a setup may run it
             // three times (the first recipe and RUNTIME_SETUP_AUTHOR_REPAIRS rewrites after a failed build).
             perSetup: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000),
