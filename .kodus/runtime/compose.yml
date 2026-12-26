@@ -33,9 +33,6 @@ networks:
         driver: bridge
     shared-network: !override {}
 services:
-    web: !override
-        image: docker.io/library/busybox:stable
-        profiles: [runtime-cell-off]
     try: !override
         image: docker.io/library/busybox:stable
         profiles: [runtime-cell-off]
@@ -115,10 +112,11 @@ services:
             MONGO_INITDB_ROOT_PASSWORD: '123456'
             MONGO_INITDB_DATABASE: kodus_db
     # Memory: the cell refuses services whose declared limits add up past the
-    # environment's machine size (small, 4 GB, by default); the dev file asks
-    # 7 GB for these three. The caps below fit small with room for the
-    # databases, and each V8 heap stays under its cap so a process fails on
-    # its own heap limit instead of being OOM-killed.
+    # environment's machine size; the dev file asks 7 GB for these three. The
+    # caps below and the web app's add up to about 4.6 GB beside the
+    # databases, which needs the medium machine (about 13.5 GB usable), and
+    # each V8 heap stays under its cap so a process fails on its own heap
+    # limit instead of being OOM-killed.
     # The apps read preview.env through dotenv (`import 'dotenv/config'` in
     # each instrument.ts, the ormconfigs and the seed), which takes
     # DOTENV_CONFIG_PATH. What a compose file sets in `environment` still wins
@@ -130,7 +128,10 @@ services:
             target: api
             # .env.template's value: the build bakes it into
             # libs/ee/configs/environment/environment.ts.
-            args: !override [API_CLOUD_MODE=true]
+            # RUNTIME_COVERAGE_BUILD: one chunk per folder and source maps
+            # without the source text (webpack.config.js), so a Proof can
+            # count which changed lines ran.
+            args: !override [API_CLOUD_MODE=true, RUNTIME_COVERAGE_BUILD=true]
         image: kodus-ai-runtime-api:latest
         deploy:
             resources:
@@ -176,7 +177,7 @@ services:
         build:
             dockerfile: docker/Dockerfile
             target: worker
-            args: !override [API_CLOUD_MODE=true]
+            args: !override [API_CLOUD_MODE=true, RUNTIME_COVERAGE_BUILD=true]
         image: kodus-ai-runtime-worker:latest
         deploy:
             resources:
@@ -206,7 +207,7 @@ services:
         build:
             dockerfile: docker/Dockerfile
             target: webhooks
-            args: !override [API_CLOUD_MODE=true]
+            args: !override [API_CLOUD_MODE=true, RUNTIME_COVERAGE_BUILD=true]
         image: kodus-ai-runtime-webhooks:latest
         deploy:
             resources:
@@ -224,10 +225,93 @@ services:
             - RUN_SEEDS=false
         volumes: !override
             - preview_env:/run/preview:ro
+        # Through the test account's seed: `up --wait` returns, and the cell
+        # takes its data snapshot, only once the account exists.
         depends_on:
             preview-env:
                 condition: service_completed_successfully
+            proof-identity-team:
+                condition: service_completed_successfully
         healthcheck:
             test: ['CMD-SHELL', 'pgrep -f "dist/apps/webhooks/main.js" >/dev/null']
+    # The web app, from its production image (docker/Dockerfile.web, the
+    # self-hosted and QA image), not `next dev`: a page answers at once
+    # instead of compiling on its first visit. Its server talks to the API
+    # over the compose network; the browser only calls the web app's own
+    # /api/proxy routes. It reads preview.env with node --env-file: what is
+    # set here and in the image wins over the file.
+    web: !override
+        build:
+            context: .
+            dockerfile: docker/Dockerfile.web
+            target: production
+        image: kodus-ai-runtime-web:latest
+        deploy:
+            resources:
+                limits:
+                    memory: 1024M
+        command: ['node', '--env-file=/run/preview/preview.env', '--max-old-space-size=768', 'apps/web/server.js']
+        environment:
+            - WEB_HOSTNAME_API=kodus-api
+            - WEB_PORT_API=3001
+            - NEXT_TELEMETRY_DISABLED=1
+        ports: ['3000:3000']
+        networks: [kodus-backend-services]
+        volumes:
+            - preview_env:/run/preview:ro
+        depends_on:
+            kodus-api:
+                condition: service_healthy
+        healthcheck:
+            test: ['CMD', 'node', '-e', "fetch('http://localhost:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+            interval: 10s
+            timeout: 10s
+            retries: 3
+            start_period: 2m
+    # The test account a Proof signs in as (.kodus/runtime/seed-proof-identity.mjs):
+    # an organization owner made through the product's own sign-up, with
+    # onboarding marked done. The values are test-only and public on purpose:
+    # this environment lets anyone sign up, so they open nothing a sign-up
+    # would not, in a database that lives only in the cell. The planner reads
+    # how to sign in with them in .kodus/runtime-notes.md.
+    proof-identity:
+        image: docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
+        command: ['node', '/seed/seed-proof-identity.mjs']
+        environment:
+            - KODY_PROOF_EMAIL=kody-proof@kodus.test
+            - KODY_PROOF_PASSWORD=KodyProof-TestOnly-1
+            - KODY_PROOF_NAME=Kody Proof
+        networks: [kodus-backend-services]
+        volumes:
+            - ./.kodus/runtime/seed-proof-identity.mjs:/seed/seed-proof-identity.mjs:ro
+        deploy:
+            resources:
+                limits:
+                    memory: 128M
+        depends_on:
+            kodus-api:
+                condition: service_healthy
+    # The one step no route covers: the web app sends an organization whose
+    # team is not active to /setup, and only connecting a Git provider
+    # activates it (scripts/preview/seed-preview-org.ts does the same). It
+    # always exits 0, like the seed.
+    proof-identity-team:
+        image: docker.io/pgvector/pgvector:pg16
+        command:
+            - sh
+            - -c
+            - >-
+              PGPASSWORD=123456 psql -h db_postgres -U kodusdev -d kodus_db -v ON_ERROR_STOP=1 -c
+              "update teams set status = 'active' where status <> 'active' and organization_id in
+              (select organization_id from users where email = 'kody-proof@kodus.test')"
+              || echo 'proof-identity-team: the test account team stays inactive'
+        networks: [kodus-backend-services]
+        deploy:
+            resources:
+                limits:
+                    memory: 128M
+        depends_on:
+            proof-identity:
+                condition: service_completed_successfully
 volumes:
     preview_env:
