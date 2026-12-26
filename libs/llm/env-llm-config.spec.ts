@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { describeEnvLLMConfig } from './env-llm-config';
 
 describe('describeEnvLLMConfig', () => {
@@ -673,6 +676,42 @@ describe('describeEnvLLMConfig — declared provider (#1687)', () => {
             model: 'gpt-4o',
             providerId: 'openai_compatible',
             baseUrl: 'https://api.openai.com/v1',
+        });
+    });
+
+    it('counts a readable API_LLM_API_KEY_FILE as a key, and reports an unreadable one', () => {
+        const vars = {
+            API_LLM_PROVIDER_MODEL: 'some-model',
+            API_LLM_PROVIDER: 'openai_compatible',
+            API_LLM_BASE_URL: 'https://gateway.test/v1',
+        };
+        const dir = mkdtempSync(join(tmpdir(), 'llm-key-file-'));
+        const file = join(dir, 'token');
+        writeFileSync(file, 'secret-token');
+        try {
+            const described = describeEnvLLMConfig({
+                ...vars,
+                API_LLM_API_KEY_FILE: file,
+            } as any);
+            expect(described).toEqual({
+                configured: true,
+                model: 'some-model',
+                providerId: 'openai_compatible',
+                providerSource: 'declared',
+                baseUrl: 'https://gateway.test/v1',
+            });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+        expect(
+            describeEnvLLMConfig({
+                ...vars,
+                API_LLM_API_KEY_FILE: join(dir, 'never-there'),
+            } as any),
+        ).toMatchObject({
+            configured: false,
+            invalidReason:
+                'API_LLM_API_KEY_FILE points to a file that cannot be read (ENOENT), so it gives no key.',
         });
     });
 });

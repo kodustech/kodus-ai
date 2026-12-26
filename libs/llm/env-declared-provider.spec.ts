@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { KEY_FILE_PLACEHOLDER } from './api-key-file';
 import { resolveDeclaredEnvProvider } from './env-declared-provider';
 
 const env = (vars: Record<string, string>): NodeJS.ProcessEnv =>
@@ -52,6 +56,7 @@ describe('resolveDeclaredEnvProvider', () => {
 
     it.each([
         'API_LLM_API_KEY',
+        'API_LLM_API_KEY_FILE',
         'API_LLM_BASE_URL',
         'API_LLM_REASONING_EFFORT',
     ])(
@@ -400,5 +405,111 @@ describe('resolveDeclaredEnvProvider', () => {
         expect(result.warnings).toEqual([
             'API_LLM_BASE_URL ends with the endpoint the provider SDK adds itself; https://proxy.test/v1 is used.',
         ]);
+    });
+});
+
+describe('resolveDeclaredEnvProvider — API_LLM_API_KEY_FILE (#2933)', () => {
+    let dir: string;
+    let file: string;
+    beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'llm-key-file-'));
+        file = join(dir, 'token');
+        writeFileSync(file, 'secret-token\n');
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    const resolve = (vars: Record<string, string>) =>
+        resolveDeclaredEnvProvider(
+            env({
+                API_LLM_PROVIDER: 'openai_compatible',
+                API_LLM_BASE_URL: 'https://gateway.test/v1',
+                API_LLM_API_KEY_FILE: file,
+                ...vars,
+            }),
+        );
+
+    it.each(['openai', 'openai_compatible'])(
+        'carries the file and a placeholder for %s, never the token',
+        (provider) => {
+            const result = resolve({ API_LLM_PROVIDER: provider });
+            expect(result).toEqual({
+                kind: 'declared',
+                config: {
+                    provider,
+                    model: 'some-model',
+                    apiKey: KEY_FILE_PLACEHOLDER,
+                    apiKeyFile: file,
+                    baseURL: 'https://gateway.test/v1',
+                },
+                warnings: [],
+            });
+            expect(JSON.stringify(result)).not.toContain('secret-token');
+        },
+    );
+
+    it('uses API_LLM_API_KEY over the file, says so, and does not read the file', () => {
+        rmSync(file);
+        const result = resolve({ API_LLM_API_KEY: 'sk-explicit' });
+        expect(result.kind).toBe('declared');
+        if (result.kind !== 'declared') return;
+        expect(result.config.apiKey).toBe('sk-explicit');
+        expect(result.config.apiKeyFile).toBeUndefined();
+        expect(result.warnings).toEqual([
+            'API_LLM_API_KEY_FILE is ignored: API_LLM_API_KEY is also set and is used.',
+        ]);
+    });
+
+    it.each(['openai', 'openai_compatible'])(
+        'uses the file over API_OPEN_AI_API_KEY for %s, without a warning: it is also the embeddings key',
+        (provider) => {
+            const result = resolve({
+                API_LLM_PROVIDER: provider,
+                API_OPEN_AI_API_KEY: 'sk-embeddings',
+            });
+            expect(result).toMatchObject({
+                kind: 'declared',
+                config: { apiKey: KEY_FILE_PLACEHOLDER, apiKeyFile: file },
+                warnings: [],
+            });
+            expect(JSON.stringify(result)).not.toContain('sk-embeddings');
+        },
+    );
+
+    it.each([{}, { API_OPEN_AI_API_KEY: 'sk-embeddings' }])(
+        'is invalid when the file cannot be read, never falling back to another key (%j)',
+        (vars) => {
+            rmSync(file);
+            expect(resolve(vars as Record<string, string>)).toEqual({
+                kind: 'invalid',
+                reason: 'API_LLM_API_KEY_FILE points to a file that cannot be read (ENOENT), so it gives no key.',
+            });
+        },
+    );
+
+    it('names the file among the accepted keys when none is set', () => {
+        expect(resolve({ API_LLM_API_KEY_FILE: '' })).toEqual({
+            kind: 'invalid',
+            reason: 'API_LLM_PROVIDER=openai_compatible has no API key. Set API_LLM_API_KEY or API_LLM_API_KEY_FILE or API_OPEN_AI_API_KEY.',
+        });
+    });
+
+    it.each([
+        'anthropic',
+        'anthropic_compatible',
+        'google_gemini',
+        'google_vertex',
+    ])('is invalid for %s, even next to a key', (provider) => {
+        expect(
+            resolveDeclaredEnvProvider(
+                env({
+                    API_LLM_PROVIDER: provider,
+                    API_LLM_API_KEY: 'k',
+                    API_LLM_API_KEY_FILE: file,
+                }),
+            ),
+        ).toEqual({
+            kind: 'invalid',
+            reason: `API_LLM_API_KEY_FILE is not supported for API_LLM_PROVIDER=${provider}.`,
+        });
     });
 });
