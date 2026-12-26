@@ -56,10 +56,11 @@ type CompactStats struct {
 
 // KeptWhy is why a pass left coverage files as written: no start marker for
 // the pid, younger than minAge (or dated in the future), past the pass's
-// bounds, unreadable, not plain V8 coverage (or half written), or a script
-// of another length or source map than the ones already folded.
+// bounds, unreadable, not plain V8 coverage (or half written), a script of
+// another length or source map than the ones already folded, or a later
+// flush (a script without its top-level function, so of no known length).
 type KeptWhy struct {
-	NoStart, Young, Bound, Unreadable, Unparsed, Conflict int
+	NoStart, Young, Bound, Unreadable, Unparsed, Conflict, Partial int
 }
 
 // interval is [a, b) in UTF-16 units of a script.
@@ -173,7 +174,12 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 			st.Why.Unreadable++
 			continue
 		}
-		local, ok := scriptsOf(raw)
+		local, ok, partial := scriptsOf(raw)
+		if partial {
+			st.Kept++
+			st.Why.Partial++
+			continue
+		}
 		if !ok {
 			st.Kept++
 			st.Why.Unparsed++
@@ -286,27 +292,35 @@ func pidOf(name, prefix string) string {
 
 // scriptsOf reads one coverage file as the scripts it ran, by URL; ok is
 // false for anything that is not plain V8 coverage the merge reproduces.
-func scriptsOf(raw []byte) (map[string]*scriptAcc, bool) {
+// partial: a script lists no top-level function (a process's later flush,
+// exercised fitsTheScript), so its widest range is not its length and the
+// merge, which writes each script with a top-level range, would give it a
+// wrong one; the file stays as written. A process flushes again only at a
+// count or a reset, so these are a few files a Run.
+func scriptsOf(raw []byte) (out map[string]*scriptAcc, ok, partial bool) {
 	var f struct {
 		Result         []exercised.Script         `json:"result"`
 		SourceMapCache map[string]json.RawMessage `json:"source-map-cache"`
 	}
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	out := map[string]*scriptAcc{}
+	out = map[string]*scriptAcc{}
 	var scratch []bool
 	for _, s := range f.Result {
 		size, err := exercised.ScriptSize(s.Functions)
 		if err != nil {
-			return nil, false // coverage no V8 writes
+			return nil, false, false // coverage no V8 writes
 		}
 		if size > exercised.MaxScriptUnits {
 			continue // the reader paints none of it
 		}
+		if len(s.Functions) > 0 && !exercised.HasTopLevel(s.Functions, size) {
+			return nil, false, true
+		}
 		smc := f.SourceMapCache[s.URL]
 		if prev := out[s.URL]; prev != nil && (prev.size != size || !bytes.Equal(prev.smc, smc)) {
-			return nil, false
+			return nil, false, false
 		}
 		ran := ranOf(s.Functions, size, &scratch)
 		if prev := out[s.URL]; prev != nil {
@@ -315,7 +329,7 @@ func scriptsOf(raw []byte) (map[string]*scriptAcc, bool) {
 		}
 		out[s.URL] = &scriptAcc{size: size, ran: ran, smc: smc}
 	}
-	return out, true
+	return out, true, false
 }
 
 // fits: every script of local can join acc, the same length and the same

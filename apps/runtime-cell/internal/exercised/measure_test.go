@@ -165,3 +165,25 @@ func TestALaterFlushWithoutTheTopLevelFunctionIsMeasured(t *testing.T) {
 		t.Fatalf("lines shorter than a later flush's range: got %+v, want none run (Untrusted)", got[0])
 	}
 }
+
+// A plain script's later flush (no source map) has no top-level range
+// either: its widest range is a bound on the file's length, not the length.
+// Painted over the checkout's file when the file holds it; a file shorter
+// than what V8 ran is another file and stays unmapped.
+func TestAPlainLaterFlushIsMeasured(t *testing.T) {
+	later := func() *Coverage {
+		cov := load(t, "coverage-plain.json")
+		never := cov.Result[0].Functions[2] // [37,89): ran since the last flush
+		never.Ranges[0].Count = 3
+		cov.Result[0].Functions = []Function{never}
+		return cov
+	}
+	files := []File{{Path: "src/plain.js", Lines: []int{2, 6, 7}}}
+	if got := Measure(files, []*Coverage{later()}, fromTestdata); got[0] != (Result{Path: "src/plain.js", Changed: 3, Exercised: 2, Measured: true}) {
+		t.Fatalf("a later flush: got %+v, want lines 6 and 7 run", got[0])
+	}
+	short := func(string) ([]byte, error) { return []byte("function a() {}\n"), nil }
+	if got := Measure(files, []*Coverage{later()}, short); got[0].Measured || got[0].Reason != ReasonUnmappedSource {
+		t.Fatalf("a file shorter than the flush: got %+v, want unmapped", got[0])
+	}
+}

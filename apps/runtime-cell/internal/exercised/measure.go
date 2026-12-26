@@ -304,12 +304,15 @@ func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	// A script's top-level range spans its whole source, so a script of
 	// another length is another file with the same path (a service of
 	// another repository, a different build), never painted over this one.
+	// A later flush lists no top-level range (fitsTheScript): its widest
+	// range is only a bound, and a file shorter than it is another file.
 	t := m.text(i)
-	if t.err != nil || len(t.units) != size {
+	whole := hasTopLevel(script.Functions, size)
+	if t.err != nil || (whole && len(t.units) != size) || len(t.units) < size {
 		m.broken[i] = true
 		return nil //nolint:nilerr // a text that does not read is marked broken, not a failed answer
 	}
-	counted, err := m.paintScript(script.Functions, size)
+	counted, err := m.paintScript(script.Functions, len(t.units))
 	if err != nil {
 		return err
 	}
@@ -404,6 +407,11 @@ func hasTopLevel(functions []Function, size int) bool {
 // ScriptSize is scriptSize for a package that merges coverage files
 // (agent/coverage): the script's length, or ErrUntrusted.
 func ScriptSize(functions []Function) (int, error) { return scriptSize(functions) }
+
+// HasTopLevel is hasTopLevel for a package that merges coverage files: a
+// script without its top-level function is a later flush, whose size is
+// only a bound.
+func HasTopLevel(functions []Function, size int) bool { return hasTopLevel(functions, size) }
 
 // paintScript says, per UTF-16 unit of a script of size units (checked by
 // scriptSize), whether its innermost range ran: wider ranges first,

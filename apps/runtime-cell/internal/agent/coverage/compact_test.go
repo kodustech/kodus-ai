@@ -571,3 +571,51 @@ func TestAFullMountThatNothingFoldsSaysWhy(t *testing.T) {
 		t.Fatalf("reason not named: %s", logs.String())
 	}
 }
+
+// A process's later flush (v8.takeCoverage resets the counters) lists only
+// what ran since, often without the script's top-level function, so its
+// widest range is not the script's length. Folded beside another process's
+// file, it would be written with a top-level range of that wrong length,
+// and the reader would refuse the whole answer. It stays as written, and
+// the count after the compaction is the count before it.
+func TestCompactLeavesALaterFlushAsWrittenAndItStillCounts(t *testing.T) {
+	dir := t.TempDir()
+	typed := string(fixture(t, "coverage-typed.json"))
+	later := strings.Replace(typed, `{
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 255,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+`, "", 1)
+	if later == typed {
+		t.Fatal("the fixture's top-level function was not removed")
+	}
+	if err := writeAsStarted(dir, "coverage-1-1700000000000-1.json", []byte(later)); err != nil {
+		t.Fatal(err)
+	}
+	writeProcess(t, dir, 2, string(fixture(t, "coverage-plain.json")))
+	writeProcess(t, dir, 3, flipped(t))
+	want, err := answerOf(t, dir, "src/typed.ts", 2)
+	if err != nil || want != (exercised.Result{Path: "src/typed.ts", Changed: 1, Exercised: 1, Measured: true}) {
+		t.Fatalf("before: %+v %v, want its line run", want, err)
+	}
+	st, err := Compact(context.Background(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Merged != 2 || st.Why.Partial != 1 {
+		t.Fatalf("stats %+v, want the two whole files merged and the later flush kept", st)
+	}
+	if got, err := answerOf(t, dir, "src/typed.ts", 2); err != nil || got != want {
+		t.Fatalf("after: %+v %v, want %+v", got, err, want)
+	}
+	if got, err := answerOf(t, dir, "src/plain.js", 2, 6, 7); err != nil || !got.Measured || got.Exercised != 3 {
+		t.Fatalf("plain after: %+v %v, want 3 of 3", got, err)
+	}
+}
