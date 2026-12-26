@@ -33,6 +33,17 @@ describe('given requests (probe-given.ts)', () => {
         expect(givenProblem([{ method: 'POST', path: '/api/products', body: '{}', capture: { product_id: '$.id' } }], probe())).toContain('Content-Type');
     });
 
+    it('refuse a capture path that names the answer as $.json, with the path that reads it: the path starts at the JSON body', () => {
+        const prefixed = givenProblem([{ ...createProduct[0], capture: { product_id: '$.json.data.id' } }], probe());
+        expect(prefixed).toBe('given[0].capture.product_id: "$.json.data.id" reads a key named json; a capture path starts at the answer\'s JSON body, so write "$.data.id"');
+        expect(givenProblem([{ ...createProduct[0], capture: { product_id: '$.json' } }], probe())).toContain('starts at the answer\'s JSON body');
+        // The same path read the way the prompt shows it does capture: the refusal is exactly the miss it prevents.
+        expect(captureFrom({ ...createProduct[0], capture: { product_id: '$.json.data.id' } }, '{"data":{"id":"p1"}}')).toEqual({ missing: 'product_id' });
+        expect(captureFrom({ ...createProduct[0], capture: { product_id: '$.data.id' } }, '{"data":{"id":"p1"}}')).toEqual({ vars: { product_id: 'p1' } });
+        // A key that only starts with json is a key like any other.
+        expect(givenProblem([{ ...createProduct[0], capture: { product_id: '$.jsonId' } }], probe())).toBeUndefined();
+    });
+
     it('refuse given requests before a probe that is not http', () => {
         const browser: Probe = { ...probe(), spec: { kind: 'browser', steps: [{ goto: '/' }, { screenshot: 'home' }], viewport: { width: 800, height: 600 }, timeoutMs: 10_000 } };
         expect(givenProblem(createProduct, browser)).toContain('http probe only');

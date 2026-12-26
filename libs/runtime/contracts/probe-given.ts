@@ -108,7 +108,10 @@ export function givenProblem(given: Given, probe: Probe): string | undefined {
         if (unknown) return `given[${i}] uses {{${unknown}}} before a given request captures it`;
         if (r.body && !hasContentType(r.headers)) return `given[${i}]: a nonempty body requires one explicit nonempty Content-Type header`;
         for (const [name, path] of Object.entries(r.capture ?? {})) {
-            if (!parseJsonPath(path)) return `given[${i}].capture.${name}: "${path}" is not a JSON path like $.id or $.data.items[0].id`;
+            const segments = parseJsonPath(path);
+            if (!segments) return `given[${i}].capture.${name}: "${path}" is not a JSON path like $.id or $.data.items[0].id`;
+            // The prompt once wrote the path as "$.json.path" and planners took json for a key: no answer has one, so it never captured.
+            if (segments[0] === 'json') return `given[${i}].capture.${name}: "${path}" reads a key named json; a capture path starts at the answer's JSON body, so write "$${path.slice('$.json'.length)}"`;
             known.add(name);
             captures++;
         }
