@@ -47,7 +47,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-24.4';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-26.2';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -435,8 +435,12 @@ export const tokensForSteps = (next: number, steps: number, growth: number): num
 export const CHALLENGE_PLAN_TOKENS = 10_000;
 export const challengeTurnTokens = (diff: string): number => Math.ceil((diff.length + PLAN_CHALLENGER_PROMPT.length) / CHARS_PER_TOKEN) + CHALLENGE_PLAN_TOKENS;
 
-/** The reader's reply: at most PLAN_CHALLENGE_LIMITS.gaps gaps of PLAN_CHALLENGE_LIMITS.chars, in JSON, with room for a model that writes more. */
-export const CHALLENGE_REPLY_TOKENS = 2_000;
+/**
+ * The reader's reply, reserved by the one rule and set as its turn's output cap (maxOutputTokens), so it cannot spend past
+ * what was kept: at most PLAN_CHALLENGE_LIMITS.gaps gaps of PLAN_CHALLENGE_LIMITS.chars in JSON, and room for a model's
+ * reasoning, which the providers count as output. A reply cut there is not JSON: the plan stands (`not_json`).
+ */
+export const CHALLENGE_REPLY_TOKENS = 4_000;
 
 /** The second reader's turn for the prompt it is about to be sent (planChallengePrompt): what asking it costs. */
 export const challengeTurnTokensOf = (prompt: string): number => Math.ceil((prompt.length + PLAN_CHALLENGER_PROMPT.length) / CHARS_PER_TOKEN) + CHALLENGE_REPLY_TOKENS;
@@ -1242,7 +1246,7 @@ export async function planTests(
         const turnFailure = (): ChallengeFailure => (timeout.aborted ? 'timed_out' : 'turn_failed');
         try {
             const read = await deps.runner.run(
-                { id: `${TEST_PLANNER_AGENT_ID}-challenger`, agentName: 'RuntimePlanChallenger', runName: 'runtime.plan.challenge', systemPrompt: PLAN_CHALLENGER_PROMPT, tools: new InMemoryToolRegistry([]), policies: [], maxSteps: 1 },
+                { id: `${TEST_PLANNER_AGENT_ID}-challenger`, agentName: 'RuntimePlanChallenger', runName: 'runtime.plan.challenge', systemPrompt: PLAN_CHALLENGER_PROMPT, tools: new InMemoryToolRegistry([]), policies: [], maxSteps: 1, maxOutputTokens: CHALLENGE_REPLY_TOKENS },
                 { prompt: planChallengePrompt(input.request, plan, answers) },
                 { runId: input.runId, signal: AbortSignal.any([timeout, ...(input.signal ? [input.signal] : [])]) },
             );

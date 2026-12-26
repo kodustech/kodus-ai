@@ -16,8 +16,8 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS, TestPlannerStopPolicy, challengeTurnTokens, challengeTurnTokensOf } from './test-planner.agent';
-import { planChallengePrompt } from './plan-challenger';
+import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS, TestPlannerStopPolicy, challengeTurnTokens, challengeTurnTokensOf, CHALLENGE_REPLY_TOKENS } from './test-planner.agent';
+import { planChallengePrompt, PLAN_CHALLENGER_PROMPT } from './plan-challenger';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -1378,10 +1378,12 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         /** What submit_plan answers `left` steps before the end, as the harness runs it: every policy first, then the step's tool. */
         const submitted = async (left: number, answers: any[], what: any = plan, cap: { maxTokens?: number; onTool?: jest.Mock } = {}) => {
             const asked: string[] = [];
+            const caps: unknown[] = [];
             let output = '';
             const runner = { run: async (spec: any) => {
                 if (spec.id.endsWith('-challenger')) {
                     asked.push(spec.id);
+                    caps.push(spec.maxOutputTokens);
                     return { status: 'completed', steps: [], usage: {} };
                 }
                 for (const policy of spec.policies) policy.prepareStep?.({ stepNumber: spec.maxSteps - left, maxSteps: spec.maxSteps, steps: [], messages: [] });
@@ -1389,18 +1391,23 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                 return { status: 'max_steps', steps: [], trace: [], usage: {} };
             } } as any;
             await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => answers) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request, ...cap } as any);
-            return { output, asked: asked.length };
+            return { output, asked: asked.length, caps };
         };
         const doubt = [{ probeId: 'orders', request: 'POST /orders', status: 404, doubts: ['base answered 404'] }];
 
         it('asks the second reader while a step is left to use its answer, never in the last one', async () => {
             expect((await submitted(5, [])).asked).toBe(1);
-            expect(await submitted(2, [])).toEqual({ output: 'Accepted.', asked: 1 });
-            expect(await submitted(1, [])).toEqual({ output: 'Accepted.', asked: 0 });
+            expect(await submitted(2, [])).toMatchObject({ output: 'Accepted.', asked: 1 });
+            expect(await submitted(1, [])).toMatchObject({ output: 'Accepted.', asked: 0 });
         });
         it('asks the second reader whenever the stop policy finds room for its turn and the fix, with no other floor', async () => {
             // 50k tokens left: the policy's projection of the turn and the fix fits, under the 60k the reader once also asked for.
             expect((await submitted(5, [], plan, { maxTokens: 50_000 })).asked).toBe(1);
+        });
+        it("caps the reader's reply at what the one rule kept for it: a model that reasons at length cannot spend past it", async () => {
+            const { caps } = await submitted(5, [], plan, { maxTokens: 50_000 });
+            expect(caps).toEqual([CHALLENGE_REPLY_TOKENS]);
+            expect(challengeTurnTokensOf('')).toBe(Math.ceil(PLAN_CHALLENGER_PROMPT.length / 3) + CHALLENGE_REPLY_TOKENS);
         });
         it("counts the reader's turn from the prompt it would get: long answers from base that leave no room skip it", async () => {
             // The same 50k, but base answered with long bodies: the reader's prompt alone is past what is left after the fix.
