@@ -3456,12 +3456,21 @@ export class BitbucketDataCenterService implements Omit<
                 `/projects/${repoConfig.workspaceId}/repos/${repoConfig.name}/pull-requests/${prNumber}/comments/${commentId}`,
             );
 
+            const update: Record<string, unknown> = {
+                state: 'RESOLVED',
+                version: commentRes.data.version,
+            };
+            // The pull request UI decides whether a thread is resolved from
+            // `threadResolved`, which its Resolve button sets; `state` alone
+            // leaves Kody's own resolve showing as open (#3018). Servers that
+            // answer without the field get the `state` update only.
+            if ('threadResolved' in commentRes.data) {
+                update.threadResolved = true;
+            }
+
             const response = await axiosClient.put(
                 `/projects/${repoConfig.workspaceId}/repos/${repoConfig.name}/pull-requests/${prNumber}/comments/${commentId}`,
-                {
-                    state: 'RESOLVED',
-                    version: commentRes.data.version,
-                },
+                update,
             );
 
             return response.data;
