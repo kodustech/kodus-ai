@@ -143,3 +143,24 @@ func TestAWholeFlushPastMaxScriptUnitsGivesNoLength(t *testing.T) {
 		t.Fatalf("a whole flush of %d units gave the length %d", MaxScriptUnits+1, n)
 	}
 }
+
+// An ended ctx stops Answer before it reads a file: a count whose wait
+// expired (coverage.Counter, without the mapping slot) never holds the
+// directory's coverage. The file here cannot be read, so only a check
+// before the read answers coverage_too_large.
+func TestAnswerReadsNothingOnceCtxEnded(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "coverage-7-1700000000000-0.json"), []byte("{}"), 0); err != nil {
+		t.Fatal(err)
+	}
+	started(t, dir, 7)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := Answer(ctx, []File{{Path: "src/plain.js", Lines: []int{2}}}, dir, fromTestdata)
+	if !errors.Is(err, ErrCoverageTooLarge) || got[0].Reason != ReasonCoverageTooLarge {
+		t.Fatalf("got %+v %v, want coverage_too_large before any read", got[0], err)
+	}
+}

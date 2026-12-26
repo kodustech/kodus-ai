@@ -58,6 +58,11 @@ func Answer(ctx context.Context, files []File, dir string, read Source) ([]Resul
 		if !starts[pidOf(n, "coverage-")] {
 			continue // no process the preload started wrote it
 		}
+		// An ended ctx reads nothing more: a count whose wait expired runs
+		// without the cell's mapping slot (coverage.Counter).
+		if err := ctx.Err(); err != nil {
+			return m.failed(ErrBudget), errors.Join(ErrCoverageTooLarge, ErrBudget, err)
+		}
 		raw, err := readBounded(filepath.Join(dir, n), left)
 		if err != nil {
 			if errors.Is(err, ErrCoverageTooLarge) {
