@@ -129,6 +129,56 @@ export function astStatusesParams(
     return [team.platform, team.repositories.map((repo) => repo.id)];
 }
 
+/**
+ * Repositories the Git events of the window named, read from the provider
+ * payload the webhooks service queued (GitHub/Forgejo `repository.id`,
+ * GitLab `project.id`, Azure `resource.repository.id`, Bitbucket
+ * `repository.uuid`). Reads one row past WEBHOOK_EVENTS_CAP to detect
+ * truncation without an unbounded scan.
+ */
+export const DELIVERED_EVENTS_SQL = `SELECT COUNT(*)::int AS count,
+                COALESCE(ARRAY_REMOVE(ARRAY_AGG(DISTINCT repo), NULL), ARRAY[]::text[]) AS repos
+           FROM (SELECT COALESCE(payload->'repository'->>'id',
+                                 payload->'project'->>'id',
+                                 payload->'resource'->'repository'->>'id',
+                                 payload->'repository'->>'uuid') AS repo
+                   FROM kodus_workflow.workflow_jobs
+                  WHERE "workflowType" = 'WEBHOOK_PROCESSING'
+                    AND "updatedAt" > now() - make_interval(days => $2)
+                    AND "createdAt" > now() - make_interval(days => $2)
+                    AND metadata->>'platformType' = $1
+                  ORDER BY "updatedAt" DESC
+                  LIMIT $3) recent`;
+
+export function deliveredEventsParams(
+    team: Pick<DoctorTeam, 'platform'>,
+): unknown[] {
+    return [team.platform, RECENT_DAYS, WEBHOOK_EVENTS_CAP + 1];
+}
+
+export function toDeliveredEvents(row?: {
+    count?: unknown;
+    repos?: unknown;
+}): DeliveredEvents {
+    if (
+        !row ||
+        typeof row.count !== 'number' ||
+        !Number.isInteger(row.count) ||
+        row.count < 0 ||
+        !Array.isArray(row.repos) ||
+        !row.repos.every(
+            (id) => typeof id === 'string' || typeof id === 'number',
+        )
+    ) {
+        throw new Error('Malformed deliveredEvents query result');
+    }
+    return {
+        platformEvents: Math.min(row.count, WEBHOOK_EVENTS_CAP),
+        repositoryIds: new Set<string>(row.repos.map((id) => String(id))),
+        truncated: row.count > WEBHOOK_EVENTS_CAP,
+    };
+}
+
 @Injectable()
 export class SelfHostedDoctorService {
     private readonly logger = createLogger(SelfHostedDoctorService.name);
@@ -457,35 +507,12 @@ export class SelfHostedDoctorService {
         };
     }
 
-    /**
-     * Repositories the Git events of the window named, read from the provider
-     * payload the webhooks service queued (GitHub/Forgejo `repository.id`,
-     * GitLab `project.id`, Azure `resource.repository.id`, Bitbucket
-     * `repository.uuid`). Same window and cap as recentGitEvents.
-     */
     private async deliveredEvents(team: DoctorTeam): Promise<DeliveredEvents> {
         const [row] = await this.dataSource.query(
-            `SELECT COUNT(*)::int AS count,
-                    ARRAY_REMOVE(ARRAY_AGG(DISTINCT repo), NULL) AS repos
-               FROM (SELECT COALESCE(payload->'repository'->>'id',
-                                     payload->'project'->>'id',
-                                     payload->'resource'->'repository'->>'id',
-                                     payload->'repository'->>'uuid') AS repo
-                       FROM kodus_workflow.workflow_jobs
-                      WHERE "workflowType" = 'WEBHOOK_PROCESSING'
-                        AND "updatedAt" > now() - make_interval(days => $2)
-                        AND "createdAt" > now() - make_interval(days => $2)
-                        AND metadata->>'platformType' = $1
-                      ORDER BY "updatedAt" DESC
-                      LIMIT $3) recent`,
-            [team.platform, RECENT_DAYS, WEBHOOK_EVENTS_CAP],
+            DELIVERED_EVENTS_SQL,
+            deliveredEventsParams(team),
         );
-        return {
-            platformEvents: row?.count ?? 0,
-            repositoryIds: new Set<string>(
-                (row?.repos ?? []).map((id: unknown) => String(id)),
-            ),
-        };
+        return toDeliveredEvents(row);
     }
 
     /** Pull requests of the repository where Kody posted a comment in the window. */

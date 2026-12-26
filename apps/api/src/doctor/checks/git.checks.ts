@@ -55,6 +55,8 @@ export interface DeliveredEvents {
     platformEvents: number;
     /** Repositories (provider ids) those events named. */
     repositoryIds: Set<string>;
+    /** True when the window held more than WEBHOOK_EVENTS_CAP events. */
+    truncated?: boolean;
 }
 
 export interface GitDeps {
@@ -105,6 +107,7 @@ function names(repos: string[]): string {
 const NO_EVENTS: DeliveredEvents = {
     platformEvents: 0,
     repositoryIds: new Set(),
+    truncated: false,
 };
 
 /** Token can read, can write, and a hook delivers events, per selected repo. */
@@ -165,6 +168,10 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                 const hookUncovered: string[] = [];
                 /** GitHub App install that delivered nothing in the window. */
                 const appSilent: string[] = [];
+                /** GitHub App repos without a matching repo id in the recent event sample. */
+                const appUncovered: string[] = [];
+                /** GitHub App repos not seen because the platform event sample hit WEBHOOK_EVENTS_CAP. */
+                const appSampledOut: string[] = [];
                 /** No hook seen, and the received events could not be read. */
                 const hookUnreadable: string[] = [];
                 /** GitHub App install whose delivery could not be measured. */
@@ -223,9 +230,13 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                             ? hookUncovered
                             : hookMissing
                         ).push(repo.name);
-                    } else if (d.hook === 'app-level') {
+                    } else if (d.hook === 'app-level' && !deliveredHere) {
                         if (!delivered!.platformEvents) {
                             appSilent.push(repo.name);
+                        } else if (delivered!.truncated) {
+                            appSampledOut.push(repo.name);
+                        } else {
+                            appUncovered.push(repo.name);
                         }
                     } else if (d.hook === 'unknown' && !deliveredHere) {
                         unverified.hook.push(repo.name);
@@ -358,6 +369,26 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         blocking: true,
                     });
                 }
+                if (appSampledOut.length) {
+                    results.push({
+                        check: 'git.webhook',
+                        status: 'unknown',
+                        scope,
+                        title: `Could not confirm GitHub App delivery for ${names(appSampledOut)} in the newest ${WEBHOOK_EVENTS_CAP} ${git} events (sample capped; older events were not checked).`,
+                        fix: `Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app's webhook URL (${webhookUrl}) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.`,
+                        blocking: false,
+                    });
+                }
+                if (appUncovered.length) {
+                    results.push({
+                        check: 'git.webhook',
+                        status: 'unknown',
+                        scope,
+                        title: `Could not confirm GitHub App delivery for ${names(appUncovered)}. The recent sample of ${git} events showed no matching repository ID.`,
+                        fix: `Fine if no pull request was opened there recently. Otherwise open a pull request to confirm, or check the app's webhook URL (${webhookUrl}) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.`,
+                        blocking: true,
+                    });
+                }
                 if (appSilent.length) {
                     results.push({
                         check: 'git.webhook',
@@ -444,6 +475,8 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                             hookUncovered,
                             hookUnreadable,
                             appUnreadable,
+                            appSampledOut,
+                            appUncovered,
                             appSilent,
                             unverified.hook,
                         ),
