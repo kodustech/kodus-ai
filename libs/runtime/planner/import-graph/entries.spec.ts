@@ -405,6 +405,8 @@ describe('entries reaching a changed function', () => {
             const known = new Set(others.map((n) => `GET /parameters/${camel(n)}`));
             expect(rest.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
         };
+        /** The old answer: every `execute()` caller says yes, and the cut keeps the first ones by route. */
+        const OLD_ANSWER = ['createParameter', 'deleteParameter', 'downloadConfig', 'findParameter', 'getDefaults', 'getScopes', 'listLabels', 'previewSummary'].map((n) => [`GET /parameters/${n}`, 'yes']);
         const run = async (ctrl: string) => {
             const files = app(ctrl);
             const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: changed }) }, [target], [target], () => lines(changed, 'trim()'));
@@ -455,8 +457,7 @@ describe('entries reaching a changed function', () => {
         ])('a handler that %s puts its class on the old answer: every execute() caller answers yes', async (_, body) => {
             const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', body, '    }'];
             const got = await run(controller(extra));
-            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
-            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+            expect(got).toEqual(OLD_ANSWER);
         });
 
         it.each([
@@ -467,9 +468,23 @@ describe('entries reaching a changed function', () => {
         ])('an alias made %s cannot be followed: every execute() caller keeps the old answer', async (_, alias) => {
             const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
             const got = await run(alias(controller(extra)));
-            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
             // Every handler answers yes (the old answer), so none is cut for a certain no.
-            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+            expect(got).toEqual(OLD_ANSWER);
+        });
+
+        it('an alias the constructor overwrites holds its last value only: its handler answers no for the first', async () => {
+            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
+            const ctrl = controller(extra).replace('    ) {}', '    ) {\n        this.settings = this.updateReviewSettingsUseCase;\n        this.settings = this.findParameterUseCase;\n    }');
+            const got = await run(ctrl);
+            expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
+            expect(got.slice(1).filter(([, calls]) => calls !== 'no')).toEqual([]);
+        });
+
+        it('a property the constructor assigns to itself many times stays one name', async () => {
+            const ctrl = controller().replace('    ) {}', `    ) {\n${'        this.updateReviewSettingsUseCase = this.updateReviewSettingsUseCase;\n'.repeat(64)}    }`);
+            const got = await run(ctrl);
+            expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
+            expectOthers(got.slice(1), 'no', 1);
         });
 
         // Any read of an injected property as a value (not the object of a further `.x`) can hand the instance to any name.
@@ -485,15 +500,13 @@ describe('entries reaching a changed function', () => {
         ])('an alias made through %s cannot be followed: every execute() caller keeps the old answer', async (_, copy) => {
             const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
             const got = await run(controller(extra).replace('    private readonly settings: any;', `    private settings: any;\n    onModuleInit() {\n        ${copy}\n    }`));
-            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
-            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+            expect(got).toEqual(OLD_ANSWER);
         });
 
         it('keeps the old answer (every execute() caller) when the instance is not a constructor parameter property', async () => {
             const ctrl = controller([], '        updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,').replace('    ) {}', '    ) {\n        this.update = updateReviewSettingsUseCase;\n    }\n    private readonly update: UpdateReviewSettingsUseCase;').replace('this.updateReviewSettingsUseCase.execute', 'this.update.execute');
             const got = await run(ctrl);
-            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
-            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+            expect(got).toEqual(OLD_ANSWER);
             const known = new Set(['POST /parameters/update-review-settings', ...others.map((n) => `GET /parameters/${camel(n)}`)]);
             expect(got.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
         });

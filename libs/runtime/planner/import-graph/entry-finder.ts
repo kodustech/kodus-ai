@@ -334,7 +334,7 @@ function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, 
     const params = new Map<string, string[]>();
     const hold = (names: string[], prop: string) => {
         for (const n of names) into.set(n, (into.get(n) ?? new Set()).add(prop));
-        if (names.length) props.set(prop, [...(props.get(prop) ?? []), ...names]);
+        if (names.length) props.set(prop, [...new Set([...(props.get(prop) ?? []), ...names])]);
     };
     let ctor: ts.ConstructorDeclaration | undefined;
     for (const m of cls.members) {
@@ -356,13 +356,20 @@ function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, 
     const aliasOf = (n: ts.Node) => (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && isThis(n.left.expression) ? n : undefined);
     /** The right side of each followed alias: the one value read that is not sent to `plain`. */
     const followed = new Set<ts.Node>();
+    /** Top-level constructor aliases in order: the last assignment of a property is the value its handlers see. */
+    const aliases = new Map<string, string[]>();
     for (const st of ctor?.body?.statements ?? []) {
         const a = ts.isExpressionStatement(st) ? aliasOf(st.expression) : undefined;
-        const names = a && heldBy(a.right, true);
-        if (!a || !names) continue;
-        hold(names, (a.left as ts.PropertyAccessExpression).name.text);
-        followed.add(a.right);
+        if (!a) continue;
+        const prop = (a.left as ts.PropertyAccessExpression).name.text;
+        const r = a.right;
+        const names = ts.isPropertyAccessExpression(r) && isThis(r.expression) && aliases.has(r.name.text) ? aliases.get(r.name.text) : heldBy(r, true);
+        if (names) {
+            aliases.set(prop, names);
+            followed.add(r);
+        } else aliases.delete(prop);
     }
+    for (const [prop, names] of aliases) hold(names, prop);
     const all = () => [...props.values()].flat();
     /** The names a destructuring of `this` takes out: each named property, or every one when a rest element or a computed key is in it. */
     const taken = (pattern: ts.ObjectBindingPattern | ts.ObjectLiteralExpression): string[] => {
