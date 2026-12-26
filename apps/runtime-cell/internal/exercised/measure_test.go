@@ -178,12 +178,28 @@ func TestAPlainLaterFlushIsMeasured(t *testing.T) {
 		cov.Result[0].Functions = []Function{never}
 		return cov
 	}
-	files := []File{{Path: "src/plain.js", Lines: []int{2, 6, 7}}}
-	if got := Measure(files, []*Coverage{later()}, fromTestdata); got[0] != (Result{Path: "src/plain.js", Changed: 3, Exercised: 2, Measured: true}) {
-		t.Fatalf("a later flush: got %+v, want lines 6 and 7 run", got[0])
+	first := func() *Coverage { // the process's first flush: line 6 and 7 never ran
+		cov := load(t, "coverage-plain.json")
+		cov.Result[0].Functions[2].Ranges[0].Count = 0
+		return cov
 	}
-	short := func(string) ([]byte, error) { return []byte("function a() {}\n"), nil }
-	if got := Measure(files, []*Coverage{later()}, short); got[0].Measured || got[0].Reason != ReasonUnmappedSource {
-		t.Fatalf("a file shorter than the flush: got %+v, want unmapped", got[0])
+	files := []File{{Path: "src/plain.js", Lines: []int{2, 6, 7}}}
+	if got := Measure(files, []*Coverage{first()}, fromTestdata); got[0].Exercised != 1 {
+		t.Fatalf("the first flush alone: got %+v, want line 2 only", got[0])
+	}
+	if got := Measure(files, []*Coverage{first(), later()}, fromTestdata); got[0] != (Result{Path: "src/plain.js", Changed: 3, Exercised: 3, Measured: true}) {
+		t.Fatalf("beside its first flush: got %+v, want lines 2, 6 and 7 run", got[0])
+	}
+	// Alone, its widest range is only a bound that another file at the same
+	// path can meet: it is not painted over the checkout.
+	if got := Measure(files, []*Coverage{later()}, fromTestdata); got[0].Measured || got[0].Reason != ReasonUnmappedSource {
+		t.Fatalf("a later flush alone: got %+v, want unmapped", got[0])
+	}
+	longer := func(string) ([]byte, error) {
+		raw, err := fromTestdata("src/plain.js")
+		return append(raw, []byte("// another file at the same path\n")...), err
+	}
+	if got := Measure(files, []*Coverage{first(), later()}, longer); got[0].Measured || got[0].Reason != ReasonUnmappedSource {
+		t.Fatalf("a checkout file of another length: got %+v, want unmapped", got[0])
 	}
 }

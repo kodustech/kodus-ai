@@ -707,3 +707,54 @@ func TestCompactFoldsALaterFlushIntoItsWholeScript(t *testing.T) {
 		t.Fatalf("stats %+v %v, want the longer later flush kept", st, err)
 	}
 }
+
+// A merged file is read again at the next count, beside the later flush a
+// long-lived process wrote since. Its source map cache entry must still be
+// the same bytes: a map holding & < > (a sourcesContent, a name) written
+// HTML-escaped by json.Marshal, or Node's file indented where the merge
+// compacts, would never match, and the later flush would never fold.
+func TestCompactFoldsALaterFlushIntoAMergedFileWhoseMapHoldsHTMLCharacters(t *testing.T) {
+	dir := t.TempDir()
+	typed := strings.Replace(string(fixture(t, "coverage-typed.json")), `"file": "typed.js",`, `"file": "typed.js",
+    "x_note": "a && b < c > d",`, 1)
+	if !strings.Contains(typed, "x_note") {
+		t.Fatal("the map was not changed")
+	}
+	writeProcess(t, dir, 2, typed)
+	writeProcess(t, dir, 3, typed)
+	if st, err := Compact(context.Background(), dir, 0); err != nil || st.Merged != 2 {
+		t.Fatalf("first: %+v %v, want both merged", st, err)
+	}
+	later := strings.Replace(typed, `{
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 255,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+`, "", 1)
+	if later == typed {
+		t.Fatal("the fixture's top-level function was not removed")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "coverage-2-1700000009999-0.json"), []byte(later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := answerOf(t, dir, "src/typed.ts", 2)
+	if err != nil || !want.Measured {
+		t.Fatalf("before: %+v %v, want measured", want, err)
+	}
+	st, err := Compact(context.Background(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Merged != 1 || st.Why.Partial != 0 || st.Why.Conflict != 0 {
+		t.Fatalf("second: %+v, want the later flush folded into the merged file", st)
+	}
+	if got, err := answerOf(t, dir, "src/typed.ts", 2); err != nil || got != want {
+		t.Fatalf("after: %+v %v, want %+v", got, err, want)
+	}
+}

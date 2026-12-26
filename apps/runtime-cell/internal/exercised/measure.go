@@ -140,6 +140,7 @@ func Measure(files []File, coverages []*Coverage, read Source) []Result {
 // (coverage_too_large), as in Answer.
 func MeasureContext(ctx context.Context, files []File, coverages []*Coverage, read Source) []Result {
 	m := newMeasurer(ctx, files, read)
+	m.wholeSizes(coverages)
 	for _, cov := range coverages {
 		for _, s := range cov.Result {
 			if !m.relevant(s.URL, cov.SourceMapCache) {
@@ -166,6 +167,11 @@ type measurer struct {
 	broken []bool
 	texts  map[int]checkoutText
 	paint  int
+	// whole: per URL of a plain script (no source map) of a changed file,
+	// the length its whole flushes give (one with its top-level function);
+	// -1 when two disagree. A later flush of it is painted only over a
+	// checkout file of that length.
+	whole map[string]int
 	// opaque: a script of a build output (.output, dist, ...) ran with no source map: a changed file may be
 	// bundled inside it, where nothing can see it. "Nothing mapped to it" is then no proof it did not run.
 	opaque bool
@@ -247,6 +253,27 @@ func (m *measurer) text(i int) checkoutText {
 	return t
 }
 
+// wholeSizes fills m.whole from every coverage of the answer.
+func (m *measurer) wholeSizes(coverages []*Coverage) {
+	m.whole = map[string]int{}
+	for _, cov := range coverages {
+		for _, s := range cov.Result {
+			if sm, has := cov.SourceMapCache[s.URL]; (has && sm.Data != nil) || match(m.paths, s.URL) < 0 {
+				continue
+			}
+			size, err := scriptSize(s.Functions)
+			if err != nil || !hasTopLevel(s.Functions, size) {
+				continue
+			}
+			if prev, seen := m.whole[s.URL]; seen && prev != size {
+				m.whole[s.URL] = -1
+				continue
+			}
+			m.whole[s.URL] = size
+		}
+	}
+}
+
 // add counts one relevant script.
 func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	if err := m.ctx.Err(); err != nil {
@@ -305,10 +332,13 @@ func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	// another length is another file with the same path (a service of
 	// another repository, a different build), never painted over this one.
 	// A later flush lists no top-level range (fitsTheScript): its widest
-	// range is only a bound, and a file shorter than it is another file.
+	// range is only a bound, which a different file at the same path can
+	// meet too. So it is painted only beside a whole flush of the same URL
+	// whose length is the checkout file's (the process's first flush, when
+	// the compaction has not folded the two); alone, it is not counted.
 	t := m.text(i)
 	whole := hasTopLevel(script.Functions, size)
-	if t.err != nil || (whole && len(t.units) != size) || len(t.units) < size {
+	if t.err != nil || (whole && len(t.units) != size) || (!whole && (len(t.units) < size || m.whole[script.URL] != len(t.units))) {
 		m.broken[i] = true
 		return nil //nolint:nilerr // a text that does not read is marked broken, not a failed answer
 	}

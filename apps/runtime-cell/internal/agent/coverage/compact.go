@@ -338,7 +338,10 @@ func scriptsOf(raw []byte) (out map[string]*scriptAcc, ok, partial bool) {
 			continue // the reader reads none of it (node:internal and friends)
 		}
 		later := len(s.Functions) > 0 && !exercised.HasTopLevel(s.Functions, size)
-		smc := f.SourceMapCache[s.URL]
+		smc, err := compactEntry(f.SourceMapCache[s.URL])
+		if err != nil {
+			return nil, false, false
+		}
 		if prev := out[s.URL]; prev != nil && (later || prev.partial || prev.size != size || !bytes.Equal(prev.smc, smc)) {
 			return nil, false, false
 		}
@@ -351,6 +354,21 @@ func scriptsOf(raw []byte) (out map[string]*scriptAcc, ok, partial bool) {
 		partial = partial || later
 	}
 	return out, true, partial
+}
+
+// compactEntry is a source map cache entry without insignificant spaces,
+// and nothing escaped: as writeMerged writes it, so the entry of a merged
+// file and the one of the file Node wrote compare equal as bytes. nil stays
+// nil (no entry).
+func compactEntry(raw json.RawMessage) (json.RawMessage, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var out bytes.Buffer
+	if err := json.Compact(&out, raw); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // readable: the reader may read the script, a file: or schemeless URL or
@@ -471,13 +489,19 @@ func writeMerged(dir, target string, acc map[string]*scriptAcc) (int64, error) {
 			smc[u] = s.smc
 		}
 	}
-	raw, err := json.Marshal(struct {
+	// Not json.Marshal: it escapes & < > inside each map entry, and the next
+	// compaction compares that entry, as bytes, with the one of a later flush
+	// Node wrote unescaped (scriptsOf compacts both the same way).
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(struct {
 		Result         []exercised.Script         `json:"result"`
 		SourceMapCache map[string]json.RawMessage `json:"source-map-cache"`
-	}{result, smc})
-	if err != nil {
+	}{result, smc}); err != nil {
 		return 0, fmt.Errorf("coverage: compact: %w", err)
 	}
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	tmp, err := os.CreateTemp(dir, ".merge-*")
 	if err != nil {
 		return 0, fmt.Errorf("coverage: compact: %w", err)
