@@ -14,6 +14,8 @@ export type SignInCause =
     | 'kodus-address'
     | 'kodus-signer'
     | 'aws-unavailable'
+    /** Google Cloud or Azure answered no: they do not say which part of the trust is wrong. */
+    | 'provider-refused'
     | 'unknown';
 
 /**
@@ -38,6 +40,7 @@ export function signInCause(
     if (stage === 'kodus-token') return 'unknown';
     if (stage === 'aws' && (AWS_BUSY.test(name) || (httpStatus ?? 0) >= 500))
         return 'aws-unavailable';
+    if (name === 'ProviderRefused') return 'provider-refused';
     // AWS answers this when no OIDC provider in the account matches the
     // issuer Kodus signs with: the stack trusts an older Kodus address.
     if (/No OpenIDConnect provider found/i.test(message))
@@ -207,11 +210,13 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'expired': 'The sign-in expired before AWS answered. Run the scan again.',
     'signer-unavailable':
         'AWS could not reach Kodus to check the sign-in. Run the scan again; if it repeats, the Kodus address may not be reachable from AWS.',
-    'network': 'Kodus could not reach AWS. Run the scan again.',
+    'network': 'Kodus could not reach the cloud provider. Run the scan again.',
+    'provider-refused':
+        'The cloud provider did not accept Kodus: the access you deployed was removed, turned off or changed. Edit the connection and deploy its setup again, then use Test connection.',
     'kodus-address':
-        'Kodus could not create its sign-in token: the address Kodus signs with is not a public HTTPS address. This is on the Kodus side, not your AWS stack. Ask whoever runs Kodus to set a public HTTPS dashboard address (API_FRONTEND_URL), then run the scan again. Do not redeploy the stack.',
+        'Kodus could not create its sign-in token: the address Kodus signs with is not a public HTTPS address. This is on the Kodus side, not your cloud setup. Ask whoever runs Kodus to set a public HTTPS dashboard address (API_FRONTEND_URL), then run the scan again. Do not deploy the setup again.',
     'kodus-signer':
-        'Kodus could not create its sign-in token because its secret store did not answer (retried once). This is on the Kodus side, not your AWS stack. Run the scan again; if it repeats, ask whoever runs Kodus to check the secret store, or contact support.',
+        'Kodus could not create its sign-in token because its secret store did not answer (retried once). This is on the Kodus side, not your cloud setup. Run the scan again; if it repeats, ask whoever runs Kodus to check the secret store, or contact support.',
     'aws-unavailable':
         'AWS was busy or unavailable when Kodus signed in (retried once). Try again later. Nothing needs to change in your stack.',
     'unknown':
@@ -223,7 +228,7 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'read-error':
         'The read stopped on an unexpected error. Use Test connection to see the cause, the issuer and the role.',
     'all-modules-denied':
-        'AWS signed Kodus in but refused every read. Edit the connection and deploy the stack it gives as an update: it grants the read-only access again.',
+        'The cloud provider signed Kodus in but refused every read. Edit the connection and deploy the setup it gives as an update: it grants the read-only access again.',
     'cancelled': 'The scan was cancelled before this account was read.',
     'no-buckets':
         'This connection names no buckets, so nothing was read. Edit the connection and list the ones to check, or run the scan on the repository whose Terraform declares them.',
@@ -458,11 +463,13 @@ export function signInReport(input: SignInReportInput): string {
               ? addressNotes(w?.issuer, w?.stackIssuer)
               : '';
     const ours = cause === 'kodus-address' || cause === 'kodus-signer';
-    const errorLine = error
-        ? refused && !ours
-            ? `AWS said: ${error}.`
-            : `Error: ${error}.`
-        : '';
+    // The name is Kodus's own when Google Cloud or Azure said no: it adds nothing.
+    const errorLine =
+        error && cause !== 'provider-refused'
+            ? refused && !ours && cause !== 'network'
+                ? `AWS said: ${error}.`
+                : `Error: ${error}.`
+            : '';
     // The address is long: the lead leaves it out when the cause names it.
     const issuer = w?.issuer && text.includes(w.issuer) ? undefined : w?.issuer;
     return [signInLead(cause, issuer, w?.roleArn), text, note, errorLine]

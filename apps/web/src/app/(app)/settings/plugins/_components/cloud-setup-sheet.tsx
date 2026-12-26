@@ -580,7 +580,7 @@ export function SetupSheet({
                                     role="status"
                                     className="border-warning/40 space-y-2 rounded-lg border p-3">
                                     <p className="font-medium">
-                                        {label(waiting)}: waiting for AWS
+                                        {`${label(waiting)}: waiting for ${providers[provider]}`}
                                     </p>
                                     <p className="text-text-secondary text-xs leading-5">
                                         Saved. Kodus starts reading it once you
@@ -602,7 +602,7 @@ export function SetupSheet({
                                                 setSetup(null);
                                                 setTest(undefined);
                                                 setNotice(
-                                                    "Change discarded. Nothing changed in AWS or Kodus.",
+                                                    "Change discarded. Nothing changed in your cloud or Kodus.",
                                                 );
                                                 await refresh();
                                             })
@@ -684,7 +684,9 @@ export function SetupSheet({
                                                 : test.cause
                                                   ? ""
                                                   : test.verified
-                                                    ? "Scans read every bucket in the account."
+                                                    ? provider === "aws"
+                                                        ? "Scans read every bucket in the account."
+                                                        : "Scans read the storage your repository declares in Terraform."
                                                     : "The provider did not accept Kodus's identity yet. Check the deployment finished, then test again."}
                                         </p>
                                         {test.cause && (
@@ -736,7 +738,7 @@ export function SetupSheet({
                                             <span className="text-text-secondary text-xs">
                                                 {active
                                                     ? "active"
-                                                    : "not granted yet: check that the command or the stack finished, then test again"}
+                                                    : "not granted yet: check that the deployment finished, then test again"}
                                             </span>
                                         </li>
                                     ))}

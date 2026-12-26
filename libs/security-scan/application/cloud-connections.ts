@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { createLogger } from '@libs/core/log/logger';
 import {
     cloudConfig,
+    cloudModules,
     modulesOf,
     type CloudConnection,
     type CloudConfig,
@@ -323,7 +324,9 @@ export class CloudConnections {
                         $or: [
                             { 'report.signIn': { $exists: true } },
                             {
-                                'report.modules': {},
+                                '$nor': cloudModules.map((m) => ({
+                                    ['report.modules.' + m]: 'read',
+                                })),
                                 'report.findings': { $size: 0 },
                             },
                         ],

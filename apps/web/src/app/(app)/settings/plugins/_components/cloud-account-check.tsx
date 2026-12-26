@@ -501,8 +501,8 @@ export function AccountCheckPanel({
                 <Notice>
                     {cloud} refused the{" "}
                     {denied.map((m) => moduleNames[m]).join(", ")} read. Test
-                    the connection; the stack may be missing that module’s
-                    grant.
+                    the connection; if it says not granted, edit it and deploy
+                    the setup it gives as an update.
                 </Notice>
             )}
             {unread.length > 0 && (

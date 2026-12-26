@@ -1,6 +1,7 @@
 import { cloudConfig, modulesOf } from '../domain/cloud-connection';
 import { googleStorageTemplate } from './google-storage-template';
 import { readAccount } from './cloud-account';
+import { signInReport, signInText } from '../domain/cloud-sign-in';
 import { checkModules } from './cloud-modules';
 import { withoutPeople } from './application-context';
 
@@ -113,6 +114,7 @@ describe('Google Cloud governance', () => {
             .resource as any;
         expect(off.google_project_iam_custom_role.governance).toBeUndefined();
         expect(off.google_project_iam_member.governance).toBeUndefined();
+        expect(off.google_project_service).toBeUndefined();
 
         const on = googleStorageTemplate(
             'p',
@@ -134,6 +136,12 @@ describe('Google Cloud governance', () => {
         expect(
             permissions.filter((p: string) => !/\.(get\w*|list)$/.test(p)),
         ).toEqual([]);
+        // A new project has these off, and Kodus's removal must not turn them off.
+        expect(on.google_project_service.governance).toMatchObject({
+            for_each:
+                '${toset(["cloudresourcemanager.googleapis.com","iam.googleapis.com"])}',
+            disable_on_destroy: false,
+        });
         // Listed buckets keep their own grant; governance is bound on the project.
         expect(on.google_storage_bucket_iam_member.kodus).toBeDefined();
         expect(on.google_project_iam_member.kodus).toBeUndefined();
@@ -197,6 +205,21 @@ describe('Google Cloud governance', () => {
         expect(report.findings).toEqual([]);
     });
 
+    it('says the sign-in was refused, not that the reads were', async () => {
+        jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response('{"error":"invalid_grant"}', { status: 400 }),
+        );
+        const report = await readAccount(profile({ governance: true }));
+        expect(report.signIn).toMatchObject({ cause: 'provider-refused' });
+        expect(report.modules).toEqual({});
+        // No other cloud is named to who connected Google Cloud.
+        expect(signInText('provider-refused')).not.toMatch(/AWS|stack/);
+        expect(
+            signInReport({ ...report.signIn!, cause: 'provider-refused' }),
+        ).not.toMatch(/AWS/);
+        expect(signInText('all-modules-denied')).not.toMatch(/AWS|stack/);
+    });
+
     it('reads a project without Compute Engine as having no firewall', async () => {
         mockGoogle({
             ...granted,
@@ -219,7 +242,51 @@ describe('Google Cloud governance', () => {
         expect(calls).toEqual([]);
     });
 
-    it('is proven by the project IAM policy read when the connection is tested', async () => {
+    it('reads the keys of every service account, past the first hundred', async () => {
+        const emails = Array.from({ length: 130 }, (_, i) => `sa${i}@x`);
+        mockGoogle({
+            ...granted,
+            '/serviceAccounts?': () => ({
+                body: { accounts: emails.map((email) => ({ email })) },
+            }),
+        });
+        const report = await readAccount(profile({ governance: true }));
+        const seen = new Set(report.findings.map((f) => f.resource));
+        expect(emails.filter((e) => !seen.has(e))).toEqual([]);
+    });
+
+    it('never calls a list it could not finish read', async () => {
+        mockGoogle({
+            ...granted,
+            '/global/firewalls': () => ({
+                body: { items: [], nextPageToken: 'more' },
+            }),
+        });
+        const report = await readAccount(profile({ governance: true }));
+        expect(report.modules.governance).toBe('denied');
+    });
+
+    it('is not proven while an API the scan reads is off in the project', async () => {
+        const off = () => ({
+            status: 403,
+            body: { error: { details: [{ reason: 'SERVICE_DISABLED' }] } },
+        });
+        const proven = async (routes: Record<string, Handler>) => {
+            jest.restoreAllMocks();
+            mockGoogle(routes);
+            return (await checkModules(profile({ governance: true }))).modules
+                .governance;
+        };
+        expect(await proven({ ...granted, '/serviceAccounts?': off })).toBe(
+            false,
+        );
+        // Compute Engine off: no firewall, nothing left unread.
+        expect(await proven({ ...granted, '/global/firewalls': off })).toBe(
+            true,
+        );
+    });
+
+    it('is proven by the reads of the scan when the connection is tested', async () => {
         mockGoogle(granted);
         expect(
             (await checkModules(profile({ governance: true }))).modules

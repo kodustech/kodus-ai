@@ -283,7 +283,10 @@ describe('readAccountForScan failures', () => {
         // Only a report that carries a sign-in, or read nothing, goes.
         expect(JSON.stringify(drop![0])).toContain('report.signIn');
         expect(drop![0].$or).toContainEqual({
-            'report.modules': {},
+            '$nor': expect.arrayContaining([
+                { 'report.modules.posture': 'read' },
+                { 'report.modules.governance': 'read' },
+            ]),
             'report.findings': { $size: 0 },
         });
     });

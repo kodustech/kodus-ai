@@ -8,6 +8,16 @@ export const googleGovernancePermissions = [
     'compute.firewalls.list',
 ];
 
+/**
+ * The APIs those reads go through. A new project has them off, and a read then
+ * fails though the role is granted. Compute Engine is not turned on: without
+ * it the project has no firewall to read.
+ */
+export const googleGovernanceApis = [
+    'cloudresourcemanager.googleapis.com',
+    'iam.googleapis.com',
+];
+
 export function googleStorageTemplate(
     project: string,
     pool: string,
@@ -31,6 +41,21 @@ export function googleStorageTemplate(
         },
         provider: { google: { project } },
         resource: {
+            ...(governance && {
+                google_project_service: {
+                    governance: {
+                        for_each: ref(
+                            'toset(' +
+                                JSON.stringify(googleGovernanceApis) +
+                                ')',
+                        ),
+                        project,
+                        service: ref('each.value'),
+                        // Removing Kodus never turns off an API the project uses.
+                        disable_on_destroy: false,
+                    },
+                },
+            }),
             google_iam_workload_identity_pool: {
                 kodus: { workload_identity_pool_id: pool },
             },

@@ -126,7 +126,7 @@ export function causeText(account: Account) {
     )
         return "Run the scan again: part of the account did not answer.";
     if (account.status === "partial" && account.modules)
-        return "Test the connection; the stack may be missing the grant for what was refused.";
+        return "Test the connection; if it says not granted, edit it and deploy the setup it gives as an update.";
     return "";
 }
 

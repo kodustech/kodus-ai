@@ -57,6 +57,7 @@ it('has a sentence for every cause and calls only the transient ones transient',
             'kodus-address',
             'kodus-signer',
             'aws-unavailable',
+            'provider-refused',
             'unknown',
             'timeout',
             'cancelled',
@@ -118,7 +119,7 @@ it('never tells anyone to redeploy for a cause that is not the stack', () => {
             /(?<!not )redeploy the stack|(?<!not re)deploy the stack/i,
         );
     expect(SIGN_IN_TEXT.unknown).not.toMatch(/AWS refused/);
-    expect(SIGN_IN_TEXT['kodus-address']).toMatch(/Do not redeploy the stack/);
+    expect(SIGN_IN_TEXT['kodus-address']).toMatch(/Do not deploy the setup again/);
 });
 
 it('keeps an honest either-side sentence for a record from before the stage was kept', () => {

@@ -155,6 +155,7 @@ const SIGN_IN_CAUSES = new Set([
     'kodus-address',
     'kodus-signer',
     'aws-unavailable',
+    'provider-refused',
     'unknown',
 ]);
 

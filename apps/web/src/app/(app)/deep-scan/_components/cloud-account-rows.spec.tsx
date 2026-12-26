@@ -172,7 +172,7 @@ it("names the region, the error and whose side a failed sign-in is on", () => {
     );
     screen.getByText("Nothing was read from this account. Region: us-east-1.");
     expect(container.textContent).toContain("Error: CloudIssuerAddressError.");
-    expect(container.textContent).toContain("Do not redeploy the stack");
+    expect(container.textContent).toContain("Do not deploy the setup again");
     // Our side: the customer cannot fix it, so no link to the connection.
     expect(screen.queryByText("Open the connection")).toBeNull();
 });

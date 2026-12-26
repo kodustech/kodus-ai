@@ -228,6 +228,46 @@ export function describeSignIn(error: unknown) {
     };
 }
 
+/** A sign-in, repeated once when waiting can fix it, or why it failed. */
+async function signInAgain<T>(
+    signIn: () => Promise<T>,
+    signal: AbortSignal,
+): Promise<
+    | { value: T }
+    | {
+          failed: NonNullable<AccountReport['signIn']>;
+          detail?: SignedWith['detail'];
+      }
+> {
+    let retried = false;
+    try {
+        try {
+            return { value: await signIn() };
+        } catch (first) {
+            if (
+                !RETRY_SIGN_IN.includes(describeSignIn(first).cause) ||
+                signal.aborted
+            )
+                throw first;
+            await sleep(2000 + Math.random() * 1000, signal);
+            if (signal.aborted) throw first;
+            retried = true;
+            return { value: await signIn() };
+        }
+    } catch (error) {
+        const s = describeSignIn(error);
+        return {
+            failed: {
+                error: s.error,
+                cause: s.cause,
+                stage: s.stage === 'aws' ? 'aws' : 'kodus',
+                ...(retried ? { retried: true as const } : {}),
+            },
+            detail: s.detail,
+        };
+    }
+}
+
 /**
  * What a sign-in was made with, at the time it was made: the issuer is the
  * one derived now for this connection, not read from storage.
@@ -287,42 +327,28 @@ export async function readAccount(
         : timeout;
     // Google Cloud storage is read by the storage comparison; here, governance.
     if (profile.provider === 'gcp' && enabled.includes('governance')) {
-        await gcpGovernance(profile, signal, report);
+        const signIn = await signInAgain(
+            () => gcpGovernance(profile, signal, report),
+            signal,
+        );
+        if ('failed' in signIn) report.signIn = signIn.failed;
         report.findings.sort((a, b) => order[a.severity] - order[b.severity]);
         return report;
     }
     if (profile.provider !== 'aws' || !enabled.length) return report;
     report.region = profile.region;
     const sts = new STSClient({ region: profile.region, maxAttempts: 2 });
-    let c: Awaited<ReturnType<typeof awsCredentials>>;
-    let retried = false;
-    try {
-        try {
-            c = await awsCredentials(profile, sts, signal, options.scanId);
-        } catch (first) {
-            // One repeat of the same sign-in, only when waiting can fix it.
-            if (
-                !RETRY_SIGN_IN.includes(describeSignIn(first).cause) ||
-                signal.aborted
-            )
-                throw first;
-            await sleep(2000 + Math.random() * 1000, signal);
-            if (signal.aborted) throw first;
-            retried = true;
-            c = await awsCredentials(profile, sts, signal, options.scanId);
-        }
-    } catch (error) {
+    const signIn = await signInAgain(
+        () => awsCredentials(profile, sts, signal, options.scanId),
+        signal,
+    );
+    if ('failed' in signIn) {
         sts.destroy();
-        const s = describeSignIn(error);
-        report.signIn = {
-            error: s.error,
-            cause: s.cause,
-            stage: s.stage === 'aws' ? 'aws' : 'kodus',
-            ...(retried ? { retried: true as const } : {}),
-        };
-        report.signedWith = signedWithOf(profile, s.detail);
+        report.signIn = signIn.failed;
+        report.signedWith = signedWithOf(profile, signIn.detail);
         return report;
     }
+    const c = signIn.value;
     try {
         const credentials = {
             accessKeyId: c.AccessKeyId,

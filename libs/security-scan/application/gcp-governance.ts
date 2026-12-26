@@ -8,14 +8,61 @@ const SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 const BASIC_ROLES = new Set(['roles/owner', 'roles/editor']);
 const EVERYONE = new Set(['allUsers', 'allAuthenticatedUsers']);
 const ADMIN_PORTS = ['22', '3389'];
-/** Service accounts whose keys are listed per run. */
-const MAX_ACCOUNTS = 100;
+/** Service accounts whose keys are listed at the same time. */
+const KEY_READS = 10;
 const MAX_PAGES = 20;
 const KEY_MAX_AGE_DAYS = 90;
 const CONSOLE = 'https://console.cloud.google.com';
 
 class Refused extends Error {}
 class ServiceOff extends Error {}
+type UserKey = { name?: string; validAfterTime?: string };
+
+const policyUrl = (p: Gcp) =>
+    'https://cloudresourcemanager.googleapis.com/v3/projects/' +
+    p.projectNumber +
+    ':getIamPolicy';
+const accountsUrl = (project: string, pageSize: number) =>
+    'https://iam.googleapis.com/v1/projects/' +
+    project +
+    '/serviceAccounts?pageSize=' +
+    pageSize;
+const keysUrl = (project: string, email: string) =>
+    'https://iam.googleapis.com/v1/projects/' +
+    project +
+    '/serviceAccounts/' +
+    encodeURIComponent(email) +
+    '/keys?keyTypes=USER_MANAGED';
+const firewallsUrl = (project: string, maxResults: number) =>
+    'https://compute.googleapis.com/compute/v1/projects/' +
+    project +
+    '/global/firewalls?maxResults=' +
+    maxResults;
+
+/** One read with the connection's token; a refusal and an API that is off are told apart. */
+function caller(token: string, signal: AbortSignal) {
+    return async <T>(url: string, init?: RequestInit) => {
+        const response = await fetch(url, {
+            ...init,
+            signal,
+            redirect: 'error',
+            headers: {
+                Authorization: 'Bearer ' + token,
+                ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+            },
+        });
+        if (!response.ok) {
+            const body = (await response.json().catch(() => ({}))) as {
+                error?: { details?: { reason?: string }[] };
+            };
+            const disabled = body.error?.details?.some(
+                (d) => d?.reason === 'SERVICE_DISABLED',
+            );
+            throw disabled ? new ServiceOff() : new Refused();
+        }
+        return (await response.json()) as T;
+    };
+}
 
 /**
  * The project's own controls, read-only, with the connection's federated
@@ -30,34 +77,13 @@ export async function gcpGovernance(
     report: AccountReport,
 ) {
     const project = profile.projectId ?? profile.projectNumber;
+    // A refused sign-in is the caller's to tell: no module was asked.
+    const token = await federate(profile, signal, SCOPE);
     const findings: AccountFinding[] = [];
     const add = (f: Omit<AccountFinding, 'module' | 'source'>) =>
         findings.push({ module: 'governance', source: 'Google Cloud', ...f });
     try {
-        const token = await federate(profile, signal, SCOPE);
-        const call = async <T>(url: string, init?: RequestInit) => {
-            const response = await fetch(url, {
-                ...init,
-                signal,
-                redirect: 'error',
-                headers: {
-                    Authorization: 'Bearer ' + token,
-                    ...(init?.body
-                        ? { 'Content-Type': 'application/json' }
-                        : {}),
-                },
-            });
-            if (!response.ok) {
-                const body = (await response.json().catch(() => ({}))) as {
-                    error?: { details?: { reason?: string }[] };
-                };
-                const disabled = body.error?.details?.some(
-                    (d) => d?.reason === 'SERVICE_DISABLED',
-                );
-                throw disabled ? new ServiceOff() : new Refused();
-            }
-            return (await response.json()) as T;
-        };
+        const call = caller(token, signal);
         const pages = async <T>(url: string, field: string): Promise<T[]> => {
             const all: T[] = [];
             let token: string | undefined;
@@ -74,17 +100,14 @@ export async function gcpGovernance(
                 all.push(...((page[field] as T[]) ?? []));
                 token = page.nextPageToken as string | undefined;
             } while (token && ++n < MAX_PAGES);
+            // More than the cap: what was left out may hold the problem.
+            if (token) throw new Refused();
             return all;
         };
 
         const policy = await call<{
             bindings?: { role?: string; members?: string[] }[];
-        }>(
-            'https://cloudresourcemanager.googleapis.com/v3/projects/' +
-                profile.projectNumber +
-                ':getIamPolicy',
-            { method: 'POST', body: JSON.stringify({}) },
-        );
+        }>(policyUrl(profile), { method: 'POST', body: '{}' });
         const iamUrl = CONSOLE + '/iam-admin/iam?project=' + project;
         for (const binding of policy.bindings ?? []) {
             const role = text(binding.role);
@@ -128,24 +151,27 @@ export async function gcpGovernance(
         }
 
         const accounts = await pages<{ email?: string }>(
-            'https://iam.googleapis.com/v1/projects/' +
-                project +
-                '/serviceAccounts?pageSize=100',
+            accountsUrl(project, 100),
             'accounts',
         );
         const now = Date.now();
-        for (const account of accounts.slice(0, MAX_ACCOUNTS)) {
-            const email = text(account.email);
-            if (!email) continue;
-            const { keys = [] } = await call<{
-                keys?: { name?: string; validAfterTime?: string }[];
-            }>(
-                'https://iam.googleapis.com/v1/projects/' +
-                    project +
-                    '/serviceAccounts/' +
-                    encodeURIComponent(email) +
-                    '/keys?keyTypes=USER_MANAGED',
+        const emails = accounts.map((a) => text(a.email)).filter(Boolean);
+        const keysOf: { email: string; keys: UserKey[] }[] = [];
+        for (let i = 0; i < emails.length; i += KEY_READS)
+            keysOf.push(
+                ...(await Promise.all(
+                    emails.slice(i, i + KEY_READS).map(async (email) => ({
+                        email,
+                        keys:
+                            (
+                                await call<{ keys?: UserKey[] }>(
+                                    keysUrl(project, email),
+                                )
+                            ).keys ?? [],
+                    })),
+                )),
             );
+        for (const { email, keys } of keysOf) {
             for (const key of keys) {
                 const created = Date.parse(key.validAfterTime ?? '');
                 const days = Number.isFinite(created)
@@ -162,7 +188,7 @@ export async function gcpGovernance(
                     detail:
                         'A key file works from anywhere until it is deleted, and copies of it end up in repositories and laptops.' +
                         (days !== undefined
-                            ? ` This one was created ${days} days ago.`
+                            ? ` This one was created ${days < 1 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago'}.`
                             : ''),
                     fix: {
                         text: observedAdvice(
@@ -185,12 +211,7 @@ export async function gcpGovernance(
             direction?: string;
             sourceRanges?: string[];
             allowed?: { IPProtocol?: string; ports?: string[] }[];
-        }>(
-            'https://compute.googleapis.com/compute/v1/projects/' +
-                project +
-                '/global/firewalls?maxResults=500',
-            'items',
-        ).catch((error) => {
+        }>(firewallsUrl(project, 500), 'items').catch((error) => {
             // No Compute Engine in the project: no firewall to read.
             if (error instanceof ServiceOff) return [];
             throw error;
@@ -244,26 +265,31 @@ export async function gcpGovernance(
     }
 }
 
-/** Whether the identity holds the Governance grant: the project IAM policy read. */
+/**
+ * Whether every read of the Governance module answers, one small call each:
+ * an API that is off in the project refuses a read the role was granted, so
+ * the IAM policy alone does not prove the scan will read the rest.
+ */
 export async function gcpGovernanceGranted(profile: Gcp, signal: AbortSignal) {
+    const project = profile.projectId ?? profile.projectNumber;
     try {
-        const token = await federate(profile, signal, SCOPE);
-        const response = await fetch(
-            'https://cloudresourcemanager.googleapis.com/v3/projects/' +
-                profile.projectNumber +
-                ':getIamPolicy',
-            {
-                method: 'POST',
-                signal,
-                redirect: 'error',
-                headers: {
-                    'Authorization': 'Bearer ' + token,
-                    'Content-Type': 'application/json',
-                },
-                body: '{}',
-            },
-        );
-        return response.ok;
+        const call = caller(await federate(profile, signal, SCOPE), signal);
+        const keys = async () => {
+            const { accounts } = await call<{
+                accounts?: { email?: string }[];
+            }>(accountsUrl(project, 1));
+            const email = accounts?.[0]?.email;
+            if (email) await call(keysUrl(project, email));
+        };
+        await Promise.all([
+            call(policyUrl(profile), { method: 'POST', body: '{}' }),
+            keys(),
+            // No Compute Engine in the project: no firewall to read.
+            call(firewallsUrl(project, 1)).catch((error) => {
+                if (!(error instanceof ServiceOff)) throw error;
+            }),
+        ]);
+        return true;
     } catch {
         return false;
     }

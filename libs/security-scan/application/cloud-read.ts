@@ -93,7 +93,7 @@ export class SignInStageError extends Error {
     }
 }
 
-async function issueToken(profile: Aws) {
+async function issueToken(profile: CloudConnection) {
     try {
         return await profile.issueAssertion!();
     } catch (error) {
@@ -106,6 +106,14 @@ async function issueToken(profile: Aws) {
                   : 'kodus-token',
             name,
         );
+    }
+}
+
+/** Google Cloud or Azure answered the sign-in: `name` is what signInCause reads, never their message. */
+class FederationError extends Error {
+    constructor(name: 'ProviderRefused' | 'NetworkingError') {
+        super(name);
+        this.name = name;
     }
 }
 
@@ -192,7 +200,7 @@ export async function federate(
 ) {
     // Each connection signs its own short assertion in OpenBao. Never accept tokens from clients.
     if (!/^c_[0-9a-f]{32}$/.test(p.id) || !p.issueAssertion) throw Error();
-    const assertion = await p.issueAssertion();
+    const assertion = await issueToken(p);
     signal.throwIfAborted();
     if (!assertion) throw Error();
     const google = p.provider === 'gcp';
@@ -231,8 +239,16 @@ export async function federate(
                       client_assertion: assertion,
                   }),
         },
-    );
-    if (!response.ok) throw Error();
+    ).catch((error) => {
+        // The time limit keeps its own name; no answer at all is the network.
+        throw signal.aborted ? error : new FederationError('NetworkingError');
+    });
+    if (!response.ok)
+        throw new FederationError(
+            response.status >= 500 || response.status === 429
+                ? 'NetworkingError'
+                : 'ProviderRefused',
+        );
     const { access_token } = (await response.json()) as {
         access_token?: string;
     };
