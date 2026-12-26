@@ -36,7 +36,7 @@ describe('given requests (probe-given.ts)', () => {
     it('refuse a capture path that names the answer as $.json, with the path that reads it: the path starts at the JSON body', () => {
         const prefixed = givenProblem([{ ...createProduct[0], capture: { product_id: '$.json.data.id' } }], probe());
         expect(prefixed).toBe('given[0].capture.product_id: "$.json.data.id" reads a key named json; a capture path starts at the answer\'s JSON body, so write "$.data.id"');
-        expect(givenProblem([{ ...createProduct[0], capture: { product_id: '$.json' } }], probe())).toContain('starts at the answer\'s JSON body');
+        expect(givenProblem([{ ...createProduct[0], capture: { product_id: '$.json' } }], probe())).toBe('given[0].capture.product_id: "$.json" reads a key named json; a capture path starts at the answer\'s JSON body, so write "$"');
         // The same path read the way the prompt shows it does capture: the refusal is exactly the miss it prevents.
         expect(captureFrom({ ...createProduct[0], capture: { product_id: '$.json.data.id' } }, '{"data":{"id":"p1"}}')).toEqual({ missing: 'product_id' });
         expect(captureFrom({ ...createProduct[0], capture: { product_id: '$.data.id' } }, '{"data":{"id":"p1"}}')).toEqual({ vars: { product_id: 'p1' } });
