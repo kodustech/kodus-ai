@@ -92,10 +92,15 @@ export const TEST_PLANNER_LIMITS = {
      */
     liveTokensKept: 160_000,
     /**
-     * Steps of the last one's size a live plan keeps before its first submission: that one, and the fixes of what its rehearsal
-     * and the second reader say. A plan first played on base with no room to fix it only learns there that it does not work.
+     * Steps a round keeps before its first submission: the next one, a submission (a live one is played on base as it is
+     * checked) and one fix of what the checks refused or base answered. In a live plan each is counted at the size of the
+     * last step plus what the tools may add before it (tokensForSteps); a round that ends with commands counts the last
+     * step's size only, as it always did. Five steps of the last one's size (the live plan's rule
+     * until 2026-12) cost 150k of a 240k plan whose steps resend 30k each: the plan was left with four steps to read and
+     * explore, and stopped there with most of its tokens unspent. A plan is never left without that one fix: a refused
+     * first submission always fits it.
      */
-    liveStepsKept: 5,
+    stepsKept: 3,
     liveSteps: 40,
     /** search_code calls over a live plan: it traces the route and also what the route needs (an account, an id), in one conversation. */
     liveSearches: 30,
@@ -409,6 +414,12 @@ const FINAL_STEPS = 2;
 const CHARS_PER_TOKEN = 3;
 
 /**
+ * Tokens `steps` more steps cost: each sends the whole conversation again, so each costs what the one before it did plus
+ * what its tools may add (`growth`, the most one step's tools added so far).
+ */
+export const tokensForSteps = (next: number, steps: number, growth: number): number => steps * next + (growth * steps * (steps - 1)) / 2;
+
+/**
  * Stops the round once a plan stands, once commands are queued for the
  * worker, or once the tokens run out. Each step sends the whole conversation
  * again, so the next one costs what the last one did plus what the tools
@@ -418,7 +429,7 @@ const CHARS_PER_TOKEN = 3;
  * ForceFinalizePolicy; this is the same for tokens), and one that stopped a
  * step too late would spend past what the Run reserved.
  */
-class TestPlannerStopPolicy implements AgentPolicy {
+export class TestPlannerStopPolicy implements AgentPolicy {
     readonly name = 'test-planner-stop';
     private growth = 0;
     constructor(
@@ -453,10 +464,13 @@ class TestPlannerStopPolicy implements AgentPolicy {
         // a fix that does not fit leaves the refused plan standing. After a refusal, the fix step is the next one.
         // ForceFinalizePolicy leaves only submit_plan in the last steps: what a submission answers must know it too.
         const stepsLeft = view.maxSteps - view.stepNumber;
-        const stepsKept = this.state.last ? 2 : this.live ? TEST_PLANNER_LIMITS.liveStepsKept : 3;
-        this.state.roomToFix = !late && stepsLeft > 1 && this.spent(view) + 2 * next + reserve <= this.maxTokens;
+        // A live plan's tools answer in place (commands, rehearsals), so its steps grow by what they add: count it. A round
+        // that ends with commands keeps the rule it had (three steps of the last one's size).
+        const stepsKept = this.state.last ? 2 : TEST_PLANNER_LIMITS.stepsKept;
+        const growth = this.live ? this.growth : 0;
+        this.state.roomToFix = !late && stepsLeft > 1 && this.spent(view) + tokensForSteps(next, 2, growth) + reserve <= this.maxTokens;
         if (stepsLeft <= FINAL_STEPS) this.state.finalizing = true;
-        if (!late && (!next || this.spent(view) + stepsKept * next + reserve <= this.maxTokens)) return {};
+        if (!late && (!next || this.spent(view) + tokensForSteps(next, stepsKept, growth) + reserve <= this.maxTokens)) return {};
         this.state.finalizing = true;
         return {
             activeTools: [SUBMIT_PLAN_TOOL],
@@ -998,8 +1012,10 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                 // A refused try is not played: it fixes only what base has not answered well.
                 if (state.sound) state.sound = withFixesOf(state.sound, { ...checked, probes: checked.probes.filter((p) => !state.proven?.some((q) => q.probe.id === p.probe.id)) });
                 const left = TEST_PLANNER_LIMITS.maxRejected - state.refusals;
+                // With only submit_plan left, a reply without it ends the round on this plan: say so, since the fix fits (stepsKept).
+                const now = left > 0 && state.finalizing ? `\nCall ${SUBMIT_PLAN_TOOL} with the fix now: a reply without it ends the round, and the plan stands with only the probes the checks accepted.` : '';
                 return {
-                    output: `Refused. ${left > 0 ? 'Fix and submit the whole plan again' : 'No more submissions: the last one stands with these problems'}:\n${problems.map((p) => `- ${p}`).join('\n')}`,
+                    output: `Refused. ${left > 0 ? 'Fix and submit the whole plan again' : 'No more submissions: the last one stands with these problems'}:\n${problems.map((p) => `- ${p}`).join('\n')}${now}`,
                     isError: true,
                 };
             },

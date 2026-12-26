@@ -16,7 +16,7 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
+import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS, TestPlannerStopPolicy } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -1266,6 +1266,52 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         expect(livePlanTokens(1_000_000)).toBe(800_000);
         expect(livePlanTokens(60_000)).toBe(60_000);
         expect(livePlanTokens(200_000)).toBe(TEST_PLANNER_LIMITS.maxTokens);
+    });
+
+    describe('the tokens it keeps before its first submission (a 400k Run: a 240k plan)', () => {
+        // The steps of a large monorepo's plan: the prompt (rules, diff, routes found) is about 17k tokens, and each step's
+        // tools add about 3.3k that every later step sends again (seven steps came to about 189k on a real Run).
+        const PROMPT = 17_000, ADDED = 3_300;
+        const stepTokens = (i: number) => PROMPT + ADDED * i;
+        const view = (n: number) => ({ stepNumber: n, maxSteps: TEST_PLANNER_LIMITS.liveSteps, messages: [], steps: Array.from({ length: n }, (_, i) => ({ usage: { inputTokens: stepTokens(i) - 1_000, outputTokens: 1_000 } })) }) as any;
+        /** The steps that may still read and explore: the first step after which only submit_plan is left. */
+        const working = (state = plannerState()) => {
+            const policy = new TestPlannerStopPolicy(state, livePlanTokens(), undefined, true);
+            for (let n = 1; n < TEST_PLANNER_LIMITS.liveSteps; n++) {
+                state.pendingChars = ADDED * 3;
+                if (policy.prepareStep(view(n)).activeTools) return n;
+            }
+            return TEST_PLANNER_LIMITS.liveSteps;
+        };
+
+        it('reads and explores for six steps, not four, and still has the submission and one fix', () => {
+            const state = plannerState();
+            const n = working(state);
+            // Five steps of the last one's size kept 150k of 240k free and left four steps to work.
+            expect(n).toBe(6);
+            const policy = new TestPlannerStopPolicy(state, livePlanTokens(), undefined, true);
+            // The submission is step 7; the fix of a refusal (step 8) is never cut by the tokens; a step after it is.
+            state.pendingChars = ADDED * 3;
+            expect(policy.shouldStop(view(n + 1))).toBe(false);
+            state.pendingChars = ADDED * 3;
+            expect(policy.shouldStop(view(n + 2))).toBe(true);
+        });
+
+        it('never spends past the plan: the steps it allows fit in 240k', () => {
+            const n = working();
+            const spent = Array.from({ length: n + 2 }, (_, i) => stepTokens(i)).reduce((a, b) => a + b, 0);
+            expect(spent).toBeLessThanOrEqual(livePlanTokens());
+        });
+    });
+
+    it.each([[true], [false]])('asks for the fix of a refused plan in the same reply when only submit_plan is left (%s)', async (finalizing) => {
+        const state = { ...plannerState(), finalizing };
+        const submit = toolOf(testPlannerTools({ ...deps, live: live() }, request, state), 'submit_plan');
+        const outside = { probes: [{ entryPoint: 'GET /elsewhere', probe: { id: 'x', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/elsewhere', timeoutMs: 30000 } } }] };
+        const out = await submit.execute(outside);
+        expect(out).toMatchObject({ isError: true, output: expect.stringContaining('Refused') });
+        expect(out.output.includes(`Call ${SUBMIT_PLAN_TOOL} with the fix now`)).toBe(finalizing);
+        if (finalizing) expect(out.output).toContain('the plan stands with only the probes the checks accepted');
     });
 
     it('gets signed in before it reads the rest', () => {
