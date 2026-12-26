@@ -1,4 +1,5 @@
 import type { RepoReader } from '../repo-reader';
+import { ENTRY_FINDER_LIMITS } from './entry-finder';
 import { entriesReaching } from './reach';
 
 const treeOf = (files: Record<string, string>): RepoReader => ({
@@ -354,6 +355,113 @@ describe('entries reaching a changed function', () => {
             const head = shop('item.price * 2');
             const { entries } = await entriesReaching({ base: cutAt(shop('item.price')), head: cutAt(head) }, [target], [target], () => lines(head[target], 'price * 2'));
             expect(entries[target].map((e) => [e.route, e.calls])).toEqual([['POST /orders', 'unknown']]);
+        });
+    });
+
+    describe('a Nest controller given several use cases that all expose execute()', () => {
+        // One controller, many injected use cases, every handler calls `this.<useCase>.execute()`: only the handlers that call it on the changed use case reach the change.
+        const useCase = (body: string) =>
+            [
+                "import { Injectable } from '@nestjs/common';",
+                '@Injectable()',
+                'export class UpdateReviewSettingsUseCase {',
+                '    async execute(input: { key: string }) {',
+                `        return ${body};`,
+                '    }',
+                '}',
+            ].join('\n');
+        const target = 'src/params/update-review-settings.use-case.ts';
+        const others = ['FindParameter', 'CreateParameter', 'DeleteParameter', 'ListLabels', 'PreviewSummary', 'GetDefaults', 'GetScopes', 'SyncConfig', 'DownloadConfig'];
+        const camel = (n: string) => n[0].toLowerCase() + n.slice(1);
+        const controller = (extra: string[] = [], ctor = '        private readonly updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,') =>
+            [
+                "import { Body, Controller, Get, Post } from '@nestjs/common';",
+                "import { UpdateReviewSettingsUseCase } from './update-review-settings.use-case';",
+                ...others.map((n) => `import { ${n}UseCase } from './${camel(n)}.use-case';`),
+                "@Controller('parameters')",
+                'export class ParametersController {',
+                '    constructor(',
+                ...others.map((n) => `        private readonly ${camel(n)}UseCase: ${n}UseCase,`),
+                ctor,
+                '    ) {}',
+                ...others.flatMap((n) => [`    @Get('/${camel(n)}')`, `    ${camel(n)}(@Body() body: any) {`, `        return this.${camel(n)}UseCase.execute(body);`, '    }']),
+                "    @Post('/update-review-settings')",
+                '    updateReviewSettings(@Body() body: any) {',
+                '        return this.updateReviewSettingsUseCase.execute(body);',
+                '    }',
+                ...extra,
+                '}',
+            ].join('\n');
+        const app = (ctrl: string) => ({
+            [target]: useCase('input.key'),
+            ...Object.fromEntries(others.map((n) => [`src/params/${camel(n)}.use-case.ts`, `export class ${n}UseCase {\n    async execute(input: unknown) {\n        return input;\n    }\n}`])),
+            'src/params/parameters.controller.ts': ctrl,
+        });
+        const changed = useCase('input.key.trim()');
+        /** The other handlers the candidate cut keeps after `before` first ones: that many, each a known one, each with `calls`. */
+        const expectOthers = (rest: string[][], calls: 'yes' | 'no', before: number) => {
+            expect(rest).toHaveLength(ENTRY_FINDER_LIMITS.candidates - before);
+            expect(rest).toEqual(rest.map(([route]) => [route, calls]));
+            const known = new Set(others.map((n) => `GET /parameters/${camel(n)}`));
+            expect(rest.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
+        };
+        const run = async (ctrl: string) => {
+            const files = app(ctrl);
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: changed }) }, [target], [target], () => lines(changed, 'trim()'));
+            return entries[target].map((e) => [e.route, e.calls]);
+        };
+
+        it('answers yes only for the handler that runs the changed use case, so the cut to the first candidates keeps it', async () => {
+            const got = await run(controller());
+            expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
+            expectOthers(got.slice(1), 'no', 1);
+        });
+
+        it.each([
+            ['the constructor copies the parameter property', '        this.settings = updateReviewSettingsUseCase;'],
+            ['the constructor copies the property itself', '        this.settings = this.updateReviewSettingsUseCase;'],
+        ])('follows an alias of the injected instance (%s): its handler still answers yes', async (_, copy) => {
+            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
+            const ctrl = controller(extra).replace('    ) {}', `    ) {\n${copy}\n    }`);
+            const got = await run(ctrl);
+            expect(new Set(got.slice(0, 2))).toEqual(new Set([['POST /parameters/update-review-settings', 'yes'], ['POST /parameters/through-alias', 'yes']]));
+            expectOthers(got.slice(2), 'no', 2);
+        });
+
+        it('never loses a handler that reaches it through a helper method or hands the instance around', async () => {
+            const extra = [
+                "    @Post('/through-helper')",
+                '    throughHelper(@Body() body: any) {',
+                '        return this.save(body);',
+                '    }',
+                '    private save(body: any) {',
+                '        return this.updateReviewSettingsUseCase.execute(body);',
+                '    }',
+                "    @Post('/hands-it-around')",
+                '    handsItAround(@Body() body: any) {',
+                '        return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));',
+                '    }',
+            ];
+            const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
+            expect(new Set(yes)).toEqual(new Set(['POST /parameters/update-review-settings', 'POST /parameters/through-helper', 'POST /parameters/hands-it-around']));
+        });
+
+        it.each([
+            ['destructures this', '        const { updateReviewSettingsUseCase } = this;\n        return updateReviewSettingsUseCase.execute(body);'],
+            ['reads it by a computed name', "        return this['updateReviewSettingsUseCase'].execute(body);"],
+        ])('never loses a handler that %s: it can reach anything the class holds', async (_, body) => {
+            const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', body, '    }'];
+            const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
+            expect(yes).toContain('POST /parameters/other-reach');
+        });
+
+        it('keeps the old answer (every execute() caller) when the instance is not a constructor parameter property', async () => {
+            const ctrl = controller([], '        updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,').replace('    ) {}', '    ) {\n        this.update = updateReviewSettingsUseCase;\n    }\n    private readonly update: UpdateReviewSettingsUseCase;').replace('this.updateReviewSettingsUseCase.execute', 'this.update.execute');
+            const got = await run(ctrl);
+            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
+            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+            const known = new Set(['POST /parameters/update-review-settings', ...others.map((n) => `GET /parameters/${camel(n)}`)]);
+            expect(got.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
         });
     });
 

@@ -107,6 +107,12 @@ export interface Facts {
     containers: Map<string, Container>;
     /** CommonJS exports: names are not followed, so a "no" about this file is not certain. */
     opaque: boolean;
+    /**
+     * Imported name (a class, an interface or an `@Inject` token) to the `this.<property>` names a class of the file is given
+     * it under (constructor parameter properties, typed class properties). Absent when the file also takes it any other way
+     * (a plain constructor parameter), since the instance can then sit under any name.
+     */
+    injected: Map<string, Set<string>>;
     /** The text was cut at the reader's byte limit: its exports and the members of its objects (usually at the end) may be missing, so a "no" about this file is not certain. */
     truncated?: true;
 }
@@ -129,18 +135,30 @@ const joinRoute = (...parts: string[]) => {
 const stringOf = (n: ts.Node | undefined): string | undefined => (n && ts.isStringLiteralLike(n) ? n.text : undefined);
 
 const BARE = '@bare:';
+const THIS = '@this:';
+/** `this` used other than as `this.x` (`const { save } = this`, `this['save']`, passed around): it can reach anything the class holds. */
+const THIS_ANY = '@this:*';
 
 /** Every identifier under `node` (property names included): the names its code mentions. */
 function refsOf(node: ts.Node | undefined, into: Set<string> = new Set(), budget = { left: ENTRY_FINDER_LIMITS.nodesPerFile }): Set<string> {
     if (!node) return into;
     const visit = (n: ts.Node) => {
         if (budget.left-- <= 0) return;
+        if (n.kind === ts.SyntaxKind.ThisKeyword) {
+            const p = n.parent;
+            if (!(p && ts.isPropertyAccessExpression(p) && p.expression === n)) into.add(THIS_ANY);
+        }
         if (ts.isIdentifier(n)) {
             into.add(n.text);
             // `X.y` is also kept as one name; a use of `X` that is not `X.y` (passed around, `new X()`, a type) is `@bare:X`: it can reach any member.
             const p = n.parent;
             if (p && ts.isPropertyAccessExpression(p) && p.expression === n) into.add(`${n.text}.${p.name.text}`);
             else if (!(p && ts.isPropertyAccessExpression(p) && p.name === n)) into.add(`${BARE}${n.text}`);
+            // `this.x.y` is kept as `@this:x.y`; `this.x` used any other way (passed around, destructured) is `@this:x`: it can reach any member of what x holds.
+            else if (p.expression.kind === ts.SyntaxKind.ThisKeyword) {
+                const g = p.parent;
+                into.add(g && ts.isPropertyAccessExpression(g) && g.expression === p ? `${THIS}${n.text}.${g.name.text}` : `${THIS}${n.text}`);
+            }
         }
         ts.forEachChild(n, visit);
     };
@@ -184,7 +202,7 @@ function regionOf(init: ts.Node, source: string): string | undefined {
 
 /** What the code of one file says about names, imports, routes and Firebase exports. Never throws. */
 export function parseFacts(path: string, text: string): Facts {
-    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), httpExports: [], containers: new Map(), opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
+    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), httpExports: [], containers: new Map(), injected: new Map(), opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
     let sf: ts.SourceFile;
     try {
         sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kindOf(path));
@@ -194,6 +212,7 @@ export function parseFacts(path: string, text: string): Facts {
     }
     // `const u = new U()` and `export default new U()` hold what the class U holds.
     const aliases: { name: string; init: ts.Expression }[] = [];
+    const plain = new Set<string>();
     for (const s of sf.statements) {
         if (ts.isImportDeclaration(s)) {
             const spec = stringOf(s.moduleSpecifier);
@@ -233,6 +252,7 @@ export function parseFacts(path: string, text: string): Facts {
             if (name && isExportedStatement(s)) facts.exports.set(isDefaultStatement(s) ? 'default' : name, name);
             if (name && !facts.fns.has(name)) facts.fns.set(name, new Set());
             nestRoutes(s, facts);
+            injectedInto(s, facts.injected, plain);
         } else if (ts.isVariableStatement(s)) {
             const exported = isExportedStatement(s);
             for (const d of s.declarationList.declarations) {
@@ -257,6 +277,7 @@ export function parseFacts(path: string, text: string): Facts {
             }
         }
     }
+    for (const name of plain) facts.injected.delete(name);
     for (const { name, init } of aliases) {
         const made = ts.isNewExpression(init) && ts.isIdentifier(init.expression) ? facts.containers.get(init.expression.text) : undefined;
         if (made) facts.containers.set(name, { members: made.members, instance: true });
@@ -281,6 +302,51 @@ export function parseFacts(path: string, text: string): Facts {
     };
     visit(sf);
     return facts;
+}
+
+/** The names a parameter or property is typed or `@Inject`ed with: `T`, `@Inject(TOKEN)`, `@Inject(forwardRef(() => T))`. */
+function injectionNames(n: ts.ParameterDeclaration | ts.PropertyDeclaration): string[] {
+    const out: string[] = [];
+    if (n.type && ts.isTypeReferenceNode(n.type) && ts.isIdentifier(n.type.typeName)) out.push(n.type.typeName.text);
+    for (const d of ts.canHaveDecorators(n) ? (ts.getDecorators(n) ?? []) : []) {
+        const call = d.expression;
+        if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || call.expression.text !== 'Inject') continue;
+        let arg: ts.Node | undefined = call.arguments[0];
+        if (arg && ts.isCallExpression(arg) && ts.isIdentifier(arg.expression) && arg.expression.text === 'forwardRef') {
+            const fn = arg.arguments[0];
+            arg = fn && ts.isArrowFunction(fn) && !ts.isBlock(fn.body) ? fn.body : undefined;
+        }
+        if (arg && ts.isIdentifier(arg)) out.push(arg.text);
+    }
+    return out;
+}
+
+/** The `this.<property>` names a class is given each imported name under; a plain constructor parameter goes to `plain`. */
+function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, plain: Set<string>) {
+    const hold = (names: string[], prop: string) => {
+        for (const n of names) into.set(n, (into.get(n) ?? new Set()).add(prop));
+    };
+    for (const m of cls.members) {
+        if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) hold(injectionNames(m), m.name.text);
+        if (!ts.isConstructorDeclaration(m)) continue;
+        const properties = new Map<string, string[]>();
+        for (const p of m.parameters) {
+            const names = injectionNames(p);
+            if (ts.isParameterPropertyDeclaration(p, m) && ts.isIdentifier(p.name)) {
+                hold(names, p.name.text);
+                properties.set(p.name.text, names);
+            } else names.forEach((n) => plain.add(n));
+        }
+        // An alias the constructor makes of an injected property (`this.alias = service`, `this.alias = this.service`) holds it too.
+        for (const st of m.body?.statements ?? []) {
+            const e = ts.isExpressionStatement(st) ? st.expression : undefined;
+            if (!e || !ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue;
+            if (!ts.isPropertyAccessExpression(e.left) || e.left.expression.kind !== ts.SyntaxKind.ThisKeyword) continue;
+            const from = ts.isIdentifier(e.right) ? e.right.text : ts.isPropertyAccessExpression(e.right) && e.right.expression.kind === ts.SyntaxKind.ThisKeyword ? e.right.name.text : undefined;
+            const names = from === undefined ? undefined : properties.get(from);
+            if (names) hold(names, e.left.name.text);
+        }
+    }
 }
 
 const memberNames = (o: ts.ObjectLiteralExpression) => new Set(o.properties.flatMap((p) => (p.name && ts.isIdentifier(p.name) ? [p.name.text] : [])));
@@ -390,14 +456,23 @@ function exportsOf(facts: Facts, names: ReadonlySet<string>): Exported {
     return out;
 }
 
-/** What an importer's code mentions when it uses `local`, the import of an export: the name, or its changed members only. */
-function useOf(local: string, got: Reached, into: Set<string>) {
+/**
+ * What an importer's code mentions when it uses `local`, the import of an export: the name, or its changed members only.
+ * `held` are the `this.<property>` names the importer is given an instance of `local` under, when it is known.
+ */
+function useOf(local: string, got: Reached, into: Set<string>, held?: ReadonlySet<string>) {
     if (!got) return void into.add(local);
     into.add(`${BARE}${local}`);
     for (const m of got.members) {
         into.add(`${local}.${m}`);
-        // A class reaches its members through an injected instance too (`this.bag.m()`).
-        if (got.instance) into.add(m);
+        if (!got.instance) continue;
+        // A class reaches its members through an injected instance too: `this.<property>.m()` when the property is known, else any `.m(`.
+        if (held?.size) for (const prop of held) into.add(`${THIS}${prop}.${m}`);
+        else into.add(m);
+    }
+    if (got.instance && held?.size) {
+        for (const prop of held) into.add(`${THIS}${prop}`);
+        into.add(THIS_ANY);
     }
 }
 
@@ -428,7 +503,7 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
                 // A Nest token bound to a class of `from`: the file is given an instance of it, so the class's changed members reach it as an injected instance's (`this.repo.m()`).
                 for (const impl of file && bindings ? (bindings.get(`${file}#${imp.imported}`) ?? []) : []) {
                     const got = impl.file === from ? exported.get(impl.name) : undefined;
-                    if (got) useOf(imp.local, { members: got.members, instance: true }, seeds);
+                    if (got) useOf(imp.local, { members: got.members, instance: true }, seeds, f.injected.get(imp.local));
                 }
                 continue;
             }
@@ -438,7 +513,7 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
                     seeds.add(`${BARE}${imp.local}`);
                     for (const name of exported.keys()) seeds.add(`${imp.local}.${name}`);
                 }
-            } else if (exported.has(imp.imported)) useOf(imp.local, exported.get(imp.imported), seeds);
+            } else if (exported.has(imp.imported)) useOf(imp.local, exported.get(imp.imported), seeds, f.injected.get(imp.local));
         }
         const through: Exported = new Map();
         // `import X from './u'; export { X }` (or `export default X`): the import is passed on as it came, a container keeps its changed members.
