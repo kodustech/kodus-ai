@@ -74,7 +74,12 @@ class Receipts {
         old.response = response;
     }
 }
-async function setup(perRun = 20_000, claims: { fork?: boolean } = {}, usage = new InMemoryLlmUsage()) {
+async function setup(
+    perRun = 20_000,
+    claims: { fork?: boolean } = {},
+    usage = new InMemoryLlmUsage(),
+    org: { settings?: unknown; payer?: unknown; llmBudget?: Record<string, number> } = {},
+) {
     const r = run({ state: 'testing' });
     const plain = signRunToken(
         {
@@ -112,13 +117,15 @@ async function setup(perRun = 20_000, claims: { fork?: boolean } = {}, usage = n
     };
     const uc = new (load())(
         config({
-            llmBudget: { perRun, perPullRequest: 30_000, perOrgPerDay: 40_000 },
+            llmBudget: { perRun, perPullRequest: 30_000, perOrgPerDay: 40_000, ...org.llmBudget },
         }),
         clock,
         await storeWith(r),
         usage,
         provider,
         receipts,
+        org.settings,
+        org.payer,
     );
     const input = {
         authorization: `Bearer ${plain}`,
@@ -439,6 +446,31 @@ describe('fixed Runtime model-turn gateway', () => {
             message: expect.stringContaining('LLM budget'),
             details: { scope: expect.any(String), spent: expect.any(Number), limit: expect.any(Number) },
         });
+    });
+    it('reads who pays again before each raw attempt: a slot that falls to the managed key mid-turn stops the next attempt at the managed maximum', async () => {
+        const usage = new InMemoryLlmUsage();
+        let paidBy: 'customer' | 'kodus' = 'customer';
+        const org = {
+            settings: { getOrganization: async () => ({ tokenBudgetPerDay: 60_000 }) },
+            payer: { paidBy: async () => paidBy },
+            llmBudget: { maxOrgPerDayOwnKey: 100_000 },
+        };
+        const probe = await setup(20_000, {}, usage, org);
+        // The org already spent 45,000 today: above the managed maximum (40,000), under its own (60,000).
+        await usage.record({ runId: 'earlier', organizationId: probe.r.organizationId, repositoryId: probe.r.repositoryId, prNumber: 1, task: 'runtime.plan', inputTokens: 45_000, outputTokens: 0, at: NOW });
+        const rawCalls: string[] = [];
+        probe.provider.complete.mockImplementationOnce(async (input: any) => {
+            const raw = { prompt: input.request.call.prompt, tools: input.request.call.tools, maxOutputTokens: input.maxOutputTokens };
+            const first = await input.modelCallBudget.before(raw);
+            rawCalls.push('first');
+            await first.finish({ outcome: 'completed', usage: { inputTokens: 30, outputTokens: 5 } });
+            paidBy = 'kodus';
+            await input.modelCallBudget.before(raw);
+            rawCalls.push('second');
+            throw Error('should not reach');
+        });
+        await expect(probe.uc.execute(probe.input)).rejects.toMatchObject({ status: 429, response: { details: { scope: 'org_day', limit: 40_000 } } });
+        expect(rawCalls).toEqual(['first']);
     });
     it('denies a later raw attempt before it starts when an unknown earlier attempt consumed the scope budget', async () => {
         const h = await setup(1800);
