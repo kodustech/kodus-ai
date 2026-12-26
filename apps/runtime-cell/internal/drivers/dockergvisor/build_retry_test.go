@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -310,5 +311,100 @@ func TestABuildWhoseStepProcessIsKilledFailsOutOfMemory(t *testing.T) {
 	}
 	if len(docker.builds) != 1 {
 		t.Fatalf("built %d times alone, want 1", len(docker.builds))
+	}
+}
+
+// lostExportingCache is what a builder prints up to its death while it writes
+// the cache: the image's layers are pushed and no step failed.
+var lostExportingCache = []string{
+	"#30 exporting to image",
+	"#30 pushing layers 13.5s done",
+	"#30 DONE 13.9s",
+	"#31 exporting cache to client directory",
+	"#31 preparing build cache for export",
+}
+
+func lostBuilder() error {
+	return &dockercli.ExitError{Command: "docker run", Code: 1, Stderr: "error: failed to receive status: rpc error: code = Unavailable desc = error reading from server: connection reset by peer"}
+}
+
+const buildkitdOOM = "2026-12-23T19:42:43,000000+00:00 Memory cgroup out of memory: Killed process 1824 (buildkitd) total-vm:15892116kB, anon-rss:14420888kB"
+
+func exportDriver(t *testing.T, kernel string) (*Driver, *memDocker, driver.MachineRef) {
+	t.Helper()
+	d, docker := bakeDriver(t)
+	d.clock = clock.NewFake(time.Date(2026, 12, 23, 19, 40, 0, 0, time.UTC))
+	d.hooksForTest().kernelLog = func(context.Context) ([]byte, error) { return []byte(kernel), nil }
+	ref := machine("claim-1", bakeEnv)
+	d.mu.Lock()
+	d.machineLocked(ref.MachineID).setup = true
+	d.mu.Unlock()
+	docker.buildOutput = lostExportingCache
+	return d, docker, ref
+}
+
+func buildRefWithLogs(t *testing.T, d *Driver, ref driver.MachineRef) (string, error) {
+	t.Helper()
+	var logs bytes.Buffer
+	d.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	_, _, err := d.build(context.Background(), ref, []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil)
+	return logs.String(), err
+}
+
+// dev, 2026-12-23: the builder died of memory while it wrote a setup's cache,
+// after the image was pushed, and the setup was blocked. The cache is an
+// extra: the build runs once more without writing it.
+func TestABuilderLostWhileWritingTheCacheRunsAgainWithoutTheExport(t *testing.T) {
+	d, docker, ref := exportDriver(t, buildkitdOOM)
+	n := 0
+	docker.duringBuild = func(dockercli.BuildRun) {
+		n++
+		docker.buildErr = nil
+		if n == 1 {
+			docker.buildErr = fmt.Errorf("synthetic-canary: %w", lostBuilder())
+		}
+	}
+	logs, err := buildRefWithLogs(t, d, ref)
+	if err != nil {
+		t.Fatalf("a build that only failed to write its cache failed: %v", err)
+	}
+	if len(docker.builds) != 2 {
+		t.Fatalf("built %d times, want 2", len(docker.builds))
+	}
+	if docker.builds[0].CacheTo == "" || docker.builds[1].CacheTo != "" || docker.builds[1].RemoteCacheTo != "" {
+		t.Fatalf("cache written to %q then %q, want one then none", docker.builds[0].CacheTo, docker.builds[1].CacheTo)
+	}
+	if !strings.Contains(logs, `"reason":"cache_export"`) {
+		t.Fatalf("no build.retry reason=cache_export in the log: %s", logs)
+	}
+	if strings.Contains(logs, "synthetic-canary") {
+		t.Fatal("the builder's own text reached the log")
+	}
+}
+
+// A builder lost outside the cache's export is not run again, and one the
+// kernel killed for memory says so instead of "failed outside the steps".
+func TestABuilderTheKernelKilledForMemoryFailsOutOfMemory(t *testing.T) {
+	step := []string{"#7 [build 2/3] RUN pnpm run build"}
+	for name, tc := range map[string]struct {
+		kernel string
+		oom    bool
+	}{
+		"killed in this build": {buildkitdOOM, true},
+		"killed before it":     {strings.Replace(buildkitdOOM, "T19:42", "T19:12", 1), false},
+		"another process":      {strings.Replace(buildkitdOOM, "(buildkitd)", "(node)", 1), false},
+		"no kill":              {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, docker, ref := exportDriver(t, tc.kernel)
+			docker.buildOutput, docker.buildErr = step, lostBuilder()
+			_, err := buildRefWithLogs(t, d, ref)
+			if err == nil || errors.Is(err, driver.ErrOutOfMemory) != tc.oom {
+				t.Fatalf("err %v, want out of memory %t", err, tc.oom)
+			}
+			if len(docker.builds) != 1 {
+				t.Fatalf("built %d times, want 1", len(docker.builds))
+			}
+		})
 	}
 }

@@ -1,6 +1,6 @@
 import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { AggregationTemporality, MeterProvider, MetricReader } from '@opentelemetry/sdk-metrics';
-import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 
 import { RedactingSpanExporter } from '@libs/runtime/telemetry/redacting-span-exporter';
 import { RuntimeMetrics } from '@libs/runtime/telemetry/runtime-telemetry';
@@ -65,7 +65,7 @@ describe('Runtime telemetry never carries a secret', () => {
             },
             shutdown: async () => undefined,
         });
-        const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(redacting)] });
+        const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: redacting })] });
         const tracer = provider.getTracer('test');
         for (const v of VALUES) {
             const span = tracer.startSpan(`step ${v}`, {

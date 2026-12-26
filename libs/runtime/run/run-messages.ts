@@ -196,7 +196,7 @@ export const RuntimeRunRequestedSchema = z.strictObject({
          * the same way), without the fork's maintainer approval. Absent: not a bot, or an older producer.
          */
         authorIsBot: z.boolean().optional(),
-        /** Untrusted text, read as data by the intent classifier (§4) and the intent author (docs/runtime/intent-oracle.md). */
+        /** Untrusted text, read as data by the intent classifier (§4), the intent author (docs/runtime/intent-oracle.md) and the planner (run-plan.ts pullRequest). */
         title: z.string().max(1_024).optional(),
         description: z.string().max(65_536).optional(),
         /**

@@ -327,3 +327,25 @@ describe("report facts in plain words", () => {
         expect(plainText(cold[0].detail)).toContain("The first try after the reset hit a cold app on this PR and was ignored.");
     });
 });
+
+describe("a test account the machines could not receive", () => {
+    const row = (uncovered: any, undeliveredAccounts?: string[]) => {
+        const run = partlyTestedRun({ uncovered: [uncovered], uncoveredEntryPoints: [uncovered.entryPoint], undeliveredAccounts } as any);
+        return rowsOf(run, []).find((r) => r.entryPoint === uncovered.entryPoint)!;
+    };
+    it.each([
+        { inconclusiveCause: "not_authenticated", reason: "inconclusive" },
+        { reason: "no_probe", noProbeCause: "planner_declined", declinedCause: "needs_login" },
+        { reason: "inconclusive", inconclusiveCause: "probe_not_sent", probeNotSent: 'the test account "admin" could not reach the test machines' },
+    ])("is not asked for again (%j)", (cause) => {
+        const entry = { entryPoint: "POST /api/admin/users", ...cause };
+        const held = row(entry, ["admin"]);
+        expect(plainText(held.detail)).toContain("Nothing in the pull request causes it");
+        expect(held.action).toBeUndefined();
+        expect(plainText(row(entry).detail)).not.toContain("Nothing in the pull request causes it");
+    });
+    it("does not hide an account that was sent and refused", () => {
+        const refused = { entryPoint: "GET /a", reason: "inconclusive", inconclusiveCause: "not_authenticated", refusedRole: "viewer" };
+        expect(row(refused, ["admin"]).action?.label).toBe("Check the test account");
+    });
+});

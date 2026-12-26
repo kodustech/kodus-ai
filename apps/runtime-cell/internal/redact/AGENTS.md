@@ -8,6 +8,7 @@ The cell's last pass over everything that leaves it (S-51): exact values the cel
 - Masking streams: `mask.go` `Mask`, `Contains`, `MaskingWriter` (across chunk boundaries); besides `Variants` they know each value lower-cased and upper-cased, and `spellings.go` `moreSpellings`: the other common percent encoders (RFC 3986, form encoding with `+`, a kept `/`, either hex case) and JSON writers (`\/`, ASCII-only, `<>&` escaped). At most 36 more per value, none for a value of letters, digits, `-` and `_`. HTML entities and arbitrary mixed case are not covered.
 - Frames: `protocol.go` `Redactor.StepResult` and `StepStream` (every text field, kept under the protocol's caps), `Clip`, `ClipMiddle`.
 - Cutting a log for a blocker: `exception.go` `FirstException`, `TailKeepingException`, `ClipMiddleKeepingException`: the app's first exception line (`Error:`, `TypeError:`, `Uncaught`, `panic:`, a Python traceback's last line) stays beside the bounded tail. Its patterns match `libs/runtime/blockers/exception-line.ts`.
+- The end of a command's output: `Tail` (`protocol.go`), from the start of a word, so a cut made before the redaction leaves no part of a one-word value (a value with spaces, or a word longer than the limit, can still be cut: mask first where the claim's values are at hand). Never cut an app's output with a slice.
 - The rule data: `rules/gitleaks-rules.json` (a curated subset of gitleaks' default rules, MIT).
 
 ## Does not own
@@ -48,6 +49,7 @@ Imported by:
 - [`apps/runtime-cell/internal/dockercli`](../dockercli/AGENTS.md)
 - [`apps/runtime-cell/internal/drivers/dockergvisor`](../drivers/dockergvisor/AGENTS.md)
 - [`apps/runtime-cell/internal/drivers/dockergvisor/registry`](../drivers/dockergvisor/registry/AGENTS.md)
+- [`apps/runtime-cell/internal/drivers/microvm`](../drivers/microvm/AGENTS.md)
 - [`apps/runtime-cell/internal/egress`](../egress/AGENTS.md)
 - [`apps/runtime-cell/internal/enrollment`](../enrollment/AGENTS.md)
 - [`apps/runtime-cell/internal/hubclient`](../hubclient/AGENTS.md)

@@ -840,50 +840,6 @@ export class ObservabilityService
         };
     }
 
-    private summarize(usages: TokenUsage[]) {
-        const acc = {
-            totalTokens: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            reasoningTokens: 0,
-            models: new Set<string>(),
-            runIds: new Set<string>(),
-            parentRunIds: new Set<string>(),
-            runNames: new Set<string>(),
-            details: [] as TokenUsage[],
-        };
-        for (const u of usages) {
-            const input = u.input_tokens ?? 0;
-            const output = u.output_tokens ?? 0;
-            const reasoning = (u as any).output_reasoning_tokens ?? 0;
-            const total = u.total_tokens ?? input + output;
-            if (u.model) {
-                acc.models.add(u.model);
-            }
-            if (u.runId) {
-                acc.runIds.add(u.runId);
-            }
-            if (u.parentRunId) {
-                acc.parentRunIds.add(u.parentRunId);
-            }
-            if (u.runName) {
-                acc.runNames.add(u.runName);
-            }
-            acc.totalTokens += total;
-            acc.inputTokens += input;
-            acc.outputTokens += output;
-            acc.reasoningTokens += reasoning;
-            acc.details.push(u);
-        }
-        return {
-            ...acc,
-            modelsArr: Array.from(acc.models),
-            runIdsArr: Array.from(acc.runIds),
-            parentRunIdsArr: Array.from(acc.parentRunIds),
-            runNamesArr: Array.from(acc.runNames),
-        };
-    }
-
     private redactConnectionString(
         value: string | undefined,
     ): string | undefined {

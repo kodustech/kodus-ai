@@ -75,7 +75,10 @@ export type ReviewWarningKind =
     | 'AST_GREP_UNAVAILABLE'
     /** kodus-config.yml has a key that is configured only in the app
      *  (customAgents, knowledge); the review ignored it. */
-    | 'CONFIG_FILE_KEY_IGNORED';
+    | 'CONFIG_FILE_KEY_IGNORED'
+    /** Heavy mode's specialist lenses whose model call failed (429, timeout,
+     *  provider error): their findings are missing from the review. */
+    | 'HEAVY_LENSES_FAILED';
 
 export type ReviewWarningReason =
     | 'small_context_window'
@@ -117,7 +120,9 @@ export type ReviewWarningReason =
     /** A file's patch was longer than the line limit the diff is built with. */
     | 'patch_line_limit'
     /** The change named no definition to search the repository for. */
-    | 'no_symbol_to_search';
+    | 'no_symbol_to_search'
+    /** A heavy-mode lens's model call threw or ended in the runner's error state. */
+    | 'lens_failed';
 
 export interface ReviewWarning {
     kind: ReviewWarningKind;
@@ -137,6 +142,11 @@ export interface ReviewWarning {
      *  the first of those files (#2947). A title absent here was not evaluated
      *  on any file. The PR shows the count; the app shows the files. */
     ruleSkippedFiles?: Record<string, RuleSkippedFiles>;
+    /** Lenses (ids, no `lens-` prefix) whose call failed, and lenses that ran
+     *  in some batch. Kept structured so dedup can rebuild `detail` and the PR
+     *  line can count them. Only `HEAVY_LENSES_FAILED` populates them. */
+    lensesFailed?: string[];
+    lensesRan?: string[];
     /** Agent that emitted the warning. Cleared on dedup when multiple agents
      *  emit the same warning, since the underlying cause is pipeline-wide. */
     agentName?: string;
@@ -291,6 +301,111 @@ export function buildVerifyUnavailableWarning(params: {
     };
 }
 
+const lensId = (label: string): string => label.replace(/^lens-/, '');
+
+function lensCounts(w: Pick<ReviewWarning, 'lensesFailed' | 'lensesRan'>) {
+    const failed = new Set(w.lensesFailed ?? []);
+    const ran = new Set(w.lensesRan ?? []);
+    return {
+        failed: failed.size,
+        total: new Set([...failed, ...ran]).size,
+        // Lenses that failed in one batch and answered in another: their
+        // findings are missing only on part of the PR.
+        partial: [...failed].filter((l) => ran.has(l)).length,
+    };
+}
+
+/** The part of the sentence after the subject, shared by the warning's
+ *  `detail` and the PR line so the two never drift. */
+function lensesFailedSentence(
+    w: Pick<ReviewWarning, 'lensesFailed' | 'lensesRan'>,
+    allFailedTail: string,
+): string {
+    const { failed, total, partial } = lensCounts(w);
+    if (failed === total && partial === 0) {
+        return `all ${total} specialist lenses failed; ${allFailedTail}`;
+    }
+    const of = `${failed} of ${total} specialist lenses failed`;
+    if (partial === 0) return `${of}, so their findings are missing.`;
+    if (partial === failed) {
+        return `${of} on part of the PR, so their findings there are missing.`;
+    }
+    return `${of}, ${partial} of them on part of the PR, so their findings are missing.`;
+}
+
+/**
+ * One warning for a model's heavy-mode lenses that failed. `failed` and `ran`
+ * are lens labels, each unioned across batches by the batch runner: a batch
+ * with no failure records no warning of its own, so the labels travel as data
+ * (otherwise 9 lenses failing in batch 1 and running in batch 2 would read as
+ * "generalist alone"). The detail names the lenses, never the provider's
+ * error text, which can echo anything the request carried.
+ */
+export function buildHeavyLensesFailedWarning(params: {
+    failed: string[];
+    ran: string[];
+    modelName: string;
+    agentName?: string;
+}): ReviewWarning {
+    const lensesFailed = [...new Set(params.failed.map(lensId))];
+    const lensesRan = [...new Set(params.ran.map(lensId))];
+    return {
+        kind: 'HEAVY_LENSES_FAILED',
+        reason: 'lens_failed',
+        contextWindowTokens: 0,
+        modelName: params.modelName,
+        detail: heavyLensesDetail(params.modelName, lensesFailed, lensesRan),
+        lensesFailed,
+        lensesRan,
+        agentName: params.agentName,
+    };
+}
+
+function heavyLensesDetail(
+    modelName: string,
+    lensesFailed: string[],
+    lensesRan: string[],
+): string {
+    const sentence = lensesFailedSentence(
+        { lensesFailed, lensesRan },
+        'the findings come from the generalist alone.',
+    );
+    return `${modelName ? `${modelName}: ` : ''}${sentence} Failed: ${lensesFailed.join(', ')}.`;
+}
+
+/** A BYOK model name is customer-written text and lands in a PR comment:
+ *  keep only characters that cannot form Markdown, a mention or a line break. */
+function publishableModelName(name: string): string {
+    const safe = name
+        .replace(/_/g, '-')
+        .replace(/[^A-Za-z0-9.:/+ -]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    // The tail is kept: BYOK identifiers that share a long prefix differ there.
+    return safe.length > 80 ? `${safe.slice(0, 40)}...${safe.slice(-37)}` : safe;
+}
+
+/**
+ * The final comment's line for lenses that failed, one per model. Heavy reads
+ * `Heavy review: ...`; Ultra names the model, since each model runs its own
+ * lenses.
+ */
+export function formatHeavyLensesNotices(
+    warnings: readonly ReviewWarning[] | undefined,
+    options: { ultra?: boolean } = {},
+): string[] {
+    return (warnings ?? [])
+        .filter(
+            (w) => w?.kind === 'HEAVY_LENSES_FAILED' && w.lensesFailed?.length,
+        )
+        .map((w) => {
+            if (!options.ultra) {
+                return `Heavy review: ${lensesFailedSentence(w, 'the findings come from the generalist alone.')}`;
+            }
+            return `Ultra review: on ${publishableModelName(w.modelName)}, ${lensesFailedSentence(w, "that model's findings come from its generalist alone.")}`;
+        });
+}
+
 export function buildCliInstallFailedWarning(params: {
     agentName: string;
     cliName: string;
@@ -383,6 +498,10 @@ export function buildKodyRulesPartialWarning(params: {
     };
 }
 
+function unionOf(a: string[] | undefined, b: string[] | undefined): string[] {
+    return [...new Set([...(a ?? []), ...(b ?? [])])];
+}
+
 /**
  * Fold duplicate warnings across the per-agent fan-out. Without this the
  * end-review comment would render the same `PROMPT_COMPACTED` notice 4
@@ -424,10 +543,23 @@ export function dedupReviewWarnings(
                     : {}),
             });
             if (w.detail) detailsByKey.set(key, [w.detail]);
+            if (w.kind === 'HEAVY_LENSES_FAILED') {
+                const entry = byKey.get(key)!;
+                entry.lensesFailed = [...(w.lensesFailed ?? [])];
+                entry.lensesRan = [...(w.lensesRan ?? [])];
+            }
             continue;
         }
         // Merging a second occurrence: warning is no longer agent-specific.
         existing.agentName = undefined;
+        if (w.kind === 'HEAVY_LENSES_FAILED') {
+            existing.lensesFailed = unionOf(
+                existing.lensesFailed,
+                w.lensesFailed,
+            );
+            existing.lensesRan = unionOf(existing.lensesRan, w.lensesRan);
+            continue;
+        }
         if (w.detail) {
             const seen = detailsByKey.get(key) ?? [];
             if (!seen.includes(w.detail)) {
@@ -465,6 +597,14 @@ export function dedupReviewWarnings(
 
     // Stitch comma-joined details back onto the surviving entries.
     for (const [key, entry] of byKey) {
+        if (entry.kind === 'HEAVY_LENSES_FAILED') {
+            entry.detail = heavyLensesDetail(
+                entry.modelName,
+                entry.lensesFailed ?? [],
+                entry.lensesRan ?? [],
+            );
+            continue;
+        }
         const details = detailsByKey.get(key);
         if (details && details.length > 0) {
             entry.detail = details.join(', ');

@@ -24,23 +24,6 @@ export class RuleLikesRepository implements IRuleLikeRepository {
         return this.likeModel.db.collection('ruleLikes');
     }
 
-    private async like(
-        ruleId: string,
-        language: string,
-        userId?: string,
-    ): Promise<RuleLikeEntity | null> {
-        const res = await this.likeModel.updateOne(
-            { ruleId, userId },
-            { $setOnInsert: { language } },
-            { upsert: true },
-        );
-
-        if (!res.upsertedId) return null;
-
-        const doc = await this.likeModel.findById(res.upsertedId).exec();
-        return mapSimpleModelToEntity(doc, RuleLikeEntity);
-    }
-
     async unlike(ruleId: string, userId?: string): Promise<boolean> {
         const { deletedCount } = await this.likeModel.deleteOne({
             ruleId,

@@ -85,6 +85,7 @@ export async function runChunkedReview(
         let totalTurns = 0;
         // Findings the lenses produced, kept out of this agent's own count.
         let specialistFindings = 0;
+        let heavyLenses: ReviewAgentOutput['heavyLenses'];
         const batchErrors: Error[] = [];
 
         const batchTotal = chunks.length;
@@ -137,6 +138,23 @@ export async function runChunkedReview(
 
                 allSuggestions.push(...batchResult.suggestions);
                 specialistFindings += batchResult.specialistFindings ?? 0;
+                if (batchResult.heavyLenses) {
+                    heavyLenses = {
+                        modelName: batchResult.heavyLenses.modelName,
+                        failed: [
+                            ...new Set([
+                                ...(heavyLenses?.failed ?? []),
+                                ...batchResult.heavyLenses.failed,
+                            ]),
+                        ],
+                        ran: [
+                            ...new Set([
+                                ...(heavyLenses?.ran ?? []),
+                                ...batchResult.heavyLenses.ran,
+                            ]),
+                        ],
+                    };
+                }
                 if (batchResult.discardedBySeverity) {
                     allDiscardedBySeverity.push(
                         ...batchResult.discardedBySeverity,
@@ -267,6 +285,7 @@ export async function runChunkedReview(
             turnsUsed: totalTurns,
             durationMs,
             ...(specialistFindings > 0 && { specialistFindings }),
+            ...(heavyLenses && { heavyLenses }),
             warnings: allWarnings,
         };
 }

@@ -13,6 +13,7 @@ import {
 } from '@libs/runtime/contracts/planner-source';
 import {
     modelView,
+    RepoPathError,
     repoPath,
     type RepoReader,
 } from '@libs/runtime/planner/repo-reader';
@@ -64,7 +65,7 @@ export class RuntimePlannerSourceUseCase {
             req.scope,
         );
         let path = '';
-        if (req.op !== 'context') {
+        if ('path' in req) {
             try {
                 path = repoPath(req.path, { dir: req.op === 'list' });
             } catch {
@@ -111,6 +112,20 @@ export class RuntimePlannerSourceUseCase {
             }
             const boundedGit = {
                 readFileAtCommit: this.git.readFileAtCommit.bind(this.git),
+                ...(this.git.readFilesAtCommit
+                    ? {
+                          readFilesAtCommit: this.git.readFilesAtCommit.bind(
+                              this.git,
+                          ),
+                      }
+                    : {}),
+                ...(this.git.listFileCommits
+                    ? {
+                          listFileCommits: this.git.listFileCommits.bind(
+                              this.git,
+                          ),
+                      }
+                    : {}),
                 ...(this.git.listFilesAtCommit
                     ? {
                           listFilesAtCommit: async (
@@ -162,6 +177,23 @@ export class RuntimePlannerSourceUseCase {
                 headSha: run.headSha,
                 changedPaths: context.changedPaths,
             });
+        if (req.op === 'tree') return this.tree(context.base, req.offset);
+        if (req.op === 'files')
+            return this.files(context.base, req.paths, req.maxBytes);
+        if (req.op === 'history') {
+            // Only what the PR changed: its history is what the planner asks for, and nothing else needs it.
+            if (!context.changedPaths.includes(path))
+                throw new ForbiddenException(
+                    'Only the history of changed files may be read',
+                );
+            try {
+                return parsePlannerSourceResponse({
+                    commits: await context.base.history!(path, req.limit),
+                });
+            } catch {
+                throw new BadGatewayException('Repository source unavailable');
+            }
+        }
         if (
             req.side === 'head' &&
             (req.op === 'list' || !context.changedPaths.includes(path))
@@ -190,5 +222,73 @@ export class RuntimePlannerSourceUseCase {
             if (e instanceof BadGatewayException) throw e;
             throw new BadGatewayException('Repository source unavailable');
         }
+    }
+
+    /** One page of the base tree, cut by count and by bytes. */
+    private async tree(base: RepoReader, offset: number) {
+        let all: string[];
+        try {
+            all = await base.paths!();
+        } catch (e) {
+            if (e instanceof RepoPathError)
+                return parsePlannerSourceResponse({ paths: null });
+            if (e instanceof BadGatewayException) throw e;
+            throw new BadGatewayException('Repository source unavailable');
+        }
+        const paths: string[] = [];
+        let bytes = 0;
+        let at = offset;
+        for (
+            ;
+            at < all.length && paths.length < PLANNER_SOURCE_LIMITS.treePage;
+            at++
+        ) {
+            // A path past the contract's length cannot be read through it either.
+            if (all[at].length > 1024) continue;
+            bytes += Buffer.byteLength(JSON.stringify(all[at]), 'utf8') + 1;
+            if (bytes > PLANNER_SOURCE_LIMITS.batchBytes) break;
+            paths.push(all[at]);
+        }
+        return parsePlannerSourceResponse({
+            paths,
+            ...(at < all.length ? { next: at } : {}),
+        });
+    }
+
+    /** Several base files, each seen as a single read shows it (secrets hidden), up to what one answer carries. */
+    private async files(base: RepoReader, paths: string[], maxBytes: number) {
+        let texts: Map<string, string | null>;
+        const before = base.singleReads?.() ?? 0;
+        try {
+            texts = await base.readMany!([...new Set(paths)], maxBytes);
+        } catch {
+            throw new BadGatewayException('Repository source unavailable');
+        }
+        const files: Array<{ path: string; text: string | null }> = [];
+        let bytes = 0;
+        for (const [path, text] of texts) {
+            const file = {
+                path,
+                text:
+                    text === null
+                        ? null
+                        : modelView(repoPath(path), text, maxBytes),
+            };
+            const size = () =>
+                Buffer.byteLength(JSON.stringify(file), 'utf8') + 1;
+            if (
+                files.length &&
+                bytes + size() > PLANNER_SOURCE_LIMITS.batchBytes
+            )
+                break;
+            // The first always goes, so the caller always advances: one that alone is past the answer's bound is cut.
+            while (file.text && size() > PLANNER_SOURCE_LIMITS.batchBytes)
+                file.text = `${file.text.slice(0, Math.floor(file.text.length * 0.8))}\n[cut]`;
+            bytes += size();
+            files.push(file);
+        }
+        // Requests of one Run may overlap and count each other's: never more than this one asked for.
+        const singleReads = Math.min(paths.length, (base.singleReads?.() ?? 0) - before);
+        return parsePlannerSourceResponse({ files, ...(singleReads > 0 ? { singleReads } : {}) });
     }
 }

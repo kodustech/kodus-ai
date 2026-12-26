@@ -6,6 +6,7 @@ import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import { emptyJsonAnswer } from '@libs/runtime/gate/gate';
 import { effectiveCompare, normalizeFields, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
 import type { Probe } from '@libs/runtime/probe';
+import type { ProbeHold } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { type Canary, CanaryLeakError, containsCanary, redactCanaries } from '../canary/canary';
@@ -61,6 +62,16 @@ const doubtOf = (text: string): string => (text.length <= RUN_PLAN_LIMITS.reconD
  */
 type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean };
 
+/** A test account that did not sign in will not in the replay either: the plan has to get in another way. */
+const ACCOUNT_UNUSABLE = 'Do not name this role again in this plan: sign up and sign in with given requests, as the app does';
+
+/** One the machine did not finish: the Run signs in again before the replay, so the plan may keep the role. */
+const ACCOUNT_RETRIED = 'Kody tries this sign-in again before the replay: keep the role, or sign up and sign in with given requests';
+const accountDoubt = (f: { failure: string; retried?: true }): string => `${f.failure}. ${f.retried ? ACCOUNT_RETRIED : ACCOUNT_UNUSABLE}`;
+
+/** How an app refuses a record that is already there: a conflict, a validation, or an error it did not handle. */
+const mayAlreadyExist = (status: number | undefined): boolean => status !== undefined && ([400, 409, 422].includes(status) || status >= 500);
+
 /** The doubts one answer raises about its probe; empty when the probe reached the app and its fields can show a change. */
 export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<EntryPoint, 'id' | 'added'>[], roleNames: readonly string[] = []): string[] {
     if (a.error) return [`base gave no answer (${a.error}): the request may not reach the app`];
@@ -102,6 +113,9 @@ export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<En
     return doubts.slice(0, 5).map(doubtOf);
 }
 
+/** The answer for a probe that is not sent at all, with why; `clean` masks what its own request says. */
+export const notSentAnswer = (p: PlannedProbe, why: string, clean: (text: string) => string): ReconAnswer => ({ probeId: clean(p.probe.id).slice(0, 128), request: clean(requestOf(p)).slice(0, 1_100), doubts: [doubtOf(why)] });
+
 export interface ReconResult {
     answers: ReconAnswer[];
     /** The cell saw the base's code exfiltrate during a recon request. */
@@ -132,6 +146,7 @@ export async function reconOnBase(args: {
         if (spec.kind !== 'http') continue;
         let probe: Probe = { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } };
         const times = spec.method === 'GET' || spec.method === 'HEAD' ? 2 : 1;
+        let hold: ProbeHold | undefined;
         const bodies: Array<{ headers: Record<string, string>; body: string }> = [];
         let answer: ReadAnswer = { probeId: p.probe.id, request: clean(requestOf(p)) };
         // The data the probe needs, made first (no reset: the replay resets before every round), so it does not see the empty state or an unfilled {{name}}.
@@ -143,11 +158,21 @@ export async function reconOnBase(args: {
                 continue;
             }
             if ('failure' in g) {
-                const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}`))];
+                if (g.withheld) {
+                    answers.push({ ...answer, doubts: [doubtOf(clean(accountDoubt(g)))] });
+                    continue;
+                }
+                if (g.notKept) {
+                    answers.push({ ...answer, doubts: [doubtOf(clean(`${g.failure}: a limit of the machine, not of the values sent, so other values change nothing`))] });
+                    continue;
+                }
+                // This machine is not reset between recon requests: a sign-up with an address another probe or a command already used is refused here only.
+                const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}${mayAlreadyExist(g.status) ? '; base is not reset before this check, so a record an earlier probe or command made is still there: give each probe values of its own' : ''}`))];
                 answers.push({ ...answer, doubts });
                 continue;
             }
             probe = g.probe;
+            hold = g.hold;
         }
         // The probe's own role: its header read from the base machine; the answers are masked as they come back.
         const roleRead = await prepareRole(args.roles, { env: args.env, claimId: args.baseClaimId, probe, stepId: args.stepIdOf(index, ROLE_STEP) });
@@ -157,12 +182,12 @@ export async function reconOnBase(args: {
             continue;
         }
         if ('failure' in roleRead) {
-            answers.push({ ...answer, doubts: [doubtOf(clean(`the probe could not be sent on base: ${roleRead.failure}`))] });
+            answers.push({ ...answer, doubts: [doubtOf(clean(roleRead.withheld ? accountDoubt(roleRead) : `the probe could not be sent on base: ${roleRead.failure}`))] });
             continue;
         }
         probe = roleRead.probe;
         for (let n = 0; n < times; n++) {
-            const sent = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n));
+            const sent = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n), undefined, hold);
             const r = args.roles ? args.roles.redact(sent) : sent;
             if (isSecurityViolation(r)) return { answers, securityViolation: r.signature };
             if (containsCanary(JSON.stringify(r), args.canaries)) throw new CanaryLeakError('probe_output');

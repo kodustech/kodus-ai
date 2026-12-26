@@ -223,3 +223,37 @@ describe('runChunkedReview — heavy mode lenses (#2578)', () => {
         expect(out.specialistFindings).toBe(3);
     });
 });
+
+describe('runChunkedReview — failed lenses across batches (#2364)', () => {
+    const lens = (id: string) => `lens-${id}`;
+
+    it('unions failed and ran, so a lens that failed in one batch and ran in another is in both', async () => {
+        const out = await run([
+            batchResult({
+                heavyLenses: {
+                    modelName: 'm',
+                    failed: [lens('a'), lens('b')],
+                    ran: [lens('c')],
+                },
+            }),
+            batchResult({
+                heavyLenses: {
+                    modelName: 'm',
+                    failed: [],
+                    ran: [lens('a'), lens('c')],
+                },
+            }),
+        ]);
+
+        expect(out.heavyLenses).toEqual({
+            modelName: 'm',
+            failed: [lens('a'), lens('b')],
+            ran: [lens('c'), lens('a')],
+        });
+    });
+
+    it('leaves heavyLenses out when no batch ran a lens', async () => {
+        const out = await run([batchResult(), batchResult()]);
+        expect(out.heavyLenses).toBeUndefined();
+    });
+});

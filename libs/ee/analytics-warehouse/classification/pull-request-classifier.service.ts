@@ -81,7 +81,7 @@ export class PullRequestClassifierService {
         private readonly ds: DataSource,
         @InjectModel(PullRequestsModel.name)
         private readonly pullRequestsModel: Model<PullRequestsModel>,
-        private readonly observabilityService: ObservabilityService,
+        _observabilityService: ObservabilityService,
     ) {}
 
     async run(options: ClassifierRunOptions = {}): Promise<ClassifierRunResult> {

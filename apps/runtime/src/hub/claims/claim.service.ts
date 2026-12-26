@@ -292,6 +292,13 @@ function pairUnavailable(fit: Extract<MemoryAdmission, { kind: 'pair_too_large' 
     };
 }
 
+/** Why a claim with environment bindings is not sent. Names no binding. */
+function bindingRefusal(bindings: ReadonlyArray<{ consumer: string }>, permitted: boolean): string {
+    if (!permitted) return 'This environment has secrets or test accounts (Variables & Secrets) that this kind of run may not receive, so the app was not started.';
+    const what = bindings.some((b) => b.consumer === 'app') ? 'a secret for the app' : 'secrets or test accounts';
+    return `This environment has ${what} (Variables & Secrets), and the test machine cannot receive secrets, so the app was not started.`;
+}
+
 export class ClaimService {
     tickets?: TicketService;
     /** claim.ready / claim.failed already taken, by claimId: a resend (the cell lost the ack) is acked again. Bounded. */
@@ -568,13 +575,18 @@ export class ClaimService {
         const conn = this.connections.require(cellId);
         let at = this.now().getTime();
         const ids = { cellId, claimId, runId: req.runId, orgId: req.organizationId, environmentId: req.environmentId };
-        // A cell that does not name loginSessions cannot hold a login: its bindings are left out of the claim (and of the token),
-        // so the worker withholds just those roles (its sign-in answers unavailable) and the Run goes on, instead of blocking.
-        if (req.environmentBindings?.some((b) => b.consumer === 'login') && !supports(session, 'loginSessions')) {
-            const kept = req.environmentBindings.filter((b) => b.consumer !== 'login');
-            this.log('warn', 'claim.login_bindings_dropped', { ...ids, dropped: req.environmentBindings.length - kept.length });
-            const { environmentBindings: _dropped, ...rest } = req;
-            req = kept.length ? { ...rest, environmentBindings: kept } : rest;
+        // A test account this claim cannot get (the cell reads no environment credential or keeps no login session, or this hub
+        // mints no token) is left out of the claim and of the token: the worker withholds just those roles (Claim.capabilities) and
+        // the Run goes on. An app's or a suite's own secret is never left out: without it the app under test is another app, so
+        // refusalBeforeAdmission blocks that claim.
+        if (req.environmentBindings?.length) {
+            const can = claimCapabilities(session.features, !!this.opts.secretTokens).capabilities;
+            const kept = req.environmentBindings.filter((b) => (b.consumer === 'login' ? can?.loginSessions : b.consumer === 'probe' ? can?.environmentBindings : true));
+            if (kept.length < req.environmentBindings.length) {
+                this.log('warn', 'claim.account_bindings_dropped', { ...ids, dropped: req.environmentBindings.length - kept.length });
+                const { environmentBindings: _dropped, ...rest } = req;
+                req = kept.length ? { ...rest, environmentBindings: kept } : rest;
+            }
         }
         const refused = await this.refusalBeforeAdmission(session, ids, req);
         if (refused) return refused;
@@ -753,7 +765,7 @@ export class ClaimService {
             // A login binding goes only to a cell that names loginSessions: an older one would refuse the consumer at decode.
             const loginOk = !req.environmentBindings.some(b => b.consumer === 'login') || supports(session, 'loginSessions');
             if (!permitted || !loginOk || !supports(session, 'environmentBindings') || !this.opts.secretTokens)
-                return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'environment_binding_unavailable', message: 'The claim cannot receive the configured environment credential.' }] };
+                return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'environment_binding_unavailable', message: bindingRefusal(req.environmentBindings, permitted) }] };
         }
         if (req.consumer === 'suite' && !supports(session, 'suite')) {
             // Nothing was sent or recorded: a cell that does not name the feature would refuse the consumer at decode.
@@ -1217,7 +1229,7 @@ export class ClaimService {
             claimId,
             cellId,
             cellOwner: session.owner,
-            ...claimCapabilities(session.features),
+            ...claimCapabilities(session.features, !!this.opts.secretTokens),
             ...withRunIdentity(runIdentityFor(session, req)),
             leaseExpiresAt,
             hardExpiresAt,
@@ -1463,11 +1475,16 @@ function runIdentityFor(session: CellSession, req: AcquireInput): ClaimRunIdenti
 
 const withRunIdentity = (identity: ClaimRunIdentity | undefined) => (identity ? { identity } : {});
 
-/** What a claim's cell may be asked beyond the base protocol (Claim.capabilities): none when it names neither. */
-function claimCapabilities(features: readonly string[] | undefined): Pick<Claim, 'capabilities'> {
+/**
+ * What a claim's cell may be asked beyond the base protocol (Claim.capabilities): none when it names none. `mints`: this
+ * hub can mint the token a claim reads its environment credentials with; without it, or on a cell that reads none, no account reaches a claim.
+ */
+function claimCapabilities(features: readonly string[] | undefined, mints: boolean): Pick<Claim, 'capabilities'> {
+    const credentials = mints && !!features?.includes('environmentBindings');
     const capabilities = {
         ...(features?.includes('browserExplore') ? { browserExplore: 'v1' as const } : {}),
-        ...(features?.includes('loginSessions') ? { loginSessions: 'v1' as const } : {}),
+        ...(credentials ? { environmentBindings: 'v1' as const } : {}),
+        ...(credentials && features?.includes('loginSessions') ? { loginSessions: 'v1' as const } : {}),
     };
     return Object.keys(capabilities).length ? { capabilities } : {};
 }

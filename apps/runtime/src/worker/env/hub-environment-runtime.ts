@@ -12,7 +12,7 @@ import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { bootTimedOut, environmentHealthOf, isBlocked, isolationUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { typedBlocked } from '@libs/runtime/environment/typed-blocker';
 import type { Probe } from '@libs/runtime/probe';
-import type { CellFeature, ClaimRepo, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
+import type { CellFeature, ClaimRepo, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, ProbeHold, RepoRef } from '@libs/runtime/protocol';
 import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs/runtime/run';
 import { traceHeaders } from '@libs/runtime/telemetry';
 
@@ -585,7 +585,14 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         const asked = req.isolation || !min || min === 'any' ? req : { ...req, isolation: min };
         const out = await this.acquireUntyped(asked, opts);
         // The border with the hub (docs §5): a kind this worker does not know reads unknown, and every blocker carries the catalog's card.
-        return isBlocked(out) ? typedBlocked(out) : out;
+        if (isBlocked(out)) return typedBlocked(out);
+        // From the same list the claim was sent with: what its cell will refuse is known before anything is planned on it.
+        const bindings = this.bindingsOf(asked);
+        return {
+            ...out,
+            ...(bindings.some((b) => b.consumer === 'app') ? { holdsAppSecret: true as const } : {}),
+            ...(bindings.some((b) => b.consumer !== 'login') ? { refusesLooks: true as const } : {}),
+        };
     }
 
     private async acquireUntyped(req: AcquireRequest, opts: AcquireOptions): Promise<Claim | Blocked> {
@@ -841,11 +848,11 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         }
     }
 
-    probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError> {
+    probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest, hold?: ProbeHold): Promise<ProbeOutcome | EnvError> {
         // A browser round with browser evidence also starts the runner container and uploads its artifacts:
         // the hub gives the cell the same grace (step-dispatcher.ts), so the worker waits past it.
         const grace = probe.spec.kind === 'browser' && evidence?.capture.includes('browser') ? BROWSER_ROUND_GRACE_MS : 0;
-        return this.onClaim(claimId, '/probe', { probe, stepId, ...(evidence ? { evidence } : {}) }, TIMEOUT.step(probe.spec.timeoutMs + grace));
+        return this.onClaim(claimId, '/probe', { probe, stepId, ...(evidence ? { evidence } : {}), ...(hold ? { hold } : {}) }, TIMEOUT.step(probe.spec.timeoutMs + grace));
     }
 
     async exploreBrowser(claimId: string, request: BrowserExploreRequest, stepId: string): Promise<BrowserExploreResult | EnvError> {

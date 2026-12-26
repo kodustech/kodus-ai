@@ -1,6 +1,6 @@
 import { posix } from 'path';
 
-import { isSecretFile, redactForModel, type RepoReader, repoPath } from './repo-reader';
+import { isSecretFile, READ_MANY_MAX, redactForModel, type RepoReader, repoPath } from './repo-reader';
 
 // search_code of the test planner (ADR-069): a bounded, literal grep over the
 // repository at one commit, read through the RepoReader (the Git API in
@@ -10,8 +10,14 @@ import { isSecretFile, redactForModel, type RepoReader, repoPath } from './repo-
 export const SEARCH_LIMITS = {
     /** Searches in one run. */
     searches: 12,
-    /** Files one search reads; it says when there were more candidates. */
+    /** Files one search reads one call each; it says when there were more candidates. */
     filesPerSearch: 80,
+    /** Files one search reads when the reader has a batched read (readMany). */
+    filesPerBatchedSearch: 1_000,
+    /** Batched reads in flight. */
+    batches: 4,
+    /** Characters of file text one search reads in batches. */
+    batchedChars: 24 * 1024 * 1024,
     /** Paths one search walks to find candidates. */
     candidates: 3_000,
     /** Directories one walk lists. */
@@ -84,33 +90,90 @@ export function searchRoots(changedPaths: string[]): string[] {
     return [...new Set([...dirs, ''])];
 }
 
-/** Runs one literal search; the reader's failures reach the caller. */
-export async function searchCode(reader: RepoReader, query: SearchQuery, changedPaths: string[], cache: Map<string, string | null>): Promise<SearchOutcome> {
-    const roots = query.path !== undefined && query.path !== '' ? [repoPath(query.path, { dir: true })] : searchRoots(changedPaths);
-    const candidates = await searchCandidates(reader, roots);
-    const files = candidates.slice(0, SEARCH_LIMITS.filesPerSearch);
-    const needle = query.ignoreCase ? query.text.toLowerCase() : query.text;
-    const matches: string[] = [];
-    let scanned = 0;
-    for (let i = 0; i < files.length && matches.length < SEARCH_LIMITS.matches; i += SEARCH_LIMITS.parallel) {
-        const batch = files.slice(i, i + SEARCH_LIMITS.parallel);
-        scanned += batch.length;
-        const texts = await Promise.all(
-            batch.map(async (f) => {
-                if (!cache.has(f)) cache.set(f, await reader.read(f, SEARCH_LIMITS.fileBytes));
-                return cache.get(f) ?? null;
+const extensionOf = (path: string) => posix.extname(path).toLowerCase();
+
+/**
+ * Every searchable file of the commit, in the order a caller of the changed
+ * code is likely to be in: what sits beside a changed file, of any kind (a
+ * route or a configuration file), then files of the changed files' own
+ * extensions (whatever they are), by how much of the directory path they share.
+ */
+export function rankedForSearch(paths: readonly string[], changedPaths: readonly string[]): string[] {
+    const extensions = new Set(changedPaths.map(extensionOf));
+    const besides = new Set(changedPaths.map((p) => posix.dirname(p)));
+    const dirs = [...besides].map((d) => (d === '.' ? [] : d.split('/')));
+    const near = (path: string) => {
+        const parts = path.split('/');
+        return Math.max(
+            0,
+            ...dirs.map((d) => {
+                let same = 0;
+                while (same < d.length && d[same] === parts[same]) same++;
+                return same;
             }),
         );
-        for (const [j, text] of texts.entries()) {
+    };
+    const kindOf = (path: string) => (besides.has(posix.dirname(path)) ? 0 : extensions.has(extensionOf(path)) ? 1 : 2);
+    return paths
+        .filter(isSearchable)
+        .map((path) => ({ path, kind: kindOf(path), near: near(path) }))
+        .sort((a, b) => a.kind - b.kind || b.near - a.near || a.path.localeCompare(b.path))
+        .map((f) => f.path);
+}
+
+/** A batch's texts; a file too large for the platform fails the batch, so its files are then read alone and that one is left out. */
+async function readBatch(reader: RepoReader, group: string[], cache: Map<string, string | null>): Promise<void> {
+    try {
+        const texts = await reader.readMany!(group, SEARCH_LIMITS.fileBytes);
+        for (const f of group) cache.set(f, texts.get(f) ?? null);
+    } catch (e) {
+        const alone = await Promise.allSettled(group.map((f) => reader.read(f, SEARCH_LIMITS.fileBytes)));
+        // Nothing could be read: the platform failed, not one file.
+        if (alone.every((r) => r.status === 'rejected')) throw e;
+        alone.forEach((r, i) => cache.set(group[i], r.status === 'fulfilled' ? r.value : null));
+    }
+}
+
+/** Runs one literal search; the reader's failures reach the caller. */
+export async function searchCode(reader: RepoReader, query: SearchQuery, changedPaths: string[], cache: Map<string, string | null>): Promise<SearchOutcome> {
+    const under = query.path !== undefined && query.path !== '' ? repoPath(query.path, { dir: true }) : undefined;
+    const batched = !!reader.paths && !!reader.readMany;
+    const candidates = batched
+        ? rankedForSearch((await reader.paths!()).filter((p) => !under || p === under || p.startsWith(`${under}/`)), changedPaths)
+        : await searchCandidates(reader, under !== undefined ? [under] : searchRoots(changedPaths));
+    const fold = (text: string) => (query.ignoreCase ? text.toLowerCase() : text);
+    const needle = fold(query.text);
+    const matches: string[] = [];
+    let limit: number = batched ? SEARCH_LIMITS.filesPerBatchedSearch : SEARCH_LIMITS.filesPerSearch;
+    let scanned = 0;
+    let chars = 0;
+    while (scanned < Math.min(limit, candidates.length) && matches.length < SEARCH_LIMITS.matches && chars < SEARCH_LIMITS.batchedChars) {
+        // The first batch goes alone: it shows whether the platform reads a batch in one call or a call per file.
+        const step = !batched ? SEARCH_LIMITS.parallel : scanned === 0 ? READ_MANY_MAX : READ_MANY_MAX * SEARCH_LIMITS.batches;
+        const batch = candidates.slice(scanned, Math.min(scanned + step, limit));
+        const missing = batch.filter((f) => !cache.has(f));
+        if (batched) {
+            const before = reader.singleReads?.() ?? 0;
+            const groups = Array.from({ length: Math.ceil(missing.length / READ_MANY_MAX) }, (_, g) => missing.slice(g * READ_MANY_MAX, (g + 1) * READ_MANY_MAX));
+            await Promise.all(groups.map((group) => readBatch(reader, group, cache)));
+            // One file the batch did not settle is nothing; most of them means there is no batch read here.
+            if (((reader.singleReads?.() ?? 0) - before) * 2 > missing.length) limit = SEARCH_LIMITS.filesPerSearch;
+        } else {
+            await Promise.all(missing.map(async (f) => cache.set(f, await reader.read(f, SEARCH_LIMITS.fileBytes))));
+        }
+        for (const file of batch) {
+            if (matches.length >= SEARCH_LIMITS.matches) break;
+            scanned++;
+            const text = cache.get(file) ?? null;
             if (text === null) continue;
-            // The file is redacted whole before it is searched, like a read (S-51): a secret that spans
+            chars += text.length;
+            if (!fold(text).includes(needle)) continue;
+            // The file is redacted whole before its lines are matched, like a read (S-51): a secret that spans
             // lines (a PEM key) is never matched or shown line by line. Its line count is kept.
-            const lines = redactForModel(batch[j], text, { keepLines: true }).split('\n');
+            const lines = redactForModel(file, text, { keepLines: true }).split('\n');
             for (const [n, line] of lines.entries()) {
                 if (matches.length >= SEARCH_LIMITS.matches) break;
-                if ((query.ignoreCase ? line.toLowerCase() : line).includes(needle)) {
-                    matches.push(`${batch[j]}:${n + 1}: ${line.trim().slice(0, SEARCH_LIMITS.lineChars)}`);
-                }
+                if (fold(line).includes(needle)) matches.push(`${file}:${n + 1}: ${line.trim().slice(0, SEARCH_LIMITS.lineChars)}`);
             }
         }
     }

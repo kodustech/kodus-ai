@@ -32,7 +32,7 @@ export class ConvertPendingUpdatesToNewUseCase {
         private readonly createOrUpdateKodyRulesUseCase: CreateOrUpdateKodyRulesUseCase,
         private readonly findRulesInOrganizationByRuleFilterKodyRulesUseCase: FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
         private readonly changeStatusKodyRulesUseCase: ChangeStatusKodyRulesUseCase,
-        private readonly centralizedConfigPrService: CentralizedConfigPrService,
+        centralizedConfigPrService: CentralizedConfigPrService,
         private readonly authorizationService: AuthorizationService,
         @Inject(REQUEST)
         private readonly request: UserRequest,

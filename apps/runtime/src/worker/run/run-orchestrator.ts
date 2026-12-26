@@ -16,7 +16,7 @@ import {
 } from '@libs/runtime/gate';
 import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { DeclinedCause, IntentProbe } from '@libs/runtime/contracts/run-plan';
-import { hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from '@libs/runtime/planner/intent-author';
+import { authorTextOf, hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from '@libs/runtime/planner/intent-author';
 import {
     canTransition,
     decideRunVerdict,
@@ -56,7 +56,7 @@ import { safeFailure } from '@libs/runtime/telemetry/failure';
 import { BUDGET_CAUSES, type BudgetCause, type ErrorCause, type TimeoutCause } from '@libs/runtime/contracts/enums';
 import { RunPlanRequestRefusedError } from '../agent/http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
-import type { AgentPlan } from '../agent/runtime-agent';
+import type { AgentInput, AgentPlan } from '../agent/runtime-agent';
 import { loginOfRecipe, rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
 import { Canary, canaryLeakSite, containsCanary, isCanaryLeak, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
@@ -84,7 +84,7 @@ import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, unc
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
-import { attachLoginSessions, precheckLogins } from './login-sessions';
+import { attachLoginSessions, noteDroppedLogins, precheckLogins } from './login-sessions';
 import { learnLogin } from '../agent/login-learner';
 import { workerLoginLoop } from '../agent/login-model-loop';
 import { CanaryLeakError } from '../canary/canary';
@@ -301,6 +301,13 @@ interface RoomBudget {
     onWait: (side: 'base' | 'pr', w: { blocked: Blocked; waitedMs: number }) => Promise<void>;
 }
 
+/** The claims whose acquire ran in this process, by the Run's request: a resumed workflow reads its acquire from the record. */
+const startedHere = new WeakMap<RuntimeRunRequested, Set<string>>();
+const noteStarted = <C extends Claim | Blocked>(req: RuntimeRunRequested, claim: C): C => {
+    if (!isBlocked(claim)) startedHere.set(req, (startedHere.get(req) ?? new Set<string>()).add(claim.claimId));
+    return claim;
+};
+
 /**
  * One acquire as one durable step; a thrown error (lost cell) comes back as
  * a value. A claim refused for room (no slot, no memory) is asked again
@@ -324,7 +331,7 @@ async function tryAcquire(
             const env = await creditedEnv(deps, req, request);
             const waitedFrom = deps.now().toISOString();
             if (!room || room.noCapacityWait) {
-                const claim = await env.acquire(request);
+                const claim = noteStarted(req, await env.acquire(request));
                 return withRound(deps, req, side, attempt, { claim, readyAt: deps.now().toISOString(), waitedFrom, ...(isCapacityWait(claim) ? {} : { admittedAt: waitedFrom }), rounds: 1 });
             }
             const r = await acquireWaitingForRoom(env, request, {
@@ -335,7 +342,7 @@ async function tryAcquire(
                 onWait: (w) => room.onWait(side, w),
             });
             const admittedAt = isCapacityWait(r.claim) ? undefined : new Date(Date.parse(waitedFrom) + r.waitedMs).toISOString();
-            return withRound(deps, req, side, attempt, { claim: r.claim, readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}), waitedFrom, ...(admittedAt ? { admittedAt } : {}), rounds: r.rounds });
+            return withRound(deps, req, side, attempt, { claim: noteStarted(req, r.claim), readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}), waitedFrom, ...(admittedAt ? { admittedAt } : {}), rounds: r.rounds });
         });
     } catch (e) {
         if (isCancellation(e)) throw e;
@@ -707,6 +714,7 @@ export async function publish(
                       bootFailure: current?.bootFailure,
                       noRuntimeEffect: current?.noRuntimeEffect,
                       coldBuild: current?.coldBuild,
+                      undeliveredAccounts: current?.undeliveredAccounts,
                       budgetCause: current?.budgetCause,
                       providerQuota: current?.providerQuota,
                       timeoutCause: current?.timeoutCause,
@@ -1599,7 +1607,7 @@ async function planProbes(
                           if (claimFailure) return { claimFailure };
                       }
                       if (providedPlan) return providedPlan;
-                      return planOrReuse(run, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, deps.cancellationSignal?.())));
+                      return planOrReuse(run, base, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, deps.cancellationSignal?.())));
                   }),
               );
     if ('claimFailure' in planned) throwClaimLeaseFailure(planned.claimFailure);
@@ -1626,8 +1634,10 @@ async function planProbes(
  * one, keyed so a later Run can take it. Inside the plan step, so a resumed
  * workflow reads what it chose.
  */
-async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], make: () => Promise<AgentPlan>): Promise<AgentPlan> {
+async function planOrReuse(run: RunScope, base: Claim, behavior: TestedRun['entryPoints'], make: () => Promise<AgentPlan>): Promise<AgentPlan> {
     const { deps, req } = run;
+    // Before the key and the planner: an account the machine cannot receive is not one the plan may count on.
+    const undelivered = new Set(run.roles?.withholdUndelivered(base));
     const key = planReuseKey({
         headSha: req.pullRequest.headSha,
         baseSha: req.pullRequest.baseSha,
@@ -1636,12 +1646,15 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
         targets: req.environment.expose,
         plannerVersion: TEST_PLANNER_VERSION,
         recipe: req.environment.recipe?.content,
+        pullRequest: statedByAuthor(req),
+        ...(base.holdsAppSecret ? { holdsAppSecret: true } : {}),
         // The accounts the planner is told (names, never a value or a reference): one added since makes a new plan.
         accounts: {
             roles: Object.entries(req.configuredRoles ?? {})
+                .filter(([name]) => !undelivered.has(name))
                 .map(([name, r]): [string, string, string, string?] => [name, r.service, r.header, ...(r.scheme ? [r.scheme] : [])] as [string, string, string, string?])
                 .sort((a, b) => a[0].localeCompare(b[0])),
-            logins: Object.keys(req.configuredLogins ?? {}).sort(),
+            logins: Object.keys(req.configuredLogins ?? {}).filter((name) => !undelivered.has(name)).sort(),
         },
     });
     const past = deps.pastPlans
@@ -1662,9 +1675,24 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
     return { ...made, reuseKey: key, plannerVersion: TEST_PLANNER_VERSION };
 }
 
+/** What the planner is told beside the diff: the author's words (statedByAuthor) and the recipe the app boots with. */
+function plannerContext(req: RuntimeRunRequested): Pick<Parameters<RunDeps['agent']['plan']>[0], 'pullRequest' | 'howItRuns'> {
+    const pullRequest = statedByAuthor(req);
+    const { path, content } = req.environment.recipe ?? {};
+    return { ...(pullRequest ? { pullRequest } : {}), ...(path && content ? { howItRuns: { recipePath: path, recipe: content } } : {}) };
+}
+
+/** The title and what the author wrote in the description: never Kody's summary, never a linked task (run-plan.ts pullRequest). */
+function statedByAuthor(req: RuntimeRunRequested): { title?: string; description?: string } | undefined {
+    const title = req.pullRequest.title?.trim();
+    const description = authorTextOf(req.pullRequest.description);
+    return title || description ? { ...(title ? { title } : {}), ...(description ? { description } : {}) } : undefined;
+}
+
 /** What the agent plans from: the diff, the base machine it may explore, the Run's canaries and evidence. */
 function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPoints'], signal: AbortSignal | undefined): Parameters<RunDeps['agent']['plan']>[0] {
     const { deps, req, canaries } = run;
+    if (startedHere.get(req)?.has(base.claimId)) run.roles?.noteStartedHere(base.claimId);
     // The planner's retries stop before the Run's 45 minutes, and before the base machine's hard ceiling.
     const deadline = Math.min(Date.parse(run.roomAt ?? run.startedAt.at) + RUN_TIMEOUT_MS, Date.parse(base.hardExpiresAt));
     return {
@@ -1676,12 +1704,16 @@ function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPo
         runToken: req.runToken,
         entryPoints: behavior,
         diffSummary: req.diff.map((d) => `--- ${d.path}\n${d.patch}`).join('\n'),
+        ...plannerContext(req),
         files: req.diff.flatMap((d) => (d.content ? [{ path: d.path, content: d.content }] : [])),
         baseClaimId: base.claimId,
         canaries,
         // A fork's or a bot's diff steers the planner: it runs no command and no browser on the base machine, which holds the org's secrets.
         ...(unreviewedPullRequest(req) ? { unreviewed: true } : {}),
         ...(base.capabilities ? { baseCapabilities: base.capabilities } : {}),
+        ...(base.holdsAppSecret ? { holdsAppSecret: true } : {}),
+        ...accessOf(run),
+        ...signInOf(run, base),
         targets: req.environment.expose,
         ...(run.roles ? { roles: run.roles } : {}),
         ...(deps.evidence ? { evidence: { ...runEvidence(deps, req, 'exploration')!, canaries } } : {}),
@@ -1769,7 +1801,7 @@ function startEarlyPlan(run: RunScope, first: { base: Promise<AcquireTry>; pr: P
             plan: (base, signal) => {
                 // Read inside the step: the workflow's cancellation is the running step's.
                 const cancel = deps.cancellationSignal?.();
-                return planOrReuse(run, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, cancel ? AbortSignal.any([signal, cancel]) : signal)));
+                return planOrReuse(run, base, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, cancel ? AbortSignal.any([signal, cancel]) : signal)));
             },
             whileThePrBoots: (plan, base, prAnswered, signal) => baseAhead(run, first.base, plan, base, prAnswered, signal),
             signal: abort.signal,
@@ -2012,6 +2044,14 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     await transition(deps, req, 'testing');
     const testingAt = await deps.step('testing:at', async () => deps.now().getTime());
     await progress(deps, req, startedAt.at, 'testing', { bootMs: ready.baseMs, applyMs: ready.applyMs });
+    // An account either side's machine cannot receive is withheld on both: signed in on one side only would read as a regression.
+    run.roles?.withholdUndelivered(ready.base);
+    const undelivered = run.roles?.withholdUndelivered(ready.pr) ?? [];
+    if (undelivered.length)
+        await deps.step('roles:undelivered', async () => {
+            deps.log?.warn({ msg: 'run.roles.undelivered', runId: req.runId, accounts: undelivered.length });
+            await deps.projection.upsert(req.runId, { undeliveredAccounts: undelivered });
+        });
     const { entryPoints } = await diffAnalysisOf(run);
     const behavior = entryPoints.filter((e) => e.kind !== 'dependency_surface');
     const verdicts: ProbeVerdict[] = [];
@@ -2032,10 +2072,8 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     };
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
     try {
-        // Learned login: the stored script of each login role opens on both claims, with no model (login-sessions.ts).
-        const loginDigest = req.environment.setupKey ?? req.environment.imageId;
-        if (run.roles && deps.loginScripts && Object.keys(req.configuredLogins ?? {}).length)
-            attachLoginSessions({ roles: run.roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt });
+        const loginDigest = loginDigestOf(req);
+        attachLogins(run, ready.base);
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
@@ -2047,11 +2085,13 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
                 ...[(p as { probe?: { spec?: { role?: string } } }).probe?.spec?.role ?? (p as { spec?: { role?: string } }).spec?.role ?? []].flat(),
                 ...((p as { given?: ReadonlyArray<{ role?: string }> }).given ?? []).flatMap((g) => g.role ?? []),
             ]);
+            const logins = { roles: run.roles, used, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest };
+            if (!providedPlan) await noteDroppedLogins(logins);
             // Learn first, on the BASE claim only, a role whose stored script is missing or stale; a fork's or a bot's Run has no roles at all.
             if (used.length && (deps.loginModel || deps.loginLoop))
                 await learnUsedLogins(run, ready, used, loginDigest);
             if (used.length)
-                await precheckLogins({ env: deps.env, roles: run.roles, used, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}),
+                await precheckLogins({ ...logins, env: deps.env, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}),
                     // Each sign-in waits up to its own timeout: a stopped or late Run does not start the next role's.
                     stopped: () => deps.cancellationSignal?.()?.aborted === true || (run.deadlineAt !== undefined && deps.now().getTime() >= run.deadlineAt) });
         }
@@ -2190,7 +2230,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         },
         (probeId) => {
             const spec = plan.probes.find((p) => p.probe.id === probeId)?.probe.spec;
-            return spec?.kind === 'http' ? spec.role : undefined;
+            return spec?.kind === 'http' || spec?.kind === 'browser' ? spec.role : undefined;
         },
         (entryPoint) => declinedCauseOf(plan.declinedCauses, entryPoint),
     );
@@ -2436,28 +2476,93 @@ function unreachableByPlan(causes: readonly DeclinedCause[] | undefined, entryPo
     return mine.length > 0 && mine.every((d) => d.cause === 'no_request_reaches');
 }
 
-/** Learned login, base side: each used login role with no learned script for this recipe digest gets one (login-learner.ts). Never fails the Run. */
-async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly string[], recipeDigest: string): Promise<void> {
+/** The environment's known way past the app's login, read and kept for a pull request the org reviewed only: an outsider's diff steers its planner. */
+function accessOf({ deps, req }: RunScope): Pick<AgentInput, 'access'> {
+    const store = deps.knownAccess;
+    if (!store || unreviewedPullRequest(req)) return {};
+    const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId };
+    const failed = (op: string) => (error: unknown) => {
+        deps.log?.warn({ msg: 'run.access.unavailable', runId: req.runId, op, error: error instanceof Error ? error.name : 'unknown' });
+        return undefined;
+    };
+    return {
+        access: {
+            known: async () => {
+                const access = await store.get(scope).catch(failed('get'));
+                if (access) deps.log?.info({ msg: 'run.access.known', runId: req.runId, requests: access.given.length });
+                return access;
+            },
+            proved: async (access) => {
+                await store.save(scope, access).then(() => deps.log?.info({ msg: 'run.access.proved', runId: req.runId, requests: access.given.length }), failed('save'));
+            },
+        },
+    };
+}
+
+/** Whether this Run may learn a login on this base machine; why not is logged. */
+function canLearnLogins(run: RunScope, base: Claim): boolean {
     const { deps, req, roles } = run;
-    if (!roles || !deps.loginScripts || !(deps.loginModel || deps.loginLoop) || unreviewedPullRequest(req)) return;
+    if (!roles || !deps.loginScripts || !(deps.loginModel || deps.loginLoop) || unreviewedPullRequest(req)) return false;
     // A base cell that does not name loginSessions can never open a session (the hub answers unavailable, and left the login
     // bindings out of the claim): learning there would explore and ask the model every Run for a script nothing can check.
-    if (ready.base.capabilities?.loginSessions !== 'v1') {
+    if (base.capabilities?.loginSessions !== 'v1') {
         deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, reason: 'cell_without_login_sessions' });
-        return;
+        return false;
     }
+    // A machine that holds another credential refuses only the looks at the page (Claim.refusesLooks): it signs in, and that is what checks a script.
+    return true;
+}
+
+/** The planner's sign-in (AgentInput.signIn): inside the plan's own step, so nothing here starts a step. Each account is tried once a Run. */
+function signInOf(run: RunScope, base: Claim): Pick<AgentInput, 'signIn'> {
+    const { deps, req, roles } = run;
+    if (!roles || !roles.sessionRoleNames().length) return {};
+    // A script an earlier Run stored opens without learning.
+    attachLogins(run, base);
+    if (!canLearnLogins(run, base)) {
+        roles.noteNoLearning();
+        return {};
+    }
+    return {
+        signIn: async (names) => {
+            for (const role of names) {
+                if (roles.loginTried(role)) continue;
+                if (await learnOneLogin(run, base, role, loginDigestOf(req))) return;
+                roles.noteLoginTried(role);
+                const opened = await roles.ensureSession(deps.env, base.claimId, role, 'plan');
+                if ('code' in opened) roles.withholdSession(role, opened);
+                deps.log?.info({ msg: 'login.plan.checked', runId: req.runId, role, ...('code' in opened ? { status: 'withheld', code: opened.code } : { status: 'open' }) });
+            }
+        },
+    };
+}
+
+const loginDigestOf = (req: RuntimeRunRequested): string => req.environment.setupKey ?? req.environment.imageId;
+
+/** Learned login: the stored script of each login role opens on a claim, with no model (login-sessions.ts). */
+function attachLogins({ deps, req, roles }: RunScope, base: Claim): void {
+    if (roles && deps.loginScripts && Object.keys(req.configuredLogins ?? {}).length)
+        attachLoginSessions({ roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigestOf(req), baseClaimId: base.claimId, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}) });
+}
+
+/** Learned login, base side: each used login role with no learned script for this recipe digest gets one (login-learner.ts). Never fails the Run. */
+async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly string[], recipeDigest: string): Promise<void> {
+    const { deps, roles } = run;
+    if (!roles || !canLearnLogins(run, ready.base)) return;
     const known = new Set(roles.sessionRoleNames());
     for (const role of new Set(used)) {
         if (!known.has(role)) continue;
         // One step per role: the workflow's cancellation is the running step's (DBOS sets it only inside a step, as for the
         // planner), so the Run's stop is read in here; a finished learning is not run again when the workflow resumes.
-        const stopped = await deps.step(`login:learn:${role}`, () => learnOneLogin(run, ready, role, recipeDigest));
+        // A login the planner's rehearsal tried is not learned twice, and that is read inside the step: only the process that
+        // planned knows it, and a resumed Run must ask for the same steps.
+        const stopped = await deps.step(`login:learn:${role}`, async () => !roles.loginTried(role) && (await learnOneLogin(run, ready.base, role, recipeDigest)));
         if (stopped) break;
     }
 }
 
 /** One role's learning, inside its step. True when the Run is stopped or past its deadline: no role after it is learned. */
-async function learnOneLogin(run: RunScope, ready: ReadySides, role: string, recipeDigest: string): Promise<boolean> {
+async function learnOneLogin(run: RunScope, base: Claim, role: string, recipeDigest: string): Promise<boolean> {
     const { deps, req } = run;
     if (!deps.loginScripts) return false;
     // The Run's stop and its deadline, as the replay reads them: a stopped or late Run learns nothing more, and a learning
@@ -2485,10 +2590,12 @@ async function learnOneLogin(run: RunScope, ready: ReadySides, role: string, rec
             store: deps.loginScripts,
             scope,
             recipeDigest,
-            baseClaimId: ready.base.claimId,
+            baseClaimId: base.claimId,
             runId: req.runId,
             attempt: req.attempt,
             loginPath: req.configuredLogins?.[role]?.loginPath ?? '/login',
+            targets: req.environment.expose.filter((e) => e.kind === 'http').map(({ service, port }) => ({ service, port })),
+            ...(base.refusesLooks ? { looksRefused: true } : {}),
             // Everything the model reads. The worker holds no value of a configured login, so it cannot mask one: the exploration
             // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
             // What the worker adds is the canary check: a canary in the text stops the learning.

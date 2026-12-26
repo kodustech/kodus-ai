@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'timers/promises';
+
 import type {
     ModelTurnRequest,
     ModelTurnResponse,
@@ -15,6 +17,9 @@ import { budgetRefusal, quotaRefusal } from './http-run-plan';
 import { LlmUnavailableError } from './llm-gateway';
 import { degrade } from '../../shared/observability/degrade';
 import { answerFailure } from './product-call';
+
+/** The product or its model did not answer this time (a 5xx, no connection): the same turn may answer later. */
+export class ModelTurnUnavailableError extends LlmUnavailableError {}
 
 export type RuntimeRpcFetch = (
     url: string,
@@ -64,6 +69,49 @@ export async function readRuntimeRpc(
         await reader.cancel().catch(() => undefined);
     }
 }
+/** Waits before asking again when the API's request limit refused a call: past its window, well inside a planning. */
+const RATE_LIMIT_WAITS_MS = [1_000, 2_000, 4_000, 8_000, 16_000];
+/** The longest wait a Retry-After is followed for; the caller's signal still ends it. */
+const RETRY_AFTER_MAX_MS = 60_000;
+/** What the refusal asks to wait, in seconds or as a date; 0 when it says nothing readable. */
+export function retryAfterMs(response: Response): number {
+    const said = response.headers.get('retry-after')?.trim();
+    if (!said) return 0;
+    const ms = /^\d+$/.test(said)
+        ? Number(said) * 1_000
+        : Date.parse(said) - Date.now();
+    return ms > 0 ? Math.min(ms, RETRY_AFTER_MAX_MS) : 0;
+}
+/** A text cut in the middle of an emoji holds half a character, which some model APIs refuse: the half becomes the replacement character. */
+const wellFormed = <T>(value: T): T =>
+    JSON.parse(JSON.stringify(value), (_key, v: unknown) =>
+        typeof v === 'string' ? v.toWellFormed() : v,
+    ) as T;
+
+/**
+ * A call to the product, asked again while its request limit refuses it. That limit answers in front of the routes, with
+ * text: nothing ran, so asking again is safe. A route's own 429 is JSON with a code (budget, quota) and is returned at once.
+ */
+export async function pastRequestLimit(
+    ask: () => Promise<Response>,
+    signal?: AbortSignal,
+    waits: readonly number[] = RATE_LIMIT_WAITS_MS,
+): Promise<Response> {
+    for (const ms of waits) {
+        const response = await ask();
+        if (
+            response.status !== 429 ||
+            /json/i.test(response.headers.get('content-type') ?? 'json')
+        )
+            return response;
+        const asked = retryAfterMs(response);
+        await response.text();
+        await sleep(Math.max(asked, ms) * (1 + Math.random() / 4), undefined, {
+            signal,
+        });
+    }
+    return ask();
+}
 export function rpcData(body: unknown): unknown {
     return body && typeof body === 'object' && 'data' in body
         ? (body as { data: unknown }).data
@@ -77,12 +125,14 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
             canaries: CanaryVault;
             fetch?: RuntimeRpcFetch;
             timeoutMs?: number;
+            /** Waits between tries when the API's request limit refuses a turn. */
+            rateLimitWaitsMs?: readonly number[];
         },
     ) {}
     async complete(
         call: Parameters<WorkerModelTurnClient['complete']>[0],
     ): Promise<ModelTurnResponse> {
-        const request = parseModelTurnRequest(call.request);
+        const request = parseModelTurnRequest(wellFormed(call.request));
         if (request.scope.runId !== call.runId)
             throw new LlmUnavailableError('Model turn scope mismatch');
         const bait = this.opts.canaries.forRun(call);
@@ -101,23 +151,30 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
         let response: Response;
         try {
             signal.throwIfAborted();
-            response = await (this.opts.fetch ?? fetch)(
-                `${this.baseUrl.replace(/\/+$/, '')}/internal/runtime/model-turn`,
-                {
-                    method: 'POST',
-                    redirect: 'error',
-                    headers: {
-                        'content-type': 'application/json',
-                        'authorization': `Bearer ${token}`,
-                        'x-runtime-sealed-token': call.runToken,
-                    },
-                    body: JSON.stringify(request),
-                    signal,
-                },
+            response = await pastRequestLimit(
+                () =>
+                    (this.opts.fetch ?? fetch)(
+                        `${this.baseUrl.replace(/\/+$/, '')}/internal/runtime/model-turn`,
+                        {
+                            method: 'POST',
+                            redirect: 'error',
+                            headers: {
+                                'content-type': 'application/json',
+                                'authorization': `Bearer ${token}`,
+                                'x-runtime-sealed-token': call.runToken,
+                            },
+                            body: JSON.stringify(request),
+                            signal,
+                        },
+                    ),
+                signal,
+                this.opts.rateLimitWaitsMs,
             );
         } catch {
             if (call.signal?.aborted) throw call.signal.reason;
-            throw new LlmUnavailableError('Runtime model gateway unavailable');
+            throw new ModelTurnUnavailableError(
+                'Runtime model gateway unavailable',
+            );
         }
         // A refusal in front of the API (a firewall's HTML page) is not JSON: named as that refusal, not as invalid JSON.
         const body = await readRuntimeRpc(
@@ -136,7 +193,11 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
         if (response.status === 403 && error?.code === 'canary_leak')
             throw new CanaryLeakError('llm_prompt');
         if (!response.ok)
-            throw new LlmUnavailableError(
+            throw new (
+                response.status >= 500
+                    ? ModelTurnUnavailableError
+                    : LlmUnavailableError
+            )(
                 answerFailure(
                     'the Runtime model gateway',
                     response.status,

@@ -85,6 +85,8 @@ type Claim struct {
 	knownValues     map[string]string
 	loginIdentities map[string]bool
 	sessions        map[string]*Session
+	held            map[heldKey]HeldValue
+	heldEpoch       int // counts DropSessions: an answer of the state before it is not kept
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan
@@ -806,6 +808,49 @@ func (c *Claim) DropSessions() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sessions = nil
+	c.heldEpoch++
+	c.held = nil // their masks stay (knownValues): a log may still print them
+}
+
+// HeldValue is a value a probe's answer carried that the redaction masks (a token the app issued), kept for the later probes
+// of the claim (probe.run hold). Service is the one that answered it: it goes back to that service only. Derived: the
+// request it was answered to carried a credential of the environment, itself or through another Derived value.
+type HeldValue struct {
+	Service, Value string
+	Derived        bool
+}
+
+// heldKey: two probes of a claim may use the same name, so a value is kept by the step that captured it.
+type heldKey struct{ step, name string }
+
+// HeldEpoch is the machine state a probe starts on, for Hold.
+func (c *Claim) HeldEpoch() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.heldEpoch
+}
+
+// Hold keeps a value until the machine is reset or the claim ends. False: not kept, the claim ended or the machine was
+// reset since epoch, so the value is the old state's.
+func (c *Claim) Hold(epoch int, step, name string, h HeldValue) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Released || epoch != c.heldEpoch {
+		return false
+	}
+	if c.held == nil {
+		c.held = map[heldKey]HeldValue{}
+	}
+	c.held[heldKey{step, name}] = h
+	return true
+}
+
+// HeldOf is the value step captured under name, if it is still kept.
+func (c *Claim) HeldOf(step, name string) (HeldValue, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h, ok := c.held[heldKey{step, name}]
+	return h, ok
 }
 
 func (c *Claim) BindingRedactions() []redact.Known {

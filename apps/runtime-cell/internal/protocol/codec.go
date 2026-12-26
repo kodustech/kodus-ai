@@ -413,6 +413,9 @@ func checkStepResult(b *StepResultBody) error {
 	if b.Sandbox != nil && (b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Executor != ExecutorVM) {
 		return fmt.Errorf("sandbox: a sandbox result is an exclusive vm result")
 	}
+	if b.Held != nil && b.Probe == nil {
+		return errors.New("held values come with a probe result")
+	}
 	if b.BrowserRefusal != nil && (b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Executor != ExecutorObserver) {
 		return fmt.Errorf("browserRefusal: a browser refusal is an exclusive observer result")
 	}

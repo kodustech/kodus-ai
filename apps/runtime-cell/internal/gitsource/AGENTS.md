@@ -5,7 +5,7 @@ Where the cell gets a claim's code from: the forge API that serves the tarball a
 ## Owns
 - `github.go` `GitHub.TarballURL`: `GET /repos/{owner}/{repo}/tarball/{sha}`, refused unless the claim names this API base, an owner/repo of plain segments and a full commit SHA.
 - `GitHub.Revoke`: `DELETE /installation/token` with the token itself; a 401 means it is already gone. A personal access token (`ghp_`, `github_pat_`) is never sent: a `-dev` cell keeps it (`KeepPersonalTokens`), any other cell refuses it (`ErrPersonalToken`) before the download (`Accepts`, which `tarball.FetchExtractRevoke` asks first) and at the revocation, so the claim fails.
-- `delta.go` `Delta` (`tarball.DeltaSource`): what differs between two commits, asked of the forge with the host's `git` over https: trees first, then the missing blobs in one request, so it costs no API call per file. The token goes in the environment of `git`, never in an argument or a file. It drops the paths an `export-ignore` keeps out of the archive and refuses what it cannot say (a symlink, a submodule that comes or goes, a converted path).
+- `delta.go` `Delta` (`tarball.DeltaSource`): what differs between two commits, asked of the forge with the host's `git` over https: trees first, then the missing blobs in one request, so it costs no API call per file. The token goes in the environment of `git`, never in an argument or a file. It drops the paths an `export-ignore` keeps out of the archive and refuses what it cannot say (a submodule that comes or goes, a converted path).
 
 ## Does not own
 - Downloading and extracting the tarball, and revoking on every path: `internal/tarball` and `internal/agent`.

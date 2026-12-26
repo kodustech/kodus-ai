@@ -95,6 +95,17 @@ describe('keeping a finding as a check', () => {
         expect(h.store.rows).toEqual([]);
     });
 
+    // Regression: every later Run of the repository carries the check, and the release before refuses a whole Run over one with more.
+    it.each([[3, true], [4, false], [5, false]])('keeps a probe only with as many requests before it as every worker takes (%i)', async (n, kept) => {
+        const given = Array.from({ length: n }, (_, i) => ({ method: 'POST' as const, path: `/seed/${i}` }));
+        const r = regression({ reproduction: { probes: [recorded({ given })] } });
+        const h = await harness([r]);
+        const out = h.keep.execute({ user: user(Role.OWNER), body: { runId: r.runId, probeId: PROBE } });
+        if (kept) await expect(out).resolves.toMatchObject({ created: true });
+        else await expect(out).rejects.toMatchObject({ status: 422, message: expect.stringContaining('at most 3') });
+        expect(h.store.rows).toHaveLength(kept ? 1 : 0);
+    });
+
     it('refuses a new check once the repository holds the most it may', async () => {
         const r = regression();
         const h = await harness([r]);

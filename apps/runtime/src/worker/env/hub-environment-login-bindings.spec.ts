@@ -40,3 +40,33 @@ describe('login bindings of a claim', () => {
         expect(() => bindingsOf(make({ admin: { reference: sealFor('login', 'admin'), emailReference: emailSeal('other.email') } }), req({}))).toThrow(/does not match/);
     });
 });
+
+describe('a claim whose app holds a secret', () => {
+    const acquired = async (bindings: Record<string, unknown>, over: Record<string, unknown> = {}) => {
+        const c = make({});
+        const inner = c as unknown as { run: { bindings: unknown }; acquireUntyped: () => Promise<unknown> };
+        inner.run.bindings = bindings;
+        inner.acquireUntyped = async () => ({ claimId: 'c1' });
+        return (await c.acquire(req(over))) as unknown as Record<string, unknown>;
+    };
+    const app = { API_KEY: sealFor('app', 'API_KEY') };
+
+    it('says so on both sides, and not for a login, an environment without secrets or a fork PR side that gets none', async () => {
+        expect(await acquired({ app })).toMatchObject({ holdsAppSecret: true });
+        expect(await acquired({ app }, { ref: { side: 'pr' } })).toMatchObject({ holdsAppSecret: true });
+        expect(await acquired({ logins: { admin: { reference: sealFor('login', 'admin'), emailReference: emailSeal() } } })).not.toHaveProperty('holdsAppSecret');
+        expect(await acquired({})).not.toHaveProperty('holdsAppSecret');
+        expect(await acquired({ app }, { ref: { side: 'pr' }, forkPullRequest: true })).not.toHaveProperty('holdsAppSecret');
+    });
+    // The cell's own rule (onlyLoginBindings): a look at a page is refused on a claim that holds any credential but a login's.
+    it('says that its looks are refused for any credential but a login', async () => {
+        const logins = { admin: { reference: sealFor('login', 'admin'), emailReference: emailSeal() } };
+        const roles = { api: { reference: secrets.seal(JSON.stringify({ organizationId: 'org-a', environmentId: 'env-1', consumer: 'probe', destination: 'api', ref: '3f1c2b7e-1d2a-4c3b-8a9d-0e1f2a3b4c5d', version: 1, header: 'authorization' }), 'run-1'), header: 'authorization' } };
+        expect(await acquired({ app, logins })).toMatchObject({ refusesLooks: true });
+        const probe = await acquired({ roles, logins });
+        expect(probe).toMatchObject({ refusesLooks: true });
+        expect(probe).not.toHaveProperty('holdsAppSecret');
+        expect(await acquired({ logins })).not.toHaveProperty('refusesLooks');
+        expect(await acquired({})).not.toHaveProperty('refusesLooks');
+    });
+});

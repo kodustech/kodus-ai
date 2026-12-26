@@ -1,4 +1,5 @@
 import type { WorkerModelTurnClient } from '../agent/http-model-turn';
+import type { KnownAccessStore } from './pg-known-access';
 import type { LoginScripts } from './pg-login-scripts';
 import type { KeptCheckOutcome } from '@libs/runtime/contracts/kept-check';
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
@@ -269,6 +270,8 @@ export interface RunDeps {
     keptCheckResults?: KeptCheckResults;
     /** The learned logins per role (runtime_login_scripts); absent: no login is learned or replayed. */
     loginScripts?: LoginScripts;
+    /** How an earlier Run signed in to each environment's app (runtime_known_access); absent: every planner works it out. */
+    knownAccess?: KnownAccessStore;
     /** The product model-turn gateway the login learner talks to (task runtime.plan); absent: no login is learned. */
     loginModel?: WorkerModelTurnClient;
     /** A test seam: replaces the gateway loop of the learner (never set in production). */

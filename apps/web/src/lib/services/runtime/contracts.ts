@@ -334,6 +334,8 @@ export type RuntimeRun = {
     }>;
     /** A side built with no cache: the cell had evicted the environment's build state. */
     coldBuild?: { side: "base" | "pr" };
+    /** Test accounts the Run's machines could not receive (names only). */
+    undeliveredAccounts?: string[];
     /** Each side's claim.ready.timing, when its cell reported one. */
     bootTiming?: Partial<Record<"base" | "pr", ClaimBootTiming>>;
     /** Each side's boot builds, step by step; a side whose cell sent nothing is missing, older Runs have none. */

@@ -2189,3 +2189,72 @@ describe('a learned login that failed', () => {
         ]);
     });
 });
+
+describe('test accounts the machines could not receive', () => {
+    const entries = [
+        { entryPoint: 'POST /api/admin/users', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' },
+        { entryPoint: 'GET /declined', reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'needs_login' },
+        { entryPoint: 'GET /named', reason: 'inconclusive', inconclusiveCause: 'probe_not_sent', probeNotSent: 'the test account "admin" could not reach the test machines' },
+    ] as RuntimeRunReport['uncovered'];
+    const of = (patch: Partial<RuntimeRunReport>) => report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [], uncovered: entries, ...patch });
+
+    it('are never asked for again, in the reasons or in the list', () => {
+        const reasons = partlyTestedReasons(of({ undeliveredAccounts: ['admin'] }), links).join('\n');
+        const body = renderReportComment(of({ undeliveredAccounts: ['admin'] }), links);
+        for (const text of [reasons, body]) {
+            expect(text).toContain('could not reach the test machines');
+            expect(text).toContain('Nothing in the pull request causes it');
+            expect(text).not.toMatch(/Add (or check )?(a|the) Header|Fix what it names/);
+        }
+        for (const { entryPoint } of entries) expect(reasons).toContain(entryPoint);
+    });
+
+    describe('as the only cause', () => {
+        const passed = [{ entryPoint: 'GET /health', outcome: 'not_reproduced' }] as unknown as RuntimeRunReport['paths'];
+        const texts = (patch: Partial<RuntimeRunReport>) => [renderReportComment(of({ undeliveredAccounts: ['admin'], ...patch }), links), renderCheckOutput(of({ undeliveredAccounts: ['admin'], ...patch }), links).summary];
+
+        it('ask for no new Run, and the check says why too', () => {
+            for (const paths of [[], passed]) {
+                const [body, summary] = texts({ paths });
+                for (const text of [body, summary]) {
+                    expect(text).toContain('This check waits for you');
+                    expect(text).not.toMatch(/run it again|once it is fixed/);
+                    expect(text).toContain('could not reach the test machines');
+                }
+                expect(summary).not.toContain('POST /api/admin/users');
+            }
+        });
+        it('leave the line as it was when something else is left', () => {
+            const mixed = [...entries, { entryPoint: 'GET /other', reason: 'inconclusive', inconclusiveCause: 'not_authenticated', refusedRole: 'viewer' }] as RuntimeRunReport['uncovered'];
+            for (const text of texts({ uncovered: mixed })) expect(text).toContain('once it is fixed');
+            const few = { summary: { measured: true, exercised: 1, changed: 10, threshold: 0.8 }, files: [] } as never;
+            for (const text of texts({ paths: passed, exercised: few })) expect(text).toContain('once it is fixed');
+        });
+        it.each<[string, Partial<RuntimeRunReport>]>([
+            ['an answer that is not what the PR describes', { intent: { state: 'checked', assertions: 1, held: 0, described: [], mismatches: [{ probeId: 'p1', request: 'GET /health', quote: 'answers 200', source: 'description', assertion: 'status is 200', expected: '200', received: '500' }] } }],
+            ['a blocked outbound request', { blockedOutbound: [{ host: 'telemetry.example.test' }] as never }],
+            ['a kept check that did not run', { keptChecks: { notRun: [{ title: 'orders', reason: 'not_sent' }] } as never }],
+            ['an untested dependency change', { dependencyChangeUntested: true as never }],
+            ['a regression not proven', { paths: [{ entryPoint: 'GET /health', verdict: 'finding', intent: 'unintended', base: { status: 200 }, pr: { status: 500 }, proof: {} }] as never }],
+        ])('are not the only one beside %s', (_what, patch) => {
+            const [body, summary] = texts({ paths: passed, ...patch });
+            for (const text of [body, summary]) {
+                expect(text).toContain('once it is fixed');
+                expect(text).not.toContain('Nothing to change in the pull request');
+            }
+        });
+        it('are not the only one beside a host the network policy denied', () => {
+            for (const text of texts({ paths: passed, prEgressDenied: { hosts: ['registry.example.test'] } })) {
+                expect(text).toContain('a host to allow');
+                expect(text).not.toContain('Nothing to change in the pull request');
+            }
+        });
+    });
+
+    it('change nothing for an account that was sent and refused, a check another role stopped, or a Run that delivered them', () => {
+        const refused = { ...entries[0], refusedRole: 'viewer' };
+        const other = { ...entries[2], probeNotSent: 'role "viewer" is empty in that service' };
+        for (const uncovered of [[refused], [other]]) expect(partlyTestedReasons(of({ uncovered, undeliveredAccounts: ['admin'] }), links)).toEqual(partlyTestedReasons(of({ uncovered }), links));
+        expect(partlyTestedReasons(of({}), links).join('\n')).toContain('Add a Header / Token test account');
+    });
+});

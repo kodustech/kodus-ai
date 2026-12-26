@@ -339,6 +339,24 @@ describe('fixed Runtime model-turn gateway', () => {
             expect.objectContaining({ pending: true }),
         ]);
     });
+    it.each([
+        ['every attempt was refused (503)', [503, 503], false],
+        ['one attempt failed some other way', [503, 500], true],
+        ['an attempt left no status', [503, undefined], true],
+    ])('a turn that failed keeps its attempts counted unless the provider refused them all: %s', async (_name, statuses, counted) => {
+        const h = await setup();
+        h.provider.complete.mockImplementationOnce(async (input: any) => {
+            const errors: unknown[] = [];
+            for (const statusCode of statuses) {
+                const lease = await input.modelCallBudget.before({ prompt: input.request.prompt, maxOutputTokens: 10 });
+                await lease.finish({ outcome: 'failed' });
+                errors.push(Object.assign(new Error('call failed'), statusCode ? { statusCode } : {}));
+            }
+            throw Object.assign(new Error('Failed after 2 attempts'), { errors });
+        });
+        await expect(h.uc.execute(h.input)).rejects.toMatchObject({ response: expect.objectContaining({ code: 'llm_unavailable' }) });
+        expect((await h.usage.totalForRun(h.r.runId)) > 0).toBe(counted);
+    });
     it('a provider that refuses before any model attempt (no slot, a refused plan) leaves nothing counted', async () => {
         const h = await setup();
         h.provider.complete.mockRejectedValueOnce(
@@ -514,5 +532,47 @@ it('returns current scoped budget after parallel raw repair leases settle in eit
         reported: true,
         inputTokens: { total: 60 },
         outputTokens: { total: 10 },
+    });
+});
+
+describe('a key the model writes at the end of a value of a tool call', () => {
+    const key = ['sk', 'live', 'a1B2c3D4e5F6g7H8i9J0k1L2'].join('_');
+    const answered = async (input: unknown) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input }] } } as any;
+        });
+        return h.uc.execute(h.input);
+    };
+
+    it('leaves the product masked, alone, at the end or in the middle', async () => {
+        for (const command of [`export K=${key}`, key, `K=${key} run`]) {
+            const out = JSON.stringify(await answered(JSON.stringify({ commands: [command] })));
+            expect(out).not.toContain(key);
+            expect(out).toContain('[redacted:');
+        }
+    });
+
+    it.each([
+        ['a text', { type: 'text', text: `use "${key}" here` }],
+        ['a reasoning', { type: 'reasoning', text: `use "${key}" here` }],
+        ['a field name', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: JSON.stringify({ [key]: 1 }) }],
+        ['a call cut short', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: `{"commands":["K=\\"${key}\\"` }],
+    ])('refuses the turn when it stands in %s', async (_where, part) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [part] } } as any;
+        });
+        await expect(h.uc.execute(h.input)).rejects.toBeInstanceOf(HttpException);
+    });
+
+    it('leaves a clean call exactly as the model wrote it, and refuses a key in one that is not JSON', async () => {
+        const clean = '{ "commands": ["ls"] }';
+        expect((await answered(clean)).generation.content[0].input).toBe(clean);
+        await expect(answered(`run ${key} now`)).rejects.toBeInstanceOf(HttpException);
     });
 });

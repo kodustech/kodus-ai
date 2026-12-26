@@ -1215,29 +1215,6 @@ export class GithubService
     }
 
     /**
-     * Verifica se um identificador é uma organização ou uma conta pessoal
-     * @param identifier - nome da organização ou usuário
-     * @param octokit - instância do Octokit
-     * @returns true se for organização, false se for conta pessoal
-     */
-    private async isOrganization(
-        identifier: string,
-        octokit: any,
-    ): Promise<boolean> {
-        try {
-            await octokit.rest.orgs.get({ org: identifier });
-            return true;
-        } catch (error) {
-            // Se der erro 404, é conta pessoal
-            if (error.status === 404) {
-                return false;
-            }
-            // Para outros erros, re-propaga
-            throw error;
-        }
-    }
-
-    /**
      * Obtém o owner correto para operações de API GitHub
      * Para organizações: usa o nome da organização
      * Para contas pessoais: usa o nome do usuário autenticado
@@ -1906,25 +1883,6 @@ export class GithubService
                 status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
             };
         }
-    }
-
-    private async filterMembers(
-        organizationAndTeamData: OrganizationAndTeamData,
-        membersToFilter: string[],
-    ) {
-        const members = await this.getListMembers({ organizationAndTeamData });
-
-        return members?.filter((member) => {
-            const normalizedMemberName = member.name.toLowerCase();
-
-            return membersToFilter?.some((filter) => {
-                const normalizedFilter = filter.toLowerCase();
-                return (
-                    normalizedMemberName.includes(normalizedFilter) ||
-                    normalizedFilter.includes(normalizedMemberName)
-                );
-            });
-        });
     }
 
     // `User.suspendedAt` only exists on GitHub Enterprise schemas — on
@@ -10457,6 +10415,47 @@ This is an experimental feature that generates committable changes. Review the d
                 mergeBase,
                 behindBy: Number.isFinite(behind) && behind > 0 ? behind : 0,
             };
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) return null;
+            throw error;
+        }
+    }
+
+    /** The last commits that changed `path`, newest first, up to `ref`: one call. Null when the commit or the repository cannot be seen (404): that is not a file with no history. */
+    async listFileCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        limit: number;
+    }): Promise<Array<{ sha: string; date?: string; message: string }> | null> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const octokit = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            githubAuthDetail,
+        );
+        const owner = await this.ownerFor(
+            params.repository,
+            githubAuthDetail,
+            octokit,
+        );
+        try {
+            const { data } = await octokit.rest.repos.listCommits({
+                owner,
+                repo: params.repository.name,
+                sha: params.ref,
+                path: params.path,
+                per_page: params.limit,
+            });
+            return data.map((c) => ({
+                sha: c.sha,
+                ...(c.commit?.committer?.date
+                    ? { date: c.commit.committer.date }
+                    : {}),
+                message: c.commit?.message ?? '',
+            }));
         } catch (error) {
             if ((error as { status?: number })?.status === 404) return null;
             throw error;

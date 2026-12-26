@@ -28,7 +28,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -38,7 +37,6 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/isolation"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/isolation/vmsnap"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/placement/hostnet"
-	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/policy"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/policy/control"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/testpki"
@@ -283,44 +281,11 @@ print("refused", err); sys.exit(1)'`, two.PrivateAddress))
 }
 
 // pushedEgress is the cell's egress on the host: the proxy and resolver on
-// the placement's egress address, the policy pushed as the agent does.
-// owners is which claim's policy holds each source, so a claim whose
-// machine takes an address another (released) claim's policy still holds
-// removes that policy first, as the agent removes a claim's on release.
+// the placement's egress address, and the raw pusher to it.
 type pushedEgress struct {
-	push   control.Pusher
-	mu     *sync.Mutex
-	owners map[string]string
-}
+	*conformance.PushedEgress
 
-func (p pushedEgress) Allow(ctx context.Context, claimID, orgID string, n driver.ClaimNetwork, sources, hosts []string) error {
-	return p.Push(ctx, policy.ClaimPolicy{
-		ClaimID: claimID, OrgID: orgID, Phase: policy.PhaseTest, Sources: sources, Allow: hosts,
-		SteerTo: n.EgressAddress, ExpiresAt: time.Now().Add(time.Hour), IssuedAt: time.Now(),
-	})
-}
-
-// Push sends a claim's policy, after removing the policy of another claim
-// that still holds one of its sources.
-func (p pushedEgress) Push(ctx context.Context, pol policy.ClaimPolicy) error {
-	claimID := pol.ClaimID
-	p.mu.Lock()
-	for _, src := range pol.Sources {
-		if owner, ok := p.owners[src]; ok && owner != claimID {
-			if err := p.push.Remove(ctx, owner); err != nil {
-				p.mu.Unlock()
-				return err
-			}
-			for s, o := range p.owners {
-				if o == owner {
-					delete(p.owners, s)
-				}
-			}
-		}
-		p.owners[src] = claimID
-	}
-	p.mu.Unlock()
-	return p.push.Push(ctx, pol)
+	push control.Pusher
 }
 
 // The secret's host and another credential host: real names the egress
@@ -399,7 +364,7 @@ func startEgress(t *testing.T, addr string, extra ...string) pushedEgress {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return pushedEgress{push: push, mu: &sync.Mutex{}, owners: map[string]string{}}
+	return pushedEgress{PushedEgress: conformance.NewPushedEgress(push), push: push}
 }
 
 // microvmOrphan is a machine whose cell died mid-claim: its record gone,

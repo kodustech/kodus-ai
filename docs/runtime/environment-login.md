@@ -57,13 +57,21 @@ sequenceDiagram
    (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`), and the cell accepts them on a runtime claim of the base or PR side only, never on a suite, preview or setup claim (`agent/acquire.go`). The hub has no bot flag on a claim (`forkPullRequest` is set on the PR side for a fork or a bot); a bot's base claim gets no binding because the product pins logins for a trusted Run only.
 2. **Learning.** When the plan's probes or given requests use an Email & Password account's role and no script is stored
    for the current recipe digest, the worker runs the login learner on the base claim after planning and before the
-   replay, with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
+   replay (a live planner's rehearsal does it earlier, when a submission first uses the account: from then on the planner has no
+   command and no browser on base, and one under way ends first; a process an earlier command left behind is not stopped, and a
+   planning made again on that machine starts without them, and may still plan browser probes and repository tests), with its own budget (it does not use the planner's two exploration rounds). A role no planned probe uses is
    not learned, and a fork's or a bot's Run learns nothing (`learnUsedLogins` in `run-orchestrator.ts`). The learner is
    a model loop through the product's model-turn gateway (its own toolset, `runtime-login-v1`: the gateway refuses a
    planner tool in it and these tools anywhere else) with two tools:
    `explore` (a browser exploration that runs signed out and only looks at the page: the worker and the cell both refuse a placeholder in it, because nothing is typed while exploring) and `save_login` (the only place placeholders go: the steps and a CSS
    selector visible only when signed in). The worker checks a saved script by opening a session with it on base; only a
-   script that signs in is stored. A canary in what the model would read, the Run's stop or its deadline ends the
+   script that signs in is stored, with the http service it was opened on when the model named one (`LearnedLoginSchema`: an API exposed before
+   the frontend is not where the sign-in page is). The first http service is stored as no target, so the release before `target` reads
+   that script too; it takes a script on another service for none, and its own failed learning (it cannot name a service) marks the row
+   failed: after a rollback or a mixed deploy, the next Run of this release learns that sign-in once more. On a machine that holds any credential but a login's (an app variable, a probe
+   role's header) the cell refuses every `explore`, not the sign-in (`Claim.refusesLooks`): no look is asked for, the model is told it cannot see the page and saves from guesses. A
+   guess that does not sign in marks nothing on the account, which stays not learned, and the next Run tries again (`login.learn.done` with `unseen` and the code); an account an earlier Run marked failed keeps
+   that note until a sign-in works; the same holds when no look showed a page. Only an unreadable credential is still noted. An element named in a script written unseen is stored with the absence of the sign-in page's password field, and of its email field when the form asks for the email on a page of its own, read from a step between the two fills that may leave the page: not a wait, Tab or a click on a field (`signedInWithoutForm`), for the sign-in page may show it too; without a named element nothing is stored there. So an app that keeps such a field in its signed-in pages, hidden included, is not learned unseen, nor is one whose only mark is on `<html>`. Both tools declare their closed steps, and a call refused for its shape says what is wrong and costs no round (`LOGIN_LEARNER_LIMITS.shapeRefusals`). Before the model starts, Kody opens the sign-in path on each http service (`openedFirst`) and every answer names the service it came from. A script with no `signedIn` counts as signed in when every field it filled is gone (`formGoneSelector`) and the sign-in page, opened again with the session, shows none of the form's fields, nor what the script clicked to open it (a dialog, a choice of how to sign in; nothing is clicked with the session, and a form opened by a key needs a named element; the look finds, clicks and fills an element as the sign-in does, open shadow roots included, on a cell of this release) (a machine that refuses looks cannot tell, and asks for a named element). A canary in what the model would read, the Run's stop or its deadline ends the
    learning: the tool answers a fixed text (never the error), nothing more is stored, and `login.learn.aborted` is logged.
    A model that saves nothing leaves the account as it was: no sign-in was tried, so nothing is marked failed.
 3. **Session.** A new step, `session.open { role, script }`, on a runtime claim. The cell resolves the binding, registers
@@ -90,9 +98,23 @@ sequenceDiagram
    other not would read as a regression. Before the replay, the precheck opens the role on both claims (and lifts a
    withhold the planner's recon recorded before the script was learned); after a `machine.reset` each round reopens the
    session on its own claim only, and the side that cannot sends nothing. Every sign-in is its own step (a resumed Run
-   signs in again). A cell that does not name `loginSessions` gets the claim without the login bindings: the role is
-   withheld (`unavailable`), the Run goes on. Its probes are not sent; their entry points are inconclusive with cause
+   signs in again). A claim that cannot get an account (the cell names no
+   `environmentBindings` or no `loginSessions`, or the hub mints no token) goes without it: the role is withheld on both sides,
+   the planner is not told of it, the Run goes on and its diagnosis carries the note `accounts_not_delivered`. An app's own
+   secret in the same place blocks the claim (`environment_binding_unavailable`). Its probes are not sent; their entry points are inconclusive with cause
    `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`, the step counted from 1 as on the account screen; the cell numbers steps from 0). There is no separate `login_failed` cause. A replay that fails on base marks the script stale and the next Run learns again, but only when the failure is the sign-in's own (`login_page`, `field_missing`, `not_a_password_field`, `step_failed`, `not_signed_in`). A `timeout`, `unavailable` or `runner_failed` leaves the script alone, and `credential_unavailable` is noted for the screen without touching it.
+
+### An app that lets people sign up
+
+With no test account the planner makes one through the app's own routes. The requests that got in on base are kept per
+environment (`runtime_known_access`, migration 90; `libs/runtime/planner/known-access.ts`) and shown to the next planner as
+data. Only their structure is kept: method, path, field names, captures, `{{name}}` slots, the content headers and the
+headers that carry a slot. Every other value is a marker of its kind (`<email_1>`, `<password_1>`), the same marker for
+the same value, and the next planner writes values of its own there. Names and paths are bounded and of a closed shape;
+a sign-in with one that is not is not kept, nor one with a credential in it or with a role of the environment. A stored
+row is read under the same rules, so an older one gives its structure or nothing. Not proven live yet.
+A path keeps only common route words and words of the repository's own file names (`routeWordsOf`); any other part of it is a
+marker, and with no file list only the common words stay.
 
 ### Stored
 
@@ -100,7 +122,7 @@ sequenceDiagram
 | --- | --- |
 | Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account under a random id kept in the row (`email_secret_ref`; an edit that changes the email makes a new entry and retires the old one, an edit that keeps the email keeps its entry, a change that fails removes what it wrote). An account saved before that column has no entry: the cell answers `credential_unavailable`, the script stays in use, and the screen asks to save the account again. The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
 | Password | OpenBao, written by the API, read only by the cell with the claim's token (as today) |
-| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began, and a failure of an attempt that began before a newer script was verified never takes that script out of use; "began" is read from the database's clock, `databaseTime()`, the clock `verified_at` is written with, never the worker's); the product reads it to show the account's status |
+| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began, and a failure of an attempt that began before a newer script was verified, or before a session of the same recipe digest opened on base with the stored one (`noteOpened`: a planner's rehearsal, the precheck or a replay), leaves the row as it is; when a failure is already noted on the row, or a third Run notes one in between, or the older one is written first, the next Run learns again; "began" is read from the database's clock, `databaseTime()`, the clock `verified_at` is written with, never the worker's); the product reads it to show the account's status |
 | Session | the cell's memory, per claim and role, gone at release |
 
 The security hardening branch also needs a migration number above 87; whichever lands second renumbers.
@@ -175,7 +197,9 @@ login:
 
 The planner is told a login exists, by `browserLogin` on the run-plan request (`path` and `signedInSelector` only, from
 `RunRoles.loginForPlanner`): on a UI change it plans a screen behind the login as signed in, starting at that screen's route.
-Without a declared login, it puts a screen only signed-in users see in cannotProve with the reason "the environment declares
+The environment's Email & Password accounts reach it as roles of kind `session`: it names one in a browser probe's `role` for a
+screen behind the login. The plan check refuses a browser probe whose `role` is not one of them (`PlanScope.sessionRoles`).
+With neither, it puts a screen only signed-in users see in cannotProve with the reason "the environment declares
 no test login (login: in .kodus/workspace.yaml)", so the developer is told what to add.
 
 The planner never sees the values and never writes the login: a browser probe it writes with a `login` is refused by the plan
@@ -250,10 +274,14 @@ Like roles, the login is withheld from a Run whose PR comes from a fork or whose
 
 A token the app rotates during a signed-in round (a `Set-Cookie`, a header such as `X-Auth-Token`, a token field of a response body, the storage the context ends with) joins the claim's redactor before the round's text, network list or HAR leaves the cell, for browser rounds (`capture.Rotated`; the runner reports `sessionEnd`) as for HTTP probes. An exploration with a role does not do this yet.
 
+For an HTTP probe, signed in means any of: a role of kind `session`, a role whose header the cell fills (a `probe` binding), or a value the cell holds from an earlier step (`probe.run` `hold.fill`), an account the plan made itself included. `Set-Cookie` values are blanked for all of them (`mayRotate`).
+
+A held value taken from a step that carried a credential of the environment, by its role or by another such value, counts as that credential (`claims.HeldValue.Derived`): a probe filled with it asks for no database effects and keeps no evidence, as a probe with the role does (`probeCarriesCredential`). An account the plan made through the app's sign-up keeps them. A masked value under 8 characters, or with less than that after its scheme, is not held (`probe.hold.refused`): the cell could not mask it everywhere.
+
 ### Browser probes on a login claim
 
 A claim with login bindings plays browser probes (the runner gets the session and the mask, never a binding) and keeps their uploaded evidence, also when the claim holds `probe` bindings beside the logins: the runner holds no binding and the claim's redactor holds every binding value. A `probe` binding is only applied by the cell to the headers of an HTTP probe it sends itself (`bindProbe`); the egress injector swaps the claim's org secrets, never environment bindings, so the browser's traffic carries no probe binding's header or value (`TestBrowserProbeGetsNoProbeBinding` pins it). One with an `app` binding refuses them (`credential_scope`): the app's own credential could show in a page. Explorations stay refused on any claim that holds a binding other than a login.
 
 ### Learner budget
 
-Per role per Run, on the base claim only: at most 4 `explore` rounds and 2 `save_login` attempts, one model loop through the product model-turn gateway (task `runtime.plan`, `workerLoginLoop`), at most 1 500 output tokens per turn. It starts from the account's login path (`configuredLogins[role].loginPath`). Learning runs only for a role the plan uses, only when no script is stored for the recipe digest, and never for a fork's or bot's Run. A failed learning marks the role failed and the Run goes on: the role is withheld on both sides.
+Per role per Run, on the base claim only: at most 4 `explore` rounds and 2 `save_login` attempts, one model loop through the product model-turn gateway (task `runtime.plan`, `workerLoginLoop`), at most 1 500 output tokens per turn. It starts from the account's login path (`configuredLogins[role].loginPath`). Learning runs only for a role the plan uses, only when no script is stored for the recipe digest, and never for a fork's or bot's Run. A failed learning marks the role failed, unless the model saw no page, and the Run goes on: the role is withheld on both sides.

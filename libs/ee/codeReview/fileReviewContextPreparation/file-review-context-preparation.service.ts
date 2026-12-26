@@ -27,7 +27,7 @@ export class FileReviewContextPreparation extends BaseFileReviewContextPreparati
     protected readonly logger = createLogger(FileReviewContextPreparation.name);
     constructor(
         @Inject(LLM_ANALYSIS_SERVICE_TOKEN)
-        private readonly aiAnalysisService: IAIAnalysisService,
+        _aiAnalysisService: IAIAnalysisService,
     ) {
         super();
     }
@@ -76,13 +76,6 @@ export class FileReviewContextPreparation extends BaseFileReviewContextPreparati
         };
 
         return { fileContext };
-    }
-
-    private async getReviewMode(
-        options: ReviewModeOptions,
-        byokConfig: NormalizedModel,
-    ): Promise<ReviewModeResponse> {
-        return ReviewModeResponse.HEAVY_MODE;
     }
 
     protected async getRelevantFileContent(

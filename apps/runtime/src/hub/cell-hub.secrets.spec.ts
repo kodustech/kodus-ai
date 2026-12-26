@@ -290,7 +290,7 @@ describe("the token a claim's secrets are read with", () => {
         expect(sent).toBe('sent');
         expect(without.dispatched('claim.acquire').body.environmentBindings).toEqual([probe]);
         expect(t.minted[0].environment?.refs).toEqual([`${probe.ref}-v1`]);
-        expect(without.logs).toContainEqual(expect.objectContaining({ msg: 'claim.login_bindings_dropped', dropped: 1 }));
+        expect(without.logs).toContainEqual(expect.objectContaining({ msg: 'claim.account_bindings_dropped', dropped: 1 }));
         // Only a login binding: the claim goes with no binding and no token at all.
         const t2 = tokens();
         const onlyLogin = setup(refs([]), ['environmentBindings'], t2);
@@ -301,6 +301,37 @@ describe("the token a claim's secrets are read with", () => {
         const withIt = setup(refs([]), ['environmentBindings', 'loginSessions'], tokens());
         const outcome = await Promise.race([withIt.runWithBinding(login()).then(() => 'answered'), new Promise((r) => setTimeout(() => r('sent'), 300))]);
         expect(outcome).toBe('sent');
+    });
+
+    it('a cell that reads no credential, or a hub that mints none, still runs the claim: every test account is left out', async () => {
+        const accounts = () => [
+            { consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, emailRef: randomUUID() },
+            { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 },
+        ];
+        // As the fleet's cells said on 2026-12-23: loginSessions named, environmentBindings not.
+        const noVault = tokens();
+        for (const ctx of [setup(refs([]), ['loginSessions'], noVault), setup(refs([]), ['environmentBindings', 'loginSessions'])]) {
+            const out = await Promise.race([ctx.runWithBinding(accounts()), new Promise((r) => setTimeout(() => r('sent'), 300))]);
+            expect(out).toBe('sent');
+            expect(ctx.dispatched('claim.acquire').body).not.toHaveProperty('environmentBindings');
+            expect(ctx.logs).toContainEqual(expect.objectContaining({ msg: 'claim.account_bindings_dropped', dropped: 2 }));
+        }
+        expect(noVault.minted).toHaveLength(0);
+    });
+
+    it("an app's secret the cell cannot receive blocks the claim and says why: the app is never started without it", async () => {
+        const ctx = setup(refs([]), ['loginSessions'], tokens());
+        const out = await ctx.runWithBinding({ consumer: 'app', name: 'PAYMENT_KEY', ref: randomUUID(), version: 1 });
+        expect(out).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable', message: 'This environment has a secret for the app (Variables & Secrets), and the test machine cannot receive secrets, so the app was not started.' }] });
+        expect(JSON.stringify(out)).not.toContain('PAYMENT_KEY');
+        expect(ctx.dispatched('claim.acquire')).toBeUndefined();
+    });
+
+    it('a binding this kind of run may not receive is refused for that reason, not for the machine', async () => {
+        const ctx = setup(refs([]), ['environmentBindings', 'loginSessions'], tokens());
+        const out = await ctx.runWithBinding({ consumer: 'suite', name: 'SUITE_KEY', ref: randomUUID(), version: 1 });
+        expect(out).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable', message: 'This environment has secrets or test accounts (Variables & Secrets) that this kind of run may not receive, so the app was not started.' }] });
+        expect(ctx.dispatched('claim.acquire')).toBeUndefined();
     });
 
     it('the token of a login binding reads the password and the email entry, and the binding carries no email', async () => {

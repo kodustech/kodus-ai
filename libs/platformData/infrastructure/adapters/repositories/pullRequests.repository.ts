@@ -2698,22 +2698,46 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 'bulkApplyFileChanges requires organizationId for tenant isolation',
             );
         }
-        const bulkOps = ops.map((op) =>
-            this.translateFileBulkOp(prUuid, organizationId, op),
-        );
+        // Each op keeps its index in `ops`, which is what `errors[].opIndex`
+        // reports. Updates of the stored files run first, then additions,
+        // then suggestion pushes: an update that shrinks patches frees its
+        // room before the additions take theirs, so the document is never
+        // larger mid-call than before it or after it. Updates and suggestion
+        // pushes only target files that were already stored.
+        const phase = { updateFile: 0, addFile: 1, addSuggestions: 2 } as const;
+        const indexed = ops
+            .map((op, opIndex) => ({ op, opIndex }))
+            .sort((a, b) => phase[a.op.kind] - phase[b.op.kind]);
+        const chunks: Array<typeof indexed> = [];
         const CHUNK_SIZE = 200;
+        for (const item of indexed) {
+            const last = chunks[chunks.length - 1];
+            // A chunk never spans two phases: an unordered bulk write may run
+            // its ops in any order, so one phase lands before the next starts.
+            if (
+                last &&
+                last.length < CHUNK_SIZE &&
+                last[0].op.kind === item.op.kind
+            ) {
+                last.push(item);
+            } else {
+                chunks.push([item]);
+            }
+        }
         let modified = 0;
         const errors: BulkApplyError[] = [];
 
-        for (let i = 0; i < bulkOps.length; i += CHUNK_SIZE) {
-            const chunk = bulkOps.slice(i, i + CHUNK_SIZE);
+        for (const chunk of chunks) {
             try {
                 // ordered: false — one bad op doesn't stop the rest,
                 // and every op is self-contained (adds a file or
                 // pushes suggestions onto an existing file by id).
-                const res = await this.pullRequestsModel.bulkWrite(chunk, {
-                    ordered: false,
-                });
+                const res = await this.pullRequestsModel.bulkWrite(
+                    chunk.map((c) =>
+                        this.translateFileBulkOp(prUuid, organizationId, c.op),
+                    ),
+                    { ordered: false },
+                );
                 modified +=
                     (res?.modifiedCount ?? 0) + (res?.upsertedCount ?? 0);
             } catch (err: unknown) {
@@ -2735,14 +2759,16 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 const writeErrors = e?.writeErrors ?? [];
                 if (writeErrors.length === 0) {
                     errors.push({
-                        opIndex: i,
+                        opIndex: chunk[0].opIndex,
                         code: undefined,
                         message: e?.message ?? 'bulkWrite failed',
                     });
                 } else {
                     for (const we of writeErrors) {
                         errors.push({
-                            opIndex: i + (we.index ?? 0),
+                            opIndex:
+                                chunk[we.index ?? 0]?.opIndex ??
+                                chunk[0].opIndex,
                             code: we.code,
                             message: we.errmsg ?? 'write error',
                         });
@@ -2751,7 +2777,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             }
         }
 
-        return { attempted: bulkOps.length, modified, errors };
+        return { attempted: ops.length, modified, errors };
     }
 
     /**
@@ -2943,13 +2969,25 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             organizationId,
         } as Record<string, unknown>;
         switch (op.kind) {
-            case 'addFile':
+            case 'addFile': {
+                // The same last-resort clamp an update gets (#1841): no added
+                // file embeds a patch past MAX_PATCH_BYTES_PER_FILE, and a cut
+                // patch is marked truncated.
+                const file = { ...op.file };
+                if (typeof file.patch === 'string') {
+                    const clamped = clampPatchForPersistWithFlag(file.patch);
+                    file.patch = clamped.patch;
+                    if (clamped.truncated) {
+                        file.patchTruncated = true;
+                    }
+                }
                 return {
                     updateOne: {
                         filter: prFilter,
-                        update: { $push: { files: op.file as any } },
+                        update: { $push: { files: file as any } },
                     },
                 };
+            }
             case 'updateFile': {
                 // Reuse the same sanitizer that the per-file
                 // `updateFile()` method has applied historically.

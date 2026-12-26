@@ -154,6 +154,8 @@ type bootstrapFile struct {
 	HubURL string `json:"hubUrl"`
 	HubCA  string `json:"hubCa"`
 	Token  string `json:"token"`
+	// Vault: where this installation's environment credentials are, reached through the hub (vault_file.go). No secret.
+	Vault *vaultFile `json:"vault,omitempty"`
 }
 
 func readBootstrap(path string) (*bootstrapFile, error) {
@@ -169,6 +171,11 @@ func readBootstrap(path string) (*bootstrapFile, error) {
 	}
 	if b.HubURL == "" || b.Token == "" || !strings.Contains(b.HubCA, "BEGIN CERTIFICATE") {
 		return nil, errors.New("bootstrap file needs hubUrl, hubCa and token")
+	}
+	if b.Vault != nil {
+		if err := b.Vault.check(); err != nil {
+			return nil, fmt.Errorf("bootstrap file: %w", err)
+		}
 	}
 	return &b, nil
 }
@@ -203,6 +210,10 @@ func registerFromBootstrap(ctx context.Context, hub, path string, b *bootstrapFi
 		}
 	}
 	if err != nil {
+		return nil, err
+	}
+	// Rewritten or removed at every registration: a copy the template this disk was made from left must not outlive it.
+	if err := writeVaultFile(p.Cert, b.Vault); err != nil {
 		return nil, err
 	}
 	// A fleet token makes a Kodus cell (the hub binds it); the hello says so.

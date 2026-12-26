@@ -25,3 +25,8 @@ overrides:
   'diff@>=6.0.0 <8.0.3': '8.0.3'
   jimp: '1.6.1'
   'vite@>=8.0.0 <8.1.7': '8.1.7'
+  # Security: transitive packages floored to the first patched release in their major.
+  'cross-spawn@>=7.0.0 <7.1.1': '7.1.1'
+  'ws@>=7.0.0 <7.5.14': '7.5.14'
+  'ws@>=8.0.0 <8.23.0': '^8.23.0'
+  'semver@>=7.0.0 <7.8.6': '^7.8.6'

@@ -13,7 +13,6 @@ import { ScanFixJobSchema } from '@libs/platformData/infrastructure/adapters/rep
  * Command monitoring counts the write statements the server received and the
  * bytes it sent back.
  */
-import { BSON } from 'mongodb';
 import mongoose, { Connection, Model } from 'mongoose';
 
 import { PlatformType } from '@libs/core/domain/enums';
@@ -48,7 +47,7 @@ const file = (i: number, patch = PATCH) => ({
     patch,
 });
 
-const payload = (action: string) => ({
+const payload = (action: string, number = 7) => ({
     action,
     repository: {
         id: 4242,
@@ -57,7 +56,7 @@ const payload = (action: string) => ({
         html_url: 'https://github.com/acme/repo-it',
     },
     pull_request: {
-        number: 7,
+        number,
         title: 'A wide change',
         state: action === 'closed' ? 'closed' : 'open',
         merged: false,
@@ -75,7 +74,7 @@ const payload = (action: string) => ({
             sha: 'base-sha',
             repo: { full_name: 'acme/repo-it' },
         },
-        html_url: 'https://github.com/acme/repo-it/pull/7',
+        html_url: `https://github.com/acme/repo-it/pull/${number}`,
     },
 });
 
@@ -125,10 +124,14 @@ let available = false;
                 if (event.commandName === 'update') {
                     const statements = cmd.updates ?? [];
                     cost.writes += statements.length;
+                    // A statement that rewrites files: a positional `$set`, or
+                    // a pipeline that sets the whole `files` array.
                     cost.fileWrites += statements.filter((s: any) =>
-                        Object.keys(s.u?.$set ?? {}).some((k) =>
-                            k.startsWith('files.$.patch'),
-                        ),
+                        Array.isArray(s.u)
+                            ? s.u.some((stage: any) => stage?.$set?.files)
+                            : Object.keys(s.u?.$set ?? {}).some((k) =>
+                                  k.startsWith('files.$.patch'),
+                              ),
                     ).length;
                 }
                 if (event.commandName === 'findAndModify') cost.writes += 1;
@@ -136,7 +139,9 @@ let available = false;
             });
             client.on('commandSucceeded', (event) => {
                 if (!tracked.delete(event.requestId)) return;
-                cost.replyBytes += BSON.calculateObjectSize(event.reply as any);
+                cost.replyBytes += mongoose.mongo.BSON.calculateObjectSize(
+                    event.reply as any,
+                );
             });
 
             model = connection.model<PullRequestsModel>(
@@ -208,9 +213,9 @@ let available = false;
             await run();
             return { ...cost };
         };
-        const webhook = (action: string) =>
+        const webhook = (action: string, number = 7) =>
             useCase.execute({
-                payload: payload(action),
+                payload: payload(action, number),
                 platformType: PlatformType.GITHUB,
                 event: 'pull_request',
             });
@@ -218,7 +223,7 @@ let available = false;
             const doc: any = await model
                 .findOne({ organizationId: ORG, number: 7 })
                 .lean();
-            return { doc, bytes: BSON.calculateObjectSize(doc) };
+            return { doc, bytes: mongoose.mongo.BSON.calculateObjectSize(doc) };
         };
 
         it('an event that changes no file does not rewrite the files', async () => {
@@ -307,6 +312,92 @@ let available = false;
             expect(afterPush.doc.files[5].reviewMode).toBe('heavy_mode');
         }, 120_000);
 
+        // A PR's second event, before any review wrote to it: the files the
+        // provider sends are the ones the first event stored, so none of them
+        // may be rewritten. Same for a file a later event added.
+        it("the next event of a new pull request rewrites none of the files the previous one stored", async () => {
+            const NUMBER = 21;
+            // The next case runs on the files the first case left.
+            const previous = filesFromApi;
+            filesFromApi = Array.from({ length: FILES }, (_, i) => file(i));
+            await measure(() => webhook('opened', NUMBER));
+            const second = await measure(() =>
+                webhook('synchronize', NUMBER),
+            );
+
+            filesFromApi = [...filesFromApi, file(FILES)];
+            const added = await measure(() => webhook('synchronize', NUMBER));
+            const afterAdd = await measure(() =>
+                webhook('synchronize', NUMBER),
+            );
+            const doc: any = await model
+                .findOne({ organizationId: ORG, number: NUMBER })
+                .lean();
+            filesFromApi = previous;
+
+            console.log(
+                '[pr-webhook-it] ' +
+                    JSON.stringify({ second, added, afterAdd }),
+            );
+
+            expect(second.fileWrites).toBe(0);
+            expect(added.fileWrites).toBe(0);
+            expect(afterAdd.fileWrites).toBe(0);
+            expect(doc.files).toHaveLength(FILES + 1);
+            expect(doc.files.every((f: any) => f.patch === PATCH)).toBe(true);
+        }, 120_000);
+
+        // The same over the 8 MB budget of embedded diffs: the second event
+        // cuts and drops the same diffs the first one did, so it finds every
+        // file as stored. Big diffs alternate with small ones (which still fit
+        // after the cut), some files come without a diff, one is binary, one
+        // renamed, one past the per-file cap.
+        it('the next event of a pull request over the diff budget rewrites none of its files', async () => {
+            const NUMBER = 22;
+            const previous = filesFromApi;
+            const big = (i: number) =>
+                `@@ -1 +1 @@ big-${i}\n`.padEnd(190_000, '+');
+            const files: any[] = [];
+            for (let i = 0; i < 62; i++) {
+                files.push(file(1000 + i, big(i)));
+                if (i % 3 === 0) files.push(file(2000 + i, `@@ small-${i}\n`));
+                if (i % 7 === 0) files.push(file(3000 + i, undefined as any));
+            }
+            files.push({ ...file(4000, 'GIT binary patch\nzcmV\n'), filename: 'assets/logo.png' });
+            files.push({ ...file(4001, '@@ renamed\n'), status: 'renamed', previous_filename: 'src/old-name.ts' });
+            files.push(file(4002, '+'.repeat(250_000)));
+            filesFromApi = files;
+
+            await measure(() => webhook('opened', NUMBER));
+            const second = await measure(() => webhook('synchronize', NUMBER));
+            const third = await measure(() => webhook('synchronize', NUMBER));
+            const doc: any = await model
+                .findOne({ organizationId: ORG, number: NUMBER })
+                .lean();
+            filesFromApi = previous;
+
+            const embedded = doc.files.reduce(
+                (n: number, f: any) => n + Buffer.byteLength(f.patch ?? ''),
+                0,
+            );
+            console.log(
+                '[pr-webhook-it] ' +
+                    JSON.stringify({
+                        rawBytes: files.reduce((n, f) => n + Buffer.byteLength(f.patch ?? ''), 0),
+                        embedded,
+                        truncated: doc.files.filter((f: any) => f.patchTruncated).length,
+                        second,
+                        third,
+                    }),
+            );
+
+            expect(doc.files).toHaveLength(files.length);
+            expect(embedded).toBeLessThanOrEqual(8_000_000);
+            expect(doc.files.some((f: any) => f.patchTruncated)).toBe(true);
+            expect(second.fileWrites).toBe(0);
+            expect(third.fileWrites).toBe(0);
+        }, 300_000);
+
         // Runs on the PR the case above left stored.
         it('a save that writes no file repairs totals left stale, and writes nothing when they are right', async () => {
             const expected = (doc: any) => ({
@@ -394,5 +485,33 @@ let available = false;
                 totalChanges: 150,
             });
         }, 120_000);
+
+        // Diffs within their 8 MB budget can still take a new pull request
+        // past the 16 MB document limit when its files carry long paths. It
+        // is then stored without its diffs, as before diffs were stored at
+        // creation, and not lost.
+        it('a new pull request whose files and diffs pass the document limit is stored without its diffs', async () => {
+            const NUMBER = 23;
+            const previous = filesFromApi;
+            const longName = (i: number) =>
+                `src/${'d'.repeat(1_400)}/${`f${i}-`.padEnd(1_400, 'x')}.ts`;
+            filesFromApi = Array.from({ length: 3_000 }, (_, i) => ({
+                ...file(i, `@@ -1 +1 @@ ${i}\n`.padEnd(2_600, '+')),
+                filename: longName(i),
+            }));
+
+            await webhook('opened', NUMBER);
+            const doc: any = await model
+                .findOne({ organizationId: ORG, number: NUMBER })
+                .lean();
+            filesFromApi = previous;
+
+            expect(doc).not.toBeNull();
+            expect(doc.files).toHaveLength(3_000);
+            expect(doc.files.every((f: any) => f.patch === undefined)).toBe(
+                true,
+            );
+            expect(doc.files[2_999].path).toBe(longName(2_999));
+        }, 300_000);
     },
 );

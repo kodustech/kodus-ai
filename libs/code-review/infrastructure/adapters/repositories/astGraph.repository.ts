@@ -124,9 +124,9 @@ export class AstGraphRepository {
     constructor(
         // Kept for TypeORM module registration (forFeature).
         @InjectRepository(AstNodeModel)
-        private readonly _nodeRepo: Repository<AstNodeModel>,
+        _nodeRepo: Repository<AstNodeModel>,
         @InjectRepository(AstEdgeModel)
-        private readonly _edgeRepo: Repository<AstEdgeModel>,
+        _edgeRepo: Repository<AstEdgeModel>,
         private readonly dataSource: DataSource,
     ) {}
 

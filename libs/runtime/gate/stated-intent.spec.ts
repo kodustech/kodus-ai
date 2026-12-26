@@ -701,6 +701,23 @@ describe('a list the PR reorders as its text says (kr-shop #40 on release v1f)',
         expect(verdictOf([keyboard, monitor], [monitor, keyboard], byPosition)).toBe('described_change');
     });
 
+    it('the order by a field that tells every element apart: described; with a tie, or a changed element, a finding', () => {
+        const by = check({ kind: 'sorted', path: '$[*].quantity', order: 'asc' });
+        expect(verdictOf([keyboard, monitor, mouse], [monitor, keyboard, mouse], by)).toBe('described_change');
+        expect(verdictOf([mouse, keyboard, { ...monitor, quantity: 2 }], [{ ...monitor, quantity: 2 }, keyboard, mouse], by)).toBe('finding');
+        expect(verdictOf([keyboard, monitor], [{ ...monitor, item: 'sofa' }, keyboard], by)).toBe('finding');
+    });
+
+    it('two spellings of one instant are a tie of a stated date order: a finding', () => {
+        const by = check({ kind: 'sorted', path: '$[*].at', order: 'asc' });
+        const early = { ...keyboard, at: '2026-12-02T08:00:00Z' };
+        const same = { ...monitor, at: '2026-12-02T10:00:00+02:00' };
+        const first = { ...mouse, at: '2026-12-02T07:00:00Z' };
+        const later = { ...monitor, at: '2026-12-02T09:00:00Z' };
+        expect(verdictOf([first, same, early], [first, early, same], by)).toBe('finding');
+        expect(verdictOf([first, later, early], [first, early, later], by)).toBe('described_change');
+    });
+
     it('an element the PR changes, or a position no assertion states, stays a finding', () => {
         expect(verdictOf([keyboard, monitor], [{ ...monitor, quantity: 9 }, keyboard], check({ kind: 'equals', path: '$[0].id', value: 2 }, { kind: 'equals', path: '$[1].id', value: 1 }))).toBe('finding');
         expect(verdictOf([keyboard, monitor, mouse], [monitor, keyboard, mouse], check({ kind: 'equals', path: '$[0].id', value: 2 }, { kind: 'equals', path: '$[1].id', value: 1 }))).toBe('finding');

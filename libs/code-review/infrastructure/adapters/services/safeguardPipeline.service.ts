@@ -132,7 +132,7 @@ export class SafeguardPipelineService {
     private readonly logger = createLogger(SafeguardPipelineService.name);
 
     constructor(
-        private readonly observability: ObservabilityService,
+        observability: ObservabilityService,
         @Inject(SANDBOX_LEASE_MANAGER_TOKEN)
         private readonly leaseManager: ISandboxLeaseManager,
         private readonly documentationSearchExaService: DocumentationSearchExaService,

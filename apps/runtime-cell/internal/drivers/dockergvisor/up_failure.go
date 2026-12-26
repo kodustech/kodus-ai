@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,11 @@ const (
 	// up keeps; upFailureHealth its last health checks.
 	upFailureLogLines = 80
 	upFailureHealth   = 3
+	// upFailureBeforeRestart is how much of the log just before the last restart is kept: a data service that died in its
+	// first init only fails its checks after it, and the tail then says nothing of why it died.
+	upFailureBeforeRestart = 12
+	// upFailureRestartWindow is how far back that read goes.
+	upFailureRestartWindow = 5 * time.Minute
 	// upFailureReadLines is how far back an unhealthy service's log is read,
 	// so its first exception line is kept even under a long stack
 	// (redact.TailKeepingException).
@@ -115,7 +121,8 @@ wait:
 	}
 	rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), upFailureTimeout)
 	defer stop()
-	return &upFailure{detail: d.serviceFailures(rctx, b.name), progress: progressTail(err), cause: err, sentinel: sentinel}
+	mask := lineMask(b.req.Redact)
+	return &upFailure{detail: d.serviceFailures(rctx, b.name, mask), progress: progressTail(err, mask), cause: err, sentinel: sentinel}
 }
 
 func serviceLabel(c *dockercli.Container) string {
@@ -157,9 +164,9 @@ func failedIn(cs []dockercli.Container, since time.Time) *dockercli.Container {
 }
 
 // serviceFailures is, for each service that is not ready, its state, its last
-// health checks and the tail of its log, redacted and within
+// health checks and the tail of its log, redacted with mask and within
 // maxUpFailureBytes.
-func (d *Driver) serviceFailures(ctx context.Context, project string) string {
+func (d *Driver) serviceFailures(ctx context.Context, project string, mask lineMask) string {
 	var bad []dockercli.Container
 	cs := projectContainers(ctx, d, project)
 	for i := range cs {
@@ -181,20 +188,31 @@ func (d *Driver) serviceFailures(ctx context.Context, project string) string {
 		c := &bad[i]
 		s := c.State
 		name := serviceLabel(c)
-		out = append(out, redactLine(fmt.Sprintf("service %s: state=%s health=%s exit=%d oom=%t restarts=%d", name, s.Status, orNone(s.Health), s.ExitCode, s.OOMKilled, s.RestartCount)))
+		out = append(out, mask.line(fmt.Sprintf("service %s: state=%s health=%s exit=%d oom=%t restarts=%d", name, s.Status, orNone(s.Health), s.ExitCode, s.OOMKilled, s.RestartCount)))
 		hl := s.HealthLog
 		if len(hl) > upFailureHealth {
 			hl = hl[len(hl)-upFailureHealth:]
 		}
 		used := 0
 		for _, h := range hl {
-			line := "  health check: " + redactLine(strings.TrimSpace(h))
+			line := "  health check: " + mask.line(strings.TrimSpace(h))
 			used += len(line) + 1
 			out = append(out, line)
 		}
+		if s.RestartCount > 0 && !c.StartedAt.IsZero() {
+			before, err := d.d.ComposeLogsWindow(ctx, project, name, c.StartedAt.Add(-upFailureRestartWindow), c.StartedAt, upFailureBeforeRestart)
+			if err != nil {
+				before = []byte("unavailable")
+			}
+			// At most half the budget: the log after the restart keeps the rest.
+			said := slices.DeleteFunc(strings.Split(string(before), "\n"), func(l string) bool { return l == "" })
+			kept, size := newestWithin(said, "  before its last restart: ", mask, budget/2-used)
+			used += size
+			out = append(out, kept...)
+		}
 		raw, err := d.d.ComposeLogs(ctx, project, name, upFailureReadLines)
 		if err != nil {
-			out = append(out, "  logs unavailable: "+redactLine(err.Error()))
+			out = append(out, "  logs unavailable: "+mask.line(err.Error()))
 			continue
 		}
 		text := strings.TrimRight(string(raw), "\n")
@@ -204,24 +222,30 @@ func (d *Driver) serviceFailures(ctx context.Context, project string) string {
 		lines := redact.TailKeepingException(strings.Split(text, "\n"), upFailureLogLines)
 		// The app's first exception line is kept before the budget takes the tail: it says why the app died.
 		if len(lines) > 1 && redact.FirstException(lines) == 0 {
-			pinned := "  log: " + redactLine(lines[0])
+			pinned := "  log: " + mask.line(lines[0])
 			used += len(pinned) + 1
 			out = append(out, pinned)
 			lines = lines[1:]
 		}
-		var logs []string
-		for j := len(lines) - 1; j >= 0; j-- {
-			line := "  log: " + redactLine(lines[j])
-			if used += len(line) + 1; used > budget {
-				break
-			}
-			logs = append(logs, line)
-		}
-		for j := len(logs) - 1; j >= 0; j-- {
-			out = append(out, logs[j])
-		}
+		kept, _ := newestWithin(lines, "  log: ", mask, budget-used)
+		out = append(out, kept...)
 	}
 	return strings.Join(out, "\n")
+}
+
+// newestWithin is the last of lines that fit in room bytes, in their order, each redacted with mask after prefix, and
+// the bytes they take.
+func newestWithin(lines []string, prefix string, mask lineMask, room int) (kept []string, size int) {
+	for _, l := range slices.Backward(lines) {
+		line := prefix + mask.line(l)
+		if size+len(line)+1 > room {
+			break
+		}
+		size += len(line) + 1
+		kept = append(kept, line)
+	}
+	slices.Reverse(kept)
+	return kept, size
 }
 
 func orNone(s string) string {
@@ -231,21 +255,28 @@ func orNone(s string) string {
 	return s
 }
 
-// redactLine is a line redacted with the cell's patterns, then cut.
-func redactLine(s string) string {
+// lineMask masks the claim's known values (driver.UpRequest.Redact); nil knows none.
+type lineMask func(string) string
+
+// line is a line redacted with the claim's values and the cell's patterns, then cut: whole first, since the part of a
+// value a cut leaves matches nothing.
+func (m lineMask) line(s string) string {
+	if m != nil {
+		s = m(s)
+	}
 	s, _ = redact.Patterns(s)
 	s, _ = redact.Clip(s, upFailureLine)
 	return s
 }
 
 // progressTail is the end of compose's own output in err, each line cut.
-func progressTail(err error) string {
+func progressTail(err error, mask lineMask) string {
 	lines := strings.Split(strings.TrimRight(err.Error(), "\n"), "\n")
 	if len(lines) > upFailureProgress {
 		lines = lines[len(lines)-upFailureProgress:]
 	}
 	for i := range lines {
-		lines[i] = redactLine(lines[i])
+		lines[i] = mask.line(lines[i])
 	}
 	return strings.Join(lines, "\n")
 }

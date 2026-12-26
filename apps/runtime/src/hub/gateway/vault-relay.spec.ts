@@ -8,7 +8,7 @@ import { connect as tlsConnect, createServer as createTlsServer, type Server as 
 
 import WebSocket, { createWebSocketStream } from 'ws';
 
-import { openBaoRelay } from '../../shared/config';
+import { fleetHostVault, openBaoRelay } from '../../shared/config';
 import { VaultRelay, type VaultRelayLog } from './vault-relay';
 
 describe('RUNTIME_OPENBAO_RELAY', () => {
@@ -244,5 +244,22 @@ const closeServer = (s: HttpServer | NetServer | TlsServer) => new Promise((r) =
         } finally {
             await closeServer(time.http);
         }
+    });
+});
+
+describe('fleetHostVault: what a new host is told of the vault', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vault-'));
+    const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+    const pem = '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n';
+    const on = { RUNTIME_OPENBAO_RELAY: 'on', RUNTIME_OPENBAO_ADDR: 'https://runtime-openbao:8200' };
+
+    it('nothing unless the relay is on: a host never dials OpenBao itself', () => {
+        expect(fleetHostVault({ RUNTIME_OPENBAO_ADDR: on.RUNTIME_OPENBAO_ADDR, RUNTIME_OPENBAO_CA_FILE: file('a.pem', pem) })).toEqual({});
+        expect(fleetHostVault({ ...on, RUNTIME_OPENBAO_CA_FILE: file('b.pem', pem) })).toEqual({ hostVault: { address: 'https://runtime-openbao:8200', ca: pem } });
+    });
+
+    it('refuses a missing CA and a file that holds a key: every host gets this text', () => {
+        expect(() => fleetHostVault(on)).toThrow(new Error('RUNTIME_OPENBAO_RELAY=on on the fleet needs RUNTIME_OPENBAO_CA_FILE: the CA of the OpenBao certificate, and no key in it'));
+        expect(() => fleetHostVault({ ...on, RUNTIME_OPENBAO_CA_FILE: file('c.pem', `${pem}-----BEGIN PRIVATE KEY-----\ny\n`) })).toThrow(new Error('RUNTIME_OPENBAO_RELAY=on on the fleet needs RUNTIME_OPENBAO_CA_FILE: the CA of the OpenBao certificate, and no key in it'));
     });
 });

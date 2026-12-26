@@ -1,6 +1,6 @@
 import { nulJoinedDigest, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import type { ConfiguredLogins, ConfiguredRoles } from '@libs/runtime/contracts/environment-bindings';
-import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
+import { type Claim, type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import { parseRecipe, type RecipeLogin, type RecipeRole } from '@libs/runtime/protocol/recipe';
 
@@ -36,7 +36,7 @@ export type RolePrepared =
     /** The probe to send: no `role`, the header set (or the probe itself when it names no role). */
     | { probe: Probe }
     /** The role could not be resolved: the probe is not sent. `failure` names the role and the reason, never the value. */
-    | { failure: string; /** The role's login session could not open: the Run withholds the role on both sides (never the PR's data). */ withheld?: true }
+    | { failure: string; /** The role's login session could not open: the Run withholds the role on both sides (never the PR's data). */ withheld?: true; /** What stopped it says nothing about the account, and the Run signs in again before the replay (precheckLogins). */ retried?: true }
     /** The machine or the link failed: the round ends as that error. */
     | { error: EnvError };
 
@@ -48,6 +48,13 @@ const forms = (value: string): string[] => {
     return [value, b64, b64.replace(/=+$/, ''), Buffer.from(value).toString('base64url')];
 };
 
+/** Why an account's session did not open. `at`: the database's time before it was tried. */
+export interface SessionFailure {
+    code: string;
+    step?: number;
+    at?: Date;
+}
+
 /** The role values of one Run, and the one place that reads them. */
 export class RunRoles {
     private readonly cache = new Map<string, string>();
@@ -56,12 +63,14 @@ export class RunRoles {
 
     private readonly cellRoles: Set<string>;
     readonly roles: Record<string, RecipeRole>;
+    /** Accounts of the environment that cannot reach this Run's machines (withholdUndelivered). */
+    private readonly undelivered = new Set<string>();
     private readonly login: RecipeLogin | undefined;
     /** Learned-login roles (kind 'session'): the cell holds the session, the worker holds no value and no header. */
     private readonly sessionRoles: Set<string>;
     /** Role names defined both as a configured login and as a recipe or header role: the login won. */
     readonly loginOverrides: string[];
-    private readonly sessionFailures = new Map<string, { code: string; step?: number }>();
+    private readonly sessionFailures = new Map<string, SessionFailure>();
     constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}, login?: RecipeLogin, logins: ConfiguredLogins = {}) {
         this.login = login;
         // A role name in both the environment's configured logins and the recipe's `roles:` (or the configured header roles) is a
@@ -81,12 +90,55 @@ export class RunRoles {
         }
     }
 
+    /**
+     * Withholds the environment's accounts a claim's machine cannot receive (Claim.capabilities), on both sides: the planner is
+     * not told of them, so it signs up or signs in another way, and a probe that names one anyway is not sent. Returns every
+     * account withheld so far, sorted.
+     */
+    withholdUndelivered(claim: Pick<Claim, 'capabilities'>): string[] {
+        if (claim.capabilities?.environmentBindings !== 'v1')
+            for (const name of [...this.cellRoles]) {
+                this.cellRoles.delete(name);
+                delete this.roles[name];
+                this.undelivered.add(name);
+            }
+        if (claim.capabilities?.loginSessions !== 'v1')
+            for (const name of [...this.sessionRoles]) {
+                this.sessionRoles.delete(name);
+                this.undelivered.add(name);
+            }
+        return [...this.undelivered].sort();
+    }
+
     /** The roles the planner may name that the cell signs in (no header, no env). */
     sessionRoleNames(): string[] {
         return [...this.sessionRoles];
     }
 
-    private sessionOpener?: (env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string) => Promise<{ ok: true } | { ok: false; code: string; step?: number }>;
+    /** Whether the cell holds this account's credential and gives it to the app: a sign-in, or a header set on the request. */
+    heldByCell(role: string): boolean {
+        return this.sessionRoles.has(role) || this.cellRoles.has(role);
+    }
+
+    private readonly startedHere = new Set<string>();
+    private readonly inUse = new Set<string>();
+
+    /** This process started the claim's machine, so it knows every account used on it. */
+    noteStartedHere(claimId: string): void {
+        this.startedHere.add(claimId);
+    }
+
+    /** An account the cell holds is about to be used on the claim. A machine.reset does not undo it: a reset of the data alone keeps the app. */
+    noteInUse(claimId: string): void {
+        this.inUse.add(claimId);
+    }
+
+    /** Whether the app on the claim may have read an account's credential: one was used, or a Run that resumed cannot know. */
+    mayBeInUse(claimId: string): boolean {
+        return this.sessionRoles.size + this.cellRoles.size > 0 && (this.inUse.has(claimId) || !this.startedHere.has(claimId));
+    }
+
+    private sessionOpener?: (env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string) => Promise<{ ok: true } | ({ ok: false } & SessionFailure)>;
     private readonly openedSessions = new Set<string>();
 
     /** How a login role's session opens on a claim (the stored script; login-sessions.ts). */
@@ -100,16 +152,17 @@ export class RunRoles {
     }
 
     /** Opens the role's session on the claim unless it is open; a failure withholds the role (both sides, as the caller decides). */
-    async ensureSession(env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string): Promise<{ ok: true } | { ok: false; code: string; step?: number }> {
+    async ensureSession(env: Pick<EnvironmentRuntime, 'openSession'>, claimId: string, role: string, stepId: string): Promise<{ ok: true } | ({ ok: false } & SessionFailure)> {
         const key = `${claimId}\0${role}`;
         if (this.openedSessions.has(key)) return { ok: true };
+        this.noteInUse(claimId);
         const r = this.sessionOpener ? await this.sessionOpener(env, claimId, role, stepId) : { ok: false as const, code: 'unavailable' };
         if (r.ok) this.openedSessions.add(key);
         return r;
     }
 
     /** A login role whose session did not open on a side: withheld on both sides, with the closed code and the step. */
-    withholdSession(role: string, failure: { code: string; step?: number }): void {
+    withholdSession(role: string, failure: SessionFailure): void {
         this.sessionFailures.set(role, failure);
     }
 
@@ -118,7 +171,34 @@ export class RunRoles {
         this.sessionFailures.delete(role);
     }
 
-    sessionFailureOf(role: string): { code: string; step?: number } | undefined {
+    private readonly triedLogins = new Set<string>();
+
+    /** The planner's rehearsal tried this account's login in this Run, whatever came of it. */
+    noteLoginTried(role: string): void {
+        this.triedLogins.add(role);
+    }
+
+    loginTried(role: string): boolean {
+        return this.triedLogins.has(role);
+    }
+
+    private learnsNoLogin = false;
+    /** This Run cannot learn a login on its machine: an account with no script stays without one. */
+    noteNoLearning(): void {
+        this.learnsNoLogin = true;
+    }
+
+    /** The Run may still learn how this account signs in, once the plan names it. */
+    stillLearned(role: string): boolean {
+        return !this.learnsNoLogin && !this.loginTried(role);
+    }
+
+    /** Whether the Run tries this sign-in again before the replay. `unavailable` is mostly an account with no script yet. */
+    private retriedOf(role: string, code: string): { retried?: true } {
+        return code === 'timeout' || code === 'runner_failed' || (code === 'unavailable' && this.stillLearned(role)) ? { retried: true } : {};
+    }
+
+    sessionFailureOf(role: string): SessionFailure | undefined {
         return this.sessionFailures.get(role);
     }
 
@@ -254,7 +334,7 @@ export class RunRoles {
 
     private async prepareSessionRole(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }, name: string): Promise<RolePrepared> {
         const failed = this.sessionFailures.get(name);
-        if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${atStep(failed.step)}): its probes were not sent on either side`, withheld: true };
+        if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${atStep(failed.step)}): its probes were not sent on either side`, withheld: true, ...this.retriedOf(name, failed.code) };
         // The cell applies the open session of this role to the request; the worker holds nothing. Each side opens the session on
         // its OWN claim only (after a machine.reset, or for a role first used by a kept check or an intent probe): the other side's
         // round runs beside this one and may be resetting its machine, so opening it from here would sign in against a machine
@@ -264,7 +344,7 @@ export class RunRoles {
         const opened = await this.ensureSession(env, args.claimId, name, args.stepId);
         if ('code' in opened) {
             this.withholdSession(name, opened);
-            return { failure: `the login of role "${name}" failed (${opened.code}${atStep(opened.step)}): its probes were not sent`, withheld: true };
+            return { failure: `the login of role "${name}" failed (${opened.code}${atStep(opened.step)}): its probes were not sent`, withheld: true, ...this.retriedOf(name, opened.code) };
         }
         return { probe: args.probe };
     }
@@ -275,6 +355,8 @@ export class RunRoles {
      */
     async prepare(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }): Promise<RolePrepared> {
         const spec = args.probe.spec;
+        if ((spec.kind === 'http' || spec.kind === 'browser') && spec.role !== undefined && this.undelivered.has(spec.role))
+            return { failure: `the test account "${spec.role}" could not reach the test machines: its probes were not sent on either side`, withheld: true };
         // A browser probe of a login role starts from that role's session in the cell, like an HTTP probe.
         if (spec.kind === 'browser' && spec.role !== undefined && this.sessionRoles.has(spec.role)) return this.prepareSessionRole(args, spec.role);
         if (spec.kind === 'browser') return this.prepareBrowser(args);
@@ -286,6 +368,7 @@ export class RunRoles {
         if (this.cellRoles.has(name)) {
             if (role.service !== spec.target.service) return { failure: `role "${name}" is restricted to service "${role.service}"` };
             // The cell resolves this handle after claim and service authorization.
+            this.noteInUse(args.claimId);
             return { probe: args.probe };
         }
         const got = await this.read(args.env, args.claimId, name, role, args.stepId);

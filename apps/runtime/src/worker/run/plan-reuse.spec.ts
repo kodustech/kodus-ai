@@ -17,6 +17,12 @@ describe('planReuseKey', () => {
         expect(planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /b'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' })).not.toBe(key);
     });
 
+    it('changes when the app holds a secret: a plan made without a browser does not outlive the secret, nor the other way round', () => {
+        const q = { headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' };
+        expect(planReuseKey({ ...q, holdsAppSecret: true })).not.toBe(key);
+        expect(planReuseKey({ ...q, holdsAppSecret: false })).toBe(key);
+    });
+
     it('changes with the environment\'s test accounts the planner is told, and keeps its stored value with none', () => {
         const base = { headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' };
         expect(planReuseKey({ ...base, accounts: { roles: [], logins: [] } })).toBe(key);
@@ -30,6 +36,12 @@ describe('planReuseKey', () => {
         expect(withRecipe('version: 1\n')).not.toBe(key);
         expect(withRecipe('version: 1\nroles:\n  admin: { header: X-Admin, service: app, env: ADMIN }\n')).not.toBe(withRecipe('version: 1\n'));
         expect(withRecipe('version: 1\n')).toBe(withRecipe('version: 1\n'));
+    });
+    it("changes with the author's words: an edited description on the same head is another question", () => {
+        const said = (description: string) => planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1', pullRequest: { title: 't', description } });
+        expect(said('one')).not.toBe(key);
+        expect(said('two')).not.toBe(said('one'));
+        expect(said('one')).toBe(said('one'));
     });
 });
 

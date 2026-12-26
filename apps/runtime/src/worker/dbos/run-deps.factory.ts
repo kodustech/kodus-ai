@@ -63,6 +63,7 @@ export interface RunDependenciesOptions {
     /** Each Run's kept-check outcomes (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
     loginScripts?: RunDeps['loginScripts'];
+    knownAccess?: RunDeps['knownAccess'];
     loginModel?: RunDeps['loginModel'];
     loginLoop?: RunDeps['loginLoop'];
     /** Whether an environment has a ready template (the build cache alarm of a Run's boot); absent: no alarm. */
@@ -241,6 +242,7 @@ export class RunDependenciesFactory implements RunDepsFactory {
             ...(this.deps.stability ? { stability: this.deps.stability } : {}),
             ...(this.deps.keptCheckResults ? { keptCheckResults: this.deps.keptCheckResults } : {}),
             ...(this.deps.loginScripts ? { loginScripts: this.deps.loginScripts } : {}),
+            ...(this.deps.knownAccess ? { knownAccess: this.deps.knownAccess } : {}),
             ...(this.deps.loginModel ? { loginModel: this.deps.loginModel } : {}),
             ...(this.deps.loginLoop ? { loginLoop: this.deps.loginLoop } : {}),
             ...(this.deps.templates ? { templates: this.deps.templates } : {}),

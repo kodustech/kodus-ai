@@ -152,7 +152,7 @@ type Recorder struct {
 	// app: what is recorded now is the app's, not the build's.
 	app bool
 
-	readBuild sync.Once
+	readBuild wholeOnce
 }
 
 // NewRecorder records reads of the disk path is on, for the list at file.
@@ -340,12 +340,14 @@ func forget(ctx context.Context) error {
 	return os.WriteFile("/proc/sys/vm/drop_caches", []byte("3"), 0o600)
 }
 
-// ReadBuild reads the build's list back, once, for a build that is about to
-// need it. It returns when the blocks are read or ctx ends: a pull request that
-// takes the template's image never asks, so its app's boot has the disk alone.
+// ReadBuild reads the build's list back for a build that is about to need it.
+// It returns when the blocks are read or ctx ends: a pull request that takes
+// the template's image never asks, so its app's boot has the disk alone. Read
+// whole once, it is not read again; a build that ended first leaves it to the
+// next one.
 func (r *Recorder) ReadBuild(ctx context.Context) {
 	if r != nil {
-		r.readBuild.Do(func() { Read(ctx, r.log, r.file+buildSuffix, r.path) })
+		r.readBuild.do(ctx, func() { Read(ctx, r.log, r.file+buildSuffix, r.path) })
 	}
 }
 

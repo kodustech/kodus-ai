@@ -11,8 +11,9 @@ import { join, resolve } from 'path';
 
 import type { INestApplication } from '@nestjs/common';
 import { trace } from '@opentelemetry/api';
-import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
+import { registerTracerProvider } from '@libs/core/observability/register-tracer-provider';
 import { Pool } from 'pg';
 
 import { loadRuntimeConfig } from '../shared/config';
@@ -78,7 +79,7 @@ const until = async <T>(what: string, f: () => Promise<T | undefined | false>, m
     let gitApi: string;
     // The hub's spans (this process) and what the Go cell exported over OTLP/HTTP.
     const hubSpans = new InMemorySpanExporter();
-    const tracer = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(hubSpans)] });
+    const tracer = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: hubSpans })] });
     const otlpBodies: Buffer[] = [];
 
     beforeAll(async () => {
@@ -139,7 +140,7 @@ const until = async <T>(what: string, f: () => Promise<T | undefined | false>, m
         targetPort = (target.address() as AddressInfo).port;
         gitApi = `http://127.0.0.1:${(git.address() as AddressInfo).port}`;
         const otlpUrl = `http://127.0.0.1:${(otlp.address() as AddressInfo).port}`;
-        tracer.register();
+        registerTracerProvider(tracer);
 
         hubPort = await freePort();
         internalPort = await freePort();

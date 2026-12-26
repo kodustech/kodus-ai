@@ -297,6 +297,19 @@ describe('CodeManagementRuntimeGitAdapter: file reads per commit (Git API call c
         return { calls, adapter: new CodeManagementRuntimeGitAdapter(codeManagement) };
     };
 
+    it('answers null for a file too large to read alone, keeps the others, and still throws on any other failure', async () => {
+        const read = (message: string) =>
+            new CodeManagementRuntimeGitAdapter({
+                getFilesContentAtRef: async () => new Map([['a.ts', 'a']]),
+                getFileContentAtRef: async (i: any) => {
+                    if (i.path === 'big.ts') throw new Error(message);
+                    return 'b';
+                },
+            } as any).readFilesAtCommit({ ...repo, paths: ['a.ts', 'big.ts', 'b.ts'], maxBytes: 1024 });
+        expect(await read('big.ts is 2048 bytes, more than 1024')).toEqual(new Map([['a.ts', 'a'], ['big.ts', null], ['b.ts', 'b']]));
+        await expect(read('502 from the platform')).rejects.toThrow('502');
+    });
+
     it('reads 120 files with batch calls and no per-file call (was 120 per-file calls)', async () => {
         const { calls, adapter } = platform();
         const out = (await adapter.readFilesAtCommit({ ...repo, paths, maxBytes: 1024 })) as Map<string, string | null>;

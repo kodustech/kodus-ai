@@ -36,6 +36,7 @@ import {
     utf8ByteLength,
     MAX_TOTAL_EMBEDDED_PATCH_BYTES,
 } from '@libs/platformData/domain/pullRequests/utils/diff-budget';
+import { BSON } from 'mongodb';
 import { PlatformType, PullRequestState } from '@libs/core/domain/enums';
 import { Repository } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -1566,24 +1567,41 @@ export class PullRequestsService implements IPullRequestsService {
         unusedSuggestions: Array<ISuggestion>,
     ): Promise<Partial<IPullRequests>> {
         try {
-            baseStructure.files = changedFiles?.map((file) => ({
-                id: uuidv4(),
-                sha: file.sha,
-                path: file.filename,
-                filename: file.filename.split('/').pop() || '',
-                previousName: file.previous_filename || '',
-                status: file.status,
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-                suggestions: this.getSuggestionsForFile(
-                    file.filename,
-                    prioritizedSuggestions,
-                    unusedSuggestions,
-                ),
-                added: file.additions ?? 0,
-                deleted: file.deletions ?? 0,
-                changes: file.changes ?? 0,
-            }));
+            // The diff is stored with the file from the first save, under the
+            // same budget the later saves apply. Stored without it, the next
+            // event of the pull request found every file changed and rewrote
+            // each one, one update per file on the same document.
+            let remainingTotalPatchBudget = MAX_TOTAL_EMBEDDED_PATCH_BYTES;
+            baseStructure.files = changedFiles?.map((file) => {
+                const budgeted = budgetPatchForPersist(
+                    PullRequestsService.sanitizePatchForPersist(
+                        file.filename,
+                        file.patch,
+                    ),
+                    remainingTotalPatchBudget,
+                );
+                remainingTotalPatchBudget -= budgeted.consumed;
+                return {
+                    id: uuidv4(),
+                    sha: file.sha,
+                    path: file.filename,
+                    filename: file.filename.split('/').pop() || '',
+                    previousName: file.previous_filename || '',
+                    status: file.status,
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                    suggestions: this.getSuggestionsForFile(
+                        file.filename,
+                        prioritizedSuggestions,
+                        unusedSuggestions,
+                    ),
+                    added: file.additions ?? 0,
+                    deleted: file.deletions ?? 0,
+                    changes: file.changes ?? 0,
+                    patch: budgeted.patch,
+                    patchTruncated: !!budgeted.truncated,
+                };
+            });
 
             const { totalAdded, totalDeleted, totalChanges } =
                 this.generateTotalFileMetrics(baseStructure.files);
@@ -1863,7 +1881,9 @@ export class PullRequestsService implements IPullRequestsService {
                 structure.filesPending = true;
             }
 
-            return await this.create(structure as Omit<IPullRequests, 'uuid'>);
+            return await this.createWithinDocumentLimit(
+                structure as Omit<IPullRequests, 'uuid'>,
+            );
         } catch (error) {
             // Detect MongoDB duplicate key error (code 11000)
             const isDuplicateKeyError =
@@ -1932,6 +1952,42 @@ export class PullRequestsService implements IPullRequestsService {
             throw error;
         }
     }
+
+    /**
+     * The diffs fit their own budget, but with the files' other fields they
+     * can still take a new pull request past MongoDB's 16 MB document limit
+     * (the insert then fails, and the pull request would never be stored).
+     * Such a pull request is stored without its diffs, as before diffs were
+     * stored at creation; the next event writes them per file, where one that
+     * does not fit fails alone.
+     */
+    private async createWithinDocumentLimit(
+        structure: Omit<IPullRequests, 'uuid'>,
+    ): Promise<PullRequestsEntity> {
+        if (
+            BSON.calculateObjectSize(structure as Record<string, unknown>) <=
+            PullRequestsService.MAX_NEW_DOCUMENT_BYTES
+        ) {
+            return this.create(structure);
+        }
+        this.logger.warn({
+            message: `PR#${structure?.number} is over the document limit with its diffs; storing it without them`,
+            context: PullRequestsService.name,
+            metadata: {
+                pullRequestNumber: structure?.number,
+                filesCount: structure?.files?.length,
+            },
+        });
+        return this.create({
+            ...structure,
+            files: structure.files?.map(
+                ({ patch: _patch, patchTruncated: _truncated, ...rest }) => rest,
+            ),
+        } as Omit<IPullRequests, 'uuid'>);
+    }
+
+    /** MongoDB's 16 MB limit, less room for the fields the model adds. */
+    private static readonly MAX_NEW_DOCUMENT_BYTES = 16 * 1024 * 1024 - 64 * 1024;
 
     /**
      * Issue #1107: rewritten to use a single bulkWrite path instead of
@@ -2275,8 +2331,35 @@ export class PullRequestsService implements IPullRequestsService {
                         totalNewSuggestions += newSuggestionsForFile.length;
                     }
                 } else {
+                    // A new file carries its diff from the start, like a file
+                    // of a new pull request: without it the next event finds
+                    // the file changed and rewrites it. Its bytes are ours, so
+                    // the enforcement pass below may shrink it like any patch
+                    // update of this batch.
+                    const rawPatch =
+                        PullRequestsService.sanitizePatchForPersist(
+                            filename,
+                            file.patch,
+                        );
+                    const budgeted = budgetPatchForPersist(
+                        rawPatch,
+                        remainingTotalPatchBudget,
+                    );
+                    remainingTotalPatchBudget -= budgeted.consumed;
+                    const newFileId =
+                        this.pullRequestsRepository.newSubDocumentId();
+                    if (rawPatch) {
+                        patchUpdates.push({
+                            fileId: newFileId,
+                            rawPatch,
+                            fields: {},
+                        });
+                        ourPatchBytes += budgeted.consumed;
+                        patchBytesByOpIndex.set(ops.length, budgeted.consumed);
+                    }
+
                     const newFile: IFile = {
-                        id: this.pullRequestsRepository.newSubDocumentId(),
+                        id: newFileId,
                         path: filename,
                         sha: file.sha,
                         filename: filename.split('/').pop() || '',
@@ -2288,6 +2371,8 @@ export class PullRequestsService implements IPullRequestsService {
                         added: file.additions ?? 0,
                         deleted: file.deletions ?? 0,
                         changes: file.changes ?? 0,
+                        patch: budgeted.patch,
+                        patchTruncated: !!budgeted.truncated,
                     } as IFile;
 
                     ops.push({ kind: 'addFile', file: newFile });
@@ -2336,6 +2421,25 @@ export class PullRequestsService implements IPullRequestsService {
             };
 
             reconcileFailedPatchBytes(bulkResult.errors, patchBytesByOpIndex);
+
+            // A file whose addition was rejected is not on the document, so a
+            // retry below could not write its patch. Left in the list it would
+            // still take its share of the tightened budget and cut the patches
+            // of the files that are there.
+            const failedAddIds = new Set<string>();
+            for (const e of bulkResult.errors) {
+                const op = ops[e.opIndex];
+                if (op?.kind === 'addFile') {
+                    failedAddIds.add(op.file.id);
+                }
+            }
+            if (failedAddIds.size > 0) {
+                for (let i = patchUpdates.length - 1; i >= 0; i--) {
+                    if (failedAddIds.has(patchUpdates[i].fileId)) {
+                        patchUpdates.splice(i, 1);
+                    }
+                }
+            }
             // Only the initial write carries suggestions; the retries below
             // rewrite patches alone.
             if (bulkResult.errors.length > 0) {

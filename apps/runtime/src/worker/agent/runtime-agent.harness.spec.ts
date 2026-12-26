@@ -5,6 +5,7 @@ import { stableStepId } from '../run/step-id';
 import { CanaryGuardedRunPlanClient, HttpRunPlanClient, type RunPlanCall, type RunPlanClient } from './http-run-plan';
 import { LlmBudgetExceededError, type LlmGateway } from './llm-gateway';
 import { changedPathsOf, noPlanReason, RuntimeAgent, spentTokensOf } from './runtime-agent';
+import { runRolesOf } from '../run/probe-roles';
 
 // The worker's side of the test planner on the harness (ADR-069): it drives
 // the product's rounds inside the one agent:plan step, runs the commands the
@@ -473,5 +474,209 @@ describe('a planner steered by an unreviewed pull request (a fork or a bot)', ()
         const plan = await new RuntimeAgent(llm, e).plan({ ...input, unreviewed: true } as any);
         expect(e.execs).toEqual([]);
         expect(plan.explored).toBe(0);
+    });
+});
+
+describe('a live planner that calls a tool twice in one turn', () => {
+    it('gives each command and each exploration a step of its own', async () => {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        const e = env();
+        const looked: string[] = [];
+        e.exploreBrowser = jest.fn(async (_c: string, _r: unknown, stepId: string) => (looked.push(stepId), { status: 'observed', snapshot: '', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false })) as any;
+        const request = { steps: [{ goto: '/' }], viewport: { width: 1280, height: 800 }, timeoutMs: 1_000 };
+        const client = {
+            live: true,
+            plan: async (call: RunPlanCall) => {
+                const live = call.live as any;
+                await Promise.all([live.exec(['a', 'b']), live.exec(['c'])]);
+                await live.exec(['d']);
+                await Promise.all([live.browse(request), live.browse(request)]);
+                return p.client.plan(call);
+            },
+        } as RunPlanClient;
+        await new RuntimeAgent(noLlm, e, client).plan({ ...input, baseCapabilities: { browserExplore: 'v1' }, entryPoints: [{ id: 'page:/', kind: 'page' }], files: [{ path: 'src/page.tsx', content: 'x' }] } as any);
+        expect(e.execs).toHaveLength(4);
+        expect(new Set(e.execs.map((x) => x.stepId)).size).toBe(4);
+        expect(looked).toHaveLength(2);
+        expect(new Set(looked).size).toBe(2);
+    });
+});
+
+describe('a base machine whose app holds a secret (its cell refuses commands and browsers)', () => {
+    const secret = { ...input, holdsAppSecret: true, baseCapabilities: { browserExplore: 'v1' } } as any;
+
+    it('offers no command and no browser, and says so to a live planner', async () => {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        const e = env();
+        e.exploreBrowser = jest.fn();
+        let live: any;
+        const client = { live: true, plan: async (call: RunPlanCall) => ((live = call.live), p.client.plan(call)) } as RunPlanClient;
+        await new RuntimeAgent(noLlm, e, client).plan(secret);
+        expect(p.calls[0].body.execLeft).toBe(0);
+        expect(p.calls[0].body).not.toHaveProperty('browserExploration');
+        expect(live.holdsAppSecret).toBe(true);
+        expect(await live.exec(['env'])).toEqual([]);
+        expect(e.execs).toEqual([]);
+    });
+
+    it('tells a planner in the product, which would write browser probes that are all dropped', async () => {
+        const asked = async (from: any) => {
+            const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+            await new RuntimeAgent(noLlm, env(), p.client).plan(from);
+            return RunPlanRequestSchema.parse(p.calls[0].body);
+        };
+        expect(await asked(secret)).toMatchObject({ holdsAppSecret: true });
+        // Absent otherwise: a product of the release before refuses a key it does not know.
+        expect(await asked(input)).not.toHaveProperty('holdsAppSecret');
+    });
+
+    it('runs nothing a planner asks for anyway, and keeps no repository test', async () => {
+        const asked = planner([{ status: 'explore', commands: ['env'], usage, steps: 1 }]);
+        const e = env();
+        const none = await new RuntimeAgent(noLlm, e, asked.client).plan(secret);
+        expect(e.execs).toEqual([]);
+        expect(none.rejected.map((r) => r.reason).join()).toContain('holds a secret');
+        const tests = [{ id: 't', path: 'a.spec.ts', command: 'jest a.spec.ts', entryPoint: 'GET /a' }];
+        const planned = () => planner([{ status: 'planned', plan: { probes: [], tests, claims: [], cannotProve: ['GET /a: x'] }, rejected: [], usage, steps: 1 } as any]).client;
+        const mapped = { entryPoints: [{ id: 'GET /a', kind: 'http_route', match: { file: 'a.ts' } }] };
+        expect((await new RuntimeAgent(noLlm, env(), planned()).plan({ ...secret, ...mapped })).tests).toEqual([]);
+        expect((await new RuntimeAgent(noLlm, env(), planned()).plan({ ...input, ...mapped } as any)).tests).toHaveLength(1);
+    });
+});
+
+describe('test accounts in a live rehearsal', () => {
+    const accountProbe = { entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 1000 } }, given: [{ method: 'GET', path: '/team', role: 'member' }] } as any;
+    const rolesWithMember = () => runRolesOf(undefined, undefined, undefined, { member: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } } as any)!;
+    async function rehearsed(signIn: (roles: string[]) => Promise<void>, roles = rolesWithMember()) {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        let answers: any;
+        let thrown: unknown;
+        const client = { live: true, plan: async (call: RunPlanCall) => {
+            answers = await (call.live as any).rehearse([accountProbe]).catch((e: unknown) => void (thrown = e));
+            return p.client.plan(call);
+        } } as RunPlanClient;
+        const plan = new RuntimeAgent(noLlm, env(), client).plan({ ...input, roles, signIn } as any);
+        return { plan, answers: () => answers, thrown: () => thrown };
+    }
+
+    it.each([['timeout', true], ['runner_failed', true], ['not_signed_in', false], ['credential_unavailable', false], ['unavailable', true]])('drops the role from the plan unless the sign-in is worth another try (%s)', async (code, again) => {
+        const roles = rolesWithMember();
+        const r = await rehearsed(async (names) => names.forEach((n) => roles.withholdSession(n, { code })), roles);
+        await r.plan;
+        const [doubt] = r.answers()[0].doubts;
+        expect(doubt.includes('Do not name this role again')).toBe(!again);
+        expect(doubt.includes('tries this sign-in again')).toBe(again);
+    });
+
+    it.each([['tried', (r: any) => r.noteLoginTried('member')], ['not learned by this Run', (r: any) => r.noteNoLearning()]])('drops a role with no script once its login was %s', async (_why, note) => {
+        const roles = rolesWithMember();
+        const r = await rehearsed(async (names) => names.forEach((n) => (note(roles), roles.withholdSession(n, { code: 'unavailable' }))), roles);
+        await r.plan;
+        expect(r.answers()[0].doubts[0]).toContain('Do not name this role again');
+    });
+
+    // Regression: the plan named an account whose login was only tried after planning, so every probe of the Run was withheld.
+    it('tries the account before the probes are played, and says to get in another way when it cannot sign in', async () => {
+        const roles = rolesWithMember();
+        const signIn = jest.fn(async (names: string[]) => names.forEach((n) => roles.withholdSession(n, { code: 'not_signed_in' })));
+        const r = await rehearsed(signIn, roles);
+        await r.plan;
+        expect(signIn).toHaveBeenCalledWith(['member']);
+        expect(r.answers()[0].doubts[0]).toMatch(/login of role "member" failed \(not_signed_in\).*Do not name this role again/);
+    });
+
+    it('a leak while signing in ends the plan with that error, whatever the model answers after it', async () => {
+        const leak = new Error('leak');
+        const r = await rehearsed(async () => { throw leak; });
+        await expect(r.plan).rejects.toBe(leak);
+        expect(r.thrown()).toBeInstanceOf(Error);
+    });
+});
+
+describe('what a live planner may run once an account of the environment is in use on base', () => {
+    const http = (over: any = {}) => ({ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'GET', path: '/orders', timeoutMs: 1000, ...over.spec } }, ...(over.given ? { given: over.given } : {}) }) as any;
+    const declared = () => runRolesOf(undefined, { admin: { service: 'app', header: 'X-Admin' } } as any, undefined, { member: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } } as any)!;
+    const accounts = () => {
+        const roles = declared();
+        roles.noteStartedHere('base');
+        return roles;
+    };
+    const request = { steps: [{ goto: '/' }], viewport: { width: 1280, height: 800 }, timeoutMs: 1_000 };
+    async function live(act: (live: any, e: any, order: string[]) => Promise<void>, roles: any = accounts()) {
+        const p = planner([{ status: 'no_plan', reason: 'done', rejected: [], usage, steps: 1 }]);
+        const e = env();
+        const order: string[] = [];
+        e.exploreBrowser = jest.fn(async () => ({ status: 'observed', snapshot: '', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false })) as any;
+        const signIn = async (names: string[]) => names.forEach((n) => (order.push('sign-in'), roles.withholdSession(n, { code: 'timeout' })));
+        const client = { live: true, plan: async (call: RunPlanCall) => (await act(call.live, e, order), p.client.plan(call)) } as RunPlanClient;
+        await new RuntimeAgent(noLlm, e, client).plan({ ...input, roles, signIn, baseCapabilities: { browserExplore: 'v1' }, entryPoints: [{ id: 'page:/', kind: 'page' }], files: [{ path: 'src/page.tsx', content: 'x' }] } as any);
+        return { e, order };
+    }
+
+    it.each([['a login account', http({ spec: { role: 'member' } })], ['a header account', http({ spec: { role: 'admin' } })], ['an account of a given request', http({ given: [{ method: 'GET', path: '/team', role: 'member' }] })]])('no command and no browser after %s', async (_what, probe) => {
+        const { e } = await live(async (l) => {
+            await l.exec(['before']);
+            await l.rehearse([probe]);
+            expect(l.closed()).toBe(true);
+            expect(await l.exec(['after'])).toEqual([]);
+            expect(await l.browse(request)).toBeUndefined();
+        });
+        expect(e.execs.map((x: any) => x.command)).toEqual(['before']);
+        expect(e.exploreBrowser).not.toHaveBeenCalled();
+    });
+
+    it('a command under way ends before the account is used, and the ones after it in the same call do not run', async () => {
+        let end = () => undefined as void;
+        const { e, order } = await live(async (l, machine, seen) => {
+            const run = machine.exec.bind(machine);
+            machine.exec = async (...a: any[]) => {
+                const r = await run(...a);
+                await new Promise<void>((done) => (end = () => (seen.push('command ended'), done())));
+                return r;
+            };
+            const commands = l.exec(['slow', 'next']);
+            await new Promise((r) => setTimeout(r, 5));
+            const played = l.rehearse([http({ spec: { role: 'member' } })]);
+            await new Promise((r) => setTimeout(r, 5));
+            end();
+            await Promise.all([commands, played]);
+        });
+        expect(order).toEqual(['command ended', 'sign-in']);
+        expect(e.execs.map((x: any) => x.command)).toEqual(['slow']);
+    });
+
+    it('a planning made again on the machine where the account was used starts with commands and the browser off', async () => {
+        const roles = accounts();
+        await live(async (l) => void (await l.rehearse([http({ spec: { role: 'admin' } })])), roles);
+        const { e } = await live(async (l) => {
+            expect(l.closed()).toBe(true);
+            // Closed is not "the app holds a secret": the rounds still play browser probes and repository tests on this machine.
+            expect(l.holdsAppSecret).toBeUndefined();
+            await l.exec(['after']);
+            await l.browse({ ...request, role: 'member' });
+            expect(await l.rehearse([http()])).toHaveLength(1);
+        }, roles);
+        expect(e.execs).toEqual([]);
+        expect(e.exploreBrowser).not.toHaveBeenCalled();
+    });
+
+    it('so does one in a process that did not start the machine: what ran there before is not known', async () => {
+        const unknown = runRolesOf(undefined, { admin: { service: 'app', header: 'X-Admin' } } as any)!;
+        const { e } = await live(async (l) => void (await l.exec(['after'])), unknown);
+        expect(e.execs).toEqual([]);
+        // With no account of the environment there is nothing to protect.
+        const none = await live(async (l) => void (await l.exec(['after'])), runRolesOf({ staff: { service: 'app', header: 'X-Staff', env: 'STAFF' } } as any)!);
+        expect(none.e.execs.map((x: any) => x.command)).toContain('after');
+    });
+
+    it('a plan that uses no account keeps its commands and its browser', async () => {
+        const { e } = await live(async (l) => {
+            await l.rehearse([http()]);
+            expect(l.closed()).toBe(false);
+            await l.exec(['after']);
+            await l.browse(request);
+        });
+        expect(e.execs.map((x: any) => x.command)).toEqual(['after']);
+        expect(e.exploreBrowser).toHaveBeenCalledTimes(1);
     });
 });

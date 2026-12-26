@@ -29,8 +29,8 @@ export class CustomProvider extends BaseProvider {
     };
 
     constructor(
-        private readonly configService: ConfigService,
-        private readonly integrationDescriptionService: IntegrationDescriptionService,
+        configService: ConfigService,
+        integrationDescriptionService: IntegrationDescriptionService,
         private readonly integrationsService: IntegrationsService,
         private readonly integrationOAuthService: IntegrationOAuthService,
     ) {

@@ -36,13 +36,6 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
     readonly label = 'Loading Files Context';
 
     private readonly logger = createLogger(FetchChangedFilesStage.name);
-    /** Hard ceiling for the legacy engine (no chunking).
-     *  Lowered from 500 → 350 after the 2026-05-13 rate-limit incident:
-     *  PRs in the 351-500 range hit GitHub /contents once per file with
-     *  no shared cache, dominating quota during commercial hours. The
-     *  agent engine (with sandbox) doesn't suffer from this and keeps
-     *  its higher ceiling. */
-    private static readonly LEGACY_MAX_FILES = 350;
     /** Higher ceiling for the agent engine, which chunks by token budget.
      *  Still bounded to prevent abuse (huge auto-generated PRs). */
     private static readonly AGENT_MAX_FILES = 2000;

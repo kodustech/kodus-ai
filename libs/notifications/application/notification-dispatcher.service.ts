@@ -128,7 +128,7 @@ export class NotificationDispatcherService {
 
     constructor(
         @Inject(CHANNEL_ADAPTERS_TOKEN)
-        private readonly adapters: IChannelAdapter[],
+        adapters: IChannelAdapter[],
         @Inject(NOTIFICATION_DELIVERY_REPOSITORY_TOKEN)
         private readonly deliveryRepo: INotificationDeliveryRepository,
         @Inject(ROUTING_RULE_REPOSITORY_TOKEN)

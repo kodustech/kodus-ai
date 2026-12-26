@@ -1095,6 +1095,36 @@ describe('heavy mode lenses on the timeline (#2578)', () => {
         expect(generalist?.suggestionsPreview).toHaveLength(1);
     });
 
+    it('hands the failed and the ran lenses out, a no-result lens counting as ran (#2364)', async () => {
+        const outcome = (label: string, status: any) => ({
+            label,
+            status,
+            found: 0,
+            ms: 1,
+            steps: 1,
+            toolCalls: 0,
+        });
+        runLoopMock.mockImplementation(async () =>
+            makeHarnessResult({
+                heavyLensOutcomes: [
+                    outcome('lens-a', 'success'),
+                    outcome('lens-b', 'failed'),
+                    outcome('lens-c', 'no-result'),
+                ],
+            }),
+        );
+
+        const out = await new LensAgent({} as any, {} as any).execute(
+            makeInput({ heavy: true }),
+        );
+
+        expect(out.heavyLenses).toEqual({
+            modelName: 'openai:gpt-4o',
+            failed: ['lens-b'],
+            ran: ['lens-a', 'lens-c'],
+        });
+    });
+
     it('reports the lenses as stopped when the generalist fails', async () => {
         runLoopMock.mockImplementation(async (params: any) => {
             params.onHeavyLensesStarted(['lens-data-exposure']);

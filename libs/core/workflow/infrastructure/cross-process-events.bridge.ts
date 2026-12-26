@@ -222,6 +222,7 @@ export class CrossProcessEventsBridge implements OnModuleInit, OnModuleDestroy {
     private client: Client | null = null;
     private stopped = false;
     private listenTarget = '';
+    // oxlint-disable-next-line no-unused-private-class-members -- read by listenStatus() on the primary instance
     private listenHealth: ListenHealth = { status: 'pending' };
     private pendingProbe: ((payload: string) => void) | null = null;
     private reconnectDelayMs = 1_000;

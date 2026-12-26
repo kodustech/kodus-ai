@@ -98,7 +98,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
         ...(evidenceStore === 's3' ? { evidenceS3: loadS3EvidenceConfig(env, 'API_RUNTIME_') } : {}),
         llmBudget: {
             perRun: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN ?? env.API_RUNTIME_MAX_TOKENS_PER_RUN, DEFAULT_MAX_TOKENS_PER_RUN),
-            perPullRequest: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 600_000),
+            perPullRequest: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 3 * DEFAULT_MAX_TOKENS_PER_RUN),
             perOrgPerDay: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, 5_000_000),
             // The recipe author reads up to RECIPE_AUTHOR_LIMITS.maxTokens (400k) per run; a setup may run it
             // three times (the first recipe and RUNTIME_SETUP_AUTHOR_REPAIRS rewrites after a failed build).
