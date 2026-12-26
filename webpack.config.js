@@ -69,42 +69,6 @@ class CopySkillsPlugin {
     }
 }
 
-// WEBPACK_RUNTIME_COVERAGE=true is the build of the Kody Runtime environment
-// (docker/Dockerfile RUNTIME_COVERAGE_BUILD, set by .kodus/runtime/compose.yml),
-// so a Proof can count which changed lines ran:
-// - each app is one chunk per top-level folder (apps/<x>, libs/<x>) beside
-//   main.js instead of one bundle. The API's single bundle is about 27 million
-//   characters, past the 16 Mi a cell reads coverage for
-//   (apps/runtime-cell/internal/exercised MaxScriptUnits), so none of its
-//   changed lines could be counted;
-// - source maps carry no source text: V8 writes each map into every coverage
-//   file, and with the text the API's alone is 40 MB of the 64 MiB a cell
-//   reads for all the services of a machine (MaxCoverageBytes).
-// Production images keep the single bundle and full maps.
-const splitByFolder = process.env.WEBPACK_RUNTIME_COVERAGE === 'true';
-const folderOf = (resource) => {
-    const rel = path.relative(__dirname, resource || '').split(path.sep);
-    return (rel[0] === 'apps' || rel[0] === 'libs') && rel.length > 2
-        ? `${rel[0]}-${rel[1]}`
-        : undefined;
-};
-// The entry keeps its fixed name (apps/<app>/main.js); each folder chunk is
-// written beside it.
-const splitByFolderChunks = (entryFilename) => ({
-    chunks: 'all',
-    minSize: 0,
-    cacheGroups: {
-        default: false,
-        defaultVendors: false,
-        folder: {
-            test: (module) => !!folderOf(module.resource),
-            name: (module) => `chunk-${folderOf(module.resource)}`,
-            filename: `${path.posix.dirname(String(entryFilename))}/[name].js`,
-            enforce: true,
-        },
-    },
-});
-
 module.exports = function (options, webpack) {
     // Detect watch mode from BOTH the options field (set by `nest start
     // --watch`) and the CLI argv (set by `nest build --watch`). Nest CLI
@@ -119,11 +83,9 @@ module.exports = function (options, webpack) {
     const inspectArg = debugBreak ? '--inspect-brk' : '--inspect';
     const devtool = isWatchMode
         ? 'eval-source-map'
-        : splitByFolder
-          ? 'nosources-source-map'
-          : isProduction
-            ? 'hidden-source-map'
-            : 'source-map';
+        : isProduction
+          ? 'hidden-source-map'
+          : 'source-map';
 
     // The Nest CLI adds fork-ts-checker when no CLI plugin is registered: a
     // full type-check of the monorepo in a child process on every (re)build,
@@ -169,19 +131,10 @@ module.exports = function (options, webpack) {
         optimization: {
             ...options.optimization,
             moduleIds: 'named',
-            ...(splitByFolder
-                ? {
-                      splitChunks: splitByFolderChunks(
-                          options.output.filename,
-                      ),
-                  }
-                : {}),
         },
         cache: {
             type: 'filesystem',
-            // The Runtime build's modules carry other source maps: its own
-            // cache, so neither build reuses the other's.
-            version: splitByFolder ? '1-runtime-coverage' : '1',
+            version: '1',
             buildDependencies: {
                 config: [__filename],
             },

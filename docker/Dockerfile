@@ -71,12 +71,6 @@ ENV API_CLOUD_MODE=${API_CLOUD_MODE}
 ARG RELEASE_VERSION=local
 ENV RELEASE_VERSION=$RELEASE_VERSION
 ENV SENTRY_RELEASE=$RELEASE_VERSION
-# true only in the Kody Runtime environment (.kodus/runtime/compose.yml): one
-# chunk per folder and source maps without the source text, so a Proof can
-# count the changed lines that ran (webpack.config.js). Release images keep
-# the single bundle.
-ARG RUNTIME_COVERAGE_BUILD=false
-ENV WEBPACK_RUNTIME_COVERAGE=${RUNTIME_COVERAGE_BUILD}
 
 COPY . .
 

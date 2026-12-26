@@ -10,22 +10,14 @@
 # becomes a placeholder, the keys the app signs with are random per
 # environment, and a secret added to the template later is neutralized by
 # default. With no real key, LLM, Git and billing calls fail closed; the
-# probes exercise the API, the web app, their databases and the queue.
-#
-# A test account is seeded through the product's own sign-up
-# (.kodus/runtime/seed-proof-identity.mjs, test-only values in the overlay);
-# .kodus/runtime-notes.md tells the planner how to sign in with it.
+# probes exercise the API, its databases and the queue.
 version: 1
-# The overlay's services ask about 4.6 GB beside the databases, more than the
-# small machine grants: the medium one (16 GB, about 13.5 usable).
-size: medium
 services:
     compose:
         # dev compose plus an overlay that leaves out what a PR probe does not
-        # reach (try, the Runtime's own hub and worker) and runs the API, the
-        # worker, webhooks (docker/Dockerfile) and the web app
-        # (docker/Dockerfile.web) from their production images, not the dev
-        # watch mode
+        # reach (web, try, the Runtime's own hub and worker) and runs the
+        # API, the worker and webhooks from their production images
+        # (docker/Dockerfile), not the dev watch mode
         files: [docker-compose.dev.yml, .kodus/runtime/compose.yml]
         public: kodus-api
         health: /health/simple
@@ -35,13 +27,6 @@ services:
     expose:
         - { service: kodus-api, port: 3001, kind: http }
         - { service: webhooks, port: 3332, kind: http }
-        # The web app (service web, port 3000) runs too, but is not a target
-        # yet: this file is read from the default branch and the overlay from
-        # the PR, so a PR opened before the overlay ran the web app has no web
-        # service on its side while main has one, and a page probe would
-        # compare a running app with none. Add
-        # `- { service: web, port: 3000, kind: http }` once those PRs are
-        # rebased or closed.
         - { service: db_postgres, port: 5432, kind: postgres }
 # The API migrates and seeds itself on the first boot (RUN_MIGRATIONS,
 # RUN_SEEDS, set in the overlay). Once it is ready, the cell copies the

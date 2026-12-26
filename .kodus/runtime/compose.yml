@@ -33,6 +33,9 @@ networks:
         driver: bridge
     shared-network: !override {}
 services:
+    web: !override
+        image: docker.io/library/busybox:stable
+        profiles: [runtime-cell-off]
     try: !override
         image: docker.io/library/busybox:stable
         profiles: [runtime-cell-off]
@@ -77,10 +80,7 @@ services:
     # .env that setup writes does not exist yet when compose reads the file,
     # and an env_file the checkout lacks is refused. This one-shot service
     # does what setup did (scripts/preview/neutralize-preview-env.sh over
-    # .env.template): every vault-backed value becomes empty (the script's
-    # placeholder is not empty, so code that checks a token is set calls the
-    # outside service with it and answers 500 on the PR side only: a false
-    # new_endpoint_error on a PR that adds such a route), and the
+    # .env.template): every vault-backed value becomes a placeholder, and the
     # keys the app signs and encrypts with are random per environment, never
     # a value from this public repository. It writes into a volume of the
     # project's own, once: a data reset restarts it and keeps the file, so
@@ -91,7 +91,7 @@ services:
         command:
             - bash
             - -c
-            - '[ -s /out/preview.env ] || { cp .env.template /out/preview.env.tmp && bash neutralize-preview-env.sh /out/preview.env.tmp .env.template && sed -i "s/=preview-disabled$$/=/" /out/preview.env.tmp && mv /out/preview.env.tmp /out/preview.env; }'
+            - '[ -s /out/preview.env ] || { cp .env.template /out/preview.env.tmp && bash neutralize-preview-env.sh /out/preview.env.tmp .env.template && mv /out/preview.env.tmp /out/preview.env; }'
         volumes:
             - ./.env.template:/src/.env.template:ro
             - ./scripts/preview/neutralize-preview-env.sh:/src/neutralize-preview-env.sh:ro
@@ -115,11 +115,10 @@ services:
             MONGO_INITDB_ROOT_PASSWORD: '123456'
             MONGO_INITDB_DATABASE: kodus_db
     # Memory: the cell refuses services whose declared limits add up past the
-    # environment's machine size; the dev file asks 7 GB for these three. The
-    # caps below and the web app's add up to about 4.6 GB beside the
-    # databases, which needs the medium machine (about 13.5 GB usable), and
-    # each V8 heap stays under its cap so a process fails on its own heap
-    # limit instead of being OOM-killed.
+    # environment's machine size (small, 4 GB, by default); the dev file asks
+    # 7 GB for these three. The caps below fit small with room for the
+    # databases, and each V8 heap stays under its cap so a process fails on
+    # its own heap limit instead of being OOM-killed.
     # The apps read preview.env through dotenv (`import 'dotenv/config'` in
     # each instrument.ts, the ormconfigs and the seed), which takes
     # DOTENV_CONFIG_PATH. What a compose file sets in `environment` still wins
@@ -131,10 +130,7 @@ services:
             target: api
             # .env.template's value: the build bakes it into
             # libs/ee/configs/environment/environment.ts.
-            # RUNTIME_COVERAGE_BUILD: one chunk per folder and source maps
-            # without the source text (webpack.config.js), so a Proof can
-            # count which changed lines ran.
-            args: !override [API_CLOUD_MODE=true, RUNTIME_COVERAGE_BUILD=true]
+            args: !override [API_CLOUD_MODE=true]
         image: kodus-ai-runtime-api:latest
         deploy:
             resources:
@@ -180,7 +176,7 @@ services:
         build:
             dockerfile: docker/Dockerfile
             target: worker
-            args: !override [API_CLOUD_MODE=true, RUNTIME_COVERAGE_BUILD=true]
+            args: !override [API_CLOUD_MODE=true]
         image: kodus-ai-runtime-worker:latest
         deploy:
             resources:
@@ -210,7 +206,7 @@ services:
         build:
             dockerfile: docker/Dockerfile
             target: webhooks
-            args: !override [API_CLOUD_MODE=true, RUNTIME_COVERAGE_BUILD=true]
+            args: !override [API_CLOUD_MODE=true]
         image: kodus-ai-runtime-webhooks:latest
         deploy:
             resources:
@@ -233,122 +229,5 @@ services:
                 condition: service_completed_successfully
         healthcheck:
             test: ['CMD-SHELL', 'pgrep -f "dist/apps/webhooks/main.js" >/dev/null']
-    # The web app, from its production image (docker/Dockerfile.web, the
-    # self-hosted and QA image), not `next dev`: a page answers at once
-    # instead of compiling on its first visit. Its server talks to the API
-    # over the compose network; the browser only calls the web app's own
-    # /api/proxy routes. It reads preview.env with node --env-file: what is
-    # set here and in the image wins over the file.
-    web: !override
-        build:
-            context: .
-            dockerfile: docker/Dockerfile.web
-            target: production
-        image: kodus-ai-runtime-web:latest
-        deploy:
-            resources:
-                limits:
-                    memory: 1024M
-        # The API is what most PRs change, and it must boot and be tested
-        # whatever the web app does: `up --wait` (how the cell starts the
-        # project) fails on any unhealthy or exited service, and on a service
-        # whose healthcheck is disabled. So the container outlives a server
-        # that exits, and is healthy once the server answers (any status) or
-        # has exited: a
-        # probe of a page then fails on the side where it exited (both sides:
-        # inconclusive; the PR only: the PR broke the page). A web build that
-        # fails still fails the side's boot, like any service's.
-        command:
-            - sh
-            - -c
-            - 'rm -f /tmp/server-ended; node --env-file=/run/preview/preview.env --max-old-space-size=768 apps/web/server.js; echo "web: the server exited ($$?)"; touch /tmp/server-ended; exec sleep 2147483647'
-        environment:
-            - WEB_HOSTNAME_API=kodus-api
-            - WEB_PORT_API=3001
-            - NEXT_TELEMETRY_DISABLED=1
-        ports: ['3000:3000']
-        networks: [kodus-backend-services]
-        volumes:
-            - preview_env:/run/preview:ro
-        depends_on:
-            kodus-api:
-                condition: service_healthy
-        healthcheck: !override
-            test: ['CMD', 'node', '-e', "require('fs').existsSync('/tmp/server-ended')?process.exit(0):fetch('http://localhost:3000/api/health').then(()=>process.exit(0)).catch(()=>process.exit(1))"]
-            interval: 10s
-            timeout: 10s
-            retries: 3
-            start_period: 2m
-    # The test account a browser probe signs in as (.kodus/runtime/seed-proof-identity.mjs):
-    # an organization owner made through the product's own sign-up, with
-    # onboarding marked done. The values are test-only and public on purpose:
-    # this environment lets anyone sign up, so they open nothing a sign-up
-    # would not, in a database that lives only in the cell. API probes make
-    # their own account in their given requests (.kodus/runtime-notes.md), so
-    # a PR that breaks sign-up shows there, on the PR side only, and never
-    # through an account that is missing from one side.
-    # Nothing depends on it, and it never stops the boot: the container stays
-    # up after the seed, healthy once the seed has ended whatever it answered,
-    # so `up --wait` (and the data snapshot after it) waits for the account
-    # without failing on it.
-    proof-identity:
-        image: docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
-        command: ['sh', '-c', 'node /seed/seed-proof-identity.mjs; touch /tmp/seed-ended; exec sleep 2147483647']
-        environment:
-            - KODY_PROOF_EMAIL=kody-proof@kodus.test
-            - KODY_PROOF_PASSWORD=KodyProof-TestOnly-1
-            - KODY_PROOF_NAME=Kody Proof
-        networks: [kodus-backend-services]
-        volumes:
-            - ./.kodus/runtime/seed-proof-identity.mjs:/seed/seed-proof-identity.mjs:ro
-        deploy:
-            resources:
-                limits:
-                    memory: 128M
-        depends_on:
-            kodus-api:
-                condition: service_healthy
-        healthcheck:
-            test: ['CMD', 'test', '-f', '/tmp/seed-ended']
-            interval: 5s
-            timeout: 5s
-            retries: 3
-            start_period: 5m
-    # The steps no route covers, once the seed made the account: the web app
-    # sends an organization whose team is not active to /setup, and only
-    # connecting a Git provider activates it (scripts/preview/seed-preview-org.ts
-    # does the same); and sign-up names the organization with a random suffix,
-    # which would differ between base and PR when each side seeds its own, so
-    # it gets a fixed name. It tries for 5 minutes, then ends either way, like
-    # the seed.
-    proof-identity-team:
-        image: docker.io/pgvector/pgvector:pg16
-        command:
-            - sh
-            - -c
-            - >-
-              for i in $$(seq 60); do
-              n=$$(PGPASSWORD=123456 psql -h db_postgres -U kodusdev -d kodus_db -tAq -v ON_ERROR_STOP=1 -c
-              "with org as (select organization_id from users where email = 'kody-proof@kodus.test'),
-              t as (update teams set status = 'active' where status <> 'active' and organization_id in (select organization_id from org) returning 1),
-              o as (update organizations set name = 'Kody Proof' where uuid in (select organization_id from org) returning 1)
-              select count(*) from org" 2>/dev/null) && [ "$${n:-0}" -gt 0 ] && break;
-              sleep 5; done;
-              [ "$${n:-0}" -gt 0 ] || echo 'proof-identity-team: no test account, its team stays inactive';
-              touch /tmp/seed-ended; exec sleep 2147483647
-        networks: [kodus-backend-services]
-        deploy:
-            resources:
-                limits:
-                    memory: 128M
-        depends_on:
-            db_postgres:
-                condition: service_healthy
-        healthcheck:
-            test: ['CMD', 'test', '-f', '/tmp/seed-ended']
-            interval: 5s
-            timeout: 5s
-            retries: 3
-            start_period: 6m
 volumes:
     preview_env:
