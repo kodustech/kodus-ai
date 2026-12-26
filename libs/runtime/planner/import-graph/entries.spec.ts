@@ -1,4 +1,5 @@
 import type { RepoReader } from '../repo-reader';
+import { ENTRY_FINDER_LIMITS } from './entry-finder';
 import { entriesReaching } from './reach';
 
 const treeOf = (files: Record<string, string>): RepoReader => ({
@@ -397,6 +398,13 @@ describe('entries reaching a changed function', () => {
             'src/params/parameters.controller.ts': ctrl,
         });
         const changed = useCase('input.key.trim()');
+        /** The other handlers the candidate cut keeps after `before` first ones: that many, each a known one, each with `calls`. */
+        const expectOthers = (rest: string[][], calls: 'yes' | 'no', before: number) => {
+            expect(rest).toHaveLength(ENTRY_FINDER_LIMITS.candidates - before);
+            expect(rest).toEqual(rest.map(([route]) => [route, calls]));
+            const known = new Set(others.map((n) => `GET /parameters/${camel(n)}`));
+            expect(rest.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
+        };
         const run = async (ctrl: string) => {
             const files = app(ctrl);
             const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: changed }) }, [target], [target], () => lines(changed, 'trim()'));
@@ -406,7 +414,18 @@ describe('entries reaching a changed function', () => {
         it('answers yes only for the handler that runs the changed use case, so the cut to the first candidates keeps it', async () => {
             const got = await run(controller());
             expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
-            expect(got.slice(1).every(([, calls]) => calls === 'no')).toBe(true);
+            expectOthers(got.slice(1), 'no', 1);
+        });
+
+        it.each([
+            ['the constructor copies the parameter property', '        this.settings = updateReviewSettingsUseCase;'],
+            ['the constructor copies the property itself', '        this.settings = this.updateReviewSettingsUseCase;'],
+        ])('follows an alias of the injected instance (%s): its handler still answers yes', async (_, copy) => {
+            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
+            const ctrl = controller(extra).replace('    ) {}', `    ) {\n${copy}\n    }`);
+            const got = await run(ctrl);
+            expect(new Set(got.slice(0, 2))).toEqual(new Set([['POST /parameters/update-review-settings', 'yes'], ['POST /parameters/through-alias', 'yes']]));
+            expectOthers(got.slice(2), 'no', 2);
         });
 
         it('never loses a handler that reaches it through a helper method or hands the instance around', async () => {
@@ -439,7 +458,10 @@ describe('entries reaching a changed function', () => {
         it('keeps the old answer (every execute() caller) when the instance is not a constructor parameter property', async () => {
             const ctrl = controller([], '        updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,').replace('    ) {}', '    ) {\n        this.update = updateReviewSettingsUseCase;\n    }\n    private readonly update: UpdateReviewSettingsUseCase;').replace('this.updateReviewSettingsUseCase.execute', 'this.update.execute');
             const got = await run(ctrl);
-            expect(got.every(([, calls]) => calls === 'yes')).toBe(true);
+            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
+            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+            const known = new Set(['POST /parameters/update-review-settings', ...others.map((n) => `GET /parameters/${camel(n)}`)]);
+            expect(got.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
         });
     });
 

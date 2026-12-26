@@ -329,10 +329,22 @@ function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, 
     for (const m of cls.members) {
         if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) hold(injectionNames(m), m.name.text);
         if (!ts.isConstructorDeclaration(m)) continue;
+        const properties = new Map<string, string[]>();
         for (const p of m.parameters) {
             const names = injectionNames(p);
-            if (ts.isParameterPropertyDeclaration(p, m) && ts.isIdentifier(p.name)) hold(names, p.name.text);
-            else names.forEach((n) => plain.add(n));
+            if (ts.isParameterPropertyDeclaration(p, m) && ts.isIdentifier(p.name)) {
+                hold(names, p.name.text);
+                properties.set(p.name.text, names);
+            } else names.forEach((n) => plain.add(n));
+        }
+        // An alias the constructor makes of an injected property (`this.alias = service`, `this.alias = this.service`) holds it too.
+        for (const st of m.body?.statements ?? []) {
+            const e = ts.isExpressionStatement(st) ? st.expression : undefined;
+            if (!e || !ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue;
+            if (!ts.isPropertyAccessExpression(e.left) || e.left.expression.kind !== ts.SyntaxKind.ThisKeyword) continue;
+            const from = ts.isIdentifier(e.right) ? e.right.text : ts.isPropertyAccessExpression(e.right) && e.right.expression.kind === ts.SyntaxKind.ThisKeyword ? e.right.name.text : undefined;
+            const names = from === undefined ? undefined : properties.get(from);
+            if (names) hold(names, e.left.name.text);
         }
     }
 }
