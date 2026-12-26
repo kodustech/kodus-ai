@@ -167,6 +167,12 @@ export function classifyLLMError(
     if (category === LlmErrorCategory.UNKNOWN) {
         category = matchByMessage(lower, httpStatus, !!connect);
     }
+    // Anthropic's monthly spend cap is a 429 `rate_limit_error` with no
+    // `retry-after` and `details.error_code: enforced_spend_limit_reached`.
+    // A structurally named cap is a spent quota, not a throttle that clears.
+    if (providerErrorCodeOf(err) === 'enforced_spend_limit_reached') {
+        category = LlmErrorCategory.QUOTA_EXCEEDED;
+    }
     // A gateway that refuses to route a valid model (allowed providers, a
     // region pin) answers 400 or 404 as it likes; the body is the same
     // finding either way, and the fix is the routing, not the request.
@@ -422,6 +428,51 @@ export function extractHttpStatus(err: unknown, depth = 0): number | undefined {
             ? extractHttpStatus(e.lastError, depth + 1)
             : undefined)
     );
+}
+
+/** The AI SDK's provider-body error code: `error.details.error_code` in the
+ *  decoded response or `details.error_code` on a structured error. */
+function errorCodeFromBody(body: unknown): string | undefined {
+    if (!body || typeof body !== 'object') return undefined;
+    const envelope = body as { error?: unknown; details?: unknown };
+    const nested =
+        envelope.error && typeof envelope.error === 'object'
+            ? (envelope.error as { details?: unknown }).details
+            : undefined;
+    const details = nested ?? envelope.details;
+    if (!details || typeof details !== 'object') return undefined;
+    const code = (details as { error_code?: unknown }).error_code;
+    return typeof code === 'string' ? code : undefined;
+}
+
+/** Read the provider's structured error code through the error tree, including
+ *  the AI SDK's `responseBody` / `data` envelopes. Never read wording. */
+function providerErrorCodeOf(err: unknown): string | undefined {
+    // Only the attempt that ended the retries, plus its causes: an earlier
+    // RetryError attempt may carry a code the final answer never repeated.
+    for (const node of errorTree(err, 0, [], { attempts: false })) {
+        const direct = errorCodeFromBody(node);
+        if (direct) return direct;
+
+        const { data, responseBody } = node as {
+            data?: unknown;
+            responseBody?: unknown;
+        };
+        for (const value of [data, responseBody]) {
+            if (typeof value === 'string') {
+                try {
+                    const code = errorCodeFromBody(JSON.parse(value));
+                    if (code) return code;
+                } catch {
+                    // Not JSON: another field may still carry the envelope.
+                }
+            } else {
+                const code = errorCodeFromBody(value);
+                if (code) return code;
+            }
+        }
+    }
+    return undefined;
 }
 
 function matchByHttpStatus(

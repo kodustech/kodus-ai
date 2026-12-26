@@ -61,6 +61,20 @@ describe('GetModelCapabilitiesUseCase — provider-owned UI capability hints', (
             expect(c.reasoningOptions).toEqual([]);
         });
 
+        // #2795 review: the copy under the levels must know whether a slot
+        // with no level saved still sends one. MiniMax M3.1 on the Anthropic
+        // wire sends nothing (its own default stays), a Kimi brand model is
+        // sent the app's `medium`.
+        it('says whether a default level is sent when the slot has none', () => {
+            expect(
+                useCase.execute('anthropic_compatible', 'MiniMax-M3.1-Flash'),
+            ).not.toHaveProperty('sendsDefaultReasoningLevel');
+            expect(
+                useCase.execute('moonshot', 'kimi-k3.1-pro')
+                    .sendsDefaultReasoningLevel,
+            ).toBe(true);
+        });
+
         // #2795 review: MiniMax documents temperature as having no effect on
         // M3 and M3.1-Flash ("always use 1"), and the form showed a value the
         // model never read.
@@ -117,6 +131,19 @@ describe('GetModelCapabilitiesUseCase — provider-owned UI capability hints', (
                         .reasoningAlwaysOn,
                 ).toBeFalsy();
             }
+        });
+
+        it('marks Off unavailable on Claude Opus 5.5 even though levels are offered', () => {
+            const c = useCase.execute('anthropic', 'claude-opus-5-5');
+            expect(c.supportsReasoning).toBe(true);
+            expect(c.reasoningOptions.length).toBeGreaterThan(0);
+            expect(c.reasoningOffUnavailable).toBe(true);
+        });
+
+        it('omits reasoningOffUnavailable for a model that can stop reasoning', () => {
+            expect(useCase.execute('openai', 'gpt-5.4')).not.toHaveProperty(
+                'reasoningOffUnavailable',
+            );
         });
 
         it('never says a model it knows nothing about always reasons', () => {
