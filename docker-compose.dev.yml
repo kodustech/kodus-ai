@@ -369,10 +369,10 @@ services:
         deploy:
             resources:
                 limits:
-                    # The consumer and each slice child are separate Node
-                    # heaps (#2601), on top of the watch tooling: at 2G the
-                    # first slice got the container OOM-killed, parent too.
-                    memory: 4G
+                    # The compiler, the consumer and two slice hosts are about
+                    # 1 GB each in dev: at 4G a full scan got its host
+                    # OOM-killed, and the work it had paid for was lost.
+                    memory: 6G
                 reservations:
                     memory: 256M
         healthcheck:
