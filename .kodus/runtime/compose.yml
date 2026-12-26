@@ -287,14 +287,14 @@ services:
     # their own account in their given requests (.kodus/runtime-notes.md), so
     # a PR that breaks sign-up shows there, on the PR side only, and never
     # through an account that is missing from one side.
-    # Nothing depends on it, and it never stops the boot: the container stays
+    # Only proof-identity-team waits for it, and it never stops the boot: the container stays
     # up after the seed, healthy once the seed has ended whatever it answered,
     # so `up --wait` (and the data snapshot after it) waits for the account
     # without failing on it. `timeout` ends the seed well inside start_period
     # (its own worst case is 3 tries of up to 30 s per call, about 290 s).
     proof-identity:
         image: docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
-        command: ['sh', '-c', 'timeout 360 node /seed/seed-proof-identity.mjs; touch /tmp/seed-ended /seed-state/ended; exec sleep 2147483647']
+        command: ['sh', '-c', 'timeout 360 node /seed/seed-proof-identity.mjs; touch /tmp/seed-ended; exec sleep 2147483647']
         environment:
             - KODY_PROOF_EMAIL=kody-proof@kodus.test
             - KODY_PROOF_PASSWORD=KodyProof-TestOnly-1
@@ -302,7 +302,6 @@ services:
         networks: [kodus-backend-services]
         volumes:
             - ./.kodus/runtime/seed-proof-identity.mjs:/seed/seed-proof-identity.mjs:ro
-            - proof_seed:/seed-state
         deploy:
             resources:
                 limits:
@@ -321,30 +320,24 @@ services:
     # connecting a Git provider activates it (scripts/preview/seed-preview-org.ts
     # does the same); and sign-up names the organization with a random suffix,
     # which would differ between base and PR when each side seeds its own, so
-    # it gets a fixed name. It tries every 5 s until the account is there or
-    # the seed has ended (a marker in a volume they share; one last try after
-    # it), so a failed seed costs no wait; 9 minutes at most, like the seed's
-    # bound.
+    # it gets a fixed name. It runs once, after the seed has ended (healthy,
+    # whatever it answered): sign-up writes the user before the team
+    # (signup.use-case.ts), so a poll between the two would activate no team
+    # on one side only. With no account it changes nothing and ends.
     proof-identity-team:
         image: docker.io/pgvector/pgvector:pg16
         command:
             - sh
             - -c
             - >-
-              for i in $$(seq 108); do
-              ended=$$([ -f /seed-state/ended ] && echo 1);
               n=$$(PGPASSWORD=123456 psql -h db_postgres -U kodusdev -d kodus_db -tAq -v ON_ERROR_STOP=1 -c
               "with org as (select organization_id from users where email = 'kody-proof@kodus.test'),
               t as (update teams set status = 'active' where status <> 'active' and organization_id in (select organization_id from org) returning 1),
               o as (update organizations set name = 'Kody Proof' where uuid in (select organization_id from org) returning 1)
-              select count(*) from org" 2>/dev/null);
-              [ "$${n:-0}" -gt 0 ] || [ -n "$$ended" ] && break;
-              sleep 5; done;
+              select count(*) from org");
               [ "$${n:-0}" -gt 0 ] || echo 'proof-identity-team: no test account, its team stays inactive';
               touch /tmp/seed-ended; exec sleep 2147483647
         networks: [kodus-backend-services]
-        volumes:
-            - proof_seed:/seed-state:ro
         deploy:
             resources:
                 limits:
@@ -352,12 +345,13 @@ services:
         depends_on:
             db_postgres:
                 condition: service_healthy
+            proof-identity:
+                condition: service_healthy
         healthcheck:
             test: ['CMD', 'test', '-f', '/tmp/seed-ended']
             interval: 5s
             timeout: 5s
             retries: 3
-            start_period: 10m
+            start_period: 2m
 volumes:
     preview_env:
-    proof_seed:
