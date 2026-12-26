@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { filePatternListSchema } from './file-pattern-schema';
+import { loginListSchema } from './login-list-schema';
 import {
     DEFAULT_RISK_CRITERION_PREFIX,
     MAX_RISK_CRITERIA,
@@ -25,10 +26,11 @@ export const REVIEW_SETTINGS_INHERITABLE_FIELDS = [
 
 /**
  * A risk rule: what the team treats as needing a person, scoped by file
- * filters. An entry whose id is a Kodus default's overrides that default, so
- * it may carry only what changes (`enabled: false` turns it off); a team's own
- * rule needs a name and instructions. Stored configs are read with this
- * schema, so it stays lenient; a save also goes through
+ * filters and by who opened the PR (a listed login or team member; an
+ * exclusion wins). An entry whose id is a Kodus default's overrides that
+ * default, so it may carry only what changes (`enabled: false` turns it off);
+ * a team's own rule needs a name and instructions. Stored configs are read
+ * with this schema, so it stays lenient; a save also goes through
  * `riskCriteriaInputSchema`.
  */
 export const riskCriterionSchema = z
@@ -39,6 +41,10 @@ export const riskCriterionSchema = z
         instructions: z.string().trim().min(1).max(4000).optional(),
         includedFiles: filePatternListSchema.optional(),
         excludedFiles: filePatternListSchema.optional(),
+        authors: loginListSchema.optional(),
+        authorTeams: loginListSchema.optional(),
+        excludedAuthors: loginListSchema.optional(),
+        excludedAuthorTeams: loginListSchema.optional(),
     })
     .refine(
         (criterion) =>

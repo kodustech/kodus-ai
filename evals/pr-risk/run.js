@@ -43,6 +43,7 @@ async function runCase(item, storedConfig) {
         codeReviewConfig: {
             riskAssessmentActive: item.active,
             pullRequestApprovalActive: false,
+            ...(item.criteria ? { riskCriteria: item.criteria } : {}),
         },
     });
     const risk = result.riskAssessment;

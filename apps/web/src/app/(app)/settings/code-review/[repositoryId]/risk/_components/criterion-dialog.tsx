@@ -16,17 +16,21 @@ import {
 import { Textarea } from "@components/ui/textarea";
 import type { DefaultRiskCriterion } from "@services/risk-assessment/types";
 import { X } from "lucide-react";
+import { randomId } from "src/core/utils/random-id";
 
 import type { RiskRuleRow } from "../_utils/risk-rules";
 import { FilePatternsField } from "../../general/_components/file-patterns-field";
-import { randomId } from "src/core/utils/random-id";
+import { AuthorsField } from "./authors-field";
 
 export function CriterionDialog({
     criterion,
+    teamsUnavailable,
     onApply,
     onClose,
 }: {
     criterion?: RiskRuleRow;
+    /** The connected provider can't read team membership. */
+    teamsUnavailable: boolean;
     onApply: (criterion: DefaultRiskCriterion) => void;
     onClose: () => void;
 }) {
@@ -123,6 +127,28 @@ export function CriterionDialog({
                             setDraft({ ...draft, excludedFiles })
                         }
                     />
+                    <AuthorsField
+                        purpose="include"
+                        authors={draft.authors ?? []}
+                        teams={draft.authorTeams ?? []}
+                        teamsUnavailable={teamsUnavailable}
+                        onChange={({ authors, teams }) =>
+                            setDraft({ ...draft, authors, authorTeams: teams })
+                        }
+                    />
+                    <AuthorsField
+                        purpose="exclude"
+                        authors={draft.excludedAuthors ?? []}
+                        teams={draft.excludedAuthorTeams ?? []}
+                        teamsUnavailable={teamsUnavailable}
+                        onChange={({ authors, teams }) =>
+                            setDraft({
+                                ...draft,
+                                excludedAuthors: authors,
+                                excludedAuthorTeams: teams,
+                            })
+                        }
+                    />
                 </div>
                 <SheetFooter className="border-card-lv3 shrink-0 flex-row justify-end border-t py-4">
                     <Button
@@ -137,7 +163,13 @@ export function CriterionDialog({
                         size="md"
                         variant="primary"
                         disabled={
-                            !draft.name.trim() || !draft.instructions.trim()
+                            !draft.name.trim() ||
+                            !draft.instructions.trim() ||
+                            (teamsUnavailable &&
+                                !!(
+                                    draft.authorTeams?.length ||
+                                    draft.excludedAuthorTeams?.length
+                                ))
                         }
                         onClick={() =>
                             onApply({

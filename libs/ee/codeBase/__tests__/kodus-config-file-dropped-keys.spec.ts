@@ -8,6 +8,7 @@ import CodeBaseConfigService from '@libs/ee/codeBase/codeBaseConfig.service';
 import { ConfigLevel } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import { KodyRulesStatus } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import * as yaml from 'js-yaml';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 const FILE = `version: 1.2
 automatedReviewActive: false
@@ -264,6 +265,51 @@ describe('kodus-config.yml with app-only keys', () => {
             ).rejects.toThrow('Invalid code review settings');
         },
     );
+
+    describe('risk rules scoped by author in YAML', () => {
+        const config = {
+            riskAssessmentActive: true,
+            riskCriteria: [
+                {
+                    id: 'feeding',
+                    name: 'Feeding schedules',
+                    enabled: true,
+                    instructions: 'Check feeding schedule changes.',
+                    authorTeams: ['apiary-ops'],
+                    excludedAuthors: ['renovate[bot]'],
+                },
+                {
+                    id: 'kodus-ci-build',
+                    enabled: true,
+                    excludedAuthorTeams: ['release'],
+                },
+            ],
+        };
+        const on = (platform: PlatformType) => {
+            const svc = service(yaml.dump(config)) as any;
+            svc.codeManagementService.getTypeIntegration = jest.fn(
+                async () => platform,
+            );
+            return svc as CodeBaseConfigService;
+        };
+
+        it('loads author and team scopes on a host that reads teams', async () => {
+            const result = await merge(on(PlatformType.GITLAB));
+            expect(result.riskCriteria).toEqual(config.riskCriteria);
+            expect(result.reviewSettingsError).toBeUndefined();
+        });
+
+        it.each([PlatformType.BITBUCKET, PlatformType.FORGEJO])(
+            'blocks approval, not the review, when %s cannot read teams',
+            async (platform) => {
+                await expect(merge(on(platform))).resolves.toMatchObject({
+                    automatedReviewActive: true,
+                    reviewSettingsError:
+                        'Author team conditions are unavailable on this provider. Use provider usernames instead.',
+                });
+            },
+        );
+    });
 
     it("checks the integration of the repository's own connection before reading its file", async () => {
         const svc = service('automatedReviewActive: false\n');

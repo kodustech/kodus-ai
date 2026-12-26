@@ -55,9 +55,11 @@ PR が有効なルールに該当すると、Kody はリスクありと判定し
 - `kodus-ai-behavior` **Production prompts and model behavior：** 本番の機能が使用するプロンプト、モデルの選択、モデル設定。
 - `kodus-broad-change` **Broad or mixed changes：** コアとなるパスの大規模な書き換え、または影響の大きい複数の変更を 1 つにまとめた PR。
 
-Kodus のルールは、オフにしたり、名前、指示、ファイルフィルターを編集したりできます。編集した内容は、**Reset** をクリックするまで Kodus 版の代わりに使われます。変更していない部分は Kodus の更新に追従します。アカウント権限の変更や顧客データの削除がもたらす結果など、チームのコンテキストを加えるには独自のルールを追加します。
+Kodus のルールは、オフにしたり、名前、指示、ファイルフィルター、作成者フィルターを編集したりできます。編集した内容は、**Reset** をクリックするまで Kodus 版の代わりに使われます。変更していない部分は Kodus の更新に追従します。アカウント権限の変更や顧客データの削除がもたらす結果など、チームのコンテキストを加えるには独自のルールを追加します。
 
-ルールには、名前、指示、スイッチ、および任意の対象／除外ファイルパターンがあります。設定には、独自のルールと変更した Kodus のルールを合わせて最大 50 件まで保存できます。名前は最大 120 文字、指示は最大 4,000 文字で、ファイルでは各 `id` が一意である必要があります。ファイルフィルターを持つルールは、一致するファイルの変更にのみ適用されます。PR の残りの部分は、Kody が他のルールに照らして引き続き評価します。変更されたファイルに適用される有効なルールが 1 つもない場合、Kody はモデルを呼び出さずにリスクなしと判定するため、クリーンなレビューであれば承認できます。
+ルールには、名前、指示、スイッチ、および任意の対象／除外ファイルパターンと作成者があります。設定には、独自のルールと変更した Kodus のルールを合わせて最大 50 件まで保存できます。名前は最大 120 文字、指示は最大 4,000 文字で、ファイルでは各 `id` が一意である必要があります。ファイルフィルターを持つルールは、一致するファイルの変更にのみ適用されます。PR の残りの部分は、Kody が他のルールに照らして引き続き評価します。変更されたファイルに適用される有効なルールが 1 つもない場合、Kody はモデルを呼び出さずにリスクなしと判定するため、クリーンなレビューであれば承認できます。
+
+ルールは、PR を作成した人によって適用を変えることもできます。**Included authors** は、列挙したユーザー名やボット、または列挙したチームのメンバーが作成した PR にルールを限定します。**Excluded authors** はそれらの人に対してルールをオフにし、対象の指定より優先されます。作成者が対象外となるルールで、Kody が PR を評価することはありません。Kodus のルールにも作成者フィルターを設定でき、たとえば依存関係更新ボットを `kodus-ci-build` から除外できます。チームは GitHub、GitLab、Azure Repos で使えます。Bitbucket と Forgejo ではユーザー名を列挙してください。作成者がチームに属しているかを Kody が読み取れない場合、ルールは適用されます。
 
 リスクルールの導入前に保存されたリスクの指示は、**Team context** として表示されます。Kody はこれをルールではなくコンテキストとして読みます。変更に人の確認が必要だと示すことも、不要だと示すこともできます。人の確認を求めている場合、承認コメントには **Team context** が示されます。
 
@@ -72,10 +74,12 @@ riskAssessmentActive: true
 riskCriteria:
   - id: kodus-shared-contract # A Kodus rule, turned off
     enabled: false
-  - id: kodus-ci-build # A Kodus rule, limited to release workflows
+  - id: kodus-ci-build # A Kodus rule, limited to release workflows, not for a bot
     enabled: true
     includedFiles:
       - '.github/workflows/release*.yml'
+    excludedAuthors:
+      - 'dependabot[bot]'
   - id: access-control
     name: Access control
     enabled: true
@@ -84,8 +88,16 @@ riskCriteria:
       - 'src/access/**'
     excludedFiles:
       - '**/*.test.ts'
+  - id: payments
+    name: Payments
+    enabled: true
+    instructions: 'Check changes to how customers are charged.'
+    authorTeams: # Only for PRs opened by this team on your Git provider
+      - payments
+    excludedAuthors:
+      - 'renovate[bot]'
 ```
 
-Kodus のルールは、`id` と変更する項目だけを記載します。どの Kodus ルールにも一致しない `id` のエントリには、名前と指示が必要です。`riskCriteria: []` にすると、Kodus のルールが提供されたとおりに適用されます。`riskCriteria` を設定したリポジトリまたはディレクトリは継承したリストを置き換えるため、組織独自のルールも含め、必要な変更をすべてそこに記載してください。`kodus config remote risk-rules .` は、適用中のルールを id とともに一覧表示します。評価を止めるには、`riskAssessmentActive: false` を設定します。
+Kodus のルールは、`id` と変更する項目だけを記載します。どの Kodus ルールにも一致しない `id` のエントリには、名前と指示が必要です。`authors`、`authorTeams`、`excludedAuthors`、`excludedAuthorTeams` には、それぞれ最大 50 件まで指定できます。`riskCriteria: []` にすると、Kodus のルールが提供されたとおりに適用されます。`riskCriteria` を設定したリポジトリまたはディレクトリは継承したリストを置き換えるため、組織独自のルールも含め、必要な変更をすべてそこに記載してください。`kodus config remote risk-rules .` は、適用中のルールを id とともに一覧表示します。評価を止めるには、`riskAssessmentActive: false` を設定します。
 
 **Risk assessment** を一度も設定していない構成は、この設定を変更するまで、既存の承認時のリスクの挙動を維持します。自動承認をオンまたはオフにしても、**Risk assessment** のスイッチは変わりません。
