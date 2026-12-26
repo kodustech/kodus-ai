@@ -219,6 +219,17 @@ type ForgejoResult = {
     message?: unknown;
 };
 
+/** Gitea's answer to a hook type it does not have, such as `forgejo`. */
+function isInvalidHookTypeError(result: ForgejoResult): boolean {
+    const message = (result?.error as { message?: unknown } | undefined)
+        ?.message;
+    return (
+        result?.response?.status === 422 &&
+        typeof message === 'string' &&
+        message.startsWith('Invalid hook type')
+    );
+}
+
 /**
  * The Forgejo client returns failures instead of throwing. Turns one into an
  * error carrying the HTTP status and headers, so it can be classified.
@@ -5189,19 +5200,32 @@ export class ForgejoService implements Omit<
                     }),
                 };
 
-                if (!existingHook) {
-                    throwIfForgejoFailed(
-                        await repoCreateHook({
+                const createHook = async (
+                    options: Pick<
+                        NonNullable<
+                            Parameters<typeof repoCreateHook>[0]['body']
+                        >,
+                        'active' | 'branch_filter' | 'events'
+                    >,
+                ) => {
+                    const create = (type: 'forgejo' | 'gitea') =>
+                        repoCreateHook({
                             client,
                             path,
-                            body: {
-                                type: 'forgejo',
-                                config,
-                                events: desiredEvents,
-                                active: true,
-                            },
-                        }),
-                    );
+                            body: { ...options, type, config },
+                        });
+
+                    let created = await create('forgejo');
+                    // Gitea rejects the Forgejo hook type. Its native type
+                    // carries the same payload and the X-Gitea-Event header.
+                    if (isInvalidHookTypeError(created)) {
+                        created = await create('gitea');
+                    }
+                    throwIfForgejoFailed(created);
+                };
+
+                if (!existingHook) {
+                    await createHook({ events: desiredEvents, active: true });
 
                     this.logger.log({
                         message: 'Forgejo webhook created',
@@ -5262,26 +5286,18 @@ export class ForgejoService implements Omit<
                 // the hook is replaced: the new one, with the secret, is
                 // created before the old one goes. Events added to the hook
                 // and its branch filter stay.
-                throwIfForgejoFailed(
-                    await repoCreateHook({
-                        client,
-                        path,
-                        body: {
-                            type: 'forgejo',
-                            config,
-                            events: [
-                                ...new Set([
-                                    ...desiredEvents,
-                                    ...(existingHook.events ?? []),
-                                ]),
-                            ],
-                            active: existingHook.active ?? true,
-                            ...(existingHook.branch_filter
-                                ? { branch_filter: existingHook.branch_filter }
-                                : {}),
-                        },
-                    }),
-                );
+                await createHook({
+                    events: [
+                        ...new Set([
+                            ...desiredEvents,
+                            ...(existingHook.events ?? []),
+                        ]),
+                    ],
+                    active: existingHook.active ?? true,
+                    ...(existingHook.branch_filter
+                        ? { branch_filter: existingHook.branch_filter }
+                        : {}),
+                });
                 throwIfForgejoFailed(
                     await repoDeleteHook({
                         client,
