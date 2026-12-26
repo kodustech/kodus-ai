@@ -1,0 +1,13 @@
+diff --git a/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts b/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts
+index 1c4fb2c726..9b1db292c2 100644
+--- a/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts
++++ b/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts
+@@ -46,7 +46,7 @@ export class UpdateOrganizationNameUseCase implements IUseCase {
+         }
+ 
+         const organizationId = this.request.user.organization.uuid;
+-        const name = normalizeOrganizationName(payload.name);
++        const name = payload.name;
+ 
+         const organization = await this.organizationService.update(
+             { uuid: organizationId },

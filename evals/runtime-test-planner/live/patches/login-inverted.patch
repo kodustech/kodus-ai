@@ -1,0 +1,13 @@
+diff --git a/libs/identity/application/use-cases/auth/login.use-case.ts b/libs/identity/application/use-cases/auth/login.use-case.ts
+index b4fde26510..0dceb5332a 100644
+--- a/libs/identity/application/use-cases/auth/login.use-case.ts
++++ b/libs/identity/application/use-cases/auth/login.use-case.ts
+@@ -26,7 +26,7 @@ export class LoginUseCase implements IUseCase {
+                 throw new UnauthorizedException('api.users.unauthorized');
+             }
+ 
+-            if (!(await this.authService.match(password, user.password))) {
++            if (await this.authService.match(password, user.password)) {
+                 throw new UnauthorizedException('api.users.unauthorized');
+             }
+ 

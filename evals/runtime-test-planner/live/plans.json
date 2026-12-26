@@ -1,0 +1,194 @@
+{
+    "login-inverted": {
+        "probes": [
+            {
+                "entryPoint": "POST /auth/login",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                ],
+                "probe": {
+                    "id": "login-right-password",
+                    "origin": "agent",
+                    "purpose": "The account's own password signs it in.",
+                    "expected": "201",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "login-refactor": {
+        "probes": [
+            {
+                "entryPoint": "POST /auth/login",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                ],
+                "probe": {
+                    "id": "login-right-password",
+                    "origin": "agent",
+                    "purpose": "The account's own password signs it in.",
+                    "expected": "201",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "org-rename-untrimmed": {
+        "probes": [
+            {
+                "entryPoint": "PATCH /organization/name",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-rename@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-rename@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "rename-spaced",
+                    "origin": "agent",
+                    "purpose": "A name sent with spaces around it is saved and answered trimmed.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "PATCH",
+                        "path": "/organization/name",
+                        "headers": {
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "body": "{\"name\": \"  Proof Renamed  \"}"
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "org-rename-refactor": {
+        "probes": [
+            {
+                "entryPoint": "PATCH /organization/name",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-rename@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-rename@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "rename-spaced",
+                    "origin": "agent",
+                    "purpose": "A name sent with spaces around it is saved and answered trimmed.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "PATCH",
+                        "path": "/organization/name",
+                        "headers": {
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "body": "{\"name\": \"  Proof Renamed  \"}"
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    }
+}

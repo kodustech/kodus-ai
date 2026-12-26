@@ -1,0 +1,33 @@
+diff --git a/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts b/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts
+index 1c4fb2c726..0765d270d4 100644
+--- a/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts
++++ b/libs/organization/application/use-cases/organization/update-organization-name.use-case.ts
+@@ -40,13 +40,8 @@ export class UpdateOrganizationNameUseCase implements IUseCase {
+     ) {}
+ 
+     public async execute(payload: { name: string }): Promise<{ name: string }> {
+-        const problem = organizationNameProblem(payload?.name);
+-        if (problem) {
+-            throw new BadRequestException(ORGANIZATION_NAME_MESSAGES[problem]);
+-        }
+-
++        const name = this.validName(payload?.name);
+         const organizationId = this.request.user.organization.uuid;
+-        const name = normalizeOrganizationName(payload.name);
+ 
+         const organization = await this.organizationService.update(
+             { uuid: organizationId },
+@@ -79,4 +74,13 @@ export class UpdateOrganizationNameUseCase implements IUseCase {
+ 
+         return { name };
+     }
++
++    /** The name as it is saved, or the rule it breaks. */
++    private validName(raw: string | undefined): string {
++        const problem = organizationNameProblem(raw);
++        if (problem) {
++            throw new BadRequestException(ORGANIZATION_NAME_MESSAGES[problem]);
++        }
++        return normalizeOrganizationName(raw as string);
++    }
+ }

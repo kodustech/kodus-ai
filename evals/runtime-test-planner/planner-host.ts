@@ -57,6 +57,8 @@ interface Dependencies {
     receipts: RuntimeModelTurnReceipts;
     secrets: SecretOpener;
     canaries: CanaryVault;
+    /** What a Run may spend, as the runtime worker hands it to its client (runtime-worker.module.ts): a live plan's budget reads it. */
+    maxTokensPerRun?: number;
 }
 
 /**
@@ -104,6 +106,7 @@ export function createPlannerClient(
     return new WorkerRunPlanClient(origin, {
         secrets: deps.secrets,
         canaries: deps.canaries,
+        ...(deps.maxTokensPerRun ? { maxTokensPerRun: deps.maxTokensPerRun } : {}),
         fetch: async (url, init) => {
             init.signal?.throwIfAborted();
             if (

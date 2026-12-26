@@ -70,6 +70,24 @@ The eval supplies data only: the repository (`sources.js`), what the base machin
 - **Repository:** the real PRs come from GitHub's REST API with the `gh` CLI's token, pinned to the head sha in `cases.json` and cached under `~/.cache/kodus-evals/runtime-test-planner`. The synthetic cases live in `fixtures/<id>/base` and `fixtures/<id>/head`.
 - **Base machine:** the eval cannot boot one per case, so `exec_on_base` is answered from recordings (evals/README.md rule 4, an exception made on purpose). Grafana's image is what `.kodus/Dockerfile.backend` builds on the fork: alpine, `bin/ conf/ public/`, busybox `wget`, no curl, no Go toolchain, no source. The synthetic apps run from their source. A command no recording answers gets `sh: <cmd>: not found`, and the result marks it `recorded: false`.
 
+## Live mode (`live.js`)
+
+`run.js` cannot measure the live planner: it drives the rounds planner over recorded machine answers. `live.js` boots both sides of a kodus-ai change and runs the live loop and the Run's replay on them:
+
+- **Production code, unchanged:** `RuntimeAgent.plan` with the worker's `WorkerRunPlanClient` (`live`, so `liveBase`: commands, rehearsals through `plan-recon.ts`), the Run's limit handed to the client as the worker hands it, `replayProbe` (`apps/runtime/src/worker/run/replay.ts`) and the gate.
+- **Eval-supplied:** the repository (`sources.js` `gitSource`, a local clone), the cases (`live/cases.json`, one patch each on a pinned base), and the two machines (`live/local-env.js`): one `docker compose` project per side on this host, booted from the base's `.kodus/workspace.runtime.yaml` (`live/stacks.js`; host ports dropped and images named per project, so both run at once). A reset copies each data volume back from the copy taken at the first ready.
+- **Not the cell:** no gVisor, egress proxy or observer log (a probe's request log holds its own request only), no held values (the worker fills captures itself), no browser or sql probes (counted `not_played`), no roles. `signedIn` is a `POST /auth/login` that answered 2xx on base.
+- **Cases:** a known bug and a clean refactor on each of two routes: sign-in (`login.use-case.ts`) and organization rename. The base is the head of `malinosqui/proof-every-pr-web`, where the environment boots with the Proof overlay and the planner notes; `main` lacks them.
+- **Scores per case:** signed in, probes planned, requests sent (rehearsal + replay), bug caught or false finding, budget tokens (in and out), planner steps per answer, tool calls.
+
+```sh
+node --test evals/runtime-test-planner/live/local-env.test.js                     # offline, no Docker
+node evals/runtime-test-planner/live.js --plan-from=live/plans.json               # fixed plans, no model: checks the machines, replay and gate
+node evals/runtime-test-planner/live.js --model=<id> --load-env --output=<result.json> [--cases=a,b] [--keep]
+```
+
+Needs a Linux host with Docker (a probe goes to the container's address on its project network) and room for two kodus-ai stacks at once. Compare two planner versions by running `live.js` from each branch's checkout with the same `--repo`, model and cases.
+
 ## Cases
 
 `cases.json` is the ground truth: real PRs on the fork `Wellington01/kr-grafana` (base `main` at ee53311688) and three small apps from other stacks. Each case says in one sentence what it checks.

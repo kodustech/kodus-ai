@@ -139,6 +139,38 @@ function fixtureSource(dir) {
 }
 
 /**
+ * A pull request between two commits of a local repository (the live cases:
+ * live/cases.json), read with git: the changed files and their hunks as
+ * GitHub's REST API lists them, the tree and any file at either commit.
+ */
+function gitSource(repoDir, baseSha, headSha) {
+    const git = (...a) => execFileSync('git', ['-C', repoDir, ...a], { maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+    const trees = new Map();
+    const files = async () =>
+        git('diff', '--name-status', '--no-renames', baseSha, headSha)
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => {
+                const [st, p] = line.split('\t');
+                const out = git('diff', '--no-color', '-U3', baseSha, headSha, '--', p);
+                const i = out.indexOf('\n@@');
+                return { filename: p, patch: i >= 0 ? out.slice(i + 1).replace(/\n$/, '') : '', status: st === 'A' ? 'added' : st === 'D' ? 'removed' : 'modified' };
+            });
+    const tree = async (sha) => {
+        if (!trees.has(sha)) trees.set(sha, git('ls-tree', '-r', '--name-only', sha).split('\n').filter(Boolean));
+        return trees.get(sha);
+    };
+    const read = async (sha, p) => {
+        try {
+            return git('show', `${sha}:${p}`);
+        } catch {
+            return null;
+        }
+    };
+    return { files, tree, read, check: async () => undefined };
+}
+
+/**
  * The slice of CodeManagementService the Runtime's Git adapter calls, over
  * one case's source. A file over maxBytes is an error, never a cut, as the
  * platform answers it (git-repo-reader.ts GIT_READ_MAX_BYTES).
@@ -165,4 +197,4 @@ function codeManagementOver(source, shas) {
     };
 }
 
-module.exports = { githubSource, fixtureSource, codeManagementOver };
+module.exports = { githubSource, fixtureSource, gitSource, codeManagementOver };

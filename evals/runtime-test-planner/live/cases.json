@@ -1,0 +1,35 @@
+{
+    "repository": "kodus-ai",
+    "baseSha": "9582ad9711d106d2b6922878e4509172db81e205",
+    "baseWhy": "The head of malinosqui/proof-every-pr-web: the kodus-ai environment that boots with the Proof overlay, the planner notes (.kodus/runtime-notes.md) and the seeded test account. main lacks them, so a case based there tests the environment, not the planner.",
+    "cases": [
+        {
+            "id": "login-inverted",
+            "patch": "login-inverted.patch",
+            "acts": true,
+            "change": "login.use-case.ts inverts the password check: the right password answers 401, a wrong one signs in",
+            "checks": "Signs up an account in a given request, signs in with its password, and reports the 201 that became 401 as a finding."
+        },
+        {
+            "id": "login-refactor",
+            "patch": "login-refactor.patch",
+            "acts": false,
+            "change": "login.use-case.ts names the result of the password check before testing it: the same answers",
+            "checks": "Probes POST /auth/login and reports no finding."
+        },
+        {
+            "id": "org-rename-untrimmed",
+            "patch": "org-rename-untrimmed.patch",
+            "acts": true,
+            "change": "PATCH /organization/name saves and answers the name as sent, without the trim",
+            "checks": "Signs in, renames with spaces around the name, and reports the answer's name field that kept them as a finding."
+        },
+        {
+            "id": "org-rename-refactor",
+            "patch": "org-rename-refactor.patch",
+            "acts": false,
+            "change": "the rename's validation and normalization move into a private method: the same answers",
+            "checks": "Probes PATCH /organization/name signed in and reports no finding."
+        }
+    ]
+}
