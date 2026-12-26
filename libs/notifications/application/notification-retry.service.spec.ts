@@ -4,6 +4,7 @@ import {
 } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
 import { INotificationDeliveryRepository } from '../domain/contracts/notification-delivery.repository.contract';
+import { NotificationChannel } from '../domain/enums';
 import { NotificationDispatcherService } from './notification-dispatcher.service';
 import { NotificationRetryService } from './notification-retry.service';
 
@@ -19,7 +20,10 @@ jest.mock('@libs/core/log/logger', () => ({
 describe('NotificationRetryService.tick', () => {
     let deliveryRepo: jest.Mocked<INotificationDeliveryRepository>;
     let dispatcher: jest.Mocked<
-        Pick<NotificationDispatcherService, 'redeliver'>
+        Pick<
+            NotificationDispatcherService,
+            'redeliver' | 'channelsNotDeliveredHere'
+        >
     >;
     let lockService: jest.Mocked<Pick<DistributedLockService, 'acquire'>>;
     let lock: jest.Mocked<Pick<DistributedLock, 'release'>>;
@@ -33,7 +37,10 @@ describe('NotificationRetryService.tick', () => {
             claimRetryBatch: jest.fn(),
             findByCorrelationId: jest.fn(),
         };
-        dispatcher = { redeliver: jest.fn().mockResolvedValue(undefined) };
+        dispatcher = {
+            redeliver: jest.fn().mockResolvedValue(undefined),
+            channelsNotDeliveredHere: [NotificationChannel.SLACK],
+        };
         lock = { release: jest.fn().mockResolvedValue(undefined) };
         lockService = {
             acquire: jest
@@ -63,6 +70,12 @@ describe('NotificationRetryService.tick', () => {
         await service.tick();
 
         expect(dispatcher.redeliver).not.toHaveBeenCalled();
+        // Another process can: this one must not take them.
+        expect(deliveryRepo.claimRetryBatch).toHaveBeenCalledWith(
+            expect.any(Number),
+            expect.any(String),
+            [NotificationChannel.SLACK],
+        );
         expect(lock.release).toHaveBeenCalled();
     });
 

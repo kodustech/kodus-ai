@@ -1529,6 +1529,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
                     authorUsername,
                 },
                 organizationId: organizationAndTeamData.organizationId,
+                teamId: organizationAndTeamData.teamId,
                 recipients,
             });
         } catch (error) {

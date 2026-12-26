@@ -2,11 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
+import type { ChatPlace, ChatPosition } from '../chat-app';
 import type { ChatIdentity, ChatPlatform } from '../chat-channels.types';
 import {
     ChatAuthorizationModel,
     ChatConnectionModel,
     ChatMemberModel,
+    ChatNoticeModel,
+    type ChatNoticeRoute,
 } from './chat-channels.models';
 
 export type ChatConnection = Pick<
@@ -19,7 +22,21 @@ export type ChatConnection = Pick<
     | 'connectedBy'
     | 'credential'
     | 'kodyId'
+    | 'noticeChannel'
+    | 'noticeRoutes'
 >;
+
+export type PostedNotice = Pick<
+    ChatNoticeModel,
+    | 'platform'
+    | 'workspaceId'
+    | 'channelId'
+    | 'messageId'
+    | 'organizationId'
+    | 'title'
+    | 'body'
+    | 'url'
+> & { createdAt?: Date };
 
 export type ChatMember = Pick<
     ChatMemberModel,
@@ -46,6 +63,8 @@ export class ChatChannelsRepository {
         private readonly members: Model<ChatMemberModel>,
         @InjectModel(ChatAuthorizationModel.name)
         private readonly authorizations: Model<ChatAuthorizationModel>,
+        @InjectModel(ChatNoticeModel.name)
+        private readonly notices: Model<ChatNoticeModel>,
     ) {}
 
     async findConnection(
@@ -188,6 +207,70 @@ export class ChatChannelsRepository {
                 expiresAt: { $gt: new Date() },
             })
             .lean<ChatAuthorization>()
+            .exec();
+    }
+
+    /** The connections of an organization that want notices. */
+    async findNoticeConnections(
+        organizationId: string,
+        teamId?: string,
+    ): Promise<ChatConnection[]> {
+        return this.connections
+            .find({
+                organizationId,
+                ...(teamId ? { teamId } : {}),
+                noticeChannel: { $exists: true },
+            })
+            .lean<ChatConnection[]>()
+            .exec();
+    }
+
+    /** Undefined: no more notices. The routes stay for the next channel. */
+    async setNoticeChannel(
+        { platform, workspaceId }: ChatConnection,
+        channel: ChatPlace | undefined,
+    ): Promise<void> {
+        await this.connections
+            .updateOne(
+                { platform, workspaceId },
+                channel
+                    ? { $set: { noticeChannel: channel } }
+                    : { $unset: { noticeChannel: 1 } },
+            )
+            .exec();
+    }
+
+    async setNoticeRoutes(
+        { platform, workspaceId }: ChatConnection,
+        noticeRoutes: ChatNoticeRoute[],
+    ): Promise<void> {
+        await this.connections
+            .updateOne({ platform, workspaceId }, { $set: { noticeRoutes } })
+            .exec();
+    }
+
+    async saveNotice(notice: PostedNotice): Promise<void> {
+        await this.notices.create(notice);
+    }
+
+    async findNotice(
+        platform: ChatPlatform,
+        { channelId, messageId }: ChatPosition,
+    ): Promise<PostedNotice | null> {
+        return this.notices
+            .findOne({ platform, channelId, messageId })
+            .lean<PostedNotice>()
+            .exec();
+    }
+
+    async findLatestNotice(
+        platform: ChatPlatform,
+        channelId: string,
+    ): Promise<PostedNotice | null> {
+        return this.notices
+            .findOne({ platform, channelId })
+            .sort({ createdAt: -1 })
+            .lean<PostedNotice>()
             .exec();
     }
 }

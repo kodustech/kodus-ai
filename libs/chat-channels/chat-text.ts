@@ -8,6 +8,10 @@ export interface CardStyle {
     value?(text: string): string;
 }
 
+/** The beginning of a text that is too long. */
+export const cut = (text: string, limit: number): string =>
+    text.length <= limit ? text : `${text.slice(0, limit - 1).trimEnd()}…`;
+
 /** A reply in as many messages as it needs, cut between lines when it can. */
 export function splitMessage(text: string, limit: number): string[] {
     const parts: string[] = [];

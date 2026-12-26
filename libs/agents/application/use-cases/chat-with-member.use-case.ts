@@ -22,6 +22,7 @@ import {
 import { OperationCatalogService } from '../../infrastructure/services/agents/operations/operation-catalog.service';
 import {
     buildOperationTools,
+    type ConversationNotice,
     operationsGuidance,
 } from '../../infrastructure/services/agents/operations/operation-tools';
 import { ConversationAgentUseCase } from './conversation-agent.use-case';
@@ -34,6 +35,10 @@ export interface ChatWithMemberInput {
     threadId: string;
     /** Where it is held: `web`, `slack`, `discord`. */
     channel: string;
+    /** The channel it is held in, where `channel` has several. */
+    chatChannelId?: string;
+    /** The notice of Kody they are answering. */
+    notice?: ConversationNotice;
     session: MemberSession;
 }
 
@@ -122,7 +127,11 @@ export class ChatWithMemberUseCase implements IUseCase {
             thread: { id: threadId, metadata: { channel: input.channel } },
             memberOperations: {
                 tools,
-                guidance: operationsGuidance(waiting),
+                guidance: operationsGuidance(waiting, {
+                    platform: input.channel,
+                    channelId: input.chatChannelId,
+                    notice: input.notice,
+                }),
             },
         });
 

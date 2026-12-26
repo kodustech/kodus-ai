@@ -70,6 +70,18 @@ export async function openSlack(options: SlackLineOptions): Promise<ChatLine> {
             options.botToken
                 ? options.workspaceId
                 : requestContext.getStore()?.installationId,
+        // slack:<channel>:<thread>
+        channelOf: (threadId) => threadId.split(':')[1],
+        async answers(_, message) {
+            const { channel, thread_ts, ts } = message.raw as {
+                channel?: string;
+                thread_ts?: string;
+                ts?: string;
+            };
+            return channel && thread_ts && thread_ts !== ts
+                ? { channelId: channel, messageId: thread_ts }
+                : undefined;
+        },
         // <!channel>, <!here>: a reply never calls everyone.
         clean: (text) => text.replaceAll('<!', `<${JOINER}!`),
         async listen(signal) {

@@ -68,7 +68,8 @@ export class NotificationRetryService {
         } catch (error) {
             this.logger.error({
                 message: 'Notification retry tick failed',
-                error: error instanceof Error ? error : new Error(String(error)),
+                error:
+                    error instanceof Error ? error : new Error(String(error)),
                 context: NotificationRetryService.name,
             });
         } finally {
@@ -95,6 +96,7 @@ export class NotificationRetryService {
             const batch = await this.deliveryRepo.claimRetryBatch(
                 this.BATCH_SIZE,
                 this.instanceId,
+                this.dispatcher.channelsNotDeliveredHere,
             );
             if (batch.length === 0) return;
 

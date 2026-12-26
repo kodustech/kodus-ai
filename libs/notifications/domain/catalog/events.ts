@@ -28,6 +28,9 @@ export enum NotificationEvent {
     REVIEW_AUTO_APPROVED = 'review.auto_approved',
     REVIEW_FAILED = 'review.failed',
     REVIEW_SKIPPED_NO_LICENSE = 'review.skipped_no_license',
+    REVIEW_CRITICAL_PROBLEMS = 'review.critical_problems',
+    PROOF_REGRESSION = 'proof.regression',
+    DEEP_SCAN_SERIOUS_PROBLEMS = 'deep_scan.serious_problems',
 
     // ── Git integration ────────────────────────────────────────
     CODE_HOST_CREDENTIAL_REJECTED = 'integration.code_host_credential_rejected',
@@ -94,6 +97,15 @@ export interface KodyRuleAutoPauseEntry {
     pausedAt: string;
     /** Digest only: the rule was resumed before the digest went out. */
     resumed?: boolean;
+}
+
+/** The pull request a notification is about. */
+interface PullRequestNotice {
+    prNumber: number;
+    prTitle?: string;
+    prUrl: string;
+    repoName: string;
+    repositoryId: string;
 }
 
 export interface NotificationPayloadMap {
@@ -204,6 +216,28 @@ export interface NotificationPayloadMap {
         repoName: string;
         ownerContact?: string;
         authorUsername?: string;
+    };
+
+    /** A review that delivered critical problems on the pull request. */
+    [NotificationEvent.REVIEW_CRITICAL_PROBLEMS]: PullRequestNotice & {
+        count: number;
+        /** The first of them, in one sentence each. */
+        problems: string[];
+    };
+
+    /** Something that worked before the pull request no longer does. */
+    [NotificationEvent.PROOF_REGRESSION]: PullRequestNotice & {
+        runId: string;
+    };
+
+    [NotificationEvent.DEEP_SCAN_SERIOUS_PROBLEMS]: {
+        repoName: string;
+        repositoryId: string;
+        /** Found or back since the last scan. */
+        newProblems: number;
+        /** Open now, of any scan. */
+        openCritical: number;
+        openHigh: number;
     };
 
     // ── Git integration ────────────────────────────────────────

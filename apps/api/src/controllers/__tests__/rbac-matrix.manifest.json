@@ -143,6 +143,61 @@
     }
   },
   {
+    "key": "chat-notices.controller.ts#channels",
+    "httpMethod": "GET",
+    "urlPath": "/notifications/chat/:platform/channels",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "chat-notices.controller.ts#setChannel",
+    "httpMethod": "PUT",
+    "urlPath": "/notifications/chat/:platform/channel",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "chat-notices.controller.ts#setEvents",
+    "httpMethod": "PUT",
+    "urlPath": "/notifications/chat/:platform/destinations",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "chat-notices.controller.ts#stop",
+    "httpMethod": "DELETE",
+    "urlPath": "/notifications/chat/:platform/channel",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "chat-notices.controller.ts#view",
+    "httpMethod": "GET",
+    "urlPath": "/notifications/chat/:platform",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "cli-reviews.controller.ts#detail",
     "httpMethod": "GET",
     "urlPath": "/cli-reviews/:executionUuid",

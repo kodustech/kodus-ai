@@ -38,6 +38,7 @@ import { ParametersModule } from '@libs/organization/modules/parameters.module';
 import { TeamModule } from '@libs/organization/modules/team.module';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
 import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
+import { ChatNoticesModule } from '@libs/chat-channels/notices/chat-notices.module';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { isKodyRuntimeEnabled } from '@libs/runtime-publish/runtime-feature';
 import { RuntimePublishModule } from '@libs/runtime-publish/runtime-publish.module';
@@ -102,6 +103,7 @@ export class WorkerModule {
             LicenseModule,
             SandboxModule, // provides SANDBOX_LEASE_MANAGER_TOKEN for OutboxRelayService
             NotificationModule,
+            ChatNoticesModule,
         ];
 
         if (role === 'security-scan') {

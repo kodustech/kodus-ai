@@ -13,6 +13,7 @@ import type {
 } from './chat-channels.types';
 import type { ChatConnectionsService } from './chat-connections.service';
 import type { ChatConversationService } from './chat-conversation.service';
+import type { PostedNotice } from './persistence/chat-channels.repository';
 import { cardsOf, outcomeText, proposalText, splitMessage } from './chat-text';
 import { titleOf } from './proposal-text';
 
@@ -24,6 +25,8 @@ const TYPING_MS = 8_000;
 /** Longer than a change waits: the answer says it expired. */
 const PROPOSAL_MS = 24 * 60 * 60 * 1000;
 const EXPIRED_STATE_MS = 60 * 60 * 1000;
+/** Someone who writes to Kody later than this is not answering its notice. */
+const ANSWERED_WITHIN_MS = 24 * 60 * 60 * 1000;
 
 const SORRY =
     'Something went wrong on my side and I could not answer. Try again in a moment.';
@@ -97,8 +100,10 @@ export async function openChat(options: ChatBridgeOptions) {
     const identityOf = (
         author: Author,
         threadId: string,
+        /** Where a direct message comes from, when the platform does not say. */
+        assumed?: string,
     ): ChatIdentity | undefined => {
-        const workspaceId = line.workspaceOf(threadId);
+        const workspaceId = line.workspaceOf(threadId) ?? assumed;
         return (
             workspaceId && {
                 platform: app.platform,
@@ -170,8 +175,38 @@ export async function openChat(options: ChatBridgeOptions) {
         }
     };
 
-    const answerMessage = async (thread: Thread, message: Message) => {
-        const from = identityOf(message.author, thread.id);
+    /** The notice a message is about: the one it answers. */
+    const noticeOf = async (thread: Thread, message: Message) => {
+        try {
+            const position = await line.answers(thread.id, message);
+            if (position) {
+                return await connections.notice(app.platform, position);
+            }
+            // In a direct message people just write under it.
+            return thread.isDM
+                ? await connections.latestNotice(
+                      app.platform,
+                      line.channelOf(thread.id),
+                  )
+                : undefined;
+        } catch (error) {
+            // Answered all the same, without knowing what it is about.
+            logger.warn({
+                message: `Could not look for the notice a ${app.name} message answers`,
+                context: CONTEXT,
+                error,
+                metadata: { threadId: thread.id },
+            });
+            return undefined;
+        }
+    };
+
+    const answerMessage = async (
+        thread: Thread,
+        message: Message,
+        notice: PostedNotice | undefined,
+    ) => {
+        const from = identityOf(message.author, thread.id, notice?.workspaceId);
         // Bound: a shutdown calls it from outside this conversation, where
         // the SDK no longer knows which workspace it is in.
         const giveUp = AsyncResource.bind(() => thread.post(INTERRUPTED));
@@ -191,7 +226,9 @@ export async function openChat(options: ChatBridgeOptions) {
             const replies = await conversation.reply({
                 from,
                 threadId: thread.id,
+                channelId: line.channelOf(thread.id),
                 text: message.text.replace(line.mention, '').trim(),
+                notice: thread.isDM && isOld(notice) ? undefined : notice,
             });
             for (const reply of replies) await post(thread, reply);
         } catch (error) {
@@ -212,13 +249,20 @@ export async function openChat(options: ChatBridgeOptions) {
     };
 
     // Whoever mentioned Kody in a thread keeps talking to it without the
-    // mention; the others there may be talking to each other.
+    // mention; the others there may be talking to each other. Under a notice
+    // the first to write is answering Kody, unless they call someone else.
     type ThreadState = { talking?: string[] };
-    const takesPart = async (thread: Thread, message: Message) => {
+    const takesPart = async (
+        thread: Thread,
+        message: Message,
+        underNotice: boolean,
+    ) => {
         const { userId } = message.author;
         const { talking = [] } = ((await thread.state) ?? {}) as ThreadState;
         if (talking.includes(userId)) return true;
-        if (!message.isMention && !thread.isDM) return false;
+        const answersKody =
+            underNotice && !talking.length && !/<@/.test(message.text);
+        if (!message.isMention && !thread.isDM && !answersKody) return false;
         await thread.subscribe();
         await thread.setState({ talking: [...talking, userId] });
         return true;
@@ -228,10 +272,11 @@ export async function openChat(options: ChatBridgeOptions) {
         // Two bots would answer each other forever.
         if (message.author.isBot === true) return;
         await inOrder(`${thread.id}:${message.author.userId}`, async () => {
+            const notice = await noticeOf(thread, message);
             const answers = await inOrder(thread.id, () =>
-                takesPart(thread, message),
+                takesPart(thread, message, Boolean(notice)),
             );
-            if (answers) await answerMessage(thread, message);
+            if (answers) await answerMessage(thread, message, notice);
         }).catch((error: Error) =>
             logger.error({
                 message: `Could not read a ${app.name} message`,
@@ -244,6 +289,10 @@ export async function openChat(options: ChatBridgeOptions) {
     chat.onNewMention(onMessage);
     chat.onDirectMessage(onMessage);
     chat.onSubscribedMessage(onMessage);
+    // Everything else said where Kody is: read only under one of its notices.
+    chat.onNewMessage(/^/, async (thread, message) => {
+        if (await noticeOf(thread, message)) await onMessage(thread, message);
+    });
 
     const answerClick = async (event: ActionEvent) => {
         try {
@@ -321,6 +370,10 @@ export async function openChat(options: ChatBridgeOptions) {
         },
     };
 }
+
+const isOld = (notice: PostedNotice | undefined) =>
+    !notice?.createdAt ||
+    Date.now() - notice.createdAt.getTime() > ANSWERED_WITHIN_MS;
 
 /** The SDK logs what people write at `info`: only its problems pass. */
 function onlyProblems(logger: AppLogger, app: ChatApp): Logger {

@@ -14,6 +14,9 @@ import { GithubService } from '@libs/platform/infrastructure/adapters/services/g
 import { ForgejoModule } from '@libs/platform/modules/forgejo.module';
 import { GithubModule } from '@libs/platform/modules/github.module';
 import { PlatformCoreModule } from '@libs/platform/modules/platform-core.module';
+import { NotificationService } from '@libs/notifications/application/notification.service';
+import { PrAuthorRecipientResolver } from '@libs/notifications/application/pr-author-recipient.resolver';
+import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { PULL_REQUESTS_REPOSITORY_TOKEN, type IPullRequestsRepository } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
 import { RUNTIME_RUN_PROJECTION_STORE } from '@libs/runtime/api/domain/ports';
@@ -35,6 +38,7 @@ import {
     RUNTIME_PUBLISH_DASHBOARD_URL_TOKEN,
     RUNTIME_PUBLISH_METRICS_TOKEN,
     RUNTIME_PUBLISH_PREVIEW_OFFER_TOKEN,
+    RUNTIME_PUBLISH_REGRESSION_NOTICE_TOKEN,
     RUNTIME_PUBLISH_REPOSITORY_RESOLVER_TOKEN,
     RUNTIME_PUBLISH_SUGGESTION_RESOLVER_TOKEN,
 } from './domain/runtime-publish.ports';
@@ -44,6 +48,7 @@ import { PlatformCommentAuthor } from './infrastructure/platform-comment-author'
 import { ProductPreviewOfferReader } from './infrastructure/product-preview-offer.reader';
 import { ProjectionBrowserScreenshotReader, type RunVerdictsReader } from './infrastructure/projection-browser-screenshot.reader';
 import { PullRequestSuggestionResolver } from './infrastructure/pull-request-suggestion.resolver';
+import { RegressionNotifier } from './infrastructure/regression-notifier';
 import { RuntimePublicationRedriveCron } from './infrastructure/runtime-publication-redrive.cron';
 import { RuntimePublishRequestedConsumer } from './infrastructure/runtime-publish-requested.consumer';
 import { RuntimeRunTargetModel } from './infrastructure/runtime-run-target.model';
@@ -70,6 +75,7 @@ import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store
         forwardRef(() => PlatformDataModule),
         // The Run projection (read-only Runtime database), for the screenshots of browser findings.
         forwardRef(() => RuntimeApiModule),
+        NotificationModule,
     ],
     providers: [
         GithubChecksService,
@@ -128,6 +134,11 @@ import { TypeOrmRunTargetStore } from './infrastructure/typeorm-run-target.store
             useFactory: (pullRequests: IPullRequestsRepository) =>
                 new PullRequestSuggestionResolver(pullRequests),
             inject: [PULL_REQUESTS_REPOSITORY_TOKEN],
+        },
+        {
+            provide: RUNTIME_PUBLISH_REGRESSION_NOTICE_TOKEN,
+            useFactory: (notifications: NotificationService, authors: PrAuthorRecipientResolver, pullRequests: IPullRequestsRepository) => new RegressionNotifier(notifications, authors, pullRequests),
+            inject: [NotificationService, PrAuthorRecipientResolver, PULL_REQUESTS_REPOSITORY_TOKEN],
         },
         {
             // Links in the comment go to the dashboard only (Run page, settings).

@@ -28,6 +28,7 @@ import { PullRequestReviewState } from '@libs/platform/domain/platformIntegratio
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { PrAuthorRecipientResolver } from '@libs/notifications/application/pr-author-recipient.resolver';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
+import type { NotificationRecipient } from '@libs/notifications/domain/recipient';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 // SeverityLevel no longer used — request changes is driven by level classification
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
@@ -58,6 +59,9 @@ type ApprovalAttempt = {
     approved: boolean;
     unconfirmed?: Exclude<UnconfirmedApproval, 'unknown'>;
 };
+
+/** Critical problems a notification names; the rest are counted. */
+const PROBLEMS_NAMED = 3;
 
 @Injectable()
 export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -386,6 +390,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             repository,
             lineComments,
         );
+        await this.notifyCriticalProblems(context, lineComments);
 
         // Any non-empty severity blocks auto-approve so we never signal
         // "all good" on a degraded run. The user-facing message tells
@@ -781,12 +786,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
 
             // A finding that never reached the PR could never be resolved
             // there, so only delivered ones are behind the request.
-            const criticalComments = lineComments.filter(
-                (comment) =>
-                    comment.deliveryStatus === DeliveryStatus.SENT &&
-                    !!comment.comment.suggestion &&
-                    isCriticalFinding(comment.comment.suggestion),
-            );
+            const criticalComments = deliveredCritical(lineComments);
 
             if (criticalComments.length === 0) {
                 return;
@@ -1030,9 +1030,9 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
 
     /**
      * Notify the PR author that their pull request was auto-approved.
-     * Best-effort: bot authors are filtered, external contributors with
-     * no internal user are silently skipped, and any unexpected error
-     * is swallowed (never break the review pipeline over a notification).
+     * Best-effort: any unexpected error is swallowed (never break the
+     * review pipeline over a notification). Without an author who is a
+     * Kodus user, only the organization's chat can hear of it.
      */
     private async notifyAutoApproved(
         context: CodeReviewPipelineContext,
@@ -1040,15 +1040,6 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         try {
             const { pullRequest, organizationAndTeamData, repository } =
                 context;
-            const author = pullRequest?.user as
-                { email?: string; username?: string } | undefined;
-
-            const recipient = await this.prAuthorRecipientResolver.resolve(
-                { email: author?.email, login: author?.username },
-                organizationAndTeamData.organizationId,
-            );
-            if (!recipient) return;
-
             await this.notificationService.emit({
                 event: NotificationEvent.REVIEW_AUTO_APPROVED,
                 payload: {
@@ -1057,7 +1048,8 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                     approvedAt: new Date().toISOString(),
                 },
                 organizationId: organizationAndTeamData.organizationId,
-                recipients: recipient,
+                teamId: organizationAndTeamData.teamId,
+                recipients: await this.authorOf(context),
             });
         } catch (error) {
             this.logger.error({
@@ -1068,4 +1060,71 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             });
         }
     }
+
+    /** Tells the team about critical problems this run left on the PR. */
+    private async notifyCriticalProblems(
+        context: CodeReviewPipelineContext,
+        lineComments: CommentResult[],
+    ): Promise<void> {
+        const critical = deliveredCritical(lineComments);
+        if (!critical.length) return;
+        const { pullRequest, organizationAndTeamData, repository } = context;
+        try {
+            await this.notificationService.emit({
+                event: NotificationEvent.REVIEW_CRITICAL_PROBLEMS,
+                payload: {
+                    prNumber: pullRequest.number,
+                    prTitle: pullRequest.title,
+                    prUrl: (pullRequest.url as string) ?? '',
+                    repoName: repository.name,
+                    repositoryId: repository.id,
+                    count: critical.length,
+                    problems: critical
+                        .map(
+                            ({ comment }) =>
+                                comment.suggestion?.oneSentenceSummary,
+                        )
+                        .filter((summary): summary is string => !!summary)
+                        .slice(0, PROBLEMS_NAMED),
+                },
+                organizationId: organizationAndTeamData.organizationId,
+                teamId: organizationAndTeamData.teamId,
+                recipients: await this.authorOf(context),
+            });
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to emit review.critical_problems notification',
+                error,
+                context: this.stageName,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber: pullRequest.number,
+                },
+            });
+        }
+    }
+
+    /** The author of the PR, when they are a Kodus user and not a bot. */
+    private async authorOf({
+        pullRequest,
+        organizationAndTeamData,
+    }: CodeReviewPipelineContext): Promise<NotificationRecipient[]> {
+        const author = pullRequest?.user as
+            { email?: string; username?: string } | undefined;
+        const recipient = await this.prAuthorRecipientResolver.resolve(
+            { email: author?.email, login: author?.username },
+            organizationAndTeamData.organizationId,
+        );
+        return recipient ? [recipient] : [];
+    }
 }
+
+/** Critical findings that reached the pull request. */
+const deliveredCritical = (lineComments: CommentResult[]): CommentResult[] =>
+    lineComments.filter(
+        ({ deliveryStatus, comment }) =>
+            deliveryStatus === DeliveryStatus.SENT &&
+            !!comment.suggestion &&
+            isCriticalFinding(comment.suggestion),
+    );

@@ -13,6 +13,9 @@ flowchart LR
   L --> R
   C --> A[ChatWithMember / AnswerPendingAction]
   A -->|as the member| API
+  N[notification-chat-queue] --> T[ChatNoticesService]
+  T -->|plain HTTP| S & D
+  T --> R
 ```
 
 - **A platform** is a `ChatApp` (`chat-app.ts`): its keys, its sign-in, how it knows people, and the `ChatLine` it opens. All of it lives in `slack/` and `discord/`; everything else is shared. Another platform is another folder and a line in `chat-apps.ts`.
@@ -25,5 +28,8 @@ flowchart LR
 - **Who is who:** an account someone connected comes first. In Slack, whoever has a member's email is that member, looked up on every message; people from other companies in a shared channel are not, since their own Slack sets their email. Whoever can change emails in the Slack workspace can therefore act as a member. Discord tells no emails, so everyone connects there.
 - **One chat workspace, one Kodus workspace:** one connected elsewhere is refused. Each Slack workspace's token is kept encrypted with its connection, and disconnecting removes Kody from Slack.
 - **In a thread,** Kody answers whoever mentioned it there, without a new mention. Each person has their own conversation, answered in order and without waiting for the others': what Kody read for one is not there for another to ask. Other bots are not answered.
+- **Notices** (`notices/`): what Kody tells people without being asked. An owner picks one channel (Plugins, or by asking Kody) and until then nothing is sent. Which events go, and whether to that channel or by direct message, comes as `chat` in the notification catalog (`libs/notifications/domain/catalog/defaults.ts`) and can be changed per event. A channel gets one message however many people it is for, calling at most five of them. Failures are retried like any other delivery.
+- **Who sends them:** the worker or the API, whichever takes the message, so both need the Slack and Discord variables. They have a queue of their own (`notification-chat-queue`): the one behind email and in-app is also read by webhooks, which loads no chat, and a notice it took would never arrive. For the same reason the notifications lib only knows the `ChatNotices` contract.
+- **Answering a notice:** Kody remembers for 30 days which message was which notice. Whoever writes first under one is talking to Kody without mentioning it, unless they call someone else, and the conversation starts from what the notice says.
 - **Rate limits:** Slack's client waits and sends again. The SDK drops what Discord refuses, so `discord-retry.ts` does it there.
 - **Changes to confirm** come in one card, in words the server writes from the call itself (`proposal-text.ts`), never the model's: what is read is what runs.

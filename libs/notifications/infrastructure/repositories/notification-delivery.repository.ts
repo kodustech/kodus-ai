@@ -4,26 +4,26 @@ import { Repository } from 'typeorm';
 
 import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/mappers';
 
-import {
-    INotificationDeliveryRepository,
-} from '../../domain/contracts/notification-delivery.repository.contract';
+import { INotificationDeliveryRepository } from '../../domain/contracts/notification-delivery.repository.contract';
 import { INotificationDelivery } from '../../domain/interfaces/notification-delivery.interface';
 import { NotificationDeliveryEntity } from '../../domain/entities/notification-delivery.entity';
+import type { NotificationChannel } from '../../domain/enums/channel.enum';
 import { Criticality } from '../../domain/enums/criticality.enum';
 import { DeliveryStatus } from '../../domain/enums/delivery-status.enum';
 import { NotificationDeliveryModel } from './schemas/notification-delivery.model';
 
 @Injectable()
-export class NotificationDeliveryRepository
-    implements INotificationDeliveryRepository
-{
+export class NotificationDeliveryRepository implements INotificationDeliveryRepository {
     constructor(
         @InjectRepository(NotificationDeliveryModel)
         private readonly repo: Repository<NotificationDeliveryModel>,
     ) {}
 
     async create(
-        delivery: Omit<INotificationDelivery, 'uuid' | 'createdAt' | 'updatedAt'>,
+        delivery: Omit<
+            INotificationDelivery,
+            'uuid' | 'createdAt' | 'updatedAt'
+        >,
     ): Promise<INotificationDelivery> {
         const entity = this.repo.create({
             organization: delivery.organization
@@ -98,6 +98,7 @@ export class NotificationDeliveryRepository
     async claimRetryBatch(
         limit: number,
         lockedBy: string,
+        exceptChannels: NotificationChannel[] = [],
     ): Promise<INotificationDelivery[]> {
         // Same SKIP LOCKED pattern the outbox relay uses: claim rows
         // ready to retry, stamp them with our worker id + lockedAt, and
@@ -122,6 +123,7 @@ export class NotificationDeliveryRepository
                   AND "attempts" > 0
                   AND "nextAttemptAt" IS NOT NULL
                   AND "nextAttemptAt" <= NOW()
+                  AND NOT ("channel"::text = ANY($4))
                   AND (
                     "lockedAt" IS NULL
                     OR "lockedAt" < NOW() - INTERVAL '5 minutes'
@@ -137,6 +139,7 @@ export class NotificationDeliveryRepository
             lockedBy,
             DeliveryStatus.PENDING,
             limit,
+            exceptChannels,
         ]);
 
         let rows: unknown = raw;
@@ -192,12 +195,11 @@ export class NotificationDeliveryRepository
             where: { correlationId },
             order: { createdAt: 'DESC' },
         });
-        return rows.map(
-            (r) =>
-                mapSimpleModelToEntity<
-                    NotificationDeliveryModel,
-                    NotificationDeliveryEntity
-                >(r, NotificationDeliveryEntity).toObject(),
+        return rows.map((r) =>
+            mapSimpleModelToEntity<
+                NotificationDeliveryModel,
+                NotificationDeliveryEntity
+            >(r, NotificationDeliveryEntity).toObject(),
         );
     }
 }

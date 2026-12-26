@@ -349,8 +349,7 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
                 message:
                     'Failed to tell the user their review request was dropped',
                 context: CodeReviewJobProcessorService.name,
-                error:
-                    notifyError instanceof Error ? notifyError : undefined,
+                error: notifyError instanceof Error ? notifyError : undefined,
                 metadata: { jobId: job.id },
             });
         }
@@ -473,6 +472,7 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
                     correlationId,
                 },
                 organizationId,
+                teamId: jobPayload.organizationAndTeamData?.teamId,
                 recipients,
                 correlationId,
             });

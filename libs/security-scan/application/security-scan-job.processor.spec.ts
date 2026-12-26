@@ -151,6 +151,7 @@ function setup(engineResult: any, scan = scanRecord()) {
             async (..._args: unknown[]) => undefined,
         ),
     };
+    const emit = jest.fn();
     const kodyIssuesManagement = {
         clearIssuesCache: jest.fn(async () => undefined),
     };
@@ -181,6 +182,8 @@ function setup(engineResult: any, scan = scanRecord()) {
         spendLimitConfig as any,
         issuesService as any,
         kodyIssuesManagement as any,
+        undefined,
+        { emit } as any,
     );
 
     return {
@@ -193,6 +196,7 @@ function setup(engineResult: any, scan = scanRecord()) {
         leaseManager,
         pricingResolver,
         jobRepository,
+        emit,
     };
 }
 
@@ -471,6 +475,44 @@ describe('SecurityScanJobProcessor', () => {
         const [key] = leaseManager.acquire.mock.calls[0] as unknown as [string];
         expect(key.split(':')).toHaveLength(3);
         expect(sandbox.cleanup).toHaveBeenCalled();
+    });
+
+    it.each([
+        ['tells who asked for it and the team', 'created', ['high', 'low'], 1],
+        ['says nothing when all it found is minor', 'created', ['low'], 0],
+        ['says nothing when it found nothing new', 'updated', ['critical'], 0],
+    ])('%s', async (_, outcome, severities, times) => {
+        const { processor, issuesService, emit } = setup(
+            {
+                unitEvents: [
+                    [{ unitId: 'u1', state: 'done', findings: 1 }, [finding]],
+                ],
+                result: finishedResult(),
+            },
+            scanRecord({ requestedBy: { userId: 'user-1' } }),
+        );
+        issuesService.upsertScanFinding.mockResolvedValue({ outcome });
+        issuesService.findOpenScanFindings.mockResolvedValue(
+            severities.map((severity) => ({ severity })),
+        );
+
+        await processor.process('job-1');
+
+        expect(emit).toHaveBeenCalledTimes(times);
+        if (!times) return;
+        expect(emit).toHaveBeenCalledWith({
+            event: 'deep_scan.serious_problems',
+            payload: {
+                repoName: 'shop',
+                repositoryId: 'repo-1',
+                newProblems: 1,
+                openCritical: 0,
+                openHigh: 1,
+            },
+            organizationId: 'org-1',
+            teamId: 'team-1',
+            recipients: { kind: 'user', userId: 'user-1' },
+        });
     });
 
     it('marks a scan stopped by its budget, still resolving only what it examined', async () => {

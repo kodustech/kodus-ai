@@ -19,6 +19,7 @@ import {
     RUNTIME_PUBLISH_PREVIEW_OFFER_TOKEN,
     type PreviewOfferReader,
     RUNTIME_PUBLISH_METRICS_TOKEN,
+    RUNTIME_PUBLISH_REGRESSION_NOTICE_TOKEN,
     RUNTIME_PUBLISH_REPOSITORY_RESOLVER_TOKEN,
     RUNTIME_PUBLISH_SLOT_WAIT_TOKEN,
     RUNTIME_PUBLISH_SUGGESTION_RESOLVER_TOKEN,
@@ -27,6 +28,7 @@ import {
     type CommentAuthorPort,
     type CommentSlotWait,
     type PublishMetrics,
+    type RegressionNoticePort,
     type RepositoryResolver,
     type SuggestionResolver,
 } from '../domain/runtime-publish.ports';
@@ -136,6 +138,9 @@ export class PublishRuntimeRequestUseCase {
         @Optional()
         @Inject(RUNTIME_PUBLISH_EVIDENCE_IMAGES_TOKEN)
         evidenceImages?: EvidenceImagesPort,
+        @Optional()
+        @Inject(RUNTIME_PUBLISH_REGRESSION_NOTICE_TOKEN)
+        private readonly regressions?: RegressionNoticePort,
     ) {
         this.comments = new CommentPublisher(publications, commentSlots, codeManagement, slotWait, dashboardUrl, this.logger, authors, evidenceImages);
         this.checkRuns = new CheckPublisher(publications, checks, dashboardUrl, this.logger, checkSlots);
@@ -250,6 +255,15 @@ export class PublishRuntimeRequestUseCase {
             throw error;
         }
         if (outcome.outcome === 'published') {
+            // The claim lets this through once per Run. Before the replies: those throw to be retried, as a duplicate.
+            if (msg.kind === 'comment' && msg.report?.verdictState === 'regression') {
+                await this.regressions?.tell({
+                    runId: msg.runId,
+                    organizationAndTeamData: { organizationId: scope.organizationId, teamId: scope.teamId },
+                    repository: { id: scope.repositoryId, name: resolved.repository.name },
+                    prNumber: scope.prNumber,
+                });
+            }
             await this.replies.publish(msg, resolved);
         }
         return outcome;

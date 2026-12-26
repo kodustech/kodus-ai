@@ -1,4 +1,4 @@
-import type { Adapter, Logger } from 'chat';
+import type { Adapter, Logger, Message } from 'chat';
 
 import type { ChatIdentity, ChatPlatform } from './chat-channels.types';
 import type { CardStyle } from './chat-text';
@@ -12,6 +12,29 @@ export interface ChatWorkspace {
     credential?: string;
     /** Kody's own user there, when each workspace has its own. */
     kodyId?: string;
+}
+
+/** A channel Kody can post in. */
+export interface ChatPlace {
+    id: string;
+    name: string;
+}
+
+/** A message of a conversation, by the platform's own ids. */
+export interface ChatPosition {
+    channelId: string;
+    messageId: string;
+}
+
+/** Something Kody says without being asked. All of it is plain text. */
+export interface ChatNotice {
+    title: string;
+    body: string;
+    link?: { label: string; url: string };
+    /** Said smaller, at the end. */
+    hint?: string;
+    /** People to call, by their id there. */
+    mentions: string[];
 }
 
 /** What the platform vouches for when someone authorizes us. */
@@ -48,6 +71,13 @@ export interface ChatLine {
     mention: RegExp;
     /** Where what is being handled now comes from; undefined: from nowhere. */
     workspaceOf(threadId: string): string | undefined;
+    /** The channel, or direct message, a conversation is in. */
+    channelOf(threadId: string): string;
+    /** What a message answers: the one its thread hangs from, or it quotes. */
+    answers(
+        threadId: string,
+        message: Message,
+    ): Promise<ChatPosition | undefined>;
     /** Makes a reply of the model safe to post. */
     clean?(text: string): string;
     /** Resolves when the connection ends. */
@@ -82,7 +112,18 @@ export interface ChatApp {
     personWith?(
         email: string,
         workspace: ChatWorkspace,
-    ): Promise<{ name: string } | undefined>;
+    ): Promise<{ id: string; name: string } | undefined>;
+    /** The channels Kody can post in. */
+    channels(workspace: ChatWorkspace): Promise<ChatPlace[]>;
+    /**
+     * Posts a notice in a channel or to a person. By plain HTTP, so it works
+     * from a process that holds no connection to the platform.
+     */
+    notify(
+        workspace: ChatWorkspace,
+        to: { channelId: string } | { chatUserId: string },
+        notice: ChatNotice,
+    ): Promise<ChatPosition>;
     /** Leaves a workspace that was disconnected. */
     leave?(workspace: ChatWorkspace): Promise<void>;
     /** Whether Kody is still in it. */

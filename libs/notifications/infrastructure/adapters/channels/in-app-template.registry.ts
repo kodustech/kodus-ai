@@ -32,6 +32,9 @@ export type InAppTemplateBuilder = (
 /** A run that pauses many rules names the first few; the rest are counted. */
 const MAX_AUTO_PAUSED_TITLES = 5;
 
+const pullRequestOf = (m: Record<string, unknown>): string =>
+    `${m.repoName ?? 'a repository'} #${m.prNumber}${m.prTitle ? `: ${m.prTitle}` : ''}`;
+
 /**
  * Per-event in-app template registry. Mirrors EMAIL_TEMPLATE_REGISTRY:
  * adding a new in-app notification = adding an entry here, no channel
@@ -103,6 +106,43 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
         body: `PR by ${(m.authorUsername as string) || 'unknown user'} in ${m.repoName ?? 'a repository'} was not reviewed — this user doesn't have an active license. Contact ${m.ownerContact ?? 'your admin'} to enable reviews.`,
         ctaUrl: m.prUrl as string | undefined,
     }),
+
+    [NotificationEvent.REVIEW_CRITICAL_PROBLEMS]: (m) => {
+        const count = Number(m.count) || 0;
+        const problems = Array.isArray(m.problems) ? m.problems : [];
+        const more = count - problems.length;
+        return {
+            title: `${count} critical ${count === 1 ? 'problem' : 'problems'} in ${pullRequestOf(m)}`,
+            body: problems.length
+                ? [
+                      ...problems.map((problem) => `• ${problem}`),
+                      ...(more > 0 ? [`and ${more} more`] : []),
+                  ].join('\n')
+                : 'My comments on the pull request say where and why.',
+            ctaUrl: m.prUrl as string | undefined,
+        };
+    },
+
+    [NotificationEvent.PROOF_REGRESSION]: (m) => ({
+        title: `Proof found a regression in ${pullRequestOf(m)}`,
+        body: 'I ran the app with and without this pull request, and something that worked before no longer does.',
+        ctaUrl: m.runId
+            ? `/runtime/runs/${encodeURIComponent(String(m.runId))}`
+            : (m.prUrl as string | undefined),
+    }),
+
+    [NotificationEvent.DEEP_SCAN_SERIOUS_PROBLEMS]: (m) => {
+        const news = Number(m.newProblems) || 0;
+        const open = [
+            m.openCritical ? `${m.openCritical} critical` : '',
+            m.openHigh ? `${m.openHigh} high` : '',
+        ].filter(Boolean);
+        return {
+            title: `Deep scan of ${m.repoName ?? 'a repository'} found ${news} new ${news === 1 ? 'problem' : 'problems'}`,
+            body: `Open there now: ${open.join(' and ')}.`,
+            ctaUrl: '/deep-scan',
+        };
+    },
 
     [NotificationEvent.IDE_RULES_SYNCED]: (m) => {
         const count = m.rulesCount as number | undefined;

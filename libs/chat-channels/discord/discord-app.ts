@@ -1,4 +1,9 @@
-import type { ChatApp, ChatSignIn } from '../chat-app';
+import type {
+    ChatApp,
+    ChatNotice,
+    ChatSignIn,
+    ChatWorkspace,
+} from '../chat-app';
 import { DiscordApi } from './discord-api';
 import { openDiscord } from './discord-line';
 
@@ -34,6 +39,22 @@ export class DiscordApp implements ChatApp {
 
     setUpUrl(): string {
         return 'https://discord.com/developers/applications';
+    }
+
+    channels(server: ChatWorkspace) {
+        return this.api.channels(server.id);
+    }
+
+    async notify(
+        _: ChatWorkspace,
+        to: Parameters<ChatApp['notify']>[1],
+        notice: ChatNotice,
+    ) {
+        const channelId =
+            'channelId' in to
+                ? to.channelId
+                : await this.api.directChannel(to.chatUserId);
+        return this.api.post(channelId, notice);
     }
 
     /** Sent again after the wait it asks for (`retried`). */

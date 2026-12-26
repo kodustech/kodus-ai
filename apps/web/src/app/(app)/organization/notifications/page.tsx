@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Heading } from "@components/ui/heading";
+import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
@@ -334,7 +335,12 @@ function NotificationsForm({
                             <Page.Title>Notification settings</Page.Title>
                             <Page.Description>
                                 Configure which notification channels are active
-                                for each event and role.
+                                for each event and role. What goes to Slack and
+                                Discord is chosen in{" "}
+                                <Link href="/settings/plugins?tab=chat">
+                                    Plugins
+                                </Link>
+                                .
                             </Page.Description>
                         </Page.TitleContainer>
                         <Page.SaveActions

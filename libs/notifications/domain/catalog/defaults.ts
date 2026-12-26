@@ -1,5 +1,6 @@
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 
+import type { ChatDestination } from '../contracts/chat-notices.contract';
 import { Criticality, NotificationChannel } from '../enums';
 import { NotificationEvent } from './events';
 
@@ -50,6 +51,12 @@ export interface EventDefaults {
      * UI shows all roles for those.
      */
     readonly defaultRoles?: readonly Role[];
+    /**
+     * Where it goes in the Slack or Discord the organization connected, until
+     * someone there chooses otherwise. Absent: nowhere, unless they ask for
+     * it. SYSTEM events never go to a chat.
+     */
+    readonly chat?: ChatDestination;
 }
 
 export const EVENT_DEFAULTS: Readonly<
@@ -161,6 +168,7 @@ export const EVENT_DEFAULTS: Readonly<
         // Mixed event: the sync initiator is notified directly (emit
         // recipient); the owner audience is config-driven.
         defaultRoles: [Role.OWNER],
+        chat: 'channel',
     },
 
     // ── Code review ────────────────────────────────────────────
@@ -187,6 +195,7 @@ export const EVENT_DEFAULTS: Readonly<
         // Mixed event: the PR author is notified directly (emit recipient);
         // the owner audience is config-driven.
         defaultRoles: [Role.OWNER],
+        chat: 'channel',
     },
     [NotificationEvent.REVIEW_SKIPPED_NO_LICENSE]: {
         criticality: Criticality.INFORMATIONAL,
@@ -197,6 +206,39 @@ export const EVENT_DEFAULTS: Readonly<
             NotificationChannel.IN_APP,
         ]),
         icon: 'info',
+        chat: 'channel',
+    },
+
+    // ── Results worth interrupting someone for ─────────────────
+    // Sent only when something serious was found, and made for the chat: no
+    // email or in-app by default, where the result has a page of its own.
+
+    [NotificationEvent.REVIEW_CRITICAL_PROBLEMS]: {
+        criticality: Criticality.TRANSACTIONAL,
+        category: 'review',
+        label: 'Review Found Critical Problems',
+        defaultChannels: new Set(),
+        icon: 'shield-alert',
+        defaultRoles: [Role.OWNER],
+        chat: 'channel',
+    },
+    [NotificationEvent.PROOF_REGRESSION]: {
+        criticality: Criticality.TRANSACTIONAL,
+        category: 'review',
+        label: 'Proof Found a Regression',
+        defaultChannels: new Set(),
+        icon: 'shield-alert',
+        defaultRoles: [Role.OWNER],
+        chat: 'channel',
+    },
+    [NotificationEvent.DEEP_SCAN_SERIOUS_PROBLEMS]: {
+        criticality: Criticality.TRANSACTIONAL,
+        category: 'review',
+        label: 'Deep Scan Found Serious Problems',
+        defaultChannels: new Set(),
+        icon: 'shield-alert',
+        defaultRoles: [Role.OWNER],
+        chat: 'channel',
     },
 
     // ── Git integration ────────────────────────────────────────
@@ -217,6 +259,7 @@ export const EVENT_DEFAULTS: Readonly<
         pageSeverity: true,
         actionLabel: 'Open Git settings',
         defaultRoles: [Role.OWNER],
+        chat: 'channel',
     },
 
     // ── Billing ────────────────────────────────────────────────
@@ -233,6 +276,7 @@ export const EVENT_DEFAULTS: Readonly<
         pageSeverity: true,
         actionLabel: 'Update payment',
         defaultRoles: [Role.OWNER, Role.BILLING_MANAGER],
+        chat: 'direct',
     },
     [NotificationEvent.BILLING_TRIAL_EXPIRING]: {
         criticality: Criticality.TRANSACTIONAL,
@@ -245,6 +289,7 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'credit-card',
         actionLabel: 'Upgrade plan',
         defaultRoles: [Role.OWNER, Role.BILLING_MANAGER],
+        chat: 'direct',
     },
 
     // ── BYOK ───────────────────────────────────────────────────
@@ -260,6 +305,7 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'shield-alert',
         pageSeverity: true,
         defaultRoles: [Role.OWNER],
+        chat: 'channel',
     },
 
     // ── Spend limit ────────────────────────────────────────────
@@ -274,6 +320,7 @@ export const EVENT_DEFAULTS: Readonly<
         ]),
         icon: 'credit-card',
         defaultRoles: [Role.OWNER],
+        chat: 'direct',
     },
 
     [NotificationEvent.SPEND_LIMIT_EXCEEDED_FINAL]: {
@@ -287,6 +334,7 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'credit-card',
         pageSeverity: true,
         defaultRoles: [Role.OWNER],
+        chat: 'direct',
     },
 
     // ── Prepaid credits (Kodus as the provider) ────────────────
@@ -314,6 +362,7 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'credit-card',
         actionLabel: 'Top up credits',
         defaultRoles: [Role.OWNER, Role.BILLING_MANAGER],
+        chat: 'direct',
     },
 
     [NotificationEvent.CREDITS_EXHAUSTED]: {
@@ -328,6 +377,7 @@ export const EVENT_DEFAULTS: Readonly<
         pageSeverity: true,
         actionLabel: 'Top up credits',
         defaultRoles: [Role.OWNER, Role.BILLING_MANAGER],
+        chat: 'direct',
     },
 
     // ── Business Logic ─────────────────────────────────────────
@@ -361,6 +411,7 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'bell',
         actionLabel: 'Review',
         defaultRoles: [Role.OWNER],
+        chat: 'channel',
     },
     [NotificationEvent.KODY_RULES_AUTO_PAUSE_DIGEST]: {
         criticality: Criticality.INFORMATIONAL,
@@ -371,6 +422,14 @@ export const EVENT_DEFAULTS: Readonly<
         defaultRoles: [Role.OWNER],
     },
 };
+
+/** Whether people can choose where it goes: SYSTEM events are fixed. */
+export const isConfigurable = (event: NotificationEvent): boolean =>
+    EVENT_DEFAULTS[event].criticality !== Criticality.SYSTEM;
+
+/** The events a chat can receive. */
+export const CHAT_EVENTS: readonly NotificationEvent[] =
+    Object.values(NotificationEvent).filter(isConfigurable);
 
 /** All event categories, derived from the catalog. */
 export const EVENT_CATEGORIES = [

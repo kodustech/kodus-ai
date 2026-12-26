@@ -151,6 +151,7 @@ export class CodeHostCredentialAlertService {
                     await this.notificationService.emit({
                         event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
                         organizationId,
+                        teamId: organizationAndTeamData.teamId,
                         payload: {
                             platform,
                             httpStatus: status,

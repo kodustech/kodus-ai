@@ -1,5 +1,7 @@
 import type { RequestField } from '@libs/agents/infrastructure/services/agents/operations/operation-request';
 
+import { EVENT_DEFAULTS } from '@libs/notifications/domain/catalog/defaults';
+
 import type { ProposedChange } from './chat-channels.types';
 
 /** Short enough to read in one line. */
@@ -19,6 +21,7 @@ interface Known {
 }
 
 const REPOSITORY = /^repositoryIds?$/;
+const EVENTS = 'events';
 const RULE = /^(ruleIds?|uuid|targetRuleUuid)$/;
 
 /** Whether some value, at any depth, is under a name like this. */
@@ -70,15 +73,17 @@ export function titleOf(changes: ProposedChange[]): string {
 }
 
 function linesOf({ name, value }: RequestField, known: Known): string[] {
-    if (REPOSITORY.test(name) || RULE.test(name)) {
+    if (name === EVENTS || REPOSITORY.test(name) || RULE.test(name)) {
         const called = [value].flat().map((id) => nameOf(name, id, known));
         if (called.length && called.every(Boolean)) {
             // Beside the new title and text of the rule it rewrites.
             const what = REPOSITORY.test(name)
                 ? 'Repository'
-                : /uuid/i.test(name)
-                  ? 'Existing rule'
-                  : 'Rule';
+                : name === EVENTS
+                  ? 'Notifications'
+                  : /uuid/i.test(name)
+                    ? 'Existing rule'
+                    : 'Rule';
             return [`${what}: ${called.join(', ')}`];
         }
     }
@@ -114,6 +119,7 @@ function linesOf({ name, value }: RequestField, known: Known): string[] {
 
 /** What people call the thing with this id, when it is known. */
 function nameOf(field: string, id: unknown, known: Known): string | undefined {
+    if (field === EVENTS) return EVENT_DEFAULTS[String(id)]?.label;
     if (!REPOSITORY.test(field)) {
         return known.rules.find((rule) => rule.uuid === id)?.title;
     }

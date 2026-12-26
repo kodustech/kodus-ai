@@ -1,6 +1,10 @@
 import { Repository } from 'typeorm';
 
-import { Criticality, DeliveryStatus, NotificationChannel } from '../../domain/enums';
+import {
+    Criticality,
+    DeliveryStatus,
+    NotificationChannel,
+} from '../../domain/enums';
 import { NotificationDeliveryRepository } from './notification-delivery.repository';
 import { NotificationDeliveryModel } from './schemas/notification-delivery.model';
 
@@ -26,7 +30,9 @@ const makeTypeOrmRepoMock = () => {
         query: jest.fn(),
         createQueryBuilder: jest.fn(),
     };
-    return repo as unknown as jest.Mocked<Repository<NotificationDeliveryModel>>;
+    return repo as unknown as jest.Mocked<
+        Repository<NotificationDeliveryModel>
+    >;
 };
 
 describe('NotificationDeliveryRepository', () => {
@@ -125,16 +131,25 @@ describe('NotificationDeliveryRepository', () => {
                 },
             ]);
 
-            const claimed = await repo.claimRetryBatch(50, 'worker-host');
+            const claimed = await repo.claimRetryBatch(50, 'worker-host', [
+                NotificationChannel.SLACK,
+            ]);
 
             expect(typeOrmRepo.query).toHaveBeenCalledTimes(1);
             const [sql, params] = typeOrmRepo.query.mock.calls[0];
             // Lock recovery: include rows whose lockedAt is older than 5 min
-            expect(sql).toMatch(/lockedAt.*NULL.*OR.*lockedAt.*INTERVAL '5 minutes'/s);
+            expect(sql).toMatch(
+                /lockedAt.*NULL.*OR.*lockedAt.*INTERVAL '5 minutes'/s,
+            );
             // SKIP LOCKED for concurrency-safe claim
             expect(sql).toMatch(/FOR UPDATE SKIP LOCKED/);
-            // Bound params: lockedBy / status / limit
-            expect(params).toEqual(['worker-host', DeliveryStatus.PENDING, 50]);
+            // Bound params: lockedBy / status / limit / channels left out
+            expect(params).toEqual([
+                'worker-host',
+                DeliveryStatus.PENDING,
+                50,
+                ['slack'],
+            ]);
             expect(claimed).toHaveLength(1);
             expect(claimed[0].uuid).toBe('d-1');
         });

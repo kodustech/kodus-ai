@@ -2,12 +2,26 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 
 import { CoreDocument } from '@libs/core/infrastructure/repositories/model/mongodb';
 
+import type { ChatDestination } from '@libs/notifications/domain/contracts/chat-notices.contract';
+
+import type { ChatPlace } from '../chat-app';
 import type { ChatPlatform } from '../chat-channels.types';
 
 export type ChatAuthorizationTarget = 'workspace' | 'account';
 
 /** How long someone has to come back from authorizing. */
 export const AUTHORIZATION_TTL_MS = 15 * 60 * 1000;
+
+/** How long a notice can be answered with Kody knowing what it said. */
+const NOTICE_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+/** Where someone chose an event to go, instead of its default. */
+export interface ChatNoticeRoute {
+    event: string;
+    to: ChatDestination;
+    /** Another channel than the one of the connection. */
+    channel?: ChatPlace;
+}
 
 /** The Kodus workspace a chat workspace talks to. */
 @Schema({
@@ -42,6 +56,13 @@ export class ChatConnectionModel extends CoreDocument {
     /** Kody's own user there. */
     @Prop({ type: String })
     kodyId?: string;
+
+    /** Where Kody posts notices. Until someone picks it, there are none. */
+    @Prop({ type: Object })
+    noticeChannel?: ChatPlace;
+
+    @Prop({ type: [Object], default: undefined })
+    noticeRoutes?: ChatNoticeRoute[];
 }
 
 export const ChatConnectionSchema =
@@ -133,8 +154,55 @@ ChatAuthorizationSchema.index(
     { name: 'ttl_expiresAt', expireAfterSeconds: 0 },
 );
 
+/** A notice Kody posted, to know what an answer to it is about. */
+@Schema({
+    collection: 'kodus_chat_notices',
+    timestamps: true,
+    autoIndex: true,
+})
+export class ChatNoticeModel extends CoreDocument {
+    @Prop({ type: String, required: true })
+    platform: ChatPlatform;
+
+    @Prop({ type: String, required: true })
+    workspaceId: string;
+
+    @Prop({ type: String, required: true })
+    channelId: string;
+
+    @Prop({ type: String, required: true })
+    messageId: string;
+
+    @Prop({ type: String, required: true })
+    organizationId: string;
+
+    @Prop({ type: String, required: true })
+    title: string;
+
+    @Prop({ type: String })
+    body?: string;
+
+    @Prop({ type: String })
+    url?: string;
+}
+
+export const ChatNoticeSchema = SchemaFactory.createForClass(ChatNoticeModel);
+ChatNoticeSchema.index(
+    { platform: 1, channelId: 1, messageId: 1 },
+    { name: 'uniq_message', unique: true },
+);
+ChatNoticeSchema.index(
+    { platform: 1, channelId: 1, createdAt: -1 },
+    { name: 'latest_in_channel' },
+);
+ChatNoticeSchema.index(
+    { createdAt: 1 },
+    { name: 'ttl_createdAt', expireAfterSeconds: NOTICE_TTL_SECONDS },
+);
+
 export const CHAT_CHANNELS_MODELS = [
     { name: ChatConnectionModel.name, schema: ChatConnectionSchema },
     { name: ChatMemberModel.name, schema: ChatMemberSchema },
     { name: ChatAuthorizationModel.name, schema: ChatAuthorizationSchema },
+    { name: ChatNoticeModel.name, schema: ChatNoticeSchema },
 ];

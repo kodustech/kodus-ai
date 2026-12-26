@@ -14,7 +14,17 @@ import {
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 
 import { NotificationEvent } from '../domain/catalog/events';
-import { EVENT_DEFAULTS, ROLE_WILDCARD } from '../domain/catalog/defaults';
+import {
+    EVENT_DEFAULTS,
+    isConfigurable,
+    ROLE_WILDCARD,
+} from '../domain/catalog/defaults';
+import {
+    CHAT_NOTICES_TOKEN,
+    type ChatNoticeChannel,
+    type ChatNotices,
+    type ChatNoticeTarget,
+} from '../domain/contracts/chat-notices.contract';
 import { IRoutingRule } from '../domain/interfaces/routing-rule.interface';
 import {
     Criticality,
@@ -53,7 +63,27 @@ export interface NotificationMessage {
      * reaches only members who can read it.
      */
     repository?: { id?: string; name?: string };
+    /** The team it happened in: only the chats it connected hear of it. */
+    teamId?: string;
 }
+
+const CHAT_CHANNELS: ChatNoticeChannel[] = [
+    NotificationChannel.SLACK,
+    NotificationChannel.DISCORD,
+];
+/** More people than this in one message is a broadcast: nobody is called. */
+const MAX_MENTIONS = 5;
+
+/** What a delivery row holds, whatever the channel. */
+type DeliveryContent = Omit<
+    INotificationDelivery,
+    | 'uuid'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'channel'
+    | 'deliveryStatus'
+    | 'recipientEmail'
+>;
 
 interface ResolvedRecipient {
     userId: string;
@@ -123,9 +153,7 @@ const repositoriesOfPayload = (
  */
 @Injectable()
 export class NotificationDispatcherService {
-    private readonly logger = createLogger(
-        NotificationDispatcherService.name,
-    );
+    private readonly logger = createLogger(NotificationDispatcherService.name);
     private readonly adapterMap: Map<NotificationChannel, IChannelAdapter>;
 
     constructor(
@@ -141,12 +169,24 @@ export class NotificationDispatcherService {
         @Optional()
         private readonly metricsCollector: MetricsCollectorService | undefined,
         private readonly connectionAccess: ConnectionAccessService,
+        /** Absent in a process that does not load the chat. */
+        @Optional()
+        @Inject(CHAT_NOTICES_TOKEN)
+        private readonly chat?: ChatNotices,
     ) {
         this.adapterMap = new Map(
-            adapters
-                .filter((a) => ACTIVE_CHANNELS.has(a.channel))
-                .map((a) => [a.channel, a]),
+            [
+                ...adapters.filter((a) => ACTIVE_CHANNELS.has(a.channel)),
+                ...(chat
+                    ? CHAT_CHANNELS.map((channel) => chatAdapter(channel, chat))
+                    : []),
+            ].map((a) => [a.channel, a]),
         );
+    }
+
+    /** Their retries are left for a process that can deliver them. */
+    get channelsNotDeliveredHere(): NotificationChannel[] {
+        return CHAT_CHANNELS.filter((channel) => !this.adapterMap.has(channel));
     }
 
     async dispatch(message: NotificationMessage): Promise<void> {
@@ -247,14 +287,88 @@ export class NotificationDispatcherService {
     }
 
     /**
+     * To the Slack or Discord the organization connected. Apart from
+     * `dispatch` because a channel is not a person: it gets one message,
+     * whoever and however many the event is for. And because not every
+     * process that dispatches knows the chat: this has a queue of its own.
+     * Throws only before anything is sent, so it can be called again.
+     */
+    async dispatchToChat(message: NotificationMessage): Promise<void> {
+        const { event, payload, organizationId, correlationId } = message;
+        if (!this.chat || !EVENT_DEFAULTS[event] || !isConfigurable(event)) {
+            return;
+        }
+        const { criticality, category, defaultRoles } = EVENT_DEFAULTS[event];
+
+        // Asked for only when the organization has a chat to send it to.
+        const involved = once(async () =>
+            message.recipients?.length
+                ? (
+                      await this.resolveRecipients(message, organizationId)
+                  ).filter(({ userId }) => userId)
+                : [],
+        );
+        const responsible = async () =>
+            defaultRoles
+                ? this.readersOf(
+                      (await this.resolveAllOrgMembers(organizationId)).filter(
+                          ({ role }) =>
+                              (defaultRoles as readonly string[]).includes(
+                                  role,
+                              ),
+                      ),
+                      organizationId,
+                      message.repository
+                          ? [message.repository]
+                          : repositoriesOfPayload(payload),
+                  )
+                : [];
+        const targets = await this.chat.targetsOf({
+            event,
+            organizationId,
+            teamId: message.teamId,
+            mentions: async () => {
+                const people = await involved();
+                if (people.length > MAX_MENTIONS) return [];
+                if (people.length) return people;
+                return criticality === Criticality.CRITICAL
+                    ? (await responsible()).slice(0, MAX_MENTIONS)
+                    : [];
+            },
+            direct: async () =>
+                this.dedupeByUser([
+                    ...(await involved()),
+                    ...(await responsible()),
+                ]),
+        });
+        if (!targets.length) return;
+        const { title, body, ctaUrl } = this.resolveInAppTemplate(
+            event,
+            payload,
+        );
+        for (const target of targets) {
+            await this.deliver(target.platform, {
+                organization: { uuid: organizationId },
+                event,
+                criticality,
+                title,
+                body,
+                ctaUrl: ctaUrl ?? (payload.ctaUrl as string) ?? undefined,
+                category,
+                // All a retry needs; the payload is on the other rows.
+                metadata: { target },
+                correlationId,
+            });
+        }
+    }
+
+    /**
      * Dedup a unioned recipient list by user (email-only fallbacks keyed by
      * address). First occurrence wins, so directed recipients — which are
      * listed before the config audience — take precedence over the same user
      * resolved as an audience member.
      */
-    private dedupeByUser(
-        recipients: ResolvedRecipient[],
-    ): ResolvedRecipient[] {
+    private dedupeByUser(recipients: ResolvedRecipient[]): ResolvedRecipient[] {
         const byKey = new Map<string, ResolvedRecipient>();
         for (const r of recipients) {
             const key = r.userId ? r.userId : `EMAIL:${r.email}`;
@@ -318,10 +432,7 @@ export class NotificationDispatcherService {
             // fallback (e.g. signup confirmation to a not-yet-registered
             // address), there is no user to attach to — skip in-app and
             // let the email channel handle it.
-            if (
-                channel === NotificationChannel.IN_APP &&
-                !recipient.userId
-            ) {
+            if (channel === NotificationChannel.IN_APP && !recipient.userId) {
                 this.logger.warn({
                     message:
                         'Skipping in-app delivery: recipient has no user uuid',
@@ -341,119 +452,129 @@ export class NotificationDispatcherService {
                 continue;
             }
 
-            // Create delivery record (pending). `recipientRole` is
-            // captured as a snapshot so the retry worker can rebuild the
-            // adapter context without re-querying the user.
-            //
-            // The create call sits inside the same try/catch as the
-            // adapter call so a transient DB failure mid-fanout doesn't
-            // throw past the channel loop. If it did, the outer
-            // recipient loop would abort, the worker would NACK and
-            // retry, and every recipient processed before the failure
-            // would get a duplicate notification.
-            let delivery: INotificationDelivery;
-            try {
-                delivery = await this.deliveryRepo.create({
+            await this.deliver(
+                channel,
+                {
                     organization: { uuid: organizationId },
                     event,
                     criticality: defaults.criticality,
-                    channel,
                     title,
                     body,
                     ctaUrl,
                     category: defaults.category,
-                    recipientEmail:
-                        channel === NotificationChannel.EMAIL
-                            ? recipient.email
-                            : undefined,
                     recipientRole: recipient.role,
                     recipientUser: recipient.userId
                         ? { uuid: recipient.userId }
                         : undefined,
-                    deliveryStatus: DeliveryStatus.PENDING,
                     metadata: payload,
                     correlationId,
-                });
-            } catch (error) {
-                this.logger.error({
-                    message: `Failed to persist delivery row — skipping channel: ${channel}`,
-                    error:
-                        error instanceof Error
-                            ? error
-                            : new Error(String(error)),
-                    context: NotificationDispatcherService.name,
-                    metadata: {
-                        event,
-                        channel,
-                        recipientUserId: recipient.userId,
-                        organizationId,
-                        correlationId,
-                    },
-                });
-                this.metricsCollector?.recordCounter(
-                    'notification_deliveries_total',
-                    1,
-                    { channel, status: 'persist_failed' },
-                );
-                continue;
-            }
+                },
+                recipient.email,
+            );
+        }
+    }
 
-            try {
-                const context: NotificationDeliveryContext = {
-                    deliveryId: delivery.uuid!,
-                    userId: recipient.userId,
-                    userEmail: recipient.email,
-                    userRole: recipient.role,
-                    organizationId,
-                    event,
-                    criticality: defaults.criticality,
-                    title,
-                    body,
-                    ctaUrl,
-                    category: defaults.category,
-                    metadata: payload,
-                    correlationId,
-                };
+    /**
+     * Records one delivery and makes it. Never throws: a failure is left for
+     * a retry, and does not keep the next channel or recipient from theirs.
+     */
+    private async deliver(
+        channel: NotificationChannel,
+        content: DeliveryContent,
+        userEmail = '',
+    ): Promise<void> {
+        const adapter = this.adapterMap.get(channel);
+        if (!adapter) return;
+        const { criticality, correlationId, title, category } = content;
+        const event = content.event as NotificationEvent;
+        const organizationId = content.organization?.uuid ?? '';
+        const userId = content.recipientUser?.uuid ?? '';
 
-                await adapter.deliver(context);
-                await this.deliveryRepo.updateStatus(
-                    delivery.uuid!,
-                    DeliveryStatus.DELIVERED,
-                );
-                this.metricsCollector?.recordCounter(
-                    'notification_deliveries_total',
-                    1,
-                    { channel, status: 'delivered' },
-                );
-
-                // Push SSE event for in-app channel
-                if (channel === NotificationChannel.IN_APP) {
-                    this.sseService.pushEvent(recipient.userId, {
-                        type: 'notification',
-                        data: {
-                            id: delivery.uuid,
-                            title,
-                            category: defaults.category,
-                            criticality: defaults.criticality,
-                        },
-                    });
-                }
-            } catch (error) {
-                const errMsg =
-                    error instanceof Error ? error.message : String(error);
-                await this.handleDeliveryFailure({
-                    delivery,
-                    error,
-                    errMsg,
-                    attemptsSoFar: 1,
+        // Create delivery record (pending). `recipientRole` is
+        // captured as a snapshot so the retry worker can rebuild the
+        // adapter context without re-querying the user.
+        //
+        // A failure here is caught too: if it did throw, the worker would
+        // NACK and retry, and every recipient processed before the failure
+        // would get a duplicate notification.
+        let delivery: INotificationDelivery;
+        try {
+            delivery = await this.deliveryRepo.create({
+                ...content,
+                channel,
+                recipientEmail:
+                    channel === NotificationChannel.EMAIL
+                        ? userEmail
+                        : undefined,
+                deliveryStatus: DeliveryStatus.PENDING,
+            });
+        } catch (error) {
+            this.logger.error({
+                message: `Failed to persist delivery row — skipping channel: ${channel}`,
+                error:
+                    error instanceof Error ? error : new Error(String(error)),
+                context: NotificationDispatcherService.name,
+                metadata: {
                     event,
                     channel,
-                    criticality: defaults.criticality,
-                    userId: recipient.userId,
+                    recipientUserId: userId,
+                    organizationId,
                     correlationId,
+                },
+            });
+            this.metricsCollector?.recordCounter(
+                'notification_deliveries_total',
+                1,
+                { channel, status: 'persist_failed' },
+            );
+            return;
+        }
+
+        try {
+            await adapter.deliver({
+                deliveryId: delivery.uuid!,
+                userId,
+                userEmail,
+                userRole: content.recipientRole ?? '',
+                organizationId,
+                event,
+                criticality,
+                title,
+                body: content.body,
+                ctaUrl: content.ctaUrl,
+                category,
+                metadata: content.metadata ?? {},
+                correlationId,
+            });
+            await this.deliveryRepo.updateStatus(
+                delivery.uuid!,
+                DeliveryStatus.DELIVERED,
+            );
+            this.metricsCollector?.recordCounter(
+                'notification_deliveries_total',
+                1,
+                { channel, status: 'delivered' },
+            );
+
+            // Push SSE event for in-app channel
+            if (channel === NotificationChannel.IN_APP) {
+                this.sseService.pushEvent(userId, {
+                    type: 'notification',
+                    data: { id: delivery.uuid, title, category, criticality },
                 });
-                // Isolated failure: don't block other channels.
             }
+        } catch (error) {
+            await this.handleDeliveryFailure({
+                delivery,
+                error,
+                errMsg: error instanceof Error ? error.message : String(error),
+                attemptsSoFar: 1,
+                event,
+                channel,
+                criticality,
+                userId,
+                correlationId,
+            });
         }
     }
 
@@ -698,10 +819,7 @@ export class NotificationDispatcherService {
         for (const r of message.recipients) {
             switch (r.kind) {
                 case 'user':
-                    remember(
-                        await this.resolveByUserId(r.userId),
-                        r.channels,
-                    );
+                    remember(await this.resolveByUserId(r.userId), r.channels);
                     break;
                 case 'email':
                     remember(
@@ -989,3 +1107,23 @@ export class NotificationDispatcherService {
         };
     }
 }
+
+/** A chat as one more channel: what to post, and where, is in the row. */
+const chatAdapter = (
+    channel: ChatNoticeChannel,
+    chat: ChatNotices,
+): IChannelAdapter => ({
+    channel,
+    deliver: ({ event, title, body, ctaUrl, metadata }) =>
+        chat.post(metadata.target as ChatNoticeTarget, {
+            event,
+            title,
+            body,
+            url: ctaUrl,
+        }),
+});
+
+const once = <T>(read: () => Promise<T>): (() => Promise<T>) => {
+    let answer: Promise<T> | undefined;
+    return () => (answer ??= read());
+};
