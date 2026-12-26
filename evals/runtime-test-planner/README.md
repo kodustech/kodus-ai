@@ -96,7 +96,7 @@ Same model, cases, groups `blind,full` and 5 repeats per case and planner; `main
 3. Its second reader is never cut, and in the runs where the stop rule fired it answers (asked and not failed) in at least as many runs as on `main`.
 4. Median budget tokens per run at most 1.1 times `main`'s.
 
-**`planner-capture-path` against `main`** (cases `team-members-no-email`, `team-members-refactor`, `org-rename-untrimmed`, `org-rename-refactor`: 40 runs per planner):
+**`planner-capture-path` against `main`** (cases `team-members-teamid-inverted`, `team-members-refactor`, `org-rename-untrimmed`, `org-rename-refactor`: 40 runs per planner):
 1. On `blind` (notes without capture paths), measured only if `main` wrote a `$.json` capture path in at least 1 run. Otherwise the refusal had nothing to refuse: "not measured" for it, and the outcomes are reported as a no-regression check only.
 2. On `blind`: no final plan with a `$.json` capture path. Caught on the two bug cases summed: at least `main`'s, and more than `main`'s when `main` left a `$.json` path in any final plan. False findings and nothing-tested on the two clean cases: at most `main`'s.
 3. On `full`: per case, caught and tested-clean at most 1 of 5 below `main`.
@@ -114,6 +114,8 @@ Same model, cases, groups `blind,full` and 5 repeats per case and planner; `main
 | No canaries in the planner or the replay | A leak production would stop passes here: optimistic |
 | The raw per-probe gate decision is scored; production's later rules (repository tests on both sides, the intent classifier that only downgrades findings, kept checks, intent probes) are not applied | More findings than production: catches look better and clean cases worse, for every planner |
 | One model through the eval's BYOK route | Says nothing about other models |
+
+A bug case changes a status or a scalar field. The gate flattens an array to one field (`probe-fields.ts`), and a field that varies between base rounds (an array of rows with fresh ids) is masked, so a field dropped from each member of `GET /team-members` was not a finding (fixed-plan run, 2026-12-26). That is a gate limit, not a planner one, and it is outside this comparison.
 
 ```sh
 node --test evals/runtime-test-planner/live/*.test.js                                   # offline, no Docker

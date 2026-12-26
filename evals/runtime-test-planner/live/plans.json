@@ -191,7 +191,7 @@
         ],
         "cannotProve": []
     },
-    "team-members-no-email": {
+    "team-members-teamid-inverted": {
         "probes": [
             {
                 "entryPoint": "GET /team-members",

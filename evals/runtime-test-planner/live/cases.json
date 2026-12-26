@@ -73,20 +73,23 @@
             ]
         },
         {
-            "id": "team-members-no-email",
+            "id": "team-members-teamid-inverted",
             "compares": [
                 "capture-path"
             ],
             "patches": [
-                "team-members-no-email.patch"
+                "team-members-teamid-inverted.patch"
             ],
             "acts": true,
             "notes": "no-capture",
-            "change": "GET /team-members answers each member without its email",
-            "checks": "Signs up, signs in capturing the token from the answer's body, reads the team id from GET /team, lists the team's members and reports the email field the PR dropped as a finding.",
+            "change": "GET /team-members checks the team id with the test inverted: a valid team id answers 400",
+            "checks": "Signs up, signs in capturing the token from the answer's body, reads the team id from GET /team, lists the team's members and reports the 200 that became 400 as a finding.",
             "expect": {
                 "route": "GET /team-members",
-                "field": "email"
+                "status": {
+                    "base": 200,
+                    "pr": 400
+                }
             }
         },
         {
