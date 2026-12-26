@@ -1,5 +1,11 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 
 import { ThreatModel } from "./threat-model";
 
@@ -108,4 +114,36 @@ it("remembers a removed area so a scan does not bring it back, and restores it",
     );
     fireEvent.click(screen.getByRole("button", { name: "Restore src/b/" }));
     expect(model.mark).toHaveBeenLastCalledWith("src/b/");
+});
+
+describe("an answer that arrives late", () => {
+    let answer!: (ok: boolean) => void;
+    const note = () => screen.getByLabelText<HTMLInputElement>(/^Note for/);
+    beforeEach(() => {
+        model.areas = [{ path: "src/a/", kodus }];
+        model.mark.mockImplementationOnce(
+            () => new Promise<boolean>((resolve) => (answer = resolve)),
+        );
+        render(<ThreatModel scan={scan} />);
+        fireEvent.click(screen.getByRole("button", { name: "Edit src/a/" }));
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    it("closes the form it was sent from", async () => {
+        await act(async () => answer(true));
+        expect(screen.queryByLabelText(/^Note for/)).toBeNull();
+    });
+
+    it("keeps what was typed after it was sent", async () => {
+        fireEvent.change(note(), { target: { value: "more" } });
+        await act(async () => answer(true));
+        expect(note().value).toBe("more");
+    });
+
+    it("keeps a form opened again meanwhile", async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        fireEvent.click(screen.getByRole("button", { name: "Edit src/a/" }));
+        await act(async () => answer(true));
+        expect(note()).toBeTruthy();
+    });
 });

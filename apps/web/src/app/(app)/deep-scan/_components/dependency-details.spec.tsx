@@ -141,3 +141,65 @@ it("never says checked when no lockfile lists the packages, and names the file",
     );
     expect(lines()[1]).toContain("There is no package list to check yet.");
 });
+
+const checked = {
+    enabled: true,
+    checkedAt: "2026-12-22T10:00:00Z",
+    tracked: 1,
+    packages: [],
+};
+const cell = (name: string) =>
+    screen.getByText(name).closest("tr")!.querySelector("td:last-child")!
+        .textContent;
+
+it("calls a package of a linked repository, or with no exact version, not checked", () => {
+    const own = { id: "1", fullName: "org/app", revision: "a" };
+    const source = (repository: object, packages: object[]) => ({
+        repository,
+        packages,
+        resources: [],
+        partial: false,
+    });
+    show(
+        {},
+        {
+            monitoring: checked,
+            sources: [
+                source(own, [pkg("a"), pkg("b", { version: "^2.0.0" })]),
+                source({ id: "2", fullName: "org/lib", revision: "b" }, [
+                    pkg("c"),
+                ]),
+            ],
+        },
+        { repository: own },
+    );
+    expect(cell("a@1.0.0")).toBe("None known");
+    expect(cell("b@^2.0.0")).toBe("Not checked");
+    expect(cell("c@1.0.0")).toBe("Not checked");
+    expect(lines()[1]).toContain("Partly checked");
+    expect(lines()[1]).toContain(
+        "1 package of linked repositories was not looked up.",
+    );
+});
+
+it("shows the vulnerabilities found when the scan stopped at its limit", () => {
+    show(
+        {},
+        {
+            monitoring: {
+                ...checked,
+                packages: [
+                    {
+                        name: "a",
+                        version: "1.0.0",
+                        urgency: "now",
+                        upgradeTo: "1.0.1",
+                        advisories: [{ id: "GHSA-9", severity: "high" }],
+                    },
+                ],
+            },
+        },
+        { status: "stopped_by_budget" },
+    );
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+});

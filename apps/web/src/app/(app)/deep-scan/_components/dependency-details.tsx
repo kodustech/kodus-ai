@@ -55,6 +55,25 @@ const keyOf = (p: { name: string; version: string; ecosystem?: string }) =>
 const live = (m?: AdvisoryMonitoring) =>
     !!m?.enabled && !!m.checkedAt && !m.otherScan;
 
+const sameRepository = ({ repository: a }: Source, scan: SecurityScan) => {
+    const b = scan.repository;
+    return (
+        (a.id ? a.id === b.id : a.fullName === b.fullName) &&
+        (!a.platform || !b.platform || a.platform === b.platform) &&
+        (!a.host || !b.host || a.host === b.host)
+    );
+};
+
+/**
+ * Whose packages the live check looked up: the scanned repository's own.
+ * A linked repository's stay as the scan left them.
+ */
+const isOwn = (report: Report, scan: SecurityScan, source: Source) =>
+    report.sources.length === 1 || sameRepository(source, scan);
+
+/** A range, a tag or a git reference: the lookup takes exact versions only. */
+const EXACT_VERSION = /^\d[\w.+!-]*$/;
+
 function packageRows(report: Report, monitoring?: AdvisoryMonitoring): Row[] {
     const known = new Map(
         (live(monitoring) ? (monitoring?.packages ?? []) : []).map((p) => [
@@ -137,6 +156,7 @@ function listLine(scan: SecurityScan, report: Report, total: number): Line {
 
 /** Whether the packages were compared with known vulnerabilities. */
 function vulnerabilityLine(
+    scan: SecurityScan,
     report: Report,
     monitoring: AdvisoryMonitoring | undefined,
     total: number,
@@ -159,7 +179,13 @@ function vulnerabilityLine(
                 status: "Not checked",
                 text: "None of these packages can be checked on OSV.dev.",
             };
-        const text = `${when}, ${plural(monitoring.tracked, "package version")}.${notSent}${actionsLeft}`;
+        const linked = report.sources
+            .filter((s) => !isOwn(report, scan, s) && !s.advisoriesChecked)
+            .reduce((n, s) => n + s.packages.length, 0);
+        const linkedLeft = linked
+            ? ` ${plural(linked, "package")} of linked repositories ${linked === 1 ? "was" : "were"} not looked up.`
+            : "";
+        const text = `${when}, ${plural(monitoring.tracked, "package version")}.${notSent}${actionsLeft}${linkedLeft}`;
         return monitoring.failed
             ? {
                   status: "Partly checked",
@@ -167,7 +193,7 @@ function vulnerabilityLine(
               }
             : {
                   status:
-                      monitoring.partial || left || actions
+                      monitoring.partial || left || actions || linked
                           ? "Partly checked"
                           : "Checked",
                   text,
@@ -226,7 +252,12 @@ export function DependencyDetails({
         () => packageRows(report, monitoring),
         [report, monitoring],
     );
-    const vulnerabilities = vulnerabilityLine(report, monitoring, rows.length);
+    const vulnerabilities = vulnerabilityLine(
+        scan,
+        report,
+        monitoring,
+        rows.length,
+    );
     // Never looked up, and nothing under way that will: a choice saved after
     // this scan ran is only for the next one.
     const off =
@@ -254,7 +285,7 @@ export function DependencyDetails({
                 />
             ) : (
                 monitoring &&
-                scan.status === "completed" && (
+                ["completed", "stopped_by_budget"].includes(scan.status) && (
                     <DependencyAdvisories
                         scan={scan}
                         initial={monitoring}
@@ -266,6 +297,7 @@ export function DependencyDetails({
             )}
             {rows.length > 0 && (
                 <Packages
+                    scan={scan}
                     report={report}
                     rows={rows}
                     monitoring={monitoring}
@@ -282,6 +314,7 @@ export function DependencyDetails({
 const STEP = 25;
 
 function Packages({
+    scan,
     report,
     rows,
     monitoring,
@@ -289,6 +322,7 @@ function Packages({
     whole,
     focus,
 }: {
+    scan: SecurityScan;
     report: Report;
     rows: Row[];
     monitoring?: AdvisoryMonitoring;
@@ -317,8 +351,13 @@ function Packages({
         const sourceChecked =
             report.catalog ||
             !!row.source.advisoriesChecked ||
-            live(monitoring);
-        if (!sourceChecked) return "Not checked";
+            (live(monitoring) && isOwn(report, scan, row.source));
+        if (
+            !row.advisories.length &&
+            (!sourceChecked ||
+                (!report.catalog && !EXACT_VERSION.test(p.version)))
+        )
+            return "Not checked";
         // Not found is not the same as safe: some names are never sent.
         if (!row.advisories.length) return "None known";
         return [

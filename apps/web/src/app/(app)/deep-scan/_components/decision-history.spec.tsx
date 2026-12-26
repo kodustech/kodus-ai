@@ -1,7 +1,13 @@
 /** @jest-environment jsdom */
 import type { DecisionEntry } from "@services/security-scans/decisions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 
 import { DecisionHistory, RevokeAccepted } from "./decision-history";
 
@@ -87,4 +93,26 @@ describe("RevokeAccepted", () => {
             expect(onRevoke).toHaveBeenCalledWith("Fixed in v2"),
         );
     });
+});
+
+it("keeps the form opened again while an earlier revoke was being saved", async () => {
+    let answer!: (ok: boolean) => void;
+    const onRevoke = jest.fn(
+        () => new Promise<boolean>((resolve) => (answer = resolve)),
+    );
+    render(<RevokeAccepted onRevoke={onRevoke} />);
+    const open = screen.getByRole("button", { name: "Undo accepted" });
+    const type = (value: string) =>
+        fireEvent.change(
+            screen.getByPlaceholderText("Say why this is no longer accepted."),
+            { target: { value } },
+        );
+    fireEvent.click(open);
+    type("first");
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(open);
+    type("second");
+    await act(async () => answer(true));
+    expect(screen.getByDisplayValue("second")).toBeTruthy();
 });

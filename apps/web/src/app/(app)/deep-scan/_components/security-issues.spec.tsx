@@ -352,6 +352,48 @@ describe("one list for everything", () => {
         expect(onCoverage).not.toHaveBeenCalled();
     });
 
+    it("keeps the other accounts' issues after a re-run of one account", async () => {
+        const account = (id: string, over = {}) => ({
+            connectionId: id,
+            name: id,
+            status: "read",
+            total: 1,
+            findings: [{ ...bucket, resource: "bucket-" + id }],
+            ...over,
+        });
+        const failed = {
+            status: "failed",
+            cause: "network",
+            total: 0,
+            findings: [],
+        };
+        report("rerun", [source()], { accounts: [account("c1")] });
+        report("all", [source()], {
+            accounts: [account("c1"), account("c2"), account("c3", failed)],
+        });
+        // Before a scan of every account: "gone" is no longer connected.
+        report("older", [source()], {
+            accounts: [account("c3"), account("gone")],
+        });
+        show({
+            scans: [
+                scan("rerun", { contextProfile: "c_1", analyses: ["cloud"] }),
+                scan("all", { createdAt: "2026-12-12T12:00:00Z" }),
+                scan("older", { createdAt: "2026-12-01T12:00:00Z" }),
+            ],
+        });
+        await screen.findByText(/The last scan did not read/);
+        const text = document.body.textContent!;
+        expect(text).toContain(
+            "The last scan did not read the cloud account c2, so its issues are from the scan of Dec 12.",
+        );
+        expect(text).toContain("cloud account c3, so its issues");
+        expect(titles()).toContain("Cloud account c3 was not read");
+        expect(text).not.toContain("gone");
+        // One row of the re-run, one each of c2 and c3.
+        expect(titles()).toHaveLength(4);
+    });
+
     it("lists every repository's checks, named, and the team's cloud once", async () => {
         report("a", [source(repository, secret)], buckets());
         report("b", [source(other, secret)], buckets());

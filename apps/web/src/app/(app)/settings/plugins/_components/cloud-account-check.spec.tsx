@@ -3,6 +3,7 @@ import { placeKey } from "@libs/security-scan/domain/repository-checks";
 import { kinds } from "@services/security-scans/cloud-issues";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+    act,
     fireEvent,
     render,
     screen,
@@ -208,6 +209,34 @@ it("shows where a resource is declared in Terraform and says to fix it there", a
         ),
     ).toBeTruthy();
     expect(within(exposed).getByText(/undone by the next apply/)).toBeTruthy();
+});
+
+it("keeps a form opened for another place while the first was being saved", async () => {
+    renderPanel();
+    const issues = await screen.findByRole("region", { name: "Issues" });
+    fireEvent.click(within(issues).getByText("Bucket is public"));
+    const accept = () =>
+        fireEvent.click(
+            within(issues).getAllByRole("button", {
+                name: "Accept this place",
+            })[0],
+        );
+    const type = (value: string) =>
+        fireEvent.change(within(issues).getByLabelText("Why not act on it"), {
+            target: { value },
+        });
+    accept();
+    type("first");
+    let answer!: (value: unknown) => void;
+    mockRequest.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+    );
+    fireEvent.click(within(issues).getByRole("button", { name: "Save" }));
+    fireEvent.click(within(issues).getByRole("button", { name: "Cancel" }));
+    accept();
+    type("second");
+    await act(async () => answer(report));
+    expect(within(issues).getByDisplayValue("second")).toBeTruthy();
 });
 
 it("asks why before not acting on an issue, and lists it apart with undo", async () => {

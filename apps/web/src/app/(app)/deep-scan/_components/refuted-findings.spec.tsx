@@ -91,3 +91,24 @@ describe("RefutedFindings", () => {
         ]);
     });
 });
+
+it("says it could not load the records, never that none was recorded", async () => {
+    jest.mocked(getSecurityScan).mockRejectedValueOnce(new Error("offline"));
+    const { container } = render(
+        <QueryClientProvider
+            client={
+                new QueryClient({
+                    defaultOptions: { queries: { retry: false } },
+                })
+            }>
+            <RefutedFindings scan={scan(1)} />
+        </QueryClientProvider>,
+    );
+    const details = container.querySelector("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(
+        await screen.findByText(/Could not load what was set aside/),
+    ).toBeTruthy();
+    expect(screen.queryByText("Not recorded for this scan.")).toBeNull();
+});

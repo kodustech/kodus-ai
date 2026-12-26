@@ -142,7 +142,7 @@ export function SecurityIssues({
             "Part of the last scan's report could not be loaded, so some issues are missing here.",
         ...notRead.map(
             (a) =>
-                `The last scan could not read the cloud account ${a.name}, so its issues are from the scan of ${shortDate(a.at)}.`,
+                `The last scan ${a.skipped ? "did" : "could"} not read the cloud account ${a.name}, so its issues are from the scan of ${shortDate(a.at)}.`,
         ),
         ...cut.map(
             (a) =>

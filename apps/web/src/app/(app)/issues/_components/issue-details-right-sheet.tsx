@@ -49,6 +49,7 @@ import { cn } from "src/core/utils/components";
 import { generateQueryKey } from "src/core/utils/reactQuery";
 
 import { CopyFixPromptButton } from "./copy-fix-prompt-button";
+import { descriptionParts } from "./description-parts";
 import { FindingPanel } from "./security-scan/finding-panel";
 import type { PanelNavigation } from "./security-scan/panel";
 import { SeverityLevelSelect } from "./severity-level-select";
@@ -298,19 +299,13 @@ export const IssueDetailsRightSheet = ({
                         </Heading>
 
                         <div className="mb-10 flex flex-col gap-4">
-                            {issue.description
-                                // break after `. ` that is not inside double quotes
-                                .split(new RegExp(/(?![^"]*"\B)[.]\s/g))
-                                .map((p, i) => (
-                                    <Markdown
-                                        key={i}
-                                        className="text-text-secondary">
-                                        {/* splitted string cut a `. ` in the end of each part */}
-                                        {p.endsWith("..") || !p.endsWith(".")
-                                            ? `${p}.`
-                                            : p}
-                                    </Markdown>
-                                ))}
+                            {descriptionParts(issue.description).map((p, i) => (
+                                <Markdown
+                                    key={i}
+                                    className="text-text-secondary">
+                                    {p}
+                                </Markdown>
+                            ))}
                         </div>
                     </div>
                 </ScrollArea>

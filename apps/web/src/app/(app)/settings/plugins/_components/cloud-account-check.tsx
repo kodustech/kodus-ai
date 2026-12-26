@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
@@ -986,7 +986,10 @@ export function IssueRow({
     const placeKeys = issue.resources
         .map((r) => r.key)
         .filter((k): k is string => !!k);
+    // Moves on each opening and edit: an answer closes only what it was sent from.
+    const revision = useRef(0);
     const open_ = (keys: string[]) => {
+        revision.current++;
         setReason("");
         setTarget(keys);
     };
@@ -1435,7 +1438,12 @@ export function IssueRow({
                             className="space-y-2"
                             onSubmit={async (e) => {
                                 e.preventDefault();
-                                if (await save(target)) setTarget(null);
+                                const sent = revision.current;
+                                if (
+                                    (await save(target)) &&
+                                    sent === revision.current
+                                )
+                                    setTarget(null);
                             }}>
                             <div>
                                 <p className="font-medium">
@@ -1460,12 +1468,18 @@ export function IssueRow({
                                     placeholder="Why? E.g. public on purpose: serves the website"
                                     maxLength={300}
                                     value={reason}
-                                    onChange={(e) => setReason(e.target.value)}
+                                    onChange={(e) => {
+                                        revision.current++;
+                                        setReason(e.target.value);
+                                    }}
                                 />
                                 <select
                                     aria-label="Review again in"
                                     value={days}
-                                    onChange={(e) => setDays(e.target.value)}
+                                    onChange={(e) => {
+                                        revision.current++;
+                                        setDays(e.target.value);
+                                    }}
                                     className="border-card-lv3 bg-card-lv2 text-text-primary h-8 shrink-0 rounded-lg border px-2 text-xs">
                                     {["30", "90", "180", "365"].map((d) => (
                                         <option key={d} value={d}>

@@ -72,9 +72,11 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
                     <p>
                         {detail.isFetching
                             ? "Loading…"
-                            : open
-                              ? "Not recorded for this scan."
-                              : ""}
+                            : detail.isError
+                              ? "Could not load what was set aside. Close this and open it again."
+                              : open
+                                ? "Not recorded for this scan."
+                                : ""}
                     </p>
                 )}
             </div>

@@ -2,7 +2,12 @@
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render as rtl, screen, waitFor } from "@testing-library/react";
+import {
+    fireEvent,
+    render as rtl,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 
 import { CloudAccounts } from "./cloud-accounts";
 
@@ -114,4 +119,22 @@ describe("the scan's own report", () => {
         await open({ attackChains: [{ title: "a" }] });
         expect(await screen.findByText("report open")).toBeTruthy();
     });
+});
+
+it("says the accounts could not be loaded, never that none is connected", () => {
+    const refetch = jest.fn();
+    mockConnections.mockReturnValue({
+        isLoading: false,
+        isError: true,
+        refetch,
+    });
+    render(<CloudAccounts scans={[]} />);
+    expect(screen.getByRole("alert").textContent).toContain(
+        "We couldn’t load your cloud accounts.",
+    );
+    expect(screen.queryByText("No cloud account connected.")).toBeNull();
+    // What the scan already read is still there.
+    expect(screen.getByText(/^report/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetch).toHaveBeenCalled();
 });

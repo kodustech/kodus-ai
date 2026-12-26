@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SettingsGroup } from "@components/system/settings-group";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
@@ -131,14 +131,7 @@ export function ThreatModel({
             )}
             {mark && adding && (
                 <div className="p-5 text-sm sm:px-6">
-                    <MarkForm
-                        onCancel={() => setAdding(false)}
-                        onSave={async (path, marks) => {
-                            const ok = await mark(path, marks);
-                            if (ok) setAdding(false);
-                            return ok;
-                        }}
-                    />
+                    <MarkForm onCancel={() => setAdding(false)} onSave={mark} />
                 </div>
             )}
             {!loading && !failed && !areas.length && !adding && (
@@ -187,11 +180,6 @@ function AreaRow({ area, mark }: { area: ThreatArea; mark?: Mark }) {
         assets: area.kodus?.assets,
     };
     const why = area.team ? area.team.note : area.kodus?.reason;
-    const close = async (saved: Promise<boolean>) => {
-        const ok = await saved;
-        if (ok) setEditing(false);
-        return ok;
-    };
     return (
         <li className="flex flex-col gap-2 px-5 py-3 sm:px-6">
             <div className="flex items-start gap-3">
@@ -221,19 +209,17 @@ function AreaRow({ area, mark }: { area: ThreatArea; mark?: Mark }) {
                     path={area.path}
                     initial={says}
                     onCancel={() => setEditing(false)}
-                    onSave={(path, marks) => close(mark(path, marks))}
+                    onSave={mark}
                     onRemove={() =>
                         // One only the team wrote is deleted; one Kodus
                         // found is remembered, so no scan brings it back.
-                        close(
-                            area.kodus
-                                ? mark(area.path, { removed: true })
-                                : mark(area.path),
-                        )
+                        area.kodus
+                            ? mark(area.path, { removed: true })
+                            : mark(area.path)
                     }
                     onReset={
                         area.team && area.kodus
-                            ? () => close(mark(area.path))
+                            ? () => mark(area.path)
                             : undefined
                     }
                 />
@@ -253,6 +239,7 @@ function MarkForm({
     path?: string;
     initial?: TeamMark;
     onSave: (path: string, marks: TeamMark) => Promise<boolean>;
+    /** Closes the form: cancelled, or saved. */
     onCancel: () => void;
     onRemove?: () => Promise<boolean>;
     /** Back to what Kodus understood. */
@@ -273,12 +260,26 @@ function MarkForm({
         ...(note.trim() ? { note: note.trim() } : {}),
     };
     const any = !!(exposure || criticality || chosen.length);
+    const answers = JSON.stringify([path, marks]);
+    const shown = useRef<string | undefined>(undefined);
+    useEffect(() => {
+        shown.current = answers;
+        return () => {
+            shown.current = undefined;
+        };
+    }, [answers]);
+    /** Closes on a yes, unless the form was edited or closed meanwhile. */
+    const finish = async (saved: Promise<boolean>) => {
+        const ok = await saved;
+        setError(!ok);
+        if (ok && shown.current === answers) onCancel();
+    };
     return (
         <form
             className="bg-card-lv2 space-y-2 rounded-lg p-3"
-            onSubmit={async (e) => {
+            onSubmit={(e) => {
                 e.preventDefault();
-                setError(!(await onSave(path.trim(), marks)));
+                void finish(onSave(path.trim(), marks));
             }}>
             {fixedPath === undefined && (
                 <Input
@@ -361,7 +362,7 @@ function MarkForm({
                         size="xs"
                         variant="cancel"
                         type="button"
-                        onClick={async () => setError(!(await onReset()))}>
+                        onClick={() => void finish(onReset())}>
                         Use Kodus’s version
                     </Button>
                 )}
@@ -370,7 +371,7 @@ function MarkForm({
                         size="xs"
                         variant="cancel"
                         type="button"
-                        onClick={async () => setError(!(await onRemove()))}>
+                        onClick={() => void finish(onRemove())}>
                         Remove area
                     </Button>
                 )}

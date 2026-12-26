@@ -336,12 +336,17 @@ export function onlyAccounts(report: Report, ids: ReadonlySet<string>): Report {
     };
 }
 
+/** A scan of one connected account alone: it says nothing of the others. */
+const readsOneAccount = (scan: SecurityScan) =>
+    !!scan.contextProfile?.startsWith("c_");
+
 type EarlierRead = { scan: SecurityScan; report: Report };
 
 /**
- * The last good read of each account the newest cloud scan could not open.
- * An account that stops answering keeps its issues: without them the list
- * would read as if they were gone.
+ * The last good read of each account the newest cloud scan could not open,
+ * or was not asked to read. An account that stops answering, or that a re-run
+ * of another one left out, keeps its issues: without them the list would read
+ * as if they were gone.
  */
 function useEarlierCloudReads(
     scans: SecurityScan[],
@@ -352,12 +357,15 @@ function useEarlierCloudReads(
     const failed = (report?.accounts ?? [])
         .filter((a) => a.status === "failed")
         .map((a) => a.connectionId);
+    const read = (report?.accounts ?? []).map((a) => a.connectionId);
+    const partly = !!newest && readsOneAccount(newest);
     const earlier = newest
         ? scans
               .slice(scans.findIndex((s) => s.uuid === newest.uuid) + 1)
               .filter(
                   (s) =>
                       !!s.contextProfile &&
+                      s.teamId === newest.teamId &&
                       reportPresent(s) &&
                       includesArea(s, "cloud"),
               )
@@ -369,32 +377,39 @@ function useEarlierCloudReads(
             newest?.uuid,
             "earlier-cloud-reads",
             failed,
+            read,
             earlier.map((s) => s.uuid),
         ],
-        enabled: failed.length > 0 && earlier.length > 0,
+        enabled:
+            !!report && (failed.length > 0 || partly) && earlier.length > 0,
         queryFn: async () => {
             const missing = new Set(failed);
+            const known = new Set(read);
+            // Until a scan of every account says which ones there are.
+            let more = partly;
             const reads: EarlierRead[] = [];
             for (const scan of earlier) {
-                if (!missing.size) break;
+                if (!missing.size && !more) break;
                 const { applicationReport } = await client.fetchQuery(
                     securityScanReportQuery(scan.uuid),
                 );
-                const found = new Set(
-                    (applicationReport?.accounts ?? [])
-                        .filter(
-                            (a) =>
-                                a.status !== "failed" &&
-                                missing.has(a.connectionId),
-                        )
-                        .map((a) => a.connectionId),
-                );
+                const found = new Set<string>();
+                for (const a of applicationReport?.accounts ?? []) {
+                    const first = more && !known.has(a.connectionId);
+                    if (!first && !missing.has(a.connectionId)) continue;
+                    known.add(a.connectionId);
+                    // Not read there either: listed once, as not read.
+                    if (a.status !== "failed" || first)
+                        found.add(a.connectionId);
+                    if (a.status === "failed") missing.add(a.connectionId);
+                    else missing.delete(a.connectionId);
+                }
+                if (!readsOneAccount(scan)) more = false;
                 if (!applicationReport || !found.size) continue;
                 reads.push({
                     scan,
                     report: onlyAccounts(applicationReport, found),
                 });
-                found.forEach((id) => missing.delete(id));
             }
             return reads;
         },
@@ -579,12 +594,25 @@ export function useSecurityRows({
         );
     });
 
-    const notRead: { name: string; at: string }[] = [];
+    const notRead: { name: string; at: string; skipped?: true }[] = [];
+    const tried = new Set(
+        (reports[cloudAt]?.data?.applicationReport?.accounts ?? []).map(
+            (a) => a.connectionId,
+        ),
+    );
     for (const { scan, report } of earlierCloud.data ?? []) {
         cut.push(...cloudCut(report));
-        for (const { name } of report.accounts ?? [])
-            notRead.push({ name, at: scan.createdAt });
-        for (const item of fixQueue({ cloud: cloudOf(report) }))
+        for (const { name, connectionId, status } of report.accounts ?? [])
+            if (status !== "failed")
+                notRead.push({
+                    name,
+                    at: scan.createdAt,
+                    ...(tried.has(connectionId) ? {} : { skipped: true }),
+                });
+        for (const item of fixQueue({
+            cloud: cloudOf(report),
+            unreadAccounts: unreadOf(report),
+        }))
             rows.push({
                 // Another account can have the same check today.
                 id: `earlier|${scan.uuid}|${item.key}`,
@@ -606,7 +634,7 @@ export function useSecurityRows({
         unreadable,
         /** Cloud accounts with more findings than the report lists. */
         cut,
-        /** Accounts the last scan could not read, and the read shown instead. */
+        /** Accounts the last scan could not read or left out (`skipped`), and the read shown instead. */
         notRead,
         capped,
     };

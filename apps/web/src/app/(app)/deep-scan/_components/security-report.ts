@@ -225,7 +225,7 @@ export function securityReport(input: {
             "It covers only what the scans read, on the dates shown. No open issue does not mean there is no vulnerability.",
             ...(input.earlierCloud
                 ? [
-                      `The last scan could not read every cloud account. The cloud issues counted for those come from an earlier scan, of ${input.earlierCloud.slice(0, 10)}.`,
+                      `The last scan did not read every cloud account. The cloud issues counted for those come from an earlier scan, of ${input.earlierCloud.slice(0, 10)}.`,
                   ]
                 : []),
             "Kodus reads code and settings. It does not attack the running system, so this is not a penetration test or a certification.",

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ErrorCard } from "@components/ui/error-card";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
@@ -35,7 +36,7 @@ export function CloudAccounts({
 }) {
     const { teamId } = useSelectedTeamId();
     const manage = usePermission(Action.Update, ResourceType.PluginSettings);
-    const { data, isLoading } = useCloudConnections(
+    const { data, isLoading, isError, refetch } = useCloudConnections(
         manage ? teamId : undefined,
     );
     const scan = latestCloudAccountScan(scans);
@@ -62,6 +63,18 @@ export function CloudAccounts({
     );
     if (!manage) return report;
     if (!teamId || isLoading) return null;
+    // Not read is not "none connected": say so, and keep the scan's own report.
+    if (isError && !data)
+        return (
+            <div className="space-y-4">
+                <ErrorCard
+                    role="alert"
+                    message="We couldn’t load your cloud accounts."
+                    onRetry={() => void refetch()}
+                />
+                {report}
+            </div>
+        );
     const verified = (data ?? []).filter((c) => c.verified);
     if (!verified.length)
         return (

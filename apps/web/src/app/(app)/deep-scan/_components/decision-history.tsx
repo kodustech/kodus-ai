@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@components/ui/button";
 import {
     Dialog,
@@ -112,12 +112,15 @@ export function RevokeAccepted({
     const [open, setOpen] = useState(false);
     const [reason, setReason] = useState("");
     const [saving, setSaving] = useState(false);
+    // Moves on each opening and edit: an answer closes only what it was sent from.
+    const revision = useRef(0);
     return (
         <>
             <Button
                 size="xs"
                 variant="cancel"
                 onClick={() => {
+                    revision.current++;
                     setReason("");
                     setOpen(true);
                 }}>
@@ -136,7 +139,10 @@ export function RevokeAccepted({
                         placeholder="Say why this is no longer accepted."
                         maxLength={300}
                         value={reason}
-                        onChange={(e) => setReason(e.target.value)}
+                        onChange={(e) => {
+                            revision.current++;
+                            setReason(e.target.value);
+                        }}
                     />
                     <DialogFooter>
                         <Button
@@ -151,10 +157,12 @@ export function RevokeAccepted({
                             loading={saving}
                             disabled={!reason.trim() || saving}
                             onClick={async () => {
+                                const sent = revision.current;
                                 setSaving(true);
                                 const ok = await onRevoke(reason.trim());
                                 setSaving(false);
-                                if (ok) setOpen(false);
+                                if (ok && sent === revision.current)
+                                    setOpen(false);
                             }}>
                             Revoke
                         </Button>
