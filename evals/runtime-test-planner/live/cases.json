@@ -1,6 +1,6 @@
 {
     "repository": "kodus-ai",
-    "baseSha": "9582ad9711d106d2b6922878e4509172db81e205",
+    "baseSha": "0575bf18d826a89ab4f7c228cd2d669e281e98c5",
     "baseWhy": "The head of malinosqui/proof-every-pr-web: the kodus-ai environment that boots with the Proof overlay, the planner notes (.kodus/runtime-notes.md) and the seeded test account. main lacks them, so a case based there tests the environment, not the planner.",
     "cases": [
         {
