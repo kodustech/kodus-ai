@@ -3049,12 +3049,25 @@ export class BitbucketDataCenterService implements Omit<
             const axiosClient = this.getAxiosInstance(authDetails);
 
             // In Data Center, activities endpoint contains comments, resolutions, approvals, etc.
-            const response = await axiosClient.get(
+            // One page holds at most 500 activities whatever the limit asks, so
+            // follow nextPageStart as the answered-threads read does; a finding
+            // past the first page would count as open and hold the approval.
+            const { values: activities, complete } = await this.readAllPages(
+                axiosClient,
                 `/projects/${repoConfig.workspaceId}/repos/${repoConfig.name}/pull-requests/${prNumber}/activities`,
-                { params: { limit: 1000 } },
             );
-
-            const activities = response.data.values || [];
+            if (!complete) {
+                this.logger.warn({
+                    message: `Review comments of PR#${prNumber} were not read in full`,
+                    context: BitbucketDataCenterService.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        repositoryId: repository?.id,
+                        prNumber,
+                        reason: 'activities_incomplete',
+                    },
+                });
+            }
 
             // Filter out only activities that are comments (action === 'COMMENTED')
             const commentActivities = activities.filter(
