@@ -105,7 +105,7 @@ func TestOpenBaoConfigOpensAStoreOfAnEarlierRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := regexp.MustCompile(`(?ms)^audit "file" .*?^}`)
+	block := regexp.MustCompile(`(?s)\naudit "file" .*?\n}`)
 	if n := len(block.FindAll(server, -1)); n != 1 {
 		t.Fatalf("openbao.hcl has %d audit blocks, want 1", n)
 	}
@@ -119,7 +119,7 @@ func TestOpenBaoConfigOpensAStoreOfAnEarlierRelease(t *testing.T) {
 				}
 			}
 			write("initialize.hcl", initialize)
-			write("openbao.hcl", block.ReplaceAllLiteral(server, []byte(audit)))
+			write("openbao.hcl", block.ReplaceAllLiteral(server, []byte("\n"+audit)))
 			b := StartWithOptions(t, Options{ConfigDir: dir})
 
 			write("openbao.hcl", server)
