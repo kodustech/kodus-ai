@@ -74,7 +74,9 @@ describe('the answer when the base predates the recipe', () => {
         expect(renderSkippedTriggerReply('base_environment_changed', undefined, {}, { baseBranch: 'release/1.2', changedFile: 'deploy/compose.yml' })).toBe(
             'Kody Proof did not run because `deploy/compose.yml`, a compose file of the environment, changed in `release/1.2` since this branch was made, so the base and this pull request would boot different environments. Update this branch with `release/1.2`, then comment `@kody proof` again.',
         );
-        expect(renderSkippedTriggerReply('base_environment_changed')).toContain("the environment's compose files changed in the base branch since this branch was made");
+        expect(renderSkippedTriggerReply('base_environment_changed')).toBe(
+            "Kody Proof did not run because the environment's compose files changed in the base branch since this branch was made, so the base and this pull request would boot different environments. Update this branch with its base branch, then comment `@kody proof` again.",
+        );
         expect(isAnsweredSkip('base_environment_changed')).toBe(true);
     });
 

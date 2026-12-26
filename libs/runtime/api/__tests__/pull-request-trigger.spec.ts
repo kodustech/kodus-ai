@@ -661,6 +661,9 @@ describe('Runtime PR trigger (PR 2)', () => {
         });
 
         describe("the environment's compose files changed on the base since the branch", () => {
+            /** The answer's line (its hidden marker follows it after a blank line). */
+            const STALE_ON_MAIN = 'Kody Proof did not run because `.kodus/runtime/compose.yml`, a compose file of the environment, changed in `main` since this branch was made, so the base and this pull request would boot different environments. Update this branch with `main`, then comment `@kody proof` again.';
+            const lineOf = (body: string) => body.split('\n\n')[0];
             const BOTH = { 'docker-compose.yml': 'services: {}\n', '.kodus/runtime/compose.yml': 'services: { web: {} }\n' };
             const STALE = { ...BOTH, '.kodus/runtime/compose.yml': 'services: {}\n' };
 
@@ -668,7 +671,7 @@ describe('Runtime PR trigger (PR 2)', () => {
                 const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: { headSha: SHA, baseSha: BASE_SHA, baseBranch: 'main', fork: false, state: 'open' } });
                 expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
                 expect(s.platform.comments).toHaveLength(1);
-                expect(s.platform.comments[0].body).toContain('`.kodus/runtime/compose.yml`, a compose file of the environment, changed in `main` since this branch');
+                expect(lineOf(s.platform.comments[0].body)).toBe(STALE_ON_MAIN);
                 expect(s.git.readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: SHA, path: '.kodus/runtime/compose.yml' }));
             });
 
@@ -710,7 +713,7 @@ describe('Runtime PR trigger (PR 2)', () => {
                 };
                 expect(await pushed(NEW_SHA)).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
                 expect(platform.comments).toHaveLength(1);
-                expect(platform.comments[0].body).toContain('Update this branch with `main`');
+                expect(lineOf(platform.comments[0].body)).toBe(STALE_ON_MAIN);
                 expect(await pushed('d'.repeat(40))).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
                 expect(platform.comments).toHaveLength(1);
             });

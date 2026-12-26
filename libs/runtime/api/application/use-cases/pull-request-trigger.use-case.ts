@@ -317,8 +317,11 @@ export class RuntimePullRequestTriggerUseCase {
      */
     private async answerSkippedAutomatic(ev: RuntimePullRequestObserved, outcome: TriggerOutcome, facts: DecisionFacts): Promise<SkippedTriggerReplyOutcome['outcome'] | 'not_posted' | undefined> {
         if (!this.skipReplies || ev.event === 'closed') return undefined;
-        const skipped = answeredSkipOf(outcome);
-        if (skipped?.reason !== 'base_environment_changed') return undefined;
+        // Only when no environment ran (another one's Run is the PR's Proof, and "did not run" would be wrong), and found
+        // among them all: another environment's own skip listed first must not hide it.
+        const outcomes = outcome.action === 'per_environment' ? outcome.outcomes : [outcome];
+        const skipped = outcomes.every((o) => o.action === 'skipped') ? outcomes.find((o): o is SkippedOutcome => o.action === 'skipped' && o.reason === 'base_environment_changed') : undefined;
+        if (!skipped) return undefined;
         try {
             const answered = await this.skipReplies.answer({
                 organizationId: ev.organizationId,
