@@ -517,17 +517,13 @@ describe('helpers', () => {
             "res.cookie('sid', sid, { secure: true, sameSite: 'lax' });",
             "res.setHeader('Age', n); const n = 'abc';",
         ];
-        expect(keyedLiterals(lines, 1, 2).map((l) => l.value)).toEqual([
-            'sid',
-        ]);
+        expect(keyedLiterals(lines, 1, 2).map((l) => l.value)).toEqual(['sid']);
     });
     it('keeps three letters only for the cookie name, not an option on its line', () => {
         const lines = [
             "res.cookie('sid', s, { priority: 'low', domain: 'app' });",
         ];
-        expect(keyedLiterals(lines, 1, 1).map((l) => l.value)).toEqual([
-            'sid',
-        ]);
+        expect(keyedLiterals(lines, 1, 1).map((l) => l.value)).toEqual(['sid']);
     });
     it('finds the page script that reads a three-letter session cookie', async () => {
         const { deps } = repo({
@@ -576,6 +572,8 @@ describe('helpers', () => {
     it('classifies paths', () => {
         expect(readerKind('tests/e2e/a.mjs')).toBe('test');
         expect(readerKind('x/a_test.go')).toBe('test');
+        expect(readerKind('app/test_views.py')).toBe('test');
+        expect(readerKind('app/latest_views.py')).toBe('production');
         expect(readerKind('x/a.spec.ts')).toBe('test');
         expect(readerKind('docs/a.ts')).toBe('docs');
         expect(readerKind('README.md')).toBe('docs');

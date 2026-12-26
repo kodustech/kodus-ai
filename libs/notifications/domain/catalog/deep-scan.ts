@@ -10,7 +10,10 @@ function ownersLine(owners: unknown): string {
     const named = owners
         .filter((o) => o && typeof o.name === 'string' && n(o.count) > 0)
         .slice(0, 5)
-        .map((o) => `${String(o.name).slice(0, 80)} ${n(o.count)}`);
+        .map(
+            (o) =>
+                `${String(o.name).slice(0, 80).toWellFormed()} ${n(o.count)}`,
+        );
     if (!named.length) return '';
     return ` New findings by owner: ${named.join(', ')}${owners.length > 5 ? ', …' : ''}.`;
 }
@@ -33,7 +36,11 @@ function ownedNotice(metadata: Record<string, unknown>) {
             plural(n(tiers.questions), 'open question', 'open questions'),
     ].filter(Boolean);
     const guidance =
-        `${plural(total, 'new finding', 'new findings')} in files you own or last changed (as ${String(owner ?? '').slice(0, 80)})` +
+        `${plural(total, 'new finding', 'new findings')} in files you own or last changed (as ${String(
+            owner ?? '',
+        )
+            .slice(0, 80)
+            .toWellFormed()})` +
         (how.length ? `: ${how.join(', ')}` : '') +
         '. Open them in Kodus to see what can happen and the next step.';
     const lines = Array.isArray(metadata.lines)

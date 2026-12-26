@@ -232,3 +232,48 @@ describe('looksLikeFixture', () => {
         ).toBe(false);
     });
 });
+
+describe('maskCredentials on a private key', () => {
+    const line = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'.padEnd(
+        64,
+        'Q',
+    );
+    const last = 'aB3dE5fG7h==';
+    const head = '-----BEGIN PRIVATE KEY-----';
+    const tail = '-----END PRIVATE KEY-----';
+
+    it.each([
+        ['as a file', [head, line, line, last, tail].join('\n')],
+        ['escaped in a string', [head, line, line, last, tail].join('\\n')],
+        [
+            'joined over lines of code',
+            [head, line, line, last, tail]
+                .map((l) => `"${l}\\n"`)
+                .join(' +\n    '),
+        ],
+    ])('removes every line of one written %s', (_name, key) => {
+        const out = maskCredentials('before ' + key + ' after');
+        expect(out).toContain('[private key removed]');
+        expect(out).not.toContain(line.slice(0, 20));
+        expect(out).not.toContain(last);
+        expect(out).toMatch(/^before .* after$/s);
+    });
+
+    it('removes the lines of one whose end was cut off', () => {
+        const out = maskCredentials(
+            [head, line, line].join('\n') + '\nSee a.ts',
+        );
+        expect(out).toBe('[private key removed]\nSee a.ts');
+    });
+
+    it('leaves a documented header and the text after it', () => {
+        const doc = head + ' ...\nPaste the key here.\n' + tail;
+        expect(maskCredentials(doc)).toBe(doc);
+    });
+
+    it('reads many headers without an end in time that grows with the text', () => {
+        const started = performance.now();
+        maskCredentials((head + '\n').repeat(5_000));
+        expect(performance.now() - started).toBeLessThan(1000);
+    });
+});

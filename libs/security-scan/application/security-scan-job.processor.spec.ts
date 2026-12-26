@@ -1964,13 +1964,14 @@ describe('SecurityScanJobProcessor', () => {
 
 it('stores no credential the model copied into the test or the assumption', async () => {
     const key = 'ghp_' + 'a1B2c3D4e5F6'.repeat(3);
-    const { processor, issuesService } = setup({
+    const { processor, issuesService, scans } = setup({
         unitEvents: [
             [
                 { unitId: 'u1', state: 'done', findings: 1 },
                 [
                     {
                         ...finding,
+                        description: 'It returns ' + key,
                         assumption: 'The key ' + key + ' is live.',
                         reproduction: {
                             path: 'a.spec.ts',
@@ -1991,6 +1992,10 @@ it('stores no credential the model copied into the test or the assumption', asyn
     const saved = JSON.stringify(issuesService.upsertScanFinding.mock.calls);
     expect(saved).toContain('npm test');
     expect(saved).not.toContain(key);
+    // Nor does the scan's own record of what it found.
+    const recorded = JSON.stringify(scans.recordUnit.mock.calls);
+    expect(recorded).toContain('It returns');
+    expect(recorded).not.toContain(key);
 });
 
 describe('buildIssueDescription', () => {

@@ -3,6 +3,8 @@ import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.pro
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import type { AccountSummary } from '../domain/application-report';
 import { RESOURCE_NAME } from '../domain/cloud-facts';
+import { maskCredentials } from '../domain/credential-shapes';
+import { isDeepScanDeniedPath } from '../domain/data-manifest';
 
 /** Resources looked up per scan, and places kept per resource. */
 export const USAGE_RESOURCES = 15;
@@ -43,7 +45,8 @@ export async function resourceUsage(
                     ' grep -n -I -F --max-count=1 -e ' +
                     shSingleQuote(name) +
                     " -- . ':!*.tf' ':!*.tfvars' ':!*.tfstate*' | head -n " +
-                    USAGE_PLACES,
+                    // Credential files are dropped below: room for the rest.
+                    USAGE_PLACES * 5,
                 { timeoutMs: 10_000, signal },
             )
             .catch(() => undefined);
@@ -51,13 +54,16 @@ export async function resourceUsage(
             .split('\n')
             .map((row) => /^([^:]{1,200}):(\d{1,7}):(.*)$/.exec(row))
             .filter((m): m is RegExpExecArray => !!m)
+            .filter(([, file]) => !isDeepScanDeniedPath(file))
+            .slice(0, USAGE_PLACES)
             .map(([, file, line, text]) => ({
                 file: file.replace(CONTROLS, ' '),
                 line: Number(line),
-                text: redactSecrets(text.replace(CONTROLS, ' ').trim()).slice(
-                    0,
-                    160,
-                ),
+                text: maskCredentials(
+                    redactSecrets(text.replace(CONTROLS, ' ').trim()),
+                )
+                    .slice(0, 160)
+                    .toWellFormed(),
             }));
         if (places.length) found.set(name, places);
     }

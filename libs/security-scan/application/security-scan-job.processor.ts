@@ -2138,17 +2138,22 @@ function toReported(
         fingerprint,
         vulnerabilityClass: finding.vulnerabilityClass,
         cwe: finding.cwe,
-        title: finding.title,
-        description: finding.description,
+        title: maskCredentials(finding.title),
+        description: maskCredentials(finding.description),
         severity: finding.severity,
         filePath: finding.filePath,
         startLine: finding.startLine,
         endLine: finding.endLine,
-        attackPath: finding.attackPath,
+        attackPath: finding.attackPath.map((step) => ({
+            ...step,
+            note: maskCredentials(step.note),
+        })),
         ...(finding.verified !== undefined
             ? { verified: finding.verified }
             : {}),
-        ...(finding.assumption ? { assumption: finding.assumption } : {}),
+        ...(finding.assumption
+            ? { assumption: maskCredentials(finding.assumption) }
+            : {}),
         ...(finding.foothold ? { foothold: finding.foothold } : {}),
     };
 }

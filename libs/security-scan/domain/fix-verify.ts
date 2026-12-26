@@ -509,7 +509,9 @@ export async function checkFixPlaces(
             out.reason = NOT_CORRECTED;
         } else if (quote) {
             out.verdict = 'confirmed';
-            out.quote = maskCredentials(quote).slice(0, MAX_QUOTE);
+            out.quote = maskCredentials(quote)
+                .slice(0, MAX_QUOTE)
+                .toWellFormed();
             corrected.push({
                 touching,
                 before: before.text,

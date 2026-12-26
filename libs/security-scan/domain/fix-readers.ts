@@ -280,7 +280,7 @@ export const escapeRegex = (s: string) =>
     s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const TEST_PATH =
-    /(^|\/)(tests?|__tests__|e2e|specs?|testdata|fixtures?|__mocks__)\/|(_test\.(go|py)|\.(spec|test|e2e-spec|stories)\.[a-z]+)$/i;
+    /(^|\/)(tests?|__tests__|e2e|specs?|testdata|fixtures?|__mocks__)\/|(_test\.(go|py)|(^|\/)(test_[^/]+|conftest)\.py|\.(spec|test|e2e-spec|stories)\.[a-z]+)$/i;
 const DOCS_PATH = /\.(md|mdx|rst|adoc|txt)$|(^|\/)docs?\//i;
 
 export function readerKind(file: string): ReaderKind {

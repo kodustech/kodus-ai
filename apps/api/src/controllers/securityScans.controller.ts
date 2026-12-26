@@ -852,7 +852,7 @@ export class SecurityScansController {
             return Number.isInteger(n) && n >= 0 ? n : undefined;
         };
         const filter = {
-            repository: repository?.slice(0, 200),
+            repository: repository?.slice(0, 200).toWellFormed(),
             keys: keys
                 ?.split(',')
                 .map((k) => k.trim())

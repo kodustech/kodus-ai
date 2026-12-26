@@ -68,3 +68,17 @@ it('finds where the code names each bucket of a grouped row', async () => {
         expect.objectContaining({ file: 'src/assets.ts', line: 7 }),
     ]);
 });
+
+it('keeps no line of a credential file, and still shows the code that names the resource', async () => {
+    const run = jest.fn(async () => ({
+        stdout:
+            '.env:3:UPLOADS=acme-uploads PASSWORD=hunter2hunter2\n' +
+            '.npmrc:1://registry/acme-uploads/:_authToken=abc\n' +
+            'src/upload.ts:42:s3.put("acme-uploads")\n',
+    }));
+    const list = accounts(['acme-uploads']);
+    await resourceUsage({ run, repoDir: '/repo' } as never, list);
+    expect(list[0].findings[0].usedIn?.map((p) => p.file)).toEqual([
+        'src/upload.ts',
+    ]);
+});

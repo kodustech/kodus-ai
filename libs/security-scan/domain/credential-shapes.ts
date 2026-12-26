@@ -70,7 +70,7 @@ const URL_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:([^\s@]*)@/i;
 const WHOLE_PLACEHOLDER =
     /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@|redacted|\*{3,}|[$%]\{|\{\{/i;
 /** Placeholder text that only counts in the value that would be the secret. */
-const PASSWORD_PLACEHOLDER = /\.{3}|\u2026|<[^>]*>|\bpassw?o?r?d\b/i;
+const PASSWORD_PLACEHOLDER = /\.{3}|\u2026|<[^<>]*>|\bpassw?o?r?d\b/i;
 
 const PRIVATE_KEY_HEADER = /^-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
@@ -133,9 +133,53 @@ export function firstCredential(
     return undefined;
 }
 
+/** What may sit between the lines of a key quoted in code: breaks, quotes, joins. */
+const KEY_LINE_JOIN = /(?:\\[nrt]|[\s"'`,;()\\]|\+(?=\s))*/y;
+const KEY_LINE = /[A-Za-z0-9+/=]{24,}/y;
+/** The longest private key looked for, in characters. */
+const MAX_KEY_BLOCK = 20_000;
+
+/**
+ * Private keys whole, not their first line: through the end marker, or, in a
+ * text cut before it, through the last line of key.
+ */
+function maskKeyBlocks(text: string): string {
+    const header = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/g;
+    let out = '';
+    let from = 0;
+    let m: RegExpExecArray | null;
+    while ((m = header.exec(text))) {
+        const start = header.lastIndex;
+        const block = text.slice(start, start + MAX_KEY_BLOCK);
+        const close = /-----(BEGIN|END) [A-Z ]{0,40}PRIVATE KEY-----/.exec(
+            block,
+        );
+        let end = start;
+        if (
+            close?.[1] === 'END' &&
+            /[A-Za-z0-9+/=]{24}/.test(block.slice(0, close.index))
+        )
+            end = start + close.index + close[0].length;
+        else
+            for (;;) {
+                KEY_LINE_JOIN.lastIndex = end;
+                KEY_LINE_JOIN.exec(text);
+                KEY_LINE.lastIndex = KEY_LINE_JOIN.lastIndex;
+                if (!KEY_LINE.exec(text)) break;
+                end = KEY_LINE.lastIndex;
+            }
+        // A header alone, or a documented one: left to the shapes below.
+        if (end === start) continue;
+        out += text.slice(from, m.index) + '[private key removed]';
+        from = end;
+        header.lastIndex = end;
+    }
+    return out + text.slice(from);
+}
+
 /** The text with every credential replaced by its kind: what an issue may show. */
 export function maskCredentials(text: string): string {
-    let out = text;
+    let out = maskKeyBlocks(text);
     for (const [kind, re] of CREDENTIAL_SHAPES)
         out = out.replace(new RegExp(re.source, 'g'), (m) =>
             notMasked(m) ? m : `[${kind} removed]`,
