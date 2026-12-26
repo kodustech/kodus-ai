@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +75,70 @@ func zombies(t *testing.T, b *Bao) []string {
 		}
 	}
 	return out
+}
+
+// Every audit block released so far, by the version that first had it. OpenBao does not unseal when a device of its
+// store has other options than the config's device of the same name, so an upgrade has to start on each of them.
+var releasedAudits = map[string]string{
+	"2.2.21": `audit "file" "to-stdout" {
+  description = "OpenBao audit log"
+  options = {
+    file_path = "stdout"
+  }
+}`,
+	"2.2.29": `audit "file" "to-stdout" {
+  description = "OpenBao audit log"
+  options = {
+    file_path     = "stdout"
+    hmac_accessor = "false"
+  }
+}`,
+}
+
+func TestOpenBaoConfigOpensAStoreOfAnEarlierRelease(t *testing.T) {
+	shipped := filepath.Join(RepoRoot(), "docker", "openbao", "config")
+	server, err := os.ReadFile(filepath.Join(shipped, "openbao.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialize, err := os.ReadFile(filepath.Join(shipped, "initialize.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?ms)^audit "file" .*?^}`)
+	if n := len(block.FindAll(server, -1)); n != 1 {
+		t.Fatalf("openbao.hcl has %d audit blocks, want 1", n)
+	}
+	for release, audit := range releasedAudits {
+		t.Run(release, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			write := func(name string, body []byte) {
+				if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("initialize.hcl", initialize)
+			write("openbao.hcl", block.ReplaceAllLiteral(server, []byte(audit)))
+			b := StartWithOptions(t, Options{ConfigDir: dir})
+
+			write("openbao.hcl", server)
+			b.Restart(t) // fails when the store stays sealed
+			if status := b.WriteSecret(t, b.Login(t, "api"), "org-upgrade", "s1", "after the upgrade", nil); status != http.StatusOK {
+				t.Fatalf("the API's secret write answered %d after the upgrade", status)
+			}
+			// The log still names the accessor a session is ended with.
+			_, login := b.Call(t, "", http.MethodPost, "/v1/auth/approle/login", b.loginBody(t, "hub"))
+			auth, _ := login["auth"].(map[string]any)
+			accessor, _ := auth["accessor"].(string)
+			if accessor == "" {
+				t.Fatal("the hub's login gave no accessor")
+			}
+			if logs := docker(t, "logs", b.Name); !strings.Contains(logs, accessor) {
+				t.Error("the audit log does not name the token accessor after the upgrade")
+			}
+		})
+	}
 }
 
 // The compose healthcheck: verified TLS, one process per probe (bao, as PID 1,
