@@ -53,7 +53,7 @@ func Answer(ctx context.Context, files []File, dir string, read Source) ([]Resul
 		return m.results(false), err
 	}
 	left := int64(MaxCoverageBytes)
-	read1 := 0
+	var raws [][]byte
 	for _, n := range names {
 		if !starts[pidOf(n, "coverage-")] {
 			continue // no process the preload started wrote it
@@ -66,15 +66,25 @@ func Answer(ctx context.Context, files []File, dir string, read Source) ([]Resul
 			return m.results(false), err
 		}
 		left -= int64(len(raw))
-		ok, err := m.addFile(raw)
-		if err != nil {
-			if errors.Is(err, ErrUntrusted) {
-				return m.failed(err), err
+		raws = append(raws, raw)
+	}
+	// Two passes, as Measure: the lengths the whole flushes give first, so a
+	// later flush is painted wherever its file sorts.
+	m.whole = map[string]int{}
+	read1 := 0
+	for _, sizing := range []bool{true, false} {
+		m.sizing = sizing
+		for _, raw := range raws {
+			ok, err := m.addFile(raw)
+			if err != nil {
+				if errors.Is(err, ErrUntrusted) {
+					return m.failed(err), err
+				}
+				return m.failed(ErrBudget), errors.Join(ErrCoverageTooLarge, err)
 			}
-			return m.failed(ErrBudget), errors.Join(ErrCoverageTooLarge, err)
-		}
-		if ok {
-			read1++
+			if ok && !sizing {
+				read1++
+			}
 		}
 	}
 	return m.results(read1 > 0), nil
@@ -211,6 +221,10 @@ func (m *measurer) addFile(raw []byte) (ok bool, err error) {
 				return true, err
 			}
 			if !relevant {
+				continue
+			}
+			if m.sizing {
+				m.noteWhole(s, head.SourceMapCache)
 				continue
 			}
 			if err := m.add(s, head.SourceMapCache); err != nil {

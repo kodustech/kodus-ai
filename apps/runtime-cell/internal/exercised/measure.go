@@ -172,6 +172,8 @@ type measurer struct {
 	// -1 when two disagree. A later flush of it is painted only over a
 	// checkout file of that length.
 	whole map[string]int
+	// sizing: Answer's first pass, which only fills whole.
+	sizing bool
 	// opaque: a script of a build output (.output, dist, ...) ran with no source map: a changed file may be
 	// bundled inside it, where nothing can see it. "Nothing mapped to it" is then no proof it did not run.
 	opaque bool
@@ -258,20 +260,29 @@ func (m *measurer) wholeSizes(coverages []*Coverage) {
 	m.whole = map[string]int{}
 	for _, cov := range coverages {
 		for _, s := range cov.Result {
-			if sm, has := cov.SourceMapCache[s.URL]; (has && sm.Data != nil) || match(m.paths, s.URL) < 0 {
-				continue
+			if match(m.paths, s.URL) >= 0 {
+				m.noteWhole(s, cov.SourceMapCache)
 			}
-			size, err := scriptSize(s.Functions)
-			if err != nil || !hasTopLevel(s.Functions, size) {
-				continue
-			}
-			if prev, seen := m.whole[s.URL]; seen && prev != size {
-				m.whole[s.URL] = -1
-				continue
-			}
-			m.whole[s.URL] = size
 		}
 	}
+}
+
+// noteWhole records the length a whole flush of a plain script gives (one
+// with its top-level function, no longer than MaxScriptUnits); -1 when two
+// whole flushes of the URL disagree.
+func (m *measurer) noteWhole(s Script, smc map[string]SourceMap) {
+	if sm, has := smc[s.URL]; has && sm.Data != nil {
+		return
+	}
+	size, err := scriptSize(s.Functions)
+	if err != nil || size > MaxScriptUnits || !hasTopLevel(s.Functions, size) {
+		return
+	}
+	if prev, seen := m.whole[s.URL]; seen && prev != size {
+		m.whole[s.URL] = -1
+		return
+	}
+	m.whole[s.URL] = size
 }
 
 // add counts one relevant script.
@@ -338,7 +349,7 @@ func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	// the compaction has not folded the two); alone, it is not counted.
 	t := m.text(i)
 	whole := hasTopLevel(script.Functions, size)
-	if t.err != nil || (whole && len(t.units) != size) || (!whole && (len(t.units) < size || m.whole[script.URL] != len(t.units))) {
+	if t.err != nil || len(t.units) > MaxScriptUnits || (whole && len(t.units) != size) || (!whole && (len(t.units) < size || m.whole[script.URL] != len(t.units))) {
 		m.broken[i] = true
 		return nil //nolint:nilerr // a text that does not read is marked broken, not a failed answer
 	}
