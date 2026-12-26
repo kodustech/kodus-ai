@@ -211,8 +211,11 @@ What the cell does (`internal/exercised`):
   coverage lost) only after a sweep saw the mount at 75% or fuller, because a write only fails for lack of space.
   On a quiet mount it is a child process without the preload or a file still being written: the reader skips it, no alarm.
 - Coverage no V8 writes (a negative or reversed range, a block outside its own function's range, `lineLengths` of a
-  generated script that do not add up to the script's own length, JSON of another shape) fails closed (`Untrusted`): every JS file of the request is answered measured with 0 of its lines run, so a green Run is
-  held back (`partly_tested`, "0 of N changed lines ran"), and the cell logs `claim.exercised.untrusted` with an alarm.
+  generated script that do not add up to the script's own length, JSON of another shape) fails closed (`Untrusted`):
+  every JS file of the request is answered measured with 0 of its lines run, so a green Run is held back
+  (`partly_tested`, "0 of N changed lines ran"), and the cell logs `claim.exercised.untrusted` with an alarm. A flush
+  after the first lists only the functions that ran since the last one, usually without the top-level one: its widest
+  range is then only a bound on the script's length, and its `lineLengths` must hold that range, not add up to it.
 
 What it cannot do: tell a forgery shaped like V8's output, written by a process the preload started, from the real thing, or tell a PR that suppressed its
 coverage (`no_coverage_written`) from one whose services are not Node. So the count is advisory against a hostile PR:

@@ -259,7 +259,7 @@ func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	// What the script would count for is checked against the checkout
 	// first: a script of no changed file's shape is never painted.
 	if sm, has := smc[script.URL]; has && sm.Data != nil {
-		if err := fitsTheScript(sm.LineLengths, size); err != nil {
+		if err := fitsTheScript(sm.LineLengths, size, hasTopLevel(script.Functions, size)); err != nil {
 			return err
 		}
 		segs, derr := decodeMappings(sm.Data.Mappings)
@@ -347,11 +347,14 @@ func (m *measurer) mapsTheCheckout(i, si int, sm SourceMap, segs []segment) bool
 }
 
 // fitsTheScript checks the line lengths Node recorded for a generated
-// script against the script V8 ran (size, its top-level range): the lines
-// and one terminator between each two (two for a CRLF) add up to it. Lines
-// that do not are coverage no V8 writes (S1-04). None recorded: nothing to
-// check.
-func fitsTheScript(lengths []int, size int) error {
+// script against the script V8 ran (size, its widest range): the lines and
+// one terminator between each two (two for a CRLF) add up to it. Lines that
+// do not are coverage no V8 writes (S1-04). A flush after the first
+// (v8.takeCoverage resets the counters) lists only the functions that ran
+// since, often without the top-level one (whole false): size is then only
+// a bound, and the lines must hold it, not add up to it. None recorded:
+// nothing to check.
+func fitsTheScript(lengths []int, size int, whole bool) error {
 	if len(lengths) == 0 {
 		return nil
 	}
@@ -362,7 +365,7 @@ func fitsTheScript(lengths []int, size int) error {
 		}
 		sum += n
 	}
-	if gaps := len(lengths) - 1; size < sum+gaps || size > sum+2*gaps {
+	if gaps := len(lengths) - 1; (whole && size < sum+gaps) || size > sum+2*gaps {
 		return fmt.Errorf("%w: %d lines of %d units in a script of %d", ErrUntrusted, len(lengths), sum, size)
 	}
 	return nil
@@ -385,6 +388,17 @@ func scriptSize(functions []Function) (int, error) {
 		}
 	}
 	return size, nil
+}
+
+// hasTopLevel: one of the functions is the script's own, the range from
+// its first unit to size (V8 lists it first in a process's first flush).
+func hasTopLevel(functions []Function, size int) bool {
+	for _, fn := range functions {
+		if len(fn.Ranges) > 0 && fn.Ranges[0].Start == 0 && fn.Ranges[0].End == size {
+			return true
+		}
+	}
+	return false
 }
 
 // ScriptSize is scriptSize for a package that merges coverage files

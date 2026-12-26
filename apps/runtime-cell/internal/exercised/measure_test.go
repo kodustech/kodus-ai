@@ -142,3 +142,26 @@ func TestLineLengthsThatDoNotFitTheScriptAreUntrusted(t *testing.T) {
 		t.Fatalf("a script with one CRLF line: %+v", got[0])
 	}
 }
+
+// A flush after the first (v8.takeCoverage resets the counters) lists only
+// the functions that ran since, without the top-level one: its widest range
+// ends before the script does, and the lines Node recorded still map it.
+// Lines that cannot hold that range stay coverage no V8 writes.
+func TestALaterFlushWithoutTheTopLevelFunctionIsMeasured(t *testing.T) {
+	files := []File{{Path: "src/typed.ts", Lines: []int{2}}}
+	later := func() *Coverage {
+		cov := load(t, "coverage-typed.json")
+		cov.Result[0].Functions = cov.Result[0].Functions[1:2] // only "ran"
+		return cov
+	}
+	if got := Measure(files, []*Coverage{later()}, fromTestdata); got[0] != (Result{Path: "src/typed.ts", Changed: 1, Exercised: 1, Measured: true}) {
+		t.Fatalf("a later flush: got %+v, want its line run", got[0])
+	}
+	cov := later()
+	sm := cov.SourceMapCache["file:///app/dist/typed.js"]
+	sm.LineLengths = []int{13, 62, 18}
+	cov.SourceMapCache["file:///app/dist/typed.js"] = sm
+	if got := Measure(files, []*Coverage{cov}, fromTestdata); got[0] != (Result{Path: "src/typed.ts", Changed: 1, Measured: true}) {
+		t.Fatalf("lines shorter than a later flush's range: got %+v, want none run (Untrusted)", got[0])
+	}
+}
