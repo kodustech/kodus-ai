@@ -205,6 +205,8 @@ describe('Budget', () => {
             expect(loadRuntimeApiConfig({}).llmBudget).toMatchObject({ perOrgPerDay: 5_000_000, maxOrgPerDay: 5_000_000 });
             expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX: '25000000' }).llmBudget.maxOrgPerDay).toBe(25_000_000);
             expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '8000000' }).llmBudget.maxOrgPerDay).toBe(8_000_000);
+            // An empty value (the installer's ConfigMap writes the key with "") is unset.
+            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '8000000', API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX: '' }).llmBudget.maxOrgPerDay).toBe(8_000_000);
         });
     });
 
