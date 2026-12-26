@@ -10,14 +10,15 @@ Booted by `.kodus/workspace.runtime.yaml` and `.kodus/runtime/compose.yml`.
 - `worker`: no port. It consumes RabbitMQ messages the API and webhooks publish; it runs only after a request that enqueues work.
 - Not running: the Runtime's own services, MCP manager, analytics and security-scan workers, billing.
 
-## Test account (test-only, seeded at boot)
+## Signing in
 
-- email `kody-proof@kodus.test`, password `KodyProof-TestOnly-1`: owner of its own organization, onboarding done, team active, no Git provider.
-- Sign in with given requests, then send the token:
-  1. `POST /auth/login` with `Content-Type: application/json` and `{"email":"kody-proof@kodus.test","password":"KodyProof-TestOnly-1"}`; capture `"token":"$.json.data.accessToken"`.
-  2. `GET /team` with `Authorization: Bearer {{token}}`; capture `"teamId":"$.json.data[0].uuid"`. The organization id is in the token's claims.
-  3. The probe sends `Authorization: Bearer {{token}}` and `teamId` where the route reads it (a query parameter, or `organizationAndTeamData.teamId` in the body).
-- A new account also works: `POST /auth/signUp` with `{"name","email","password"}` creates its own organization and that owner is ACTIVE at once (no email confirmation; the PENDING status in `signup.use-case.ts` is only for a user joining an existing organization). The password needs 8+ characters with an uppercase letter, a number and a symbol. Disposable email domains are refused; `example.com` is accepted.
+- API probes make their own account in their given requests, the same on both sides, so a PR that breaks sign-up or sign-in shows as its own given requests failing on the PR:
+  1. `POST /auth/signUp` with `Content-Type: application/json` and `{"name":"Proof User","email":"proof-<probe id>@example.com","password":"ProofUser-1!"}`. It creates the account's own organization, and that owner is ACTIVE at once (no email confirmation). The password needs 8+ characters with an uppercase letter, a number and a symbol; disposable email domains are refused, `example.com` is accepted.
+  2. `POST /auth/login` with `{"email","password"}` of that account; capture `"token":"$.json.data.accessToken"`.
+  3. `GET /team` with `Authorization: Bearer {{token}}`; capture `"teamId":"$.json.data[0].uuid"`. The organization id is in the token's claims.
+  4. The probe sends `Authorization: Bearer {{token}}` and `teamId` where the route reads it (a query parameter, or `organizationAndTeamData.teamId` in the body).
+- Every round starts from the same data, so the same email signs up again each round; ids and the organization name it gets differ per round and are set aside by the comparison.
+- The seeded account `kody-proof@kodus.test` / `KodyProof-TestOnly-1` (test-only, onboarding done, team active, organization "Kody Proof") is for browser probes, through the environment's login: the web app sends an account whose onboarding is not done to `/setup`. Do not use it in API probes.
 
 ## What fails closed
 

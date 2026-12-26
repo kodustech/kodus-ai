@@ -1,6 +1,7 @@
 // The Kody Runtime environment's test account (.kodus/runtime/compose.yml,
-// service proof-identity): an organization owner a Proof signs in as, so a
-// probe reaches the routes and screens behind a login.
+// service proof-identity): an organization owner a browser probe signs in
+// as, so it reaches the screens behind a login. API probes make their own
+// account in their given requests (.kodus/runtime-notes.md).
 //
 // It goes through the product's own sign-up, as scripts/preview/seed-preview-org.ts
 // does for PR previews, so it never drifts from what a real account is. The
@@ -8,13 +9,15 @@
 // environment lets anyone sign up anyway (cloud mode, open sign-up), so the
 // account gives nothing a sign-up would not, and it lives only in the cell's
 // throwaway database. The team is activated afterwards (proof-identity-team),
-// the only step no route covers.
+// and its organization renamed to a fixed name, the steps no route covers.
 //
 // Idempotent: a data reset restores the snapshot taken after the first boot,
 // with the account in it, and this runs again: sign-up then answers that the
-// user exists, and the sign-in proves it. It always exits 0, because a failed
-// seed must not stop the environment from booting: a Proof without the
-// account still tests the public routes, and its login probes say what failed.
+// user exists, and the sign-in proves it. It always exits 0 and the container
+// stays up after it, because a failed seed must not stop the environment from
+// booting: nothing depends on it. A side without the account withholds the
+// browser login on both sides (docs/runtime/environment-login.md), so it never
+// reads as a bug of the PR.
 
 const API = (process.env.PROOF_IDENTITY_API_URL ?? 'http://kodus-api:3001').replace(/\/+$/, '');
 const EMAIL = process.env.KODY_PROOF_EMAIL ?? '';
@@ -73,8 +76,14 @@ async function main() {
         log('KODY_PROOF_EMAIL or KODY_PROOF_PASSWORD is not set: no test account');
         return;
     }
-    const signUp = await call('POST', '/auth/signUp', { body: { name: NAME, email: EMAIL, password: PASSWORD } });
-    const token = await signIn();
+    // The API answers healthy before every module is warm: a first refusal is tried again, three times in 30 s.
+    let signUp;
+    let token = null;
+    for (let attempt = 1; attempt <= 3 && !token; attempt++) {
+        if (attempt > 1) await new Promise((r) => setTimeout(r, 10_000));
+        signUp = await call('POST', '/auth/signUp', { body: { name: NAME, email: EMAIL, password: PASSWORD } }).catch((error) => ({ ok: false, status: 0, text: String(error?.message ?? error) }));
+        token = await signIn().catch(() => null);
+    }
     if (!token) {
         log(`sign-up answered ${signUp.status} and the sign-in failed: no test account (${signUp.text.slice(0, 300)})`);
         return;
