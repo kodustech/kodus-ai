@@ -29,7 +29,7 @@ import {
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { briefedFiles, briefForPrompt, type ChangeBrief, intentForPrompt, readChangeBrief } from './change-brief';
-import { type ChallengeFailure, PLAN_CHALLENGE_LIMITS, PLAN_CHALLENGER_PROMPT, planChallengePrompt, type PlanGap, planGapsOf } from './plan-challenger';
+import { type ChallengeFailure, type ChallengeSkip, PLAN_CHALLENGE_LIMITS, PLAN_CHALLENGER_PROMPT, planChallengePrompt, type PlanGap, planGapsOf } from './plan-challenger';
 import { readEnvironmentNotes } from './environment-notes';
 import { type KnownAccess, knownAccessForPrompt } from './known-access';
 import { redactForModel, READ_LIMITS, type RepoReader, RepoPathError, repoPath } from './repo-reader';
@@ -297,7 +297,7 @@ export interface TestPlannerInput {
     /** Epoch ms after which a live plan only submits: what it found stands, instead of a plan cut by its timeout. */
     finalizeAt?: number;
     /** One closed line per tool call, for the host's log: names, counts and flags, never what a command or an answer said. `reason`: why the second reader gave no answer. */
-    onTool?: (e: { tool: string; isError: boolean; chars: number; ms: number; tokens: number; finalizing: boolean; reason?: ChallengeFailure }) => void;
+    onTool?: (e: { tool: string; isError: boolean; chars: number; ms: number; tokens: number; finalizing: boolean; reason?: ChallengeFailure | ChallengeSkip }) => void;
     /** Lowers TEST_PLANNER_LIMITS.maxTokens to what the Run's LLM budget reserved for this round. */
     maxTokens?: number;
     /** Overrides the import graph's read budget (IMPORT_GRAPH_LIMITS.reads); its time cap (IMPORT_GRAPH_LIMITS.millis) always holds. */
@@ -384,7 +384,7 @@ interface PlannerState {
     finalizing?: boolean;
     /** With only submit_plan left, one more submission after this one still fits: a doubted plan may be fixed once more. */
     roomToFix?: boolean;
-    /** The second reader's turn and the fix after it still fit (challengeTurnTokens): it may be asked. */
+    /** The second reader's turn and the fix after it still fit (challengeTurnTokens): the one rule for asking it; false skips it, told as `no_room`. */
     roomToChallenge?: boolean;
     /** Commands and rehearsals a live plan used, and the tokens its steps spent so far. */
     execs: number;
@@ -775,7 +775,11 @@ export function carriedNotes(notes: string, kept: PlannerState['kept']): string 
 }
 
 /** The planner's tools over the base commit (and the changed files at the head). */
-export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; live?: LivePlanner; challenge?: (plan: CheckedPlan, answers: ReconAnswer[]) => Promise<PlanGap[]> }, request: RunPlanRequest, state: PlannerState): AgentTool[] {
+export function testPlannerTools(
+    deps: { base: RepoReader; head: RepoReader; live?: LivePlanner; challenge?: (plan: CheckedPlan, answers: ReconAnswer[]) => Promise<PlanGap[]>; challengeSkipped?: (reason: ChallengeSkip) => void },
+    request: RunPlanRequest,
+    state: PlannerState,
+): AgentTool[] {
     const scope = { mapped: request.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(request.entryPoints), roles: (request.roles ?? []).map((x) => x.name), sessionRoles: sessionRolesOf(request), httpTargets: request.targets.filter((t) => t.kind === 'http'), ...(holdsSecret(deps.live, request) ? { holdsAppSecret: true } : {}) };
     const changed = new Set(request.changedPaths);
     const changedLines = changedLinesByFile(request.diff);
@@ -1007,7 +1011,11 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                     }
                 }
                 // As with a doubt: asked while its answer can still be used, even when only submit_plan is left.
-                if (!problems.length && deps.challenge && checked.probes.length && !state.challenged && (!state.finalizing || state.roomToChallenge)) {
+                if (!problems.length && deps.challenge && checked.probes.length && !state.challenged && state.roomToChallenge === false) {
+                    // No room for its turn and the fix after it (the stop policy's one rule): the plan stands, and the skip is told once.
+                    state.challenged = true;
+                    deps.challengeSkipped?.('no_room');
+                } else if (!problems.length && deps.challenge && checked.probes.length && !state.challenged) {
                     state.challenged = true;
                     const gaps = await deps.challenge(checked, answers);
                     if (gaps.length) {
@@ -1220,8 +1228,6 @@ export async function planTests(
         const timeout = AbortSignal.timeout(PLAN_CHALLENGE_LIMITS.timeoutMs);
         const told = (chars: number, reason?: ChallengeFailure) => input.onTool?.({ tool: 'challenge_plan', isError: reason !== undefined, chars, ms: Date.now() - startedAt, tokens: state.used, finalizing: !!state.finalizing, ...(reason ? { reason } : {}) });
         const turnFailure = (): ChallengeFailure => (timeout.aborted ? 'timed_out' : 'turn_failed');
-        // With no room for the turn and the fix after it, the plan stands as it is.
-        if (maxTokens - state.used < PLAN_CHALLENGE_LIMITS.room) return [];
         try {
             const read = await deps.runner.run(
                 { id: `${TEST_PLANNER_AGENT_ID}-challenger`, agentName: 'RuntimePlanChallenger', runName: 'runtime.plan.challenge', systemPrompt: PLAN_CHALLENGER_PROMPT, tools: new InMemoryToolRegistry([]), policies: [], maxSteps: 1 },
@@ -1243,7 +1249,8 @@ export async function planTests(
             return [];
         }
     };
-    const tools = testPlannerTools({ ...deps, ...(deps.live ? { challenge } : {}) }, input.request, state).map((t) => counted(t, state, input.onTool));
+    const challengeSkipped = (reason: ChallengeSkip) => input.onTool?.({ tool: 'challenge_plan', isError: false, chars: 0, ms: 0, tokens: state.used, finalizing: !!state.finalizing, reason });
+    const tools = testPlannerTools({ ...deps, ...(deps.live ? { challenge, challengeSkipped } : {}) }, input.request, state).map((t) => counted(t, state, input.onTool));
     const spec: AgentSpec = {
         id: TEST_PLANNER_AGENT_ID,
         agentName: 'RuntimeTestPlanner',

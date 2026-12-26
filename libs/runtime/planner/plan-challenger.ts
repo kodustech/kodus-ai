@@ -12,8 +12,6 @@ export const PLAN_CHALLENGE_LIMITS = {
     /** Questions the planner gets back: each probe added is played on both sides, after a reset, every round. */
     gaps: 3,
     chars: 500,
-    /** Tokens the plan must still have for the turn and for the fix after it. */
-    room: 60_000,
     /** The turn's own limit, its retries included: the plan waits for it, so a slow model never holds the Run's tests. */
     timeoutMs: 120_000,
 } as const;
@@ -53,6 +51,8 @@ const line = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, 
 
 /** Why the second reader gave no answer: a closed set, for the host's log (never what the model or its provider said). */
 export type ChallengeFailure = 'turn_failed' | 'timed_out' | 'no_text' | 'not_json' | 'no_gaps_list';
+/** Why the second reader was not asked: no room for its turn and the fix after it (the stop policy's roomToChallenge). */
+export type ChallengeSkip = 'no_room';
 
 /**
  * The gaps of an answer; undefined when it is not the JSON asked for (the challenge did not happen, which is not

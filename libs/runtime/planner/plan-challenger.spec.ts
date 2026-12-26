@@ -24,6 +24,8 @@ async function play(plans: unknown[], says: string | Error, over: { live?: boole
                 return { status: 'completed', steps: [step(says)], usage: { inputTokens: 1_000, outputTokens: 100 }, trace: [] };
             }
             const submit = spec.tools.list().find((t: any) => t.name === SUBMIT_PLAN_TOOL);
+            // As the harness runs a step: every policy first (the stop policy decides whether the second reader fits).
+            for (const policy of spec.policies) policy.prepareStep?.({ stepNumber: 0, maxSteps: spec.maxSteps, steps: [], messages: [] });
             for (const plan of plans) {
                 const out = await submit.execute(plan, {});
                 outputs.push(out.output);
@@ -78,7 +80,10 @@ describe('the second reader of a live plan', () => {
     it('is not asked without a live machine, for a plan with no probe, or with no room left to fix one', async () => {
         const gaps = JSON.stringify({ gaps: [GAP] });
         expect((await play([{ probes: [http('orders')] }], gaps, { live: false })).asked).toEqual([]);
-        expect((await play([{ probes: [http('orders')] }], gaps, { maxTokensPerRun: 50_000 })).asked).toEqual([]);
+        // No room by the stop policy's projection of the turn and the fix after it (roomToChallenge): skipped, and told.
+        const tight = await play([{ probes: [http('orders')] }], gaps, { maxTokensPerRun: 9_000 });
+        expect(tight.asked).toEqual([]);
+        expect(tight.events.filter((e) => e.tool === 'challenge_plan')).toEqual([expect.objectContaining({ isError: false, reason: 'no_room' })]);
         const none = { probes: [], cannotProve: ['GET /orders: only a job'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'job_only' }] };
         expect((await play([none, none], gaps)).asked).toEqual([]);
     });

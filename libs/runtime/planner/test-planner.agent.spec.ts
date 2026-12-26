@@ -1375,7 +1375,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
     describe('near the end of the steps', () => {
         const plan = { probes: [{ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'POST', path: '/orders', timeoutMs: 30000 } } }] };
         /** What submit_plan answers `left` steps before the end, as the harness runs it: every policy first, then the step's tool. */
-        const submitted = async (left: number, answers: any[], what: any = plan) => {
+        const submitted = async (left: number, answers: any[], what: any = plan, cap: { maxTokens?: number; onTool?: jest.Mock } = {}) => {
             const asked: string[] = [];
             let output = '';
             const runner = { run: async (spec: any) => {
@@ -1387,7 +1387,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                 output = (await spec.tools.get('submit_plan').execute(what)).output;
                 return { status: 'max_steps', steps: [], trace: [], usage: {} };
             } } as any;
-            await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => answers) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request } as any);
+            await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => answers) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request, ...cap } as any);
             return { output, asked: asked.length };
         };
         const doubt = [{ probeId: 'orders', request: 'POST /orders', status: 404, doubts: ['base answered 404'] }];
@@ -1396,6 +1396,16 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             expect((await submitted(5, [])).asked).toBe(1);
             expect(await submitted(2, [])).toEqual({ output: 'Accepted.', asked: 1 });
             expect(await submitted(1, [])).toEqual({ output: 'Accepted.', asked: 0 });
+        });
+        it('asks the second reader whenever the stop policy finds room for its turn and the fix, with no other floor', async () => {
+            // 50k tokens left: the policy's projection of the turn and the fix fits, under the 60k the reader once also asked for.
+            expect((await submitted(5, [], plan, { maxTokens: 50_000 })).asked).toBe(1);
+        });
+        it('logs the second reader it skips for lack of room, and skips it only once', async () => {
+            const onTool = jest.fn();
+            const { output, asked } = await submitted(5, [], plan, { maxTokens: 9_000, onTool });
+            expect({ output, asked }).toEqual({ output: 'Accepted.', asked: 0 });
+            expect(onTool.mock.calls.filter(([e]) => e.tool === 'challenge_plan')).toEqual([[expect.objectContaining({ tool: 'challenge_plan', isError: false, reason: 'no_room' })]]);
         });
         it.each([[true, true], [true, false], [false, true]])('sends its gaps back only while a fix fits, and asks for no search once only submit_plan is left (finalizing %s, room %s)', async (finalizing, roomToFix) => {
             const challenge = jest.fn(async () => [{ probeId: 'orders', risk: 'r', scenario: 'the same order sent twice' }]) as any;
