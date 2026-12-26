@@ -34,7 +34,7 @@ import { effectiveRuntimeMode, repositoryModeOf as modeOf } from '../../domain/t
 import { askedRunsReached, askedRunsReachedError } from '../asked-runs';
 import { membersOr, RuntimeEnvironmentMembers, type EnvironmentMembership } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
-import { BasePredatesRecipeException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
+import { BaseEnvironmentChangedException, BasePredatesRecipeException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
 
 const ID_MAX = 128;
@@ -175,7 +175,7 @@ export class RequestPullRequestRunUseCase {
         // environment): each then adds its own id, as the PR trigger does.
         const sharedPrimary = found.filter((f) => f.member.role === 'primary').length > 1;
         const queued: Array<PullRequestRunQueued & { environmentId: string }> = [];
-        let skipped = false;
+        let skipped: BasePredatesRecipeException | BaseEnvironmentChangedException | undefined;
         for (const { m, fork, attempt, previousRunId } of plans) {
             // Asked again on a head that already ran: the other repositories boot the commits that Run pinned, with fresh tokens.
             const stored = previousRunId ? await this.enqueuer.storedTarget(previousRunId) : null;
@@ -193,29 +193,30 @@ export class RequestPullRequestRunUseCase {
                 attempt,
                 ...(fork.fork ? { forkApprovalRequired: fork.approvalRequired } : {}),
             });
-            if (!request) {
-                skipped = true;
+            if (request instanceof Error) {
+                skipped = request;
                 continue;
             }
             await this.enqueuer.enqueue(request);
             queued.push({ environmentId: m.env.environmentId, runId: request.runId, attempt, state: 'queued' });
         }
-        if (!queued.length && skipped) throw new BasePredatesRecipeException();
+        if (!queued.length && skipped) throw skipped;
         const [first] = queued;
         return { runId: first.runId, attempt: first.attempt, state: 'queued', ...(queued.length > 1 ? { runs: queued } : {}) };
     }
 
     /**
-     * One environment's Run request. With several environments, one whose recipe the PR's base predates is skipped
-     * (undefined) so the others still run and none is enqueued before a later one answers a conflict; alone, it throws.
+     * One environment's Run request. With several environments, one whose recipe the PR's base predates, or whose
+     * compose files moved on the base since the branch, is skipped (its exception returned) so the others still run and
+     * none is enqueued before a later one answers a conflict; alone, it throws.
      */
     private async buildOrSkip(several: boolean, environmentId: string, input: Parameters<RuntimeRunRequestBuilder['build']>[0]) {
         try {
             return await this.requests.build(input);
         } catch (error) {
-            if (!several || !(error instanceof BasePredatesRecipeException)) throw error;
-            this.logger.log({ message: 'Runtime: the base predates this environment recipe; its Run is skipped', context: RequestPullRequestRunUseCase.name, metadata: { environmentId } });
-            return undefined;
+            if (!several || !(error instanceof BasePredatesRecipeException || error instanceof BaseEnvironmentChangedException)) throw error;
+            this.logger.log({ message: `Runtime: ${error.message}; this environment's Run is skipped`, context: RequestPullRequestRunUseCase.name, metadata: { environmentId } });
+            return error;
         }
     }
 }

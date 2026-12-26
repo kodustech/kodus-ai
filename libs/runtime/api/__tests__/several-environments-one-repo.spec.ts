@@ -5,7 +5,7 @@ import { suiteCheckNameOf } from '@libs/runtime-publish/domain/render-suite-chec
 import { InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
 
 import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
-import { RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
+import { BaseEnvironmentChangedException, RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { RuntimePullRequestTriggerUseCase } from '../application/use-cases/pull-request-trigger.use-case';
 import { deterministicUuid } from '../domain/deterministic-id';
@@ -125,7 +125,7 @@ async function world(files: Array<{ path: string; patch?: string }>, envs?: Prod
             .filter((r) => r.payload.event_name === 'runtime.run.requested')
             .map((r) => RuntimeRunRequestedSchema.parse(strip(r.payload.payload)))
             .map((r) => r.environment.environmentId);
-    return { useCase, requested, targets, git, pool, replies };
+    return { useCase, requested, targets, git, pool, replies, builder };
 }
 
 const event = (patch: Partial<RuntimePullRequestObserved> = {}): RuntimePullRequestObserved => ({
@@ -144,6 +144,32 @@ const event = (patch: Partial<RuntimePullRequestObserved> = {}): RuntimePullRequ
 const comment = (patch: Partial<RuntimePullRequestObserved> = {}) => event({ event: 'comment', commentId: 'c-1', commenter: { id: 'u-1', login: 'dev' }, ...patch });
 
 describe('several environments of one repository', () => {
+    describe("an automatic event where one environment's compose files moved on the base", () => {
+        /** A PR in the legacy and mobile scopes; the mobile environment's base moved its compose file (legacy is listed first). */
+        const pushed = async (settingUp: string[]) => {
+            const w = await world([{ path: 'legacy/app/a.ts' }, { path: 'apps/mobile/b.tsx' }], undefined, settingUp);
+            const build = w.builder.build.bind(w.builder);
+            jest.spyOn(w.builder, 'build').mockImplementation(async (input) => {
+                if (input.env.environmentId === 'env-mobile') throw new BaseEnvironmentChangedException('.kodus/runtime/compose.yml');
+                return build(input);
+            });
+            await w.useCase.execute(event({ event: 'synchronize' }));
+            return w;
+        };
+
+        it('is answered when no environment ran, even when another one skipped first for its own reason', async () => {
+            const w = await pushed(['env-legacy']);
+            expect(w.requested()).toEqual([]);
+            expect(w.replies.answer.mock.calls.map(([r]) => r)).toEqual([expect.objectContaining({ reason: 'base_environment_changed', changedFile: '.kodus/runtime/compose.yml', oncePerPullRequest: true })]);
+        });
+
+        it('is not answered when another environment ran: the PR has its Proof, and "did not run" would be wrong', async () => {
+            const w = await pushed([]);
+            expect(w.requested()).toEqual(['env-legacy']);
+            expect(w.replies.answer).not.toHaveBeenCalled();
+        });
+    });
+
     it('a PR runs only the environments whose scope it touches, each with its own Run id', async () => {
         const w = await world([{ path: 'legacy/app/dashboard/src/orders.vue' }]);
         expect(await w.useCase.execute(event())).toMatchObject({
