@@ -1,6 +1,7 @@
 import { RUNTIME_CONTROL_ROUTING_KEY } from '@libs/runtime/run';
 
-import { decideBudget, setupBudgetLimits, startOfUtcDay, withOrgBudget } from '../domain/budget';
+import { decideBudget, orgDayBudgetMax, setupBudgetLimits, startOfUtcDay, withOrgBudget } from '../domain/budget';
+import { forkDayLimit } from '../domain/fork-policy';
 import { loadRuntimeApiConfig } from '../infrastructure/runtime-api.config';
 import {
     CELL_TOKEN_TTL_MS,
@@ -159,6 +160,52 @@ describe('Budget', () => {
         expect(decideBudget({ run: 40, pullRequest: 0, orgToday: 0 }, limits, 50)).toEqual({ allowed: true, remaining: 10 });
         expect(decideBudget({ run: 50, pullRequest: 0, orgToday: 0 }, limits, 500)).toEqual({ allowed: true, remaining: 50 });
         expect(startOfUtcDay(new Date('2026-10-29T23:59:00-03:00')).toISOString()).toBe('2026-10-30T00:00:00.000Z');
+    });
+
+    describe("the org's own daily budget (Settings)", () => {
+        // The deployment's day default, and the most an org may set (the operator's maximum).
+        const deployment = { ...limits, perOrgPerDay: 5_000_000, maxOrgPerDay: 25_000_000 };
+
+        it('applies a value above the default, up to the maximum', () => {
+            expect(withOrgBudget(deployment, 25_000_000).perOrgPerDay).toBe(25_000_000);
+            expect(withOrgBudget(deployment, 12_000_000).perOrgPerDay).toBe(12_000_000);
+        });
+
+        it('applies a value below the default', () => {
+            expect(withOrgBudget(deployment, 3_000_000).perOrgPerDay).toBe(3_000_000);
+        });
+
+        it('applies the default when the org set none', () => {
+            for (const none of [null, undefined, 0]) expect(withOrgBudget(deployment, none).perOrgPerDay).toBe(5_000_000);
+        });
+
+        it("never goes above the operator's maximum, also for a value stored before it existed", () => {
+            expect(withOrgBudget(deployment, 1_000_000_000_000).perOrgPerDay).toBe(25_000_000);
+            expect(orgDayBudgetMax(deployment)).toBe(25_000_000);
+        });
+
+        it('without a maximum, an org may only lower the default (what every deployment had before)', () => {
+            const plain = { ...limits, perOrgPerDay: 5_000_000 };
+            expect(orgDayBudgetMax(plain)).toBe(5_000_000);
+            expect(withOrgBudget(plain, 25_000_000).perOrgPerDay).toBe(5_000_000);
+            // A maximum below the default cannot make the default unreachable.
+            expect(orgDayBudgetMax({ ...plain, maxOrgPerDay: 1_000 })).toBe(5_000_000);
+        });
+
+        it("keeps the fork share a quarter of the org's day that applies, bounded by the maximum", () => {
+            expect(forkDayLimit(withOrgBudget(deployment, 25_000_000))).toBe(6_250_000);
+            expect(forkDayLimit(withOrgBudget(deployment, 1_000_000_000_000))).toBe(6_250_000);
+            expect(forkDayLimit(withOrgBudget(deployment, null))).toBe(1_250_000);
+            // A deployment's fork share stays the ceiling, and never above the org's day.
+            expect(forkDayLimit(withOrgBudget({ ...deployment, perForkPerDay: 2_000_000 }, 25_000_000))).toBe(2_000_000);
+            expect(forkDayLimit(withOrgBudget({ ...deployment, perForkPerDay: 2_000_000 }, 1_000_000))).toBe(1_000_000);
+        });
+
+        it('reads the maximum from API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX; unset, it is the day default', () => {
+            expect(loadRuntimeApiConfig({}).llmBudget).toMatchObject({ perOrgPerDay: 5_000_000, maxOrgPerDay: 5_000_000 });
+            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX: '25000000' }).llmBudget.maxOrgPerDay).toBe(25_000_000);
+            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '8000000' }).llmBudget.maxOrgPerDay).toBe(8_000_000);
+        });
     });
 
     it('gives a setup its own ceiling, above a Run ceiling, and no per-PR limit', () => {

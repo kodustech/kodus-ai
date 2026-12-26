@@ -1060,6 +1060,8 @@ describe('Runtime settings', () => {
         const s = await setup();
         expect(await s.readSettings.execute({ user: contributor })).toEqual({
             tokenBudgetPerDay: null,
+            tokenBudgetPerDayDefault: 10_000,
+            tokenBudgetPerDayMax: 10_000,
             exercisedLinesThresholdPercent: null,
             exercisedLinesThresholdDefaultPercent: 50,
             machineUsdPerHostHour: null,
@@ -1080,6 +1082,19 @@ describe('Runtime settings', () => {
         }
         await expect(s.updateOrg.execute({ user: owner, body: {} })).rejects.toBeInstanceOf(BadRequestException);
         expect(s.settings.budgets.get(OTHER_ORG)).toBeUndefined();
+    });
+
+    it("PATCH takes a budget above the default up to the operator's maximum, and refuses one above it by name", async () => {
+        const s = await setup(config({ llmBudget: { ...config().llmBudget, maxOrgPerDay: 25_000 } }));
+        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 25_000 } })).toMatchObject({
+            tokenBudgetPerDay: 25_000,
+            tokenBudgetPerDayDefault: 10_000,
+            tokenBudgetPerDayMax: 25_000,
+        });
+        const refused = s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 25_001 } });
+        await expect(refused).rejects.toBeInstanceOf(BadRequestException);
+        await expect(refused).rejects.toThrow('tokenBudgetPerDay must be a whole number from 1 to 25000, or null for the default (10000)');
+        expect(s.settings.budgets.get(ORG)).toBe(25_000);
     });
 
     it("shows the deployment's exercised-lines threshold as the default when the org set none", async () => {

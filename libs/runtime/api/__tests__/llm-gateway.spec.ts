@@ -169,6 +169,23 @@ describe('Runtime LLM gateway', () => {
         await expect(higher.execute({ authorization: tokenFor(r), body: body(r.runId) })).resolves.toBeDefined();
     });
 
+    it("applies the org's own daily budget above the gateway's default, up to the operator's maximum", async () => {
+        const usage = new InMemoryLlmUsage();
+        // The org already spent the gateway's whole default (10,000) today.
+        await usage.record({ runId: 'x', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 10_000, outputTokens: 0, at: NOW });
+        const r = run({ state: 'testing' });
+        const cfg = config({ llmBudget: { ...config().llmBudget, maxOrgPerDay: 30_000 } });
+        const raised = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), cfg, clock, { getOrganization: async () => ({ tokenBudgetPerDay: 20_000 }) });
+        await expect(raised.execute({ authorization: tokenFor(r), body: body(r.runId) })).resolves.toBeDefined();
+
+        // Unset, the default applies; above the maximum (a value stored before it), the maximum does.
+        const unset = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), cfg, clock, { getOrganization: async () => ({ tokenBudgetPerDay: null }) });
+        await expect(unset.execute({ authorization: tokenFor(r), body: body(r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 10_000 } });
+        await usage.record({ runId: 'y', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 30_000, outputTokens: 0, at: NOW });
+        const above = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), cfg, clock, { getOrganization: async () => ({ tokenBudgetPerDay: 1_000_000_000_000 }) });
+        await expect(above.execute({ authorization: tokenFor(r), body: body(r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 30_000 } });
+    });
+
     it('S-47: parallel calls reserve before the provider, so together they never pass the Run budget', async () => {
         const r = run({ state: 'testing' });
         const usage = new InMemoryLlmUsage();
