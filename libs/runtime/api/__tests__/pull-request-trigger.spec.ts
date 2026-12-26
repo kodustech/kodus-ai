@@ -715,6 +715,16 @@ describe('Runtime PR trigger (PR 2)', () => {
                 expect(platform.comments).toHaveLength(1);
             });
 
+            it('a push whose answer cannot be posted (a locked conversation) is logged and goes on: no retry, and Proof Flows still asked', async () => {
+                const platform = fakePlatform();
+                platform.state.refuseComments = true;
+                const suiteCi = { onPullRequest: jest.fn(async () => undefined) };
+                const s = await setup({ platform, suiteCi, settings: [rules({ runOnNewPushes: true })], runs: [run({ state: 'no_regressions', headSha: SHA })], recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: { headSha: NEW_SHA, baseSha: BASE_SHA, baseBranch: 'main', fork: false, state: 'open' } });
+                expect(await s.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+                expect(platform.comments).toHaveLength(0);
+                expect(suiteCi.onPullRequest).toHaveBeenCalledTimes(1);
+            });
+
             it.each([
                 ['the diff was cut and the provider gives no count', { truncated: true }],
                 ['the provider counts more changed files than the list holds', { changedFilesCount: 2 }],

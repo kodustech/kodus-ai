@@ -311,14 +311,16 @@ export class RuntimePullRequestTriggerUseCase {
      * The answer on the PR to an automatic event (a push, an open) that the repository's rules would have run but whose
      * base moved the environment: without it the PR silently gets no Proof. Only that reason is answered (every other
      * automatic skip is the repository's own choice, or one a comment answers), and once per PR, not on every push.
-     * Nobody asked, so no permission is checked: the repository's rules chose to run.
+     * Nobody asked, so no permission is checked: the repository's rules chose to run. A post that fails is logged and the
+     * event goes on: a PR that can never take it (a locked conversation, no permission) must not send every push to the
+     * dead-letter queue, nor skip Proof Flows for it.
      */
-    private async answerSkippedAutomatic(ev: RuntimePullRequestObserved, outcome: TriggerOutcome, facts: DecisionFacts): Promise<SkippedTriggerReplyOutcome['outcome'] | undefined> {
+    private async answerSkippedAutomatic(ev: RuntimePullRequestObserved, outcome: TriggerOutcome, facts: DecisionFacts): Promise<SkippedTriggerReplyOutcome['outcome'] | 'not_posted' | undefined> {
         if (!this.skipReplies || ev.event === 'closed') return undefined;
         const skipped = answeredSkipOf(outcome);
         if (skipped?.reason !== 'base_environment_changed') return undefined;
-        return (
-            await this.skipReplies.answer({
+        try {
+            const answered = await this.skipReplies.answer({
                 organizationId: ev.organizationId,
                 teamId: (facts.orgTeam ?? { teamId: ev.teamId }).teamId,
                 repositoryId: ev.repository.id,
@@ -328,8 +330,17 @@ export class RuntimePullRequestTriggerUseCase {
                 oncePerPullRequest: true,
                 ...(facts.head?.baseBranch ? { baseBranch: facts.head.baseBranch } : {}),
                 ...(skipped.changedFile ? { changedFile: skipped.changedFile } : {}),
-            })
-        ).outcome;
+            });
+            return answered.outcome;
+        } catch (error) {
+            this.logger.warn({
+                message: 'Runtime trigger: the answer to a skipped automatic event was not posted; the event goes on',
+                context: RuntimePullRequestTriggerUseCase.name,
+                error: error instanceof Error ? error : undefined,
+                metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, reason: skipped.reason },
+            });
+            return 'not_posted';
+        }
     }
 
     /**
