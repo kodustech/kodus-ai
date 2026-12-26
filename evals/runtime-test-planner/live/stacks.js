@@ -29,11 +29,12 @@ async function checkout(repo, dir, sha) {
     await git(repo, 'worktree', 'add', '-q', '--detach', dir, sha);
 }
 
-/** The head side: the base with the patch applied and committed locally; its sha. */
-async function headOf(repo, dir, baseSha, patchFile) {
+/** The head side: the base with the case's patches applied and committed locally (one commit); its sha. */
+async function headOf(repo, dir, baseSha, patchFiles) {
+    const files = [].concat(patchFiles);
     await checkout(repo, dir, baseSha);
-    await git(dir, 'apply', '--index', patchFile);
-    await git(dir, '-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-q', '-m', `eval case ${path.basename(patchFile)}`);
+    for (const f of files) await git(dir, 'apply', '--index', f);
+    await git(dir, '-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-q', '-m', `eval case ${files.map((f) => path.basename(f)).join(' ')}`);
     return git(dir, 'rev-parse', 'HEAD');
 }
 

@@ -5,7 +5,7 @@
 // on both sides. It answers what run.js cannot (run.js drives the rounds
 // planner on recorded machine answers): does a planner change sign in, send
 // probes, catch the known bug and keep quiet on the clean change, at what
-// tokens and steps.
+// tokens and steps, and did the mechanisms the change touches act at all.
 //
 // Production code runs unchanged: RuntimeAgent.plan (its liveBase), the
 // worker's WorkerRunPlanClient and the product's model-turn gateway (as
@@ -14,14 +14,23 @@
 // machines (live/local-env.js: docker compose here, not the cell) and the
 // org's model route.
 //
-//   node evals/runtime-test-planner/live.js --model=<id> --load-env [--cases=a,b] [--repo=<kodus-ai clone>]
-//        [--work=/tmp/kodus-live] [--output=<result.json>] [--keep]
+// Planners: `--planners=<name>@<sha>,...` plans each case with the planner
+// code of each commit. Each gets a checkout under <work>/planners/<name> with
+// this eval directory and evals/shared copied over it, and plans in a child
+// process run from that checkout (--plan-child), against the stacks this
+// process booted. The replay and the gate always run here, on this checkout's
+// code, so every planner is judged the same way. Without --planners the
+// planner is this checkout's (`current`).
+//
+//   node evals/runtime-test-planner/live.js --model=<id> --load-env [--planners=main@<sha>,b@<sha>] [--repeats=5]
+//        [--groups=blind,full] [--cases=a,b] [--repo=<kodus-ai clone>] [--work=/tmp/kodus-live] [--output=<result.json>] [--keep]
 //   node evals/runtime-test-planner/live.js --plan-from=live/plans.json   (no model: a fixed plan per case)
 //
 // Exit: 0 measured, 2 did not measure (evals/README.md).
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const { AsyncLocalStorage } = require('async_hooks');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -29,23 +38,31 @@ const args = Object.fromEntries(process.argv.slice(2).map((a) => {
     const m = a.match(/^--([^=]+)(?:=(.*))?$/);
     return m ? [m[1], m[2] ?? true] : [a, true];
 }));
+const CHILD = args['plan-child'] ? JSON.parse(fs.readFileSync(args['plan-child'], 'utf8')) : undefined;
 const LIVE = require('./live/cases.json');
-const MODEL = args.model || 'deepseek-v4-flash@fireworks';
-const SCRIPTED = args['plan-from'] ? JSON.parse(fs.readFileSync(path.resolve(__dirname, args['plan-from']), 'utf8')) : undefined;
+const MODEL = CHILD?.model ?? (args.model || 'deepseek-v4-flash@fireworks');
+const PLAN_FROM = CHILD ? CHILD.planFrom : args['plan-from'] ? path.resolve(__dirname, args['plan-from']) : undefined;
+const SCRIPTED = PLAN_FROM ? JSON.parse(fs.readFileSync(PLAN_FROM, 'utf8')) : undefined;
 const wanted = args.cases ? String(args.cases).split(',') : undefined;
 const CASES = LIVE.cases.filter((c) => !wanted || wanted.includes(c.id));
-const REPO = path.resolve(args.repo || ROOT);
+const REPO = path.resolve(CHILD?.repo ?? args.repo ?? ROOT);
 const WORK = path.resolve(args.work || '/tmp/kodus-live');
+const REPEATS = Math.max(1, Number(args.repeats ?? 1));
+/** `blind`: each case on its own notes variant (cases.json `notes`); `full`: every case on the notes unchanged. */
+const GROUPS = String(args.groups ?? 'blind').split(',');
 
-require('./environment').prepareEnvironment({ root: ROOT, loadEnv: args['load-env'] === true });
+require('./environment').prepareEnvironment({ root: ROOT, loadEnv: CHILD ? CHILD.loadEnv : args['load-env'] === true });
 if (!process.env.API_CRYPTO_KEY) process.env.API_CRYPTO_KEY = crypto.randomBytes(32).toString('hex');
 process.env.API_LOG_LEVEL = process.env.EVAL_LOG_LEVEL || 'warn';
 
 const { orgRouteOrExit, evalPermissionService, EVAL_ORG } = require('../shared/model-route');
 const { countTokens, tokensUsed } = require('../shared/eval-kit');
 const { gitSource, codeManagementOver } = require('./sources');
-const { LocalComposeEnv, PINNED_IMAGE_ID, useRouteShape } = require('./live/local-env');
+const { LocalComposeEnv, PINNED_IMAGE_ID, runCommand, useRouteShape } = require('./live/local-env');
 const { headOf, checkout, bootSide, downSide } = require('./live/stacks');
+const { notesVariant, NOTES_PATH, VARIANTS } = require('./live/notes');
+const { outcome, summarize } = require('./live/scoring');
+const mech = require('./live/mechanisms');
 
 const engine = (p) => require(path.join(ROOT, p));
 const { createPlannerClient, MemoryReceipts } = require('./planner-host.ts');
@@ -66,6 +83,11 @@ const { parseRecipe } = engine('libs/runtime/protocol/recipe.ts');
 const { RuntimeAgent } = engine('apps/runtime/src/worker/agent/runtime-agent.ts');
 const { replayProbe } = engine('apps/runtime/src/worker/run/replay.ts');
 useRouteShape(routeShapeOf);
+
+/** The Run's own limit: production hands the planner this deadline and the Run's signal (agentPlanInput). */
+const { RUN_TIMEOUT_MS } = engine('apps/runtime/src/worker/run/run-orchestrator.ts');
+/** Past the deadline, the child that did not stop is killed: the run is a planner failure. */
+const CHILD_GRACE_MS = 3 * 60_000;
 
 const SEAL_KEY = crypto.randomBytes(32);
 const CONFIG = loadRuntimeApiConfig({ API_RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'), API_RUNTIME_SECRET_SEAL_KEY: SEAL_KEY.toString('hex') });
@@ -97,40 +119,66 @@ class MemoryBudget {
     }
 }
 
-// The planner's tool calls, noted by wrapping each tool's execute (run.js traced): never replaced.
+// The planner's tool calls and runs, noted by wrapping the production runner (run.js traced): never replaced.
 const traceScope = new AsyncLocalStorage();
 global.__EVAL_CASE_ALS = global.__EVAL_CASE_ALS || new AsyncLocalStorage();
 const runAgent = AiSdkAgentRunner.prototype.run;
-AiSdkAgentRunner.prototype.run = function (spec, input, ctx) {
+AiSdkAgentRunner.prototype.run = async function (spec, input, ctx) {
     const trace = traceScope.getStore();
     for (const tool of spec.tools.list()) {
         const execute = tool.execute;
         tool.execute = async (...a) => {
             const out = await execute.apply(tool, a);
-            trace?.tools.push({ name: tool.name, error: !!out?.isError });
+            if (trace) {
+                trace.tools.push({ name: tool.name, error: !!out?.isError });
+                mech.onToolCall(trace.counters, a[0], out);
+            }
             return out;
         };
     }
-    return runAgent.call(this, spec, input, ctx);
+    const result = await runAgent.call(this, spec, input, ctx);
+    if (trace) mech.onRunnerResult(trace.counters, spec, result);
+    return result;
 };
 
-/** The plan: production's live planner on the base side, or the case's fixed plan (--plan-from). */
-async function planOn(env, c, sides, deps) {
+function modelDeps() {
+    const route = orgRouteOrExit(MODEL);
+    countTokens();
+    const slots = permissionSlotResolver(evalPermissionService(route.storedConfig));
+    const factory = new ByokRuntimeAgentRunnerFactory(slots);
+    return {
+        projections: new InMemoryRunProjectionStore(),
+        budget: new MemoryBudget(),
+        provider: new ByokRuntimeLlmProvider(slots),
+        modelTurnProvider: new ByokRuntimeModelTurnProvider(slots),
+        secrets: new SealedSecretOpener(SEAL_KEY),
+        canaries: new HmacCanaryVault(canaryKeyFrom(SEAL_KEY)),
+        runners: { forOrganization: (orgTeam) => factory.forOrganization(orgTeam) },
+    };
+}
+
+/**
+ * The plan of one run, in the child (--plan-child): production's live planner
+ * on the base side, or the case's fixed plan. Never throws: a planner that
+ * fails answers `failed`, which scores as a miss.
+ */
+async function planOn(env, job, deps) {
     const runId = crypto.randomUUID();
     const orgTeam = { organizationId: EVAL_ORG.organizationId, teamId: EVAL_ORG.teamId };
-    const repositoryId = `eval-live-${c.id}`;
+    const repositoryId = `eval-live-${job.caseId}`;
     const repositoryName = 'eval/kodus-ai';
     const prNumber = 1;
-    const shas = { base: LIVE.baseSha, head: sides.headSha, baseRef: LIVE.baseSha, headRef: sides.headSha };
-    const source = gitSource(REPO, LIVE.baseSha, sides.headSha);
+    const shas = { base: job.baseSha, head: job.headSha, baseRef: job.baseSha, headRef: job.headSha };
+    const source = gitSource(REPO, job.baseSha, job.headSha);
     const git = new CodeManagementRuntimeGitAdapter(codeManagementOver(source, shas));
     const diff = diffForRun(await git.getPullRequestDiff({ ...orgTeam, repositoryId, repositoryName, prNumber, headSha: shas.head })).diff;
     const entryPoints = extractEntryPoints(diff.map((d) => ({ path: d.path, patch: d.patch, content: d.content }))).filter((e) => e.kind !== 'dependency_surface');
-    const trace = { tools: [], answers: [] };
+    const trace = { tools: [], answers: [], counters: mech.newCounters() };
+    const base = { runId, entryPoints: entryPoints.length, diffChars: diff.reduce((n, d) => n + (d.patch ?? '').length, 0), trace };
     if (SCRIPTED) {
-        const plan = SCRIPTED[c.id];
-        if (!plan) throw new Error(`no fixed plan for ${c.id} in ${args['plan-from']}`);
-        return { runId, plan: { probes: plan.probes, cannotProve: plan.cannotProve ?? [] }, entryPoints, trace, use: { in: 0, out: 0 }, budgetSpent: 0, ms: 0 };
+        const plan = SCRIPTED[job.caseId];
+        if (!plan) return { ...base, failed: `no fixed plan for ${job.caseId}`, use: { in: 0, out: 0 }, budgetSpent: 0, ms: 0 };
+        return { ...base, plan: { probes: plan.probes, cannotProve: plan.cannotProve ?? [] }, use: { in: 0, out: 0 }, budgetSpent: 0, ms: 0 };
     }
     const now = clock();
     await deps.projections.upsert(runId, {
@@ -146,13 +194,16 @@ async function planOn(env, c, sides, deps) {
         secrets: deps.secrets, canaries: deps.canaries,
         // The worker hands its client the Run's limit (runtime-worker.module.ts); the API's is the same here.
         maxTokensPerRun: CONFIG.llmBudget.perRun,
+        // The worker's own log lines: the second reader's skip and failure reasons come from them.
+        log: { info: (fields) => mech.onLogLine(trace.counters, fields) },
     });
     // `live`: the worker's planner works on the base machine in one conversation (runtime-agent.ts liveBase).
     const planner = {
         live: true,
         plan: async (call) => {
             const out = await client.plan(call);
-            trace.answers.push({ status: out.status, steps: out.steps ?? null });
+            trace.answers.push({ status: out.status, steps: out.steps ?? null, ...(out.status === 'no_plan' ? { reason: String(out.reason ?? '').slice(0, 200) } : {}) });
+            mech.onAnswer(trace.counters, out);
             return out;
         },
     };
@@ -166,20 +217,71 @@ async function planOn(env, c, sides, deps) {
     const agent = new RuntimeAgent(llm, env, planner);
     const use = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, byTask: {} };
     const started = Date.now();
-    const plan = await global.__EVAL_CASE_ALS.run(use, () =>
-        traceScope.run(trace, () =>
-            agent.plan({
-                runId, attempt: 1, organizationId: orgTeam.organizationId, runToken,
-                entryPoints,
-                diffSummary: diff.map((d) => `--- ${d.path}\n${d.patch}`).join('\n'),
-                files: diff.flatMap((d) => (d.content ? [{ path: d.path, content: d.content }] : [])),
-                howItRuns: { recipePath: '.kodus/workspace.runtime.yaml', recipe: sides.recipeText },
-                baseClaimId: 'base',
-                targets: sides.targets,
-            }),
-        ),
-    );
-    return { runId, plan, entryPoints, trace, use, ms: Date.now() - started, budgetSpent: deps.budget.sum(deps.budget.rows.filter((r) => r.runId === runId)) };
+    // As agentPlanInput (run-orchestrator.ts): the Run's signal, and the deadline the planner's retries stop short of.
+    // The clock starts at the plan, not at the Run's room as in production, where the boot has used part of it.
+    const deadline = started + RUN_TIMEOUT_MS;
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(new Error('the Run’s 45 minutes ended')), RUN_TIMEOUT_MS);
+    let plan;
+    let failed;
+    try {
+        plan = await global.__EVAL_CASE_ALS.run(use, () =>
+            traceScope.run(trace, () =>
+                agent.plan({
+                    signal: abort.signal, deadline,
+                    runId, attempt: 1, organizationId: orgTeam.organizationId, runToken,
+                    entryPoints,
+                    diffSummary: diff.map((d) => `--- ${d.path}\n${d.patch}`).join('\n'),
+                    files: diff.flatMap((d) => (d.content ? [{ path: d.path, content: d.content }] : [])),
+                    howItRuns: { recipePath: '.kodus/workspace.runtime.yaml', recipe: job.recipeText },
+                    baseClaimId: 'base',
+                    targets: job.targets,
+                }),
+            ),
+        );
+        if (abort.signal.aborted) failed = 'deadline';
+        else if (trace.counters.noPlan && !plan.probes.length) failed = `no_plan: ${trace.answers.find((a) => a.status === 'no_plan')?.reason ?? ''}`;
+    } catch (error) {
+        failed = abort.signal.aborted ? 'deadline' : `error: ${String(error?.message ?? error).slice(0, 300)}`;
+    } finally {
+        clearTimeout(timer);
+    }
+    if (plan) mech.onFinalPlan(trace.counters, plan);
+    return {
+        ...base,
+        ...(plan ? { plan: { probes: plan.probes, cannotProve: plan.cannotProve } } : {}),
+        ...(failed ? { failed } : {}),
+        use, ms: Date.now() - started,
+        budgetSpent: deps.budget.sum(deps.budget.rows.filter((r) => r.runId === runId)),
+    };
+}
+
+/** The child: plans one run against the stacks the driver booted, and writes what it got. */
+async function planChild(job) {
+    const env = new LocalComposeEnv(job.stacks, { log });
+    env.phase = 'plan';
+    const out = await planOn(env, job, SCRIPTED ? {} : modelDeps());
+    fs.writeFileSync(job.out, JSON.stringify({ ...out, sent: env.sent, tokens: SCRIPTED ? null : tokensUsed() }));
+    return 0;
+}
+
+/** Runs the child of one planner; a child that dies or outlives the deadline is a planner failure. */
+function runChild(planner, job) {
+    const dir = path.join(WORK, 'jobs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${job.caseId}-${job.group}-${planner.name}-${job.repeat}.json`);
+    job.out = `${file}.out`;
+    fs.rmSync(job.out, { force: true });
+    fs.writeFileSync(file, JSON.stringify(job));
+    return new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(planner.dir, 'evals', 'runtime-test-planner', 'live.js'), `--plan-child=${file}`], { cwd: planner.dir, stdio: ['ignore', 'inherit', 'inherit'], env: process.env });
+        const kill = setTimeout(() => child.kill('SIGKILL'), RUN_TIMEOUT_MS + CHILD_GRACE_MS);
+        child.on('exit', (code, signal) => {
+            clearTimeout(kill);
+            if (fs.existsSync(job.out)) return resolve(JSON.parse(fs.readFileSync(job.out, 'utf8')));
+            resolve({ failed: signal === 'SIGKILL' ? 'deadline (killed)' : `planner process exited ${code ?? signal}`, trace: { tools: [], answers: [], counters: mech.newCounters() }, sent: [], use: { in: 0, out: 0 }, budgetSpent: 0 });
+        });
+    });
 }
 
 /** Each planned probe on both sides, as the Run replays it: its gate decision. */
@@ -203,118 +305,177 @@ async function replayAll(env, runId, plan) {
             entryPoint: p.entryPoint, method: p.probe.spec.method, path: p.probe.spec.path,
             verdict: r.decision.verdict, reason: r.decision.reason,
             ...(r.statusChange ? { statusChange: r.statusChange } : {}),
-            ...(r.responseDiff ? { differs: Object.keys(r.responseDiff).slice(0, 8) } : {}),
+            ...(r.responseDiff ? { fields: r.responseDiff.fields.map((f) => f.path).slice(0, 20) } : {}),
             ...(r.unreachable ? { unreachable: r.unreachable } : {}),
         });
     }
     return out;
 }
 
-/** What the case measures: signed in, probes sent, bug caught, false finding, tokens, steps. */
-function score(c, planned, played, sent) {
-    const signIn = sent.filter((s) => s.method === 'POST' && /\/auth\/login\b/.test(s.path));
-    const findings = played.filter((p) => p.verdict === 'finding');
-    return {
-        signedIn: signIn.some((s) => s.side === 'base' && s.status >= 200 && s.status < 300),
-        probesPlanned: planned.plan.probes.length,
-        requestsSent: { rehearsal: sent.filter((s) => s.phase === 'plan').length, replay: sent.filter((s) => s.phase === 'replay').length },
-        bugCaught: c.acts ? findings.length > 0 : null,
-        falseFinding: c.acts ? null : findings.length > 0,
-        findings: findings.length,
-        tokens: { budget: planned.budgetSpent, in: planned.use.in, out: planned.use.out },
-        steps: planned.trace.answers.map((a) => a.steps),
-        toolCalls: planned.trace.tools.length,
-    };
+/** A checkout per planner, with this eval directory and evals/shared over it; `current` is this checkout. */
+async function preparePlanners() {
+    if (!args.planners) return [{ name: 'current', sha: null, dir: ROOT }];
+    const out = [];
+    for (const item of String(args.planners).split(',')) {
+        const [name, sha] = item.split('@');
+        if (!name || !sha) throw new Error(`--planners: ${item} is not <name>@<sha>`);
+        if (sha === 'current') {
+            out.push({ name, sha: null, dir: ROOT });
+            continue;
+        }
+        const dir = path.join(WORK, 'planners', name);
+        await checkout(REPO, dir, sha);
+        for (const sub of ['evals/runtime-test-planner', 'evals/shared']) {
+            fs.rmSync(path.join(dir, sub), { recursive: true, force: true });
+            fs.cpSync(path.join(ROOT, sub), path.join(dir, sub), { recursive: true });
+        }
+        if (!fs.existsSync(path.join(dir, 'node_modules'))) fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
+        // Gitignored, and loaded by every engine module (libs/ee/configs/environment/index.ts).
+        const eeEnv = 'libs/ee/configs/environment/environment.ts';
+        if (!fs.existsSync(path.join(dir, eeEnv))) fs.copyFileSync(path.join(ROOT, eeEnv), path.join(dir, eeEnv));
+        const resolved = (await runCommand('git', ['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim();
+        out.push({ name, sha: resolved, dir });
+    }
+    return out;
 }
 
-async function runCase(c, deps) {
-    const started = Date.now();
+/** The base a case runs on: LIVE.baseSha, with the notes of `variant` committed on top (a local commit, never pushed). */
+async function notesBase(dir, variant) {
+    await checkout(REPO, dir, LIVE.baseSha);
+    if (variant === 'full') return LIVE.baseSha;
+    const file = path.join(dir, NOTES_PATH);
+    fs.writeFileSync(file, notesVariant(fs.readFileSync(file, 'utf8'), variant));
+    const git = async (...a) => {
+        const r = await runCommand('git', ['-C', dir, ...a]);
+        if (r.code !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr.slice(-300)}`);
+        return r.stdout.trim();
+    };
+    await git('add', NOTES_PATH);
+    await git('-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-q', '-m', `eval notes ${variant}`);
+    return git('rev-parse', 'HEAD');
+}
+
+/** Every planner and repeat of one case in one group, on one boot of its two sides. */
+async function runCase(c, group, planners) {
+    const variant = group === 'full' ? 'full' : c.notes ?? 'full';
+    if (!VARIANTS.includes(variant)) throw new Error(`${c.id}: unknown notes ${variant}`);
     const baseDir = path.join(WORK, 'base');
     const prDir = path.join(WORK, 'pr');
-    await checkout(REPO, baseDir, LIVE.baseSha);
-    const headSha = await headOf(REPO, prDir, LIVE.baseSha, path.join(__dirname, 'live', 'patches', c.patch));
-    const base = await bootSide({ project: 'kodus-live-base', dir: baseDir, parseRecipe, log });
-    const pr = await bootSide({ project: 'kodus-live-pr', dir: prDir, parseRecipe, log });
+    const rows = [];
+    const row = (planner, repeat, extra) => ({ case: c.id, group, notes: variant, planner: planner.name, repeat, acts: c.acts, ...extra });
+    let base;
+    let pr;
+    let baseSha;
+    let headSha;
+    try {
+        baseSha = await notesBase(baseDir, variant);
+        headSha = await headOf(REPO, prDir, baseSha, (c.patches ?? [c.patch]).map((p) => path.join(__dirname, 'live', 'patches', p)));
+        base = await bootSide({ project: 'kodus-live-base', dir: baseDir, parseRecipe, log });
+        pr = await bootSide({ project: 'kodus-live-pr', dir: prDir, parseRecipe, log });
+    } catch (error) {
+        const why = String(error?.message ?? error).slice(0, 600);
+        console.error(`  ${c.id} (${group}): did not boot: ${why}`);
+        for (let repeat = 1; repeat <= REPEATS; repeat++) for (const p of planners) rows.push(row(p, repeat, { bootFailure: why }));
+        if (!args.keep) await Promise.all([base, pr].filter(Boolean).map((s) => downSide(s.stack)));
+        return rows;
+    }
     const env = new LocalComposeEnv({ base: base.stack, pr: pr.stack }, { log });
     try {
-        // As the cell keeps it at the first ready (data.reset: snapshot): every reset of a round comes back here.
+        // As the cell keeps it at the first ready (data.reset: snapshot): every reset comes back here.
         await Promise.all([env.snapshot('base'), env.snapshot('pr')]);
-        const planned = await planOn(env, c, { headSha, recipeText: base.recipeText, targets: base.targets }, deps);
-        const played = await replayAll(env, planned.runId, planned.plan);
-        const s = score(c, planned, played, env.sent);
-        log(`${c.id}: signedIn=${s.signedIn} planned=${s.probesPlanned} sent=${s.requestsSent.rehearsal}+${s.requestsSent.replay} ${c.acts ? `bugCaught=${s.bugCaught}` : `falseFinding=${s.falseFinding}`} budget=${s.tokens.budget} steps=${s.steps.join('/')} ${Math.round((Date.now() - started) / 1000)} s`);
-        return {
-            id: c.id, acts: c.acts, ...s,
-            plan: planned.plan.probes.map((p) => ({ entryPoint: p.entryPoint, method: p.probe.spec.method, path: p.probe.spec.path, given: (p.given ?? []).map((g) => `${g.method} ${g.path}`) })),
-            cannotProve: planned.plan.cannotProve,
-            played, sent: env.sent.map(({ body: _b, ...s2 }) => s2), ms: Date.now() - started,
-        };
+        let first = true;
+        for (let repeat = 1; repeat <= REPEATS; repeat++) {
+            for (const planner of planners) {
+                const started = Date.now();
+                // Each run plans on a base as the Run gets it: fresh from the snapshot.
+                if (!first) await Promise.all([env.reset('base'), env.reset('pr')]);
+                first = false;
+                env.sent = [];
+                env.phase = 'plan';
+                const planned = await runChild(planner, {
+                    caseId: c.id, group, repeat, repo: REPO, baseSha, headSha, model: MODEL, loadEnv: args['load-env'] === true, planFrom: PLAN_FROM,
+                    stacks: env.sides, recipeText: base.recipeText, targets: base.targets,
+                });
+                let played = [];
+                if (planned.plan) {
+                    try {
+                        played = await replayAll(env, planned.runId, planned.plan);
+                    } catch (error) {
+                        planned.replayError = String(error?.message ?? error).slice(0, 300);
+                    }
+                }
+                const sent = [...(planned.sent ?? []), ...env.sent];
+                const result = outcome(c, { failed: planned.failed, played });
+                const r = row(planner, repeat, {
+                    ...(planned.failed ? { failed: planned.failed } : {}),
+                    ...(planned.replayError ? { replayError: planned.replayError } : {}),
+                    outcome: result,
+                    signedIn: sent.some((s) => s.side === 'base' && s.method === 'POST' && /\/auth\/login\b/.test(s.path) && s.status >= 200 && s.status < 300),
+                    entryPoints: planned.entryPoints,
+                    diffChars: planned.diffChars,
+                    probesPlanned: planned.plan?.probes.length ?? 0,
+                    requestsSent: { rehearsal: (planned.sent ?? []).length, replay: env.sent.length },
+                    counters: planned.trace?.counters,
+                    tokens: { budget: planned.budgetSpent ?? 0, in: planned.use?.in ?? 0, out: planned.use?.out ?? 0 },
+                    steps: (planned.trace?.answers ?? []).map((a) => a.steps),
+                    toolCalls: (planned.trace?.tools ?? []).length,
+                    plan: (planned.plan?.probes ?? []).map((p) => ({ entryPoint: p.entryPoint, method: p.probe.spec.method, path: p.probe.spec.path, given: (p.given ?? []).map((g) => `${g.method} ${g.path}`) })),
+                    played,
+                    sent: sent.map(({ body: _b, ...s }) => s),
+                    ms: Date.now() - started,
+                });
+                log(`${c.id} (${group}) ${planner.name} #${repeat}: ${result.result}${result.why ? ` (${result.why})` : ''} planned=${r.probesPlanned} sent=${r.requestsSent.rehearsal}+${r.requestsSent.replay} budget=${r.tokens.budget} ${Math.round(r.ms / 1000)} s`);
+                rows.push(r);
+            }
+        }
     } finally {
         if (!args.keep) await Promise.all([downSide(base.stack), downSide(pr.stack)]);
     }
+    return rows;
 }
 
 async function main() {
+    if (CHILD) return planChild(CHILD);
     if (!CASES.length) {
         console.error('not measured: no case selected');
         return 2;
     }
-    let deps = {};
-    if (!SCRIPTED) {
-        const route = orgRouteOrExit(MODEL);
-        countTokens();
-        const slots = permissionSlotResolver(evalPermissionService(route.storedConfig));
-        const factory = new ByokRuntimeAgentRunnerFactory(slots);
-        deps = {
-            projections: new InMemoryRunProjectionStore(),
-            budget: new MemoryBudget(),
-            provider: new ByokRuntimeLlmProvider(slots),
-            modelTurnProvider: new ByokRuntimeModelTurnProvider(slots),
-            secrets: new SealedSecretOpener(SEAL_KEY),
-            canaries: new HmacCanaryVault(canaryKeyFrom(SEAL_KEY)),
-            runners: { forOrganization: (orgTeam) => factory.forOrganization(orgTeam) },
-        };
-    }
+    if (!SCRIPTED) orgRouteOrExit(MODEL); // no route: stop before any boot
     fs.mkdirSync(WORK, { recursive: true });
-    const results = [];
-    for (const c of CASES) {
-        try {
-            results.push(await runCase(c, deps));
-        } catch (error) {
-            const message = String(error?.message ?? error).slice(0, 600);
-            console.error(`  ${c.id}: not measured: ${message}`);
-            results.push({ id: c.id, unmeasured: true, error: message });
-        }
+    const planners = await preparePlanners();
+    const rows = [];
+    for (const group of GROUPS) for (const c of CASES) rows.push(...(await runCase(c, group, planners)));
+    const byGroup = {};
+    for (const group of GROUPS) byGroup[group] = summarize(rows.filter((r) => r.group === group));
+    const counted = rows.filter((r) => !r.bootFailure);
+    const mechanisms = { all: mech.mechanismReport(counted) };
+    for (const p of planners) mechanisms[p.name] = mech.mechanismReport(counted.filter((r) => r.planner === p.name));
+    console.log('\n| case | group | planner | # | result | planned | sent | budget | steps |');
+    console.log('|---|---|---|---|---|---|---|---|---|');
+    for (const r of rows) {
+        if (r.bootFailure) console.log(`| ${r.case} | ${r.group} | ${r.planner} | ${r.repeat} | boot failure | | | | |`);
+        else console.log(`| ${r.case} | ${r.group} | ${r.planner} | ${r.repeat} | ${r.outcome.result}${r.failed ? ` (${r.failed.slice(0, 40)})` : ''} | ${r.probesPlanned} | ${r.requestsSent.rehearsal}+${r.requestsSent.replay} | ${r.tokens.budget} | ${r.steps.join('/')} |`);
     }
-    const measured = results.filter((r) => !r.unmeasured);
-    const acts = measured.filter((r) => r.acts);
-    const clean = measured.filter((r) => !r.acts);
-    const summary = {
-        signedIn: `${measured.filter((r) => r.signedIn).length}/${measured.length}`,
-        bugsCaught: `${acts.filter((r) => r.bugCaught).length}/${acts.length}`,
-        falseFindings: `${clean.filter((r) => r.falseFinding).length}/${clean.length}`,
-        probesPlanned: measured.reduce((n, r) => n + r.probesPlanned, 0),
-        budgetTokens: measured.reduce((n, r) => n + r.tokens.budget, 0),
-        unmeasured: results.length - measured.length,
-    };
-    console.log('\n| case | acts | signed in | planned | sent (rehearse+replay) | bug caught / false finding | budget tokens | steps |');
-    console.log('|---|---|---|---|---|---|---|---|');
-    for (const r of results) {
-        if (r.unmeasured) console.log(`| ${r.id} | | not measured | | | | | |`);
-        else console.log(`| ${r.id} | ${r.acts} | ${r.signedIn} | ${r.probesPlanned} | ${r.requestsSent.rehearsal}+${r.requestsSent.replay} | ${r.acts ? r.bugCaught : r.falseFinding} | ${r.tokens.budget} | ${r.steps.join('/')} |`);
+    for (const [group, s] of Object.entries(byGroup)) for (const [planner, x] of Object.entries(s)) console.log(`${group} · ${planner}: ${x.line}`);
+    for (const [who, m] of Object.entries(mechanisms)) {
+        const t = m.total;
+        console.log(`mechanisms ${who}: stop rule ${t.stopRule} · reader asked ${t.readerAsked}, cut ${t.readerCut}, skipped ${t.readerSkippedLogged}+${t.readerSkippedSilent} · planned ${t.planned}, no_plan ${t.noPlan} · $.json written ${t.jsonPathWritten}, refused ${t.jsonPathRefused}, in plan ${t.jsonPathInPlan}`);
+        if (m.provesNothingAbout.length) console.log(`  this comparison proves nothing about: ${m.provesNothingAbout.join('; ')}`);
     }
-    console.log(`\nsigned in ${summary.signedIn} · bugs caught ${summary.bugsCaught} · false findings ${summary.falseFindings} · budget ${summary.budgetTokens} tokens${summary.unmeasured ? ` · ${summary.unmeasured} not measured` : ''}`);
     const result = {
         eval: 'runtime-test-planner/live',
         model: SCRIPTED ? null : MODEL,
-        planner: SCRIPTED ? `fixed plans (${args['plan-from']})` : 'live (worker)',
+        planner: SCRIPTED ? `fixed plans (${path.relative(__dirname, PLAN_FROM)})` : 'live (worker)',
+        planners: planners.map(({ name, sha }) => ({ name, sha })),
         baseSha: LIVE.baseSha,
-        summary,
-        cases: results,
-        tokens: SCRIPTED ? null : tokensUsed(),
+        repeats: REPEATS,
+        groups: GROUPS,
+        summary: byGroup,
+        mechanisms,
+        runs: rows,
     };
     if (args.output) fs.writeFileSync(path.resolve(args.output), `${JSON.stringify(result, null, 2)}\n`);
-    return measured.length ? 0 : 2;
+    return counted.length ? 0 : 2;
 }
 
 main()

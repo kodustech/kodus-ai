@@ -59,6 +59,8 @@ interface Dependencies {
     canaries: CanaryVault;
     /** What a Run may spend, as the runtime worker hands it to its client (runtime-worker.module.ts): a live plan's budget reads it. */
     maxTokensPerRun?: number;
+    /** The worker's log (run.plan.step, run.plan.finished): the eval reads the planner's counters from it. */
+    log?: { info: (fields: Record<string, unknown>) => void };
 }
 
 /**
@@ -107,6 +109,7 @@ export function createPlannerClient(
         secrets: deps.secrets,
         canaries: deps.canaries,
         ...(deps.maxTokensPerRun ? { maxTokensPerRun: deps.maxTokensPerRun } : {}),
+        ...(deps.log ? { log: deps.log } : {}),
         fetch: async (url, init) => {
             init.signal?.throwIfAborted();
             if (

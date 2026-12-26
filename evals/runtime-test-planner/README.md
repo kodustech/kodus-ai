@@ -74,19 +74,54 @@ The eval supplies data only: the repository (`sources.js`), what the base machin
 
 `run.js` cannot measure the live planner: it drives the rounds planner over recorded machine answers. `live.js` boots both sides of a kodus-ai change and runs the live loop and the Run's replay on them:
 
-- **Production code, unchanged:** `RuntimeAgent.plan` with the worker's `WorkerRunPlanClient` (`live`, so `liveBase`: commands, rehearsals through `plan-recon.ts`), the Run's limit handed to the client as the worker hands it, `replayProbe` (`apps/runtime/src/worker/run/replay.ts`) and the gate.
-- **Eval-supplied:** the repository (`sources.js` `gitSource`, a local clone), the cases (`live/cases.json`, one patch each on a pinned base), and the two machines (`live/local-env.js`): one `docker compose` project per side on this host, booted from the base's `.kodus/workspace.runtime.yaml` (`live/stacks.js`; host ports dropped and images named per project, so both run at once). A reset copies each data volume back from the copy taken at the first ready.
-- **Not the cell:** no gVisor, egress proxy or observer log (a probe's request log holds its own request only), no held values (the worker fills captures itself), no browser or sql probes (counted `not_played`), no roles. `signedIn` is a `POST /auth/login` that answered 2xx on base.
-- **Cases:** a known bug and a clean refactor on each of two routes: sign-in (`login.use-case.ts`) and organization rename. The base is the head of `malinosqui/proof-every-pr-web`, where the environment boots with the Proof overlay and the planner notes; `main` lacks them.
-- **Scores per case:** signed in, probes planned, requests sent (rehearsal + replay), bug caught or false finding, budget tokens (in and out), planner steps per answer, tool calls.
+- **Production code, unchanged:** `RuntimeAgent.plan` with the worker's `WorkerRunPlanClient` (`live`, so `liveBase`: commands, rehearsals through `plan-recon.ts`), the Run's token limit handed to the client as the worker hands it, the Run's deadline and signal (`RUN_TIMEOUT_MS`, as `agentPlanInput`), `replayProbe` (`apps/runtime/src/worker/run/replay.ts`) and the gate.
+- **Eval-supplied:** the repository (`sources.js` `gitSource`, a local clone), the cases (`live/cases.json`, patches on a pinned base), and the two machines (`live/local-env.js`): one `docker compose` project per side on this host, booted from the base's `.kodus/workspace.runtime.yaml` (`live/stacks.js`; host ports dropped and images named per project, so both run at once). Docker and git run with `PATH`, `HOME` and `DOCKER_*` only, so a developer's `.env` loaded by `--load-env` never reaches the stack. A reset copies each data volume back from the copy taken at the first ready; every run plans on a base fresh from it.
+- **Planners:** `--planners=main@<sha>,b@<sha>` plans with each commit's planner code, from a checkout under `<work>/planners/<name>` with this eval directory and `evals/shared` copied over it, in a child process (`--plan-child`) against the stacks the driver booted. The replay and the gate run in the driver on its own code, so every planner is judged the same way. `--repeats=N` plans each case N times per planner on one boot, interleaving planners.
+- **Notes:** the base's `.kodus/runtime-notes.md` gives away the sign-in strategy (sign up in given requests) and the capture path (`$.data.accessToken`). Each case names a variant (`live/notes.js`): `none` drops the "Signing in" section (login and many-files cases), `no-capture` keeps the steps without the capture paths (the capture-path cases). It is committed on the base as the eval's own base. `--groups=blind,full` also runs every case on the notes unchanged (`full`), as a Run reads them once they ship.
+
+### Scoring
+
+- **Bug case:** `caught` only for a finding on the case's `expect.route` with its difference (`expect.status` base→PR, or `expect.field` among the response's differing fields). A finding elsewhere is not the bug (`otherFindings`). A planner that failed (no plan, an error, the deadline) is `missed`.
+- **Clean case:** `false_finding` for any finding; `tested_clean` only when a probe on a changed route (`routes`) was compared (`not_reproduced`); otherwise `nothing_tested`, never a pass. A planner failure is `nothing_tested`.
+- **Boot failure:** a side that did not boot is reported apart and left out of every denominator; a planner failure is not.
+- **Mechanisms, per run** (`live/mechanisms.js`): stop rule fired (`force-finalize` in the planner's trace), second reader asked, cut (its last step ended for length; only a runner that reports the finish reason, as on `planner-room-to-fix`) or skipped (`no_room` in the worker's log, or a plan with probes and no reader asked), plans submitted and `no_plan`, `$.json` capture paths written in a tool call, refused by a tool, and left in the final plan. A mechanism that never acted is named in the report: the comparison proves nothing about it.
+
+### Pass criteria (written before any model run)
+
+Same model, cases, groups `blind,full` and 5 repeats per case and planner; `main` is the planner at the merge base of both branches.
+
+**`planner-room-to-fix` against `main`** (cases `many-files-login-inverted`, `many-files-refactor`: 20 runs per planner):
+1. Measured only if the stop rule fired in at least 3 of its runs, and the second reader was skipped or cut in at least 1 run of either planner. Otherwise the result is "not measured" for this change, whatever the outcomes.
+2. Caught on the bug case: at least `main`'s count. False findings and nothing-tested on the clean case: at most `main`'s count each. Planner failures: at most `main`'s.
+3. Its second reader is never cut, and in the runs where the stop rule fired it answers (asked and not failed) in at least as many runs as on `main`.
+4. Median budget tokens per run at most 1.1 times `main`'s.
+
+**`planner-capture-path` against `main`** (cases `team-members-no-email`, `team-members-refactor`, `org-rename-untrimmed`, `org-rename-refactor`: 40 runs per planner):
+1. On `blind` (notes without capture paths), measured only if `main` wrote a `$.json` capture path in at least 1 run. Otherwise the refusal had nothing to refuse: "not measured" for it, and the outcomes are reported as a no-regression check only.
+2. On `blind`: no final plan with a `$.json` capture path. Caught on the two bug cases summed: at least `main`'s, and more than `main`'s when `main` left a `$.json` path in any final plan. False findings and nothing-tested on the two clean cases: at most `main`'s.
+3. On `full`: per case, caught and tested-clean at most 1 of 5 below `main`.
+
+**Controls** (`login-inverted`, `login-refactor`): no change claims them. Either branch fails the comparison if it is more than 1 of 5 below `main` on either case in either group.
+
+### What differs from production, and which way it biases
+
+| Gap | Direction |
+|---|---|
+| No cell: docker compose on one host, no gVisor, egress proxy or observer log (a probe's request log holds its own request only) | Requests answer faster: fewer deadline failures than production |
+| The deadline counts from the plan, not from the Run's room (production's 45 min include the boot) | More time to plan: optimistic on deadline failures, for every planner |
+| No browser probes (`not_played`) and no browser exploration | Less budget spent per plan: the stop rule fires less than in production, so `planner-room-to-fix` is under-tested |
+| No roles and no held values (the worker fills captures itself) | Neutral for these cases (they declare no API roles) |
+| No canaries in the planner or the replay | A leak production would stop passes here: optimistic |
+| The raw per-probe gate decision is scored; production's later rules (repository tests on both sides, the intent classifier that only downgrades findings, kept checks, intent probes) are not applied | More findings than production: catches look better and clean cases worse, for every planner |
+| One model through the eval's BYOK route | Says nothing about other models |
 
 ```sh
-node --test evals/runtime-test-planner/live/local-env.test.js                     # offline, no Docker
-node evals/runtime-test-planner/live.js --plan-from=live/plans.json               # fixed plans, no model: checks the machines, replay and gate
-node evals/runtime-test-planner/live.js --model=<id> --load-env --output=<result.json> [--cases=a,b] [--keep]
+node --test evals/runtime-test-planner/live/*.test.js                                   # offline, no Docker
+node evals/runtime-test-planner/live.js --plan-from=live/plans.json [--groups=blind,full] # fixed plans, no model: machines, replay, gate
+node evals/runtime-test-planner/live.js --model=<id> --load-env --planners=main@<sha>,b@<sha> --repeats=5 --groups=blind,full --output=<result.json>
 ```
 
-Needs a Linux host with Docker (a probe goes to the container's address on its project network) and room for two kodus-ai stacks at once. Compare two planner versions by running `live.js` from each branch's checkout with the same `--repo`, model and cases.
+Needs a Linux host with Docker (a probe goes to the container's address on its project network), room for two kodus-ai stacks at once, and `libs/ee/configs/environment/environment.ts` (gitignored; copied into each planner checkout).
 
 ## Cases
 

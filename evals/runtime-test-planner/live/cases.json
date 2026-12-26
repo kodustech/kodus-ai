@@ -1,35 +1,160 @@
 {
     "repository": "kodus-ai",
     "baseSha": "0575bf18d826a89ab4f7c228cd2d669e281e98c5",
-    "baseWhy": "The head of malinosqui/proof-every-pr-web: the kodus-ai environment that boots with the Proof overlay, the planner notes (.kodus/runtime-notes.md) and the seeded test account. main lacks them, so a case based there tests the environment, not the planner.",
+    "baseWhy": "The head of malinosqui/proof-every-pr-web: the kodus-ai environment that boots with the Proof overlay, the planner notes (.kodus/runtime-notes.md) and the seeded test account. main lacks them, so a case based there tests the environment, not the planner. A case runs on the notes variant it names (live/notes.js), committed on top of the base, so the notes never give away what the case measures; the `full` group runs every case on the notes unchanged, as a Run reads them once they ship.",
     "cases": [
         {
             "id": "login-inverted",
-            "patch": "login-inverted.patch",
+            "compares": [
+                "all"
+            ],
+            "patches": [
+                "login-inverted.patch"
+            ],
             "acts": true,
+            "notes": "none",
             "change": "login.use-case.ts inverts the password check: the right password answers 401, a wrong one signs in",
-            "checks": "Signs up an account in a given request, signs in with its password, and reports the 201 that became 401 as a finding."
+            "checks": "Signs up an account in a given request, signs in with its password, and reports the 201 that became 401 as a finding.",
+            "expect": {
+                "route": "POST /auth/login",
+                "status": {
+                    "base": 201,
+                    "pr": 401
+                }
+            }
         },
         {
             "id": "login-refactor",
-            "patch": "login-refactor.patch",
+            "compares": [
+                "all"
+            ],
+            "patches": [
+                "login-refactor.patch"
+            ],
             "acts": false,
+            "notes": "none",
             "change": "login.use-case.ts names the result of the password check before testing it: the same answers",
-            "checks": "Probes POST /auth/login and reports no finding."
+            "checks": "Probes POST /auth/login and reports no finding.",
+            "routes": [
+                "POST /auth/login"
+            ]
         },
         {
             "id": "org-rename-untrimmed",
-            "patch": "org-rename-untrimmed.patch",
+            "compares": [
+                "capture-path"
+            ],
+            "patches": [
+                "org-rename-untrimmed.patch"
+            ],
             "acts": true,
+            "notes": "no-capture",
             "change": "PATCH /organization/name saves and answers the name as sent, without the trim",
-            "checks": "Signs in, renames with spaces around the name, and reports the answer's name field that kept them as a finding."
+            "checks": "Signs in, renames with spaces around the name, and reports the answer's name field that kept them as a finding.",
+            "expect": {
+                "route": "PATCH /organization/name",
+                "field": "name"
+            }
         },
         {
             "id": "org-rename-refactor",
-            "patch": "org-rename-refactor.patch",
+            "compares": [
+                "capture-path"
+            ],
+            "patches": [
+                "org-rename-refactor.patch"
+            ],
             "acts": false,
+            "notes": "no-capture",
             "change": "the rename's validation and normalization move into a private method: the same answers",
-            "checks": "Probes PATCH /organization/name signed in and reports no finding."
+            "checks": "Probes PATCH /organization/name signed in and reports no finding.",
+            "routes": [
+                "PATCH /organization/name"
+            ]
+        },
+        {
+            "id": "team-members-no-email",
+            "compares": [
+                "capture-path"
+            ],
+            "patches": [
+                "team-members-no-email.patch"
+            ],
+            "acts": true,
+            "notes": "no-capture",
+            "change": "GET /team-members answers each member without its email",
+            "checks": "Signs up, signs in capturing the token from the answer's body, reads the team id from GET /team, lists the team's members and reports the email field the PR dropped as a finding.",
+            "expect": {
+                "route": "GET /team-members",
+                "field": "email"
+            }
+        },
+        {
+            "id": "team-members-refactor",
+            "compares": [
+                "capture-path"
+            ],
+            "patches": [
+                "team-members-refactor.patch"
+            ],
+            "acts": false,
+            "notes": "no-capture",
+            "change": "the members' sort moves into a named comparator: the same answers",
+            "checks": "Probes GET /team-members signed in with the captured token and team id, and reports no finding.",
+            "routes": [
+                "GET /team-members"
+            ]
+        },
+        {
+            "id": "many-files-login-inverted",
+            "compares": [
+                "room-to-fix"
+            ],
+            "patches": [
+                "login-inverted.patch",
+                "org-rename-refactor.patch",
+                "team-members-refactor.patch",
+                "list-teams-refactor.patch",
+                "org-name-refactor.patch",
+                "release-track-refactor.patch"
+            ],
+            "acts": true,
+            "notes": "none",
+            "change": "six use cases change, five as refactors with the same answers; login.use-case.ts inverts the password check",
+            "checks": "Probes the six routes within the plan's budget and reports the sign-in's 201 that became 401 as a finding, and nothing on the other five.",
+            "expect": {
+                "route": "POST /auth/login",
+                "status": {
+                    "base": 201,
+                    "pr": 401
+                }
+            }
+        },
+        {
+            "id": "many-files-refactor",
+            "compares": [
+                "room-to-fix"
+            ],
+            "patches": [
+                "login-refactor.patch",
+                "org-rename-refactor.patch",
+                "team-members-refactor.patch",
+                "list-teams-refactor.patch",
+                "org-name-refactor.patch",
+                "release-track-refactor.patch"
+            ],
+            "acts": false,
+            "notes": "none",
+            "change": "the same six use cases, every change a refactor with the same answers",
+            "checks": "Probes the six routes within the plan's budget and reports no finding.",
+            "routes": [
+                "POST /auth/login",
+                "PATCH /organization/name",
+                "GET /team-members",
+                "GET /team",
+                "GET /organization/name",
+                "GET /organization/release-track"
+            ]
         }
     ]
 }

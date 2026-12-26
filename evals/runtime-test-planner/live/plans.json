@@ -190,5 +190,707 @@
             }
         ],
         "cannotProve": []
+    },
+    "team-members-no-email": {
+        "probes": [
+            {
+                "entryPoint": "GET /team-members",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "capture": {
+                            "teamId": "$.data[0].uuid"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "team-members-list",
+                    "origin": "agent",
+                    "purpose": "The team's members, the owner among them, with their email.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/team-members?teamId={{teamId}}",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "team-members-refactor": {
+        "probes": [
+            {
+                "entryPoint": "GET /team-members",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "capture": {
+                            "teamId": "$.data[0].uuid"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "team-members-list",
+                    "origin": "agent",
+                    "purpose": "The team's members, the owner among them, with their email.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/team-members?teamId={{teamId}}",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "many-files-login-inverted": {
+        "probes": [
+            {
+                "entryPoint": "POST /auth/login",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                ],
+                "probe": {
+                    "id": "login-right-password",
+                    "origin": "agent",
+                    "purpose": "The account's own password signs it in.",
+                    "expected": "201",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                }
+            },
+            {
+                "entryPoint": "PATCH /organization/name",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-rename@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-rename@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-rename",
+                    "origin": "agent",
+                    "purpose": "A name sent with spaces around it is saved and answered trimmed.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "PATCH",
+                        "path": "/organization/name",
+                        "headers": {
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "body": "{\"name\": \"  Proof Renamed  \"}"
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /team-members",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-members@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-members@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "capture": {
+                            "teamId": "$.data[0].uuid"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-members",
+                    "origin": "agent",
+                    "purpose": "The team's members, the owner among them, with their email.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/team-members?teamId={{teamId}}",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /team",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-teams@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-teams@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-teams",
+                    "origin": "agent",
+                    "purpose": "The owner's teams, oldest first.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /organization/name",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-org-name@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-org-name@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-org-name",
+                    "origin": "agent",
+                    "purpose": "The signed-in account's organization name.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/organization/name",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /organization/release-track",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-release-track@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-release-track@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-release-track",
+                    "origin": "agent",
+                    "purpose": "The organization's release track.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/organization/release-track",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "many-files-refactor": {
+        "probes": [
+            {
+                "entryPoint": "POST /auth/login",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                ],
+                "probe": {
+                    "id": "login-right-password",
+                    "origin": "agent",
+                    "purpose": "The account's own password signs it in.",
+                    "expected": "201",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-login@example.com\", \"password\": \"ProofUser-1!\"}"
+                    }
+                }
+            },
+            {
+                "entryPoint": "PATCH /organization/name",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-rename@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-rename@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-rename",
+                    "origin": "agent",
+                    "purpose": "A name sent with spaces around it is saved and answered trimmed.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "PATCH",
+                        "path": "/organization/name",
+                        "headers": {
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "body": "{\"name\": \"  Proof Renamed  \"}"
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /team-members",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-members@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-members@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "capture": {
+                            "teamId": "$.data[0].uuid"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-members",
+                    "origin": "agent",
+                    "purpose": "The team's members, the owner among them, with their email.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/team-members?teamId={{teamId}}",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /team",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-teams@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-teams@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-teams",
+                    "origin": "agent",
+                    "purpose": "The owner's teams, oldest first.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /organization/name",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-org-name@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-org-name@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-org-name",
+                    "origin": "agent",
+                    "purpose": "The signed-in account's organization name.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/organization/name",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            },
+            {
+                "entryPoint": "GET /organization/release-track",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-many-release-track@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-many-release-track@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "many-release-track",
+                    "origin": "agent",
+                    "purpose": "The organization's release track.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/organization/release-track",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
     }
 }

@@ -82,3 +82,16 @@ test('both sides answer on the image the replay pins: another one makes every ve
     assert.strictEqual(PINNED_IMAGE_ID, 'local');
     assert.deepStrictEqual([(await env.probe('base', httpProbe('/x'), 's')).imageId, (await env.probe('pr', httpProbe('/x'), 's')).imageId], [PINNED_IMAGE_ID, PINNED_IMAGE_ID]);
 });
+
+test('docker and git run with only PATH, HOME and DOCKER_*: never the eval’s .env', async () => {
+    const { childEnv, runCommand } = require('./local-env');
+    const env = childEnv({ PATH: '/bin', HOME: '/h', DOCKER_HOST: 'unix:///d.sock', API_CLOUD_MODE: 'true', API_PG_DB_HOST: 'prod-db', OPENAI_API_KEY: 'k' });
+    assert.deepStrictEqual(env, { PATH: '/bin', HOME: '/h', DOCKER_HOST: 'unix:///d.sock' });
+    process.env.API_LIVE_ENV_PROBE = 'leaked';
+    try {
+        const r = await runCommand(process.execPath, ['-e', 'process.stdout.write(String(process.env.API_LIVE_ENV_PROBE))']);
+        assert.strictEqual(r.stdout, 'undefined');
+    } finally {
+        delete process.env.API_LIVE_ENV_PROBE;
+    }
+});

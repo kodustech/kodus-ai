@@ -1,0 +1,25 @@
+diff --git a/libs/organization/application/use-cases/teamMembers/get-team-members.use-case.ts b/libs/organization/application/use-cases/teamMembers/get-team-members.use-case.ts
+index 5dab42aa07..77f9f712e9 100644
+--- a/libs/organization/application/use-cases/teamMembers/get-team-members.use-case.ts
++++ b/libs/organization/application/use-cases/teamMembers/get-team-members.use-case.ts
+@@ -28,12 +28,13 @@ export class GetTeamMembersUseCase implements IUseCase {
+             true,
+         );
+ 
+-        const sortedMembers = members.members.sort((a, b) => {
+-            if (a.email && !b.email) return -1;
+-            if (!a.email && b.email) return 1;
+-            return a.email.localeCompare(b.email);
+-        });
+-
+-        return { members: sortedMembers };
++        return { members: members.members.sort(byEmail) };
+     }
+ }
++
++/** Members with an email first, then by email. */
++function byEmail(a: { email: string }, b: { email: string }): number {
++    if (a.email && !b.email) return -1;
++    if (!a.email && b.email) return 1;
++    return a.email.localeCompare(b.email);
++}

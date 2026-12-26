@@ -1,0 +1,19 @@
+diff --git a/libs/organization/application/use-cases/organization/get-organization-name.ts b/libs/organization/application/use-cases/organization/get-organization-name.ts
+index a20dd97fca..5257014ad1 100644
+--- a/libs/organization/application/use-cases/organization/get-organization-name.ts
++++ b/libs/organization/application/use-cases/organization/get-organization-name.ts
+@@ -18,10 +18,10 @@ export class GetOrganizationNameUseCase implements IUseCase {
+     ) {}
+ 
+     public async execute(): Promise<string> {
+-        const org = await this.organizationService.findOne({
+-            uuid: this.request.user.organization.uuid,
++        const { organization } = this.request.user;
++        const found = await this.organizationService.findOne({
++            uuid: organization.uuid,
+         });
+-
+-        return org?.name;
++        return found?.name;
+     }
+ }

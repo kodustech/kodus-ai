@@ -1,0 +1,42 @@
+diff --git a/libs/organization/application/use-cases/team/list.use-case.ts b/libs/organization/application/use-cases/team/list.use-case.ts
+index 89eab85721..bac7b98088 100644
+--- a/libs/organization/application/use-cases/team/list.use-case.ts
++++ b/libs/organization/application/use-cases/team/list.use-case.ts
+@@ -36,24 +36,19 @@ export class ListTeamsUseCase implements IUseCase {
+             },
+         };
+ 
+-        if (role === Role.OWNER) {
+-            const teams = await this.teamService.find(
+-                {
+-                    organization: { uuid: organizationId },
+-                },
+-                status,
+-                options,
+-            );
+-
+-            return teams.map((team) => team.toJson());
+-        }
+-
+-        const teams = await this.teamService.getTeamsByUserId(
+-            userId,
+-            organizationId,
+-            status,
+-            options,
+-        );
++        const teams =
++            role === Role.OWNER
++                ? await this.teamService.find(
++                      { organization: { uuid: organizationId } },
++                      status,
++                      options,
++                  )
++                : await this.teamService.getTeamsByUserId(
++                      userId,
++                      organizationId,
++                      status,
++                      options,
++                  );
+ 
+         return teams.map((team) => team.toJson());
+     }

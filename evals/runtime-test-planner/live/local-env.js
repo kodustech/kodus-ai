@@ -22,10 +22,24 @@ const PROBE_TIMEOUT_MS = 30_000;
 /** The image both sides run on, as the Run pins one cell image for its two claims: replay refuses a step on any other. */
 const PINNED_IMAGE_ID = 'local';
 
+/**
+ * The environment docker and git run with: only what finds the binaries, the
+ * user's config and the daemon. Never the eval's own process.env: with
+ * --load-env it holds the developer's .env (API_CLOUD_MODE, database URLs),
+ * which compose would interpolate into the stack and change what boots.
+ */
+function childEnv(from = process.env) {
+    const env = {};
+    for (const [k, v] of Object.entries(from)) {
+        if (v !== undefined && (['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR', 'SSH_AUTH_SOCK'].includes(k) || k.startsWith('DOCKER_'))) env[k] = v;
+    }
+    return env;
+}
+
 /** Runs a command; never throws for a non-zero exit. */
-function runCommand(file, args, { timeoutMs = 600_000, input } = {}) {
+function runCommand(file, args, { timeoutMs = 600_000, input, env = childEnv() } = {}) {
     return new Promise((resolve) => {
-        const child = execFile(file, args, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+        const child = execFile(file, args, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env }, (error, stdout, stderr) => {
             resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout), stderr: String(stderr), timedOut: !!error?.killed });
         });
         if (input !== undefined) child.stdin.end(input);
@@ -175,4 +189,4 @@ class LocalComposeEnv {
     async release() {}
 }
 
-module.exports = { LocalComposeEnv, PINNED_IMAGE_ID, runCommand, useRouteShape };
+module.exports = { LocalComposeEnv, PINNED_IMAGE_ID, runCommand, childEnv, useRouteShape };

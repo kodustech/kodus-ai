@@ -1,0 +1,17 @@
+diff --git a/libs/organization/application/use-cases/organization/get-release-track.use-case.ts b/libs/organization/application/use-cases/organization/get-release-track.use-case.ts
+index adc0f7d647..d4b6914764 100644
+--- a/libs/organization/application/use-cases/organization/get-release-track.use-case.ts
++++ b/libs/organization/application/use-cases/organization/get-release-track.use-case.ts
+@@ -20,9 +20,9 @@ export class GetReleaseTrackUseCase implements IUseCase {
+     ) {}
+ 
+     public async execute(): Promise<{ releaseTrack: ReleaseTrack }> {
+-        const releaseTrack = await this.organizationService.getReleaseTrack(
+-            this.request.user.organization.uuid,
+-        );
++        const organizationId = this.request.user.organization.uuid;
++        const releaseTrack =
++            await this.organizationService.getReleaseTrack(organizationId);
+         return { releaseTrack };
+     }
+ }
