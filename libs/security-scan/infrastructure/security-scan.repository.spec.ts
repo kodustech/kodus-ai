@@ -1,3 +1,4 @@
+import { reportCounts } from '../domain/report-changes';
 import { SecurityScanRepository } from './security-scan.repository';
 
 describe('SecurityScanRepository', () => {
@@ -678,6 +679,62 @@ describe('SecurityScanRepository look-backs', () => {
         expect(chain.find.mock.calls[0][0]).toMatchObject({
             createdAt: { $lt: new Date('2026-12-12T00:00:00Z') },
         });
+    });
+});
+
+describe('the counts of an earlier report', () => {
+    // A field left out of the read makes the area look unread, so what
+    // changed in it is never reported.
+    it('reads every field the comparison looks at', async () => {
+        const chain: any = {};
+        for (const m of ['findOne', 'select', 'sort', 'lean'])
+            chain[m] = jest.fn(() => chain);
+        chain.exec = jest.fn(async () => null);
+        await new SecurityScanRepository(chain).findPreviousReport(
+            'org-1',
+            { platform: 'github', host: 'github.com', id: '42' },
+            '2026-12-12T00:00:00Z',
+            'x',
+        );
+        const fields = Object.keys(chain.select.mock.calls[0][0]);
+
+        const read = new Set<string>();
+        const watch = <T extends object>(value: T, at: string): T =>
+            new Proxy(value, {
+                get: (target, key) => {
+                    if (typeof key === 'string') read.add(at + key);
+                    return Reflect.get(target, key);
+                },
+            });
+        const repository = { id: '42', host: 'github.com' };
+        reportCounts(
+            {
+                catalog: true,
+                sources: [watch({ repository }, 'sources.')],
+                accounts: [
+                    watch(
+                        {
+                            connectionId: 'c',
+                            name: 'Prod',
+                            status: 'read',
+                            total: 0,
+                        },
+                        'accounts.',
+                    ),
+                ],
+            },
+            repository,
+        );
+
+        expect(read.size).toBeGreaterThan(10);
+        expect(
+            [...read].filter(
+                (key) =>
+                    !fields.some((f) =>
+                        (f + '.').startsWith('applicationReport.' + key + '.'),
+                    ),
+            ),
+        ).toEqual([]);
     });
 });
 

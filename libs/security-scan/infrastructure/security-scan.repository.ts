@@ -80,6 +80,8 @@ const REPORT_COUNT_FIELDS = {
     'applicationReport.sources.agentsMore': 1,
     'applicationReport.sources.agentsIncomplete': 1,
     'applicationReport.sources.agentsScanner': 1,
+    'applicationReport.sources.sensitiveFiles.kind': 1,
+    'applicationReport.sources.sensitiveFilesMore': 1,
     'applicationReport.accounts.connectionId': 1,
     'applicationReport.accounts.name': 1,
     'applicationReport.accounts.status': 1,
