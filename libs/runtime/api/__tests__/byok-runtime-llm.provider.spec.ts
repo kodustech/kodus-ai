@@ -217,6 +217,17 @@ describe('slotPayerResolver: who pays for an org\'s Runtime calls', () => {
         await expect(resolverWith(async () => null).paidBy(ORG)).resolves.toBe('kodus');
     });
 
+    it('Kodus, when the slot is served on Kodus credits (provider kodus), or its fallback is', async () => {
+        await expect(resolverWith(async () => ({ provider: 'kodus', model: 'kodus-model' })).paidBy(ORG)).resolves.toBe('kodus');
+        await expect(
+            resolverWith(async () => ({ provider: 'openai', model: 'gpt-x', apiKey: 'enc', fallback: { provider: 'kodus', model: 'kodus-model' } })).paidBy(ORG),
+        ).resolves.toBe('kodus');
+        // A fallback on the org's own key keeps it the org's.
+        await expect(
+            resolverWith(async () => ({ provider: 'openai', model: 'gpt-x', apiKey: 'enc', fallback: { provider: 'anthropic', model: 'claude-x', apiKey: 'enc' } })).paidBy(ORG),
+        ).resolves.toBe('customer');
+    });
+
     it('Kodus, when the slot cannot be read', async () => {
         await expect(
             resolverWith(async () => {

@@ -220,10 +220,13 @@ describe('Budget', () => {
                 expect(orgDayBudgetMax({ ...both, maxOrgPerDayOwnKey: 1_000 }, 'customer')).toBe(5_000_000);
             });
 
-            it('reads the own-key maximum from API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY; unset, the old ceiling of 1e12', () => {
-                expect(loadRuntimeApiConfig({}).llmBudget.maxOrgPerDayOwnKey).toBe(1_000_000_000_000);
+            it('reads the own-key maximum from API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY; unset, blank or malformed, the managed maximum (a deploy changes nothing)', () => {
+                expect(loadRuntimeApiConfig({}).llmBudget.maxOrgPerDayOwnKey).toBe(5_000_000);
+                expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX: '25000000' }).llmBudget.maxOrgPerDayOwnKey).toBe(25_000_000);
                 expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY: '50000000' }).llmBudget.maxOrgPerDayOwnKey).toBe(50_000_000);
-                expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY: '' }).llmBudget.maxOrgPerDayOwnKey).toBe(1_000_000_000_000);
+                for (const blank of ['', '   ', 'abc']) {
+                    expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX: '25000000', API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY: blank }).llmBudget.maxOrgPerDayOwnKey).toBe(25_000_000);
+                }
             });
         });
 
