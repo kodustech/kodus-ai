@@ -132,7 +132,7 @@ describe('a suite command run detached', () => {
 
         it('a poll whose shell could not fork (no task left for it) is the same', async () => {
             const w = world({ runMs: 10 * MIN, resultsAt: { 'results/a.xml': 9 * MIN }, refusedPolls: { fromMs: 2 * MIN, toMs: 5 * MIN, exitCode: 2, stderr: "sh: can't fork" } });
-            expect(await w.go()).toMatchObject({ outcome: 'finished', resultFiles: ['results/a.xml'] });
+            expect(await w.go()).toEqual({ outcome: 'finished', exitCode: 0, resultFiles: ['results/a.xml'], logTail: 'at 600s', durationMs: 10 * MIN });
         });
 
         it('the start is asked again too, and the command still runs once', async () => {
@@ -145,21 +145,29 @@ describe('a suite command run detached', () => {
 
         it('a start refused for five minutes is infra, with what docker said', async () => {
             const w = world({ runMs: 2 * MIN, refusedStarts: 1_000 });
-            expect(await w.go()).toEqual({ outcome: 'infra', reason: 'start_failed', logTail: full, durationMs: 5 * MIN });
+            expect(await w.go()).toEqual({ outcome: 'infra', reason: 'exec_refused', logTail: full, durationMs: 5 * MIN });
             expect(w.env.commandRuns).toBe(0);
         });
 
         it('the starts asked again end with the shard cap: none goes out past it, and the last has only the time left', async () => {
             const w = world({ runMs: 2 * MIN, refusedStarts: 1_000 }, { timeoutMs: 90_000, pollMs: 40_000 });
-            expect(await w.go()).toEqual({ outcome: 'infra', reason: 'start_failed', logTail: full, durationMs: 90_000 });
+            expect(await w.go()).toEqual({ outcome: 'timeout', resultFiles: [], logTail: '', durationMs: 90_000 });
             expect(w.env.calls.map((c) => c.timeoutMs)).toEqual([60_000, 50_000, 10_000]);
         });
 
         it('a cancel while the start is asked again is a cancel, not infra', async () => {
             const stop = new AbortController();
             const w = world({ runMs: 2 * MIN, refusedStarts: 1_000 }, { signal: stop.signal, onRefused: () => stop.abort() });
-            expect(await w.go()).toMatchObject({ outcome: 'cancelled', resultFiles: [] });
+            expect(await w.go()).toEqual({ outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: 5_000 });
             expect(w.env.calls).toHaveLength(1);
+        });
+
+        it('a cancel while a start is out that then fails is a cancel too', async () => {
+            const stop = new AbortController();
+            const clock = new SuiteClock();
+            const env = { exec: async () => (stop.abort(), { code: 'cell_unavailable' as const, cellId: 'c' }) };
+            const r = await runDetached({ env, claimId: 'c', key, command: 'true', resultsGlob: 'r/*.xml', timeoutMs: MIN, now: clock.now, sleep: clock.sleep, signal: stop.signal });
+            expect(r).toEqual({ outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: 0 });
         });
 
         it('one that never lets it in is infra after five minutes, with what docker said', async () => {
