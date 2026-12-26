@@ -350,6 +350,9 @@ export interface AgentLoopParams {
     hardTimeoutMs?: number;
     /** Fallback max-output when the slot omits one (else provider default). */
     maxOutputTokens?: number;
+    /** A ceiling the slot's own maxOutputTokens cannot exceed, for a turn whose
+     *  reply has a fixed room. Unset → the slot's value wins as before. */
+    maxOutputTokensCeiling?: number;
     /** Override the slot's sampling temperature. */
     temperature?: number;
 }
@@ -463,8 +466,13 @@ export async function runAgentLoopCall(
         ? AbortSignal.any([callerSignal])
         : timeoutSignal(hardTimeoutMs);
     const temperature = params.temperature ?? inv.callOptions.temperature;
-    const maxOutputTokens =
+    const wantedOutputTokens =
         inv.callOptions.maxOutputTokens ?? params.maxOutputTokens;
+    const ceiling = params.maxOutputTokensCeiling;
+    const maxOutputTokens =
+        ceiling == null
+            ? wantedOutputTokens
+            : Math.min(wantedOutputTokens ?? ceiling, ceiling);
     // Reasoning: a caller-supplied override wins (the finder's config-derived
     // providerOptions); otherwise the slot-derived ones.
     const providerOptions = params.providerOptions ?? inv.providerOptions;

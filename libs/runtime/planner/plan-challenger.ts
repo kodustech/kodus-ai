@@ -49,8 +49,11 @@ export function planChallengePrompt(request: Pick<RunPlanRequest, 'diff' | 'pull
 
 const line = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, PLAN_CHALLENGE_LIMITS.chars) : '');
 
-/** Why the second reader gave no answer: a closed set, for the host's log (never what the model or its provider said). */
-export type ChallengeFailure = 'turn_failed' | 'timed_out' | 'no_text' | 'not_json' | 'no_gaps_list';
+/**
+ * Why the second reader gave no answer: a closed set, for the host's log (never what the model or its provider said).
+ * `cut` is an answer that ended at its output cap (finish reason length) before it was the JSON asked for.
+ */
+export type ChallengeFailure = 'turn_failed' | 'timed_out' | 'no_text' | 'not_json' | 'no_gaps_list' | 'cut';
 /** Why the second reader was not asked: no room for its turn and the fix after it (the stop policy's challengeRoom, against its real prompt). */
 export type ChallengeSkip = 'no_room';
 

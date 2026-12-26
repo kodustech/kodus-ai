@@ -249,6 +249,11 @@ describe('request assembly (LLM.run args)', () => {
         expect(req.providerOptions).toBe(providerOptions);
     });
 
+    it('forwards a maxOutputTokensCeiling only when the spec sets one', async () => {
+        expect((await runOnce({ spec: { maxOutputTokensCeiling: 4000 } })).req.maxOutputTokensCeiling).toBe(4000);
+        expect('maxOutputTokensCeiling' in (await runOnce()).req).toBe(false);
+    });
+
     it('omits temperature / maxOutputTokens / providerOptions when unset (slot defaults win)', async () => {
         const { req } = await runOnce();
         expect('temperature' in req).toBe(false);

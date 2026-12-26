@@ -311,6 +311,9 @@ export class AiSdkAgentRunner implements AgentRunner {
                 ...(spec.maxOutputTokens != null
                     ? { maxOutputTokens: spec.maxOutputTokens }
                     : {}),
+                ...(spec.maxOutputTokensCeiling != null
+                    ? { maxOutputTokensCeiling: spec.maxOutputTokensCeiling }
+                    : {}),
                 // Reasoning override: the finder passes config-derived
                 // providerOptions; unset → LLM.run derives from the slot.
                 ...(spec.providerOptions

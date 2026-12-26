@@ -47,7 +47,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-26.2';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-26.3';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -436,9 +436,10 @@ export const CHALLENGE_PLAN_TOKENS = 10_000;
 export const challengeTurnTokens = (diff: string): number => Math.ceil((diff.length + PLAN_CHALLENGER_PROMPT.length) / CHARS_PER_TOKEN) + CHALLENGE_PLAN_TOKENS;
 
 /**
- * The reader's reply, reserved by the one rule and set as its turn's output cap (maxOutputTokens), so it cannot spend past
- * what was kept: at most PLAN_CHALLENGE_LIMITS.gaps gaps of PLAN_CHALLENGE_LIMITS.chars in JSON, and room for a model's
- * reasoning, which the providers count as output. A reply cut there is not JSON: the plan stands (`not_json`).
+ * The reader's reply, reserved by the one rule and set as its turn's output cap (maxOutputTokens, and a ceiling over
+ * the customer's slot, whose own value would otherwise win), so it cannot spend past what was kept: at most
+ * PLAN_CHALLENGE_LIMITS.gaps gaps of PLAN_CHALLENGE_LIMITS.chars in JSON, and room for a model's reasoning, which the
+ * providers count as output. A reply cut there is not JSON: the plan stands, logged as `cut`.
  */
 export const CHALLENGE_REPLY_TOKENS = 4_000;
 
@@ -1246,18 +1247,21 @@ export async function planTests(
         const turnFailure = (): ChallengeFailure => (timeout.aborted ? 'timed_out' : 'turn_failed');
         try {
             const read = await deps.runner.run(
-                { id: `${TEST_PLANNER_AGENT_ID}-challenger`, agentName: 'RuntimePlanChallenger', runName: 'runtime.plan.challenge', systemPrompt: PLAN_CHALLENGER_PROMPT, tools: new InMemoryToolRegistry([]), policies: [], maxSteps: 1, maxOutputTokens: CHALLENGE_REPLY_TOKENS },
+                { id: `${TEST_PLANNER_AGENT_ID}-challenger`, agentName: 'RuntimePlanChallenger', runName: 'runtime.plan.challenge', systemPrompt: PLAN_CHALLENGER_PROMPT, tools: new InMemoryToolRegistry([]), policies: [], maxSteps: 1, maxOutputTokens: CHALLENGE_REPLY_TOKENS, maxOutputTokensCeiling: CHALLENGE_REPLY_TOKENS },
                 { prompt: planChallengePrompt(input.request, plan, answers) },
                 { runId: input.runId, signal: AbortSignal.any([timeout, ...(input.signal ? [input.signal] : [])]) },
             );
             state.challenge = { ...usageFrom(read.usage), steps: read.steps.length };
-            const said = read.steps[read.steps.length - 1]?.message.content;
+            const last = read.steps[read.steps.length - 1];
+            const said = last?.message.content;
             const chars = typeof said === 'string' ? said.length : 0;
             let reason: ChallengeFailure | undefined;
             let gaps: PlanGap[] | undefined;
             if (read.status === 'error') reason = turnFailure();
             else if (typeof said !== 'string') reason = 'no_text';
             else gaps = planGapsOf(said, plan.probes.map((p) => p.probe.id), (why) => (reason = why));
+            // An answer stopped at its cap is not a model that misread the format: its own reason, for the log.
+            if (reason && reason !== 'turn_failed' && reason !== 'timed_out' && last?.finishReason === 'length') reason = 'cut';
             told(chars, reason);
             return gaps ?? [];
         } catch {

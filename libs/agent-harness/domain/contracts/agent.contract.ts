@@ -36,6 +36,9 @@ export interface AgentSpec {
     readonly temperature?: number;
     /** Hard cap on output tokens PER model call. Omitted -> provider default. */
     readonly maxOutputTokens?: number;
+    /** A cap on output tokens the BYOK slot's own value cannot exceed (it wins
+     *  over `maxOutputTokens`). For a turn whose reply has a fixed room. */
+    readonly maxOutputTokensCeiling?: number;
     /** Opaque providerOptions (reasoning / thinking) that OVERRIDE the slot-
      *  derived ones. Unset → LLM.run derives them from the slot. The review
      *  finder sets this (config-derived reasoning that can differ from the slot);

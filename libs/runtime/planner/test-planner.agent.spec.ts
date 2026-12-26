@@ -1376,15 +1376,15 @@ describe('a live plan (the base machine answers in the same conversation)', () =
     describe('near the end of the steps', () => {
         const plan = { probes: [{ entryPoint: 'GET /orders', probe: { id: 'orders', purpose: 'p', expected: 'e', compare: ['status'], spec: { kind: 'http', target: { service: 'app', port: 3000 }, method: 'POST', path: '/orders', timeoutMs: 30000 } } }] };
         /** What submit_plan answers `left` steps before the end, as the harness runs it: every policy first, then the step's tool. */
-        const submitted = async (left: number, answers: any[], what: any = plan, cap: { maxTokens?: number; onTool?: jest.Mock } = {}) => {
+        const submitted = async (left: number, answers: any[], what: any = plan, cap: { maxTokens?: number; onTool?: jest.Mock } = {}, reply?: { message: { content: string }; finishReason?: string }) => {
             const asked: string[] = [];
             const caps: unknown[] = [];
             let output = '';
             const runner = { run: async (spec: any) => {
                 if (spec.id.endsWith('-challenger')) {
                     asked.push(spec.id);
-                    caps.push(spec.maxOutputTokens);
-                    return { status: 'completed', steps: [], usage: {} };
+                    caps.push(spec.maxOutputTokens, spec.maxOutputTokensCeiling);
+                    return { status: 'completed', steps: reply ? [reply] : [], usage: {} };
                 }
                 for (const policy of spec.policies) policy.prepareStep?.({ stepNumber: spec.maxSteps - left, maxSteps: spec.maxSteps, steps: [], messages: [] });
                 output = (await spec.tools.get('submit_plan').execute(what)).output;
@@ -1406,8 +1406,17 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         });
         it("caps the reader's reply at what the one rule kept for it: a model that reasons at length cannot spend past it", async () => {
             const { caps } = await submitted(5, [], plan, { maxTokens: 50_000 });
-            expect(caps).toEqual([CHALLENGE_REPLY_TOKENS]);
+            // The ceiling holds over the customer's slot too: its own maxOutputTokens would otherwise win.
+            expect(caps).toEqual([CHALLENGE_REPLY_TOKENS, CHALLENGE_REPLY_TOKENS]);
             expect(challengeTurnTokensOf('')).toBe(Math.ceil(PLAN_CHALLENGER_PROMPT.length / 3) + CHALLENGE_REPLY_TOKENS);
+        });
+        it.each([
+            ['cut', '{"gaps": [{"probeId": "orders", "risk": "the ord', 'length'],
+            ['not_json', 'The plan looks fine to me.', 'stop'],
+        ])("logs a reader's answer that is no JSON as %s by how it ended", async (reason, content, finishReason) => {
+            const onTool = jest.fn();
+            await submitted(5, [], plan, { maxTokens: 50_000, onTool }, { message: { content }, finishReason });
+            expect(onTool.mock.calls.filter(([e]) => e.tool === 'challenge_plan')).toEqual([[expect.objectContaining({ isError: true, reason })]]);
         });
         it("counts the reader's turn from the prompt it would get: long answers from base that leave no room skip it", async () => {
             // The same 50k, but base answered with long bodies: the reader's prompt alone is past what is left after the fix.

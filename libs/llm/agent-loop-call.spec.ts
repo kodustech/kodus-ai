@@ -271,6 +271,20 @@ describe('tuning threading — temperature + maxOutputTokens', () => {
         expect(genArgs().maxOutputTokens).toBe(7777);
     });
 
+    // A turn whose reply has a fixed room (the Runtime plan's second reader) must not get the slot's larger answer.
+    it.each([
+        ['caps a larger slot value', 32_000, 4_000],
+        ['keeps a smaller slot value', 2_000, 2_000],
+        ['applies when the slot sets none', undefined, 4_000],
+    ])('a caller ceiling %s', async (_, slot, sent) => {
+        mockResolve.mockReturnValue({
+            ...defaultResolved(),
+            callOptions: slot === undefined ? {} : { maxOutputTokens: slot },
+        });
+        await runAgentLoopCall({ ...baseParams(), maxOutputTokens: 4_000, maxOutputTokensCeiling: 4_000 });
+        expect(genArgs().maxOutputTokens).toBe(sent);
+    });
+
     it('OMITS temperature and maxOutputTokens entirely when neither slot nor caller set them', async () => {
         mockResolve.mockReturnValue({
             ...defaultResolved(),
