@@ -384,6 +384,8 @@ interface PlannerState {
     finalizing?: boolean;
     /** With only submit_plan left, one more submission after this one still fits: a doubted plan may be fixed once more. */
     roomToFix?: boolean;
+    /** The second reader's turn and the fix after it still fit (challengeTurnTokens): it may be asked. */
+    roomToChallenge?: boolean;
     /** Commands and rehearsals a live plan used, and the tokens its steps spent so far. */
     execs: number;
     rehearsals: number;
@@ -420,6 +422,15 @@ const CHARS_PER_TOKEN = 3;
 export const tokensForSteps = (next: number, steps: number, growth: number): number => steps * next + (growth * steps * (steps - 1)) / 2;
 
 /**
+ * What the second reader's turn may cost, before the plan it reads is known: its prompt carries the diff (and its own
+ * instructions), and the plan and what base answered, counted at `CHALLENGE_PLAN_TOKENS` (a plan of about ten probes
+ * and their answers, with the reader's short reply). A live plan keeps it until the reader was asked: its turn is
+ * spent from the same plan, between the submission and the fix.
+ */
+export const CHALLENGE_PLAN_TOKENS = 10_000;
+export const challengeTurnTokens = (diff: string): number => Math.ceil((diff.length + PLAN_CHALLENGER_PROMPT.length) / CHARS_PER_TOKEN) + CHALLENGE_PLAN_TOKENS;
+
+/**
  * Stops the round once a plan stands, once commands are queued for the
  * worker, or once the tokens run out. Each step sends the whole conversation
  * again, so the next one costs what the last one did plus what the tools
@@ -437,6 +448,8 @@ export class TestPlannerStopPolicy implements AgentPolicy {
         private readonly maxTokens: number,
         private readonly finalizeAt?: number,
         private readonly live = false,
+        /** The second reader's turn (challengeTurnTokens); 0 when the plan has no second reader. */
+        private readonly challengeTurn = 0,
     ) {}
 
     /** What the plan spent: its own steps and the second reader's turn. */
@@ -468,9 +481,12 @@ export class TestPlannerStopPolicy implements AgentPolicy {
         // that ends with commands keeps the rule it had (three steps of the last one's size).
         const stepsKept = this.state.last ? 2 : TEST_PLANNER_LIMITS.stepsKept;
         const growth = this.live ? this.growth : 0;
+        // Until it was asked, the second reader's turn comes between the submission and the fix: kept as well.
+        const challenge = this.state.challenged ? 0 : this.challengeTurn;
         this.state.roomToFix = !late && stepsLeft > 1 && this.spent(view) + tokensForSteps(next, 2, growth) + reserve <= this.maxTokens;
+        this.state.roomToChallenge = !late && stepsLeft > 1 && this.spent(view) + tokensForSteps(next, 2, growth) + challenge + reserve <= this.maxTokens;
         if (stepsLeft <= FINAL_STEPS) this.state.finalizing = true;
-        if (!late && (!next || this.spent(view) + tokensForSteps(next, stepsKept, growth) + reserve <= this.maxTokens)) return {};
+        if (!late && (!next || this.spent(view) + tokensForSteps(next, stepsKept, growth) + challenge + reserve <= this.maxTokens)) return {};
         this.state.finalizing = true;
         return {
             activeTools: [SUBMIT_PLAN_TOOL],
@@ -991,7 +1007,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                     }
                 }
                 // As with a doubt: asked while its answer can still be used, even when only submit_plan is left.
-                if (!problems.length && deps.challenge && checked.probes.length && !state.challenged && (!state.finalizing || state.roomToFix)) {
+                if (!problems.length && deps.challenge && checked.probes.length && !state.challenged && (!state.finalizing || state.roomToChallenge)) {
                     state.challenged = true;
                     const gaps = await deps.challenge(checked, answers);
                     if (gaps.length) {
@@ -1234,7 +1250,7 @@ export async function planTests(
         runName: 'runtime.plan',
         systemPrompt: testPlannerSystemPrompt(input.request.changedPaths, modeOf(deps.live, input.request)),
         tools: new InMemoryToolRegistry(tools),
-        policies: [new BudgetPolicy(), new ForceFinalizePolicy({ doneToolName: SUBMIT_PLAN_TOOL, withinLastSteps: FINAL_STEPS }), new TestPlannerStopPolicy(state, maxTokens, input.finalizeAt, !!deps.live)],
+        policies: [new BudgetPolicy(), new ForceFinalizePolicy({ doneToolName: SUBMIT_PLAN_TOOL, withinLastSteps: FINAL_STEPS }), new TestPlannerStopPolicy(state, maxTokens, input.finalizeAt, !!deps.live, deps.live ? challengeTurnTokens(input.request.diff) : 0)],
         maxSteps,
         // No temperature: reasoning models behind a BYOK gateway refuse anything but their default (temperature=0 got
         // "UnsupportedParamsError … only temperature=1" and every Run ended "LLM unavailable"). The provider's default it is.
