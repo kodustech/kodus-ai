@@ -428,7 +428,7 @@ describe('entries reaching a changed function', () => {
             expectOthers(got.slice(2), 'no', 2);
         });
 
-        it('never loses a handler that reaches it through a helper method or hands the instance around', async () => {
+        it('never loses a handler that reaches it through a helper method', async () => {
             const extra = [
                 "    @Post('/through-helper')",
                 '    throughHelper(@Body() body: any) {',
@@ -437,22 +437,26 @@ describe('entries reaching a changed function', () => {
                 '    private save(body: any) {',
                 '        return this.updateReviewSettingsUseCase.execute(body);',
                 '    }',
-                "    @Post('/hands-it-around')",
-                '    handsItAround(@Body() body: any) {',
-                '        return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));',
-                '    }',
             ];
             const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
-            expect(new Set(yes)).toEqual(new Set(['POST /parameters/update-review-settings', 'POST /parameters/through-helper', 'POST /parameters/hands-it-around']));
+            expect(new Set(yes)).toEqual(new Set(['POST /parameters/update-review-settings', 'POST /parameters/through-helper']));
         });
 
-        it.each([
-            ['destructures this', '        const { updateReviewSettingsUseCase } = this;\n        return updateReviewSettingsUseCase.execute(body);'],
-            ['reads it by a computed name', "        return this['updateReviewSettingsUseCase'].execute(body);"],
-        ])('never loses a handler that %s: it can reach anything the class holds', async (_, body) => {
-            const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', body, '    }'];
+        it('never loses a handler that reads it by a computed name: it can reach anything the class holds', async () => {
+            const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', "        return this['updateReviewSettingsUseCase'].execute(body);", '    }'];
             const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
             expect(yes).toContain('POST /parameters/other-reach');
+        });
+
+        // A handler that reads the instance as a value could store it under another name: the class gets the old answer.
+        it.each([
+            ['hands the instance around', '        return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));'],
+            ['destructures this', '        const { updateReviewSettingsUseCase } = this;\n        return updateReviewSettingsUseCase.execute(body);'],
+        ])('a handler that %s puts its class on the old answer: every execute() caller answers yes', async (_, body) => {
+            const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', body, '    }'];
+            const got = await run(controller(extra));
+            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
+            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
         });
 
         it.each([
@@ -465,6 +469,23 @@ describe('entries reaching a changed function', () => {
             const got = await run(alias(controller(extra)));
             expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
             // Every handler answers yes (the old answer), so none is cut for a certain no.
+            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+        });
+
+        // Any read of an injected property as a value (not the object of a further `.x`) can hand the instance to any name.
+        it.each([
+            ['a cast', 'this.settings = this.updateReviewSettingsUseCase as any;'],
+            ['a non-null assertion', 'this.settings = this.updateReviewSettingsUseCase!;'],
+            ['parentheses', 'this.settings = (this.updateReviewSettingsUseCase);'],
+            ['an element write', "this['settings'] = this.updateReviewSettingsUseCase;"],
+            ['Object.assign', 'Object.assign(this, { settings: this.updateReviewSettingsUseCase });'],
+            ['a local first', 'const s = this.updateReviewSettingsUseCase;\n        this.settings = s;'],
+            ['destructuring from this', 'const { updateReviewSettingsUseCase: u } = this;\n        this.settings = u;'],
+            ['a nullish default', 'this.settings = this.updateReviewSettingsUseCase ?? null;'],
+        ])('an alias made through %s cannot be followed: every execute() caller keeps the old answer', async (_, copy) => {
+            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
+            const got = await run(controller(extra).replace('    private readonly settings: any;', `    private settings: any;\n    onModuleInit() {\n        ${copy}\n    }`));
+            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
             expect(got).toEqual(got.map(([route]) => [route, 'yes']));
         });
 

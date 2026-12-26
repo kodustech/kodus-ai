@@ -324,8 +324,9 @@ function injectionNames(n: ts.ParameterDeclaration | ts.PropertyDeclaration): st
 /**
  * The `this.<property>` names a class is given each imported name under; a plain constructor parameter goes to `plain`.
  * An alias the constructor makes at its top level (`this.alias = service`, `this.alias = this.service`) is followed. Any
- * other alias of an injected property (inside an if or a try, a field initializer, a method) cannot be told for sure:
- * its names go to `plain` too, so the old answer (any `.m(`) holds for them.
+ * other read of an injected property as a value, meaning anything but the object of a further `.x` (a cast, a local, an
+ * argument, `??`, destructuring from `this`), can hand the instance to any name: its names go to `plain`, so the old
+ * answer (any `.m(`) holds for them.
  */
 function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, plain: Set<string>) {
     /** Property to the names it holds; `params`: the constructor's parameter properties, which it reads by their bare name. */
@@ -348,26 +349,66 @@ function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, 
             } else names.forEach((n) => plain.add(n));
         }
     }
-    const isThis = (e: ts.Expression) => e.kind === ts.SyntaxKind.ThisKeyword;
+    const isThis = (e: ts.Node) => e.kind === ts.SyntaxKind.ThisKeyword;
     /** The names `e` holds when it reads an injected property: `this.<property>`, or a parameter property by name in the constructor. */
     const heldBy = (e: ts.Expression, inCtor: boolean) =>
         ts.isPropertyAccessExpression(e) && isThis(e.expression) ? props.get(e.name.text) : inCtor && ts.isIdentifier(e) ? params.get(e.text) : undefined;
     const aliasOf = (n: ts.Node) => (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && isThis(n.left.expression) ? n : undefined);
+    /** The right side of each followed alias: the one value read that is not sent to `plain`. */
     const followed = new Set<ts.Node>();
     for (const st of ctor?.body?.statements ?? []) {
         const a = ts.isExpressionStatement(st) ? aliasOf(st.expression) : undefined;
         const names = a && heldBy(a.right, true);
         if (!a || !names) continue;
         hold(names, (a.left as ts.PropertyAccessExpression).name.text);
-        followed.add(a);
+        followed.add(a.right);
     }
-    const unfollowed = (n: ts.Node, inCtor: boolean) => {
-        const a = aliasOf(n);
-        if (a && !followed.has(a)) heldBy(a.right, inCtor)?.forEach((x) => plain.add(x));
-        if (ts.isPropertyDeclaration(n) && n.initializer) heldBy(n.initializer, false)?.forEach((x) => plain.add(x));
-        ts.forEachChild(n, (c) => unfollowed(c, inCtor || n === ctor));
+    const all = () => [...props.values()].flat();
+    /** The names a destructuring of `this` takes out: each named property, or every one when a rest element or a computed key is in it. */
+    const taken = (pattern: ts.ObjectBindingPattern | ts.ObjectLiteralExpression): string[] => {
+        const out: string[] = [];
+        const elements = ts.isObjectBindingPattern(pattern) ? pattern.elements : pattern.properties;
+        for (const e of elements) {
+            const key = ts.isBindingElement(e) ? (e.dotDotDotToken ? undefined : (e.propertyName ?? e.name)) : ts.isSpreadAssignment(e) ? undefined : e.name;
+            if (key && (ts.isIdentifier(key) || ts.isStringLiteral(key))) out.push(...(props.get(key.text) ?? []));
+            else return all();
+        }
+        return out;
     };
-    for (const m of cls.members) unfollowed(m, false);
+    /** `this`, under parentheses, casts or `!`. */
+    const isThisValue = (e: ts.Expression | undefined): boolean => !!e && isThis(ts.skipOuterExpressions(e));
+    /** True when `n` is written, not read: the target of an assignment, a `++`/`--`, or a `delete`. */
+    const written = (n: ts.Node) => {
+        const p = n.parent;
+        return (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) || ts.isDeleteExpression(p);
+    };
+    const readAsValue = (n: ts.Node, inCtor: boolean): string[] | undefined => {
+        if (followed.has(n)) return undefined;
+        let names: string[] | undefined;
+        if (ts.isPropertyAccessExpression(n) && isThis(n.expression)) names = props.get(n.name.text);
+        else if (ts.isElementAccessExpression(n) && isThis(n.expression)) names = ts.isStringLiteralLike(n.argumentExpression) ? props.get(n.argumentExpression.text) : all();
+        else if (inCtor && ts.isIdentifier(n) && params.has(n.text) && isReference(n)) names = params.get(n.text);
+        if (!names?.length || written(n)) return undefined;
+        // The object of a further `.x` (a call on the instance, `this.svc?.x` too) is the use the routes follow.
+        return ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n ? undefined : names;
+    };
+    const walk = (n: ts.Node, inCtor: boolean) => {
+        readAsValue(n, inCtor)?.forEach((x) => plain.add(x));
+        if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && isThisValue(n.initializer)) taken(n.name).forEach((x) => plain.add(x));
+        if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(n.left) && isThisValue(n.right)) taken(n.left).forEach((x) => plain.add(x));
+        ts.forEachChild(n, (c) => walk(c, inCtor || n === ctor));
+    };
+    for (const m of cls.members) walk(m, false);
+}
+
+/** An identifier that reads a variable: not a declaration's name, a property key or the `.name` of an access. */
+function isReference(n: ts.Identifier): boolean {
+    const p = n.parent;
+    if ((ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p)) && (p as ts.PropertyAccessExpression).name === n) return false;
+    if ((ts.isParameter(p) || ts.isVariableDeclaration(p) || ts.isBindingElement(p) || ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertySignature(p)) && (p as { name?: ts.Node }).name === n) return false;
+    if (ts.isBindingElement(p) && p.propertyName === n) return false;
+    if (ts.isTypeReferenceNode(p)) return false;
+    return true;
 }
 
 const memberNames = (o: ts.ObjectLiteralExpression) => new Set(o.properties.flatMap((p) => (p.name && ts.isIdentifier(p.name) ? [p.name.text] : [])));
