@@ -1,0 +1,23 @@
+diff --git a/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts b/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts
+index d72b6ce3cb..586fee4191 100644
+--- a/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts
++++ b/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts
+@@ -20,6 +20,9 @@ export type CodeReviewScope = {
+     directories: Array<{ id: string; name: string; paths: string[] }>;
+ };
+ 
++const isUuid = (v: string) =>
++    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
++
+ /**
+  * The settings scopes a team can switch between — repositories and their
+  * configured directories — as names and ids only.
+@@ -58,7 +61,7 @@ export class GetCodeReviewScopesUseCase {
+                 );
+             }
+ 
+-            if (!teamId) {
++            if (!teamId || isUuid(teamId)) {
+                 throw new BadRequestException('Team ID is required');
+             }
+ 

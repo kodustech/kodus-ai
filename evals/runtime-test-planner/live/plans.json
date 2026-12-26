@@ -191,130 +191,6 @@
         ],
         "cannotProve": []
     },
-    "team-members-teamid-inverted": {
-        "probes": [
-            {
-                "entryPoint": "GET /team-members",
-                "given": [
-                    {
-                        "method": "POST",
-                        "path": "/auth/signUp",
-                        "headers": {
-                            "Content-Type": "application/json"
-                        },
-                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}"
-                    },
-                    {
-                        "method": "POST",
-                        "path": "/auth/login",
-                        "headers": {
-                            "Content-Type": "application/json"
-                        },
-                        "body": "{\"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}",
-                        "capture": {
-                            "token": "$.data.accessToken"
-                        }
-                    },
-                    {
-                        "method": "GET",
-                        "path": "/team",
-                        "headers": {
-                            "Authorization": "Bearer {{token}}"
-                        },
-                        "capture": {
-                            "teamId": "$.data[0].uuid"
-                        }
-                    }
-                ],
-                "probe": {
-                    "id": "team-members-list",
-                    "origin": "agent",
-                    "purpose": "The team's members, the owner among them, with their email.",
-                    "expected": "200",
-                    "compare": [
-                        "status",
-                        "json"
-                    ],
-                    "spec": {
-                        "kind": "http",
-                        "target": {
-                            "service": "kodus-api",
-                            "port": 3001
-                        },
-                        "timeoutMs": 30000,
-                        "method": "GET",
-                        "path": "/team-members?teamId={{teamId}}",
-                        "headers": {
-                            "Authorization": "Bearer {{token}}"
-                        }
-                    }
-                }
-            }
-        ],
-        "cannotProve": []
-    },
-    "team-members-refactor": {
-        "probes": [
-            {
-                "entryPoint": "GET /team-members",
-                "given": [
-                    {
-                        "method": "POST",
-                        "path": "/auth/signUp",
-                        "headers": {
-                            "Content-Type": "application/json"
-                        },
-                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}"
-                    },
-                    {
-                        "method": "POST",
-                        "path": "/auth/login",
-                        "headers": {
-                            "Content-Type": "application/json"
-                        },
-                        "body": "{\"email\": \"proof-members@example.com\", \"password\": \"ProofUser-1!\"}",
-                        "capture": {
-                            "token": "$.data.accessToken"
-                        }
-                    },
-                    {
-                        "method": "GET",
-                        "path": "/team",
-                        "headers": {
-                            "Authorization": "Bearer {{token}}"
-                        },
-                        "capture": {
-                            "teamId": "$.data[0].uuid"
-                        }
-                    }
-                ],
-                "probe": {
-                    "id": "team-members-list",
-                    "origin": "agent",
-                    "purpose": "The team's members, the owner among them, with their email.",
-                    "expected": "200",
-                    "compare": [
-                        "status",
-                        "json"
-                    ],
-                    "spec": {
-                        "kind": "http",
-                        "target": {
-                            "service": "kodus-api",
-                            "port": 3001
-                        },
-                        "timeoutMs": 30000,
-                        "method": "GET",
-                        "path": "/team-members?teamId={{teamId}}",
-                        "headers": {
-                            "Authorization": "Bearer {{token}}"
-                        }
-                    }
-                }
-            }
-        ],
-        "cannotProve": []
-    },
     "many-files-login-inverted": {
         "probes": [
             {
@@ -884,6 +760,130 @@
                         "timeoutMs": 30000,
                         "method": "GET",
                         "path": "/organization/release-track",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "scopes-teamid-inverted": {
+        "probes": [
+            {
+                "entryPoint": "GET /parameters/code-review-scopes",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-scopes@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-scopes@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "capture": {
+                            "teamId": "$.data[0].uuid"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "scopes-list",
+                    "origin": "agent",
+                    "purpose": "The new team's review scopes: none yet.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/parameters/code-review-scopes?teamId={{teamId}}",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        }
+                    }
+                }
+            }
+        ],
+        "cannotProve": []
+    },
+    "scopes-refactor": {
+        "probes": [
+            {
+                "entryPoint": "GET /parameters/code-review-scopes",
+                "given": [
+                    {
+                        "method": "POST",
+                        "path": "/auth/signUp",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"name\": \"Proof User\", \"email\": \"proof-scopes@example.com\", \"password\": \"ProofUser-1!\"}"
+                    },
+                    {
+                        "method": "POST",
+                        "path": "/auth/login",
+                        "headers": {
+                            "Content-Type": "application/json"
+                        },
+                        "body": "{\"email\": \"proof-scopes@example.com\", \"password\": \"ProofUser-1!\"}",
+                        "capture": {
+                            "token": "$.data.accessToken"
+                        }
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/team",
+                        "headers": {
+                            "Authorization": "Bearer {{token}}"
+                        },
+                        "capture": {
+                            "teamId": "$.data[0].uuid"
+                        }
+                    }
+                ],
+                "probe": {
+                    "id": "scopes-list",
+                    "origin": "agent",
+                    "purpose": "The new team's review scopes: none yet.",
+                    "expected": "200",
+                    "compare": [
+                        "status",
+                        "json"
+                    ],
+                    "spec": {
+                        "kind": "http",
+                        "target": {
+                            "service": "kodus-api",
+                            "port": 3001
+                        },
+                        "timeoutMs": 30000,
+                        "method": "GET",
+                        "path": "/parameters/code-review-scopes?teamId={{teamId}}",
                         "headers": {
                             "Authorization": "Bearer {{token}}"
                         }

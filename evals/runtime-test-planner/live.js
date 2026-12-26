@@ -424,7 +424,7 @@ async function runCase(c, group, planners) {
                     sent: sent.map(({ body: _b, ...s }) => s),
                     ms: Date.now() - started,
                 });
-                log(`${c.id} (${group}) ${planner.name} #${repeat}: ${result.result}${result.why ? ` (${result.why})` : ''} planned=${r.probesPlanned} sent=${r.requestsSent.rehearsal}+${r.requestsSent.replay} budget=${r.tokens.budget} ${Math.round(r.ms / 1000)} s`);
+                log(`${c.id} (${group}) ${planner.name} #${repeat}: ${result.result}${result.why ? ` (${result.why})` : ''} verdicts=${played.map((p) => `${p.verdict}${p.verdict === 'finding' || p.verdict === 'not_reproduced' ? '' : `[${String(p.reason ?? '').slice(0, 80)}]`}`).join(',')} planned=${r.probesPlanned} sent=${r.requestsSent.rehearsal}+${r.requestsSent.replay} budget=${r.tokens.budget} ${Math.round(r.ms / 1000)} s`);
                 rows.push(r);
             }
         }
@@ -444,7 +444,13 @@ async function main() {
     fs.mkdirSync(WORK, { recursive: true });
     const planners = await preparePlanners();
     const rows = [];
-    for (const group of GROUPS) for (const c of CASES) rows.push(...(await runCase(c, group, planners)));
+    for (const group of GROUPS) {
+        for (const c of CASES) {
+            rows.push(...(await runCase(c, group, planners)));
+            // What is measured so far, kept if a later case or the host stops.
+            if (args.output) fs.writeFileSync(path.resolve(args.output), `${JSON.stringify({ eval: 'runtime-test-planner/live', partial: true, runs: rows }, null, 2)}\n`);
+        }
+    }
     const byGroup = {};
     for (const group of GROUPS) byGroup[group] = summarize(rows.filter((r) => r.group === group));
     const counted = rows.filter((r) => !r.bootFailure);

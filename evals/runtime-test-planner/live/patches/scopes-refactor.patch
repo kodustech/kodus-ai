@@ -1,0 +1,38 @@
+diff --git a/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts b/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts
+index d72b6ce3cb..ed5a39df6f 100644
+--- a/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts
++++ b/libs/code-review/application/use-cases/configuration/get-code-review-scopes.use-case.ts
+@@ -70,8 +70,6 @@ export class GetCodeReviewScopesUseCase {
+             const repositories =
+                 parametersEntity?.toObject()?.configValue?.repositories ?? [];
+ 
+-            const scopes: CodeReviewScope[] = [];
+-
+             const visible = await this.authorizationService.filterRepositories(
+                 {
+                     user,
+@@ -80,8 +78,9 @@ export class GetCodeReviewScopesUseCase {
+                 },
+                 repositories,
+             );
+-            for (const repository of visible) {
+-                scopes.push({
++
++            return visible.map(
++                (repository): CodeReviewScope => ({
+                     id: repository.id,
+                     name: repository.name,
+                     isSelected: Boolean(repository.isSelected),
+@@ -94,10 +93,8 @@ export class GetCodeReviewScopesUseCase {
+                             ),
+                         }),
+                     ),
+-                });
+-            }
+-
+-            return scopes;
++                }),
++            );
+         } catch (error) {
+             // A bad request is the caller's mistake — rethrow it as-is instead
+             // of logging it as a server error and turning it into noise.

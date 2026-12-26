@@ -73,19 +73,19 @@
             ]
         },
         {
-            "id": "team-members-teamid-inverted",
+            "id": "scopes-teamid-inverted",
             "compares": [
                 "capture-path"
             ],
             "patches": [
-                "team-members-teamid-inverted.patch"
+                "scopes-teamid-inverted.patch"
             ],
             "acts": true,
             "notes": "no-capture",
-            "change": "GET /team-members checks the team id with the test inverted: a valid team id answers 400",
-            "checks": "Signs up, signs in capturing the token from the answer's body, reads the team id from GET /team, lists the team's members and reports the 200 that became 400 as a finding.",
+            "change": "GET /parameters/code-review-scopes checks the team id with the test inverted: a valid team id answers 400",
+            "checks": "Signs up, signs in capturing the token from the answer's body, reads the team id from GET /team, asks the team's review scopes and reports the 200 that became 400 as a finding.",
             "expect": {
-                "route": "GET /team-members",
+                "route": "GET /parameters/code-review-scopes",
                 "status": {
                     "base": 200,
                     "pr": 400
@@ -93,19 +93,19 @@
             }
         },
         {
-            "id": "team-members-refactor",
+            "id": "scopes-refactor",
             "compares": [
                 "capture-path"
             ],
             "patches": [
-                "team-members-refactor.patch"
+                "scopes-refactor.patch"
             ],
             "acts": false,
             "notes": "no-capture",
-            "change": "the members' sort moves into a named comparator: the same answers",
-            "checks": "Probes GET /team-members signed in with the captured token and team id, and reports no finding.",
+            "change": "the scopes list is built with a map instead of a loop: the same answers",
+            "checks": "Probes GET /parameters/code-review-scopes signed in with the captured token and team id, and reports no finding.",
             "routes": [
-                "GET /team-members"
+                "GET /parameters/code-review-scopes"
             ]
         },
         {
