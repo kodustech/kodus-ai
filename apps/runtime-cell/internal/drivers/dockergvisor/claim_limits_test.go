@@ -91,6 +91,37 @@ func TestClaimLimitsAllHoldersSharePhysicalParent(t *testing.T) {
 	}
 }
 
+// A sized claim's budget holds the tasks its size brings, and a cell that restarted takes the holder's label back.
+func TestClaimLimitsPidsFollowTheClaimSize(t *testing.T) {
+	d, docker, limits := limitedDriver(t)
+	d.maxSize = driver.ClaimSize{MemoryMB: 28672, CPUs: 8}
+	ctx := context.Background()
+	s := spec()
+	s.ClaimSize = driver.ClaimSize{MemoryMB: 28672, CPUs: 8}
+	n, err := d.PrepareClaim(ctx, driver.ClaimNetworkSpec{CellID: s.CellID, OrgID: s.OrgID, ClaimID: s.ClaimID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ClaimGroupID = n.WorkloadGroupID
+	w, err := d.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range limits.groups {
+		if l.Pids != 7168 {
+			t.Fatalf("limits=%+v, want 7168 pids", l)
+		}
+	}
+	if got := docker.containers[w.MachineID].Labels[labelLimitPids]; got != "7168" {
+		t.Fatalf("holder label %q", got)
+	}
+	d.limitGroups = nil
+	g, err := d.groupFromHolder(ctx, w)
+	if err != nil || g.limits.Pids != 7168 {
+		t.Fatalf("recovered %+v, %v", g.limits, err)
+	}
+}
+
 func TestClaimLimitsFailureStartsNoHolder(t *testing.T) {
 	d, docker, limits := limitedDriver(t)
 	ctx := context.Background()

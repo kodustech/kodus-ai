@@ -119,6 +119,40 @@ describe('a suite command run detached', () => {
         expect(await lost.go()).toMatchObject({ outcome: 'infra', reason: 'transport_lost' });
     });
 
+    describe('when docker cannot start the poll in the container', () => {
+        const full = 'OCI runtime exec failed: exec failed: unable to start container process: nsexec: unable to spawn stage-1: Resource temporarily unavailable';
+
+        it('a container at its task cap keeps its runner: the poll is asked again until it fits', async () => {
+            const w = world({ runMs: 10 * MIN, resultsAt: { 'results/a.xml': 9 * MIN }, refusedPolls: { fromMs: 2 * MIN, toMs: 5 * MIN, stderr: full } });
+            expect(await w.go()).toMatchObject({ outcome: 'finished', resultFiles: ['results/a.xml'] });
+            expect(w.env.commandRuns).toBe(1);
+        });
+
+        it('the start is asked again too, and the command still runs once', async () => {
+            const w = world({ runMs: 2 * MIN, resultsAt: { 'results/a.xml': 1 * MIN }, refusedStarts: 4 });
+            expect(await w.go()).toMatchObject({ outcome: 'finished' });
+            expect(w.env.commandRuns).toBe(1);
+            const never = world({ runMs: 2 * MIN, refusedStarts: 1_000 });
+            expect(await never.go()).toMatchObject({ outcome: 'infra', reason: 'start_failed', logTail: expect.stringContaining('unable to spawn stage-1') });
+            expect(never.env.commandRuns).toBe(0);
+        });
+
+        it('one that never lets it in is infra after five minutes, with what docker said', async () => {
+            const w = world({ runMs: 30 * MIN, refusedPolls: { fromMs: 2 * MIN, toMs: 60 * MIN, stderr: full } });
+            const r = await w.go();
+            expect(r).toMatchObject({ outcome: 'infra', reason: 'exec_refused', logTail: expect.stringContaining('unable to spawn stage-1') });
+            expect(r.durationMs).toBeGreaterThanOrEqual(7 * MIN);
+            expect(r.durationMs).toBeLessThan(8 * MIN);
+        });
+
+        it('a container that is gone is not waited for: three polls, as a lost transport', async () => {
+            const w = world({ runMs: 30 * MIN, refusedPolls: { fromMs: 2 * MIN, toMs: 60 * MIN, stderr: 'Error response from daemon: container abc is not running' } });
+            const r = await w.go();
+            expect(r).toMatchObject({ outcome: 'infra', reason: 'transport_lost', logTail: expect.stringContaining('is not running') });
+            expect(r.durationMs).toBeLessThan(3 * MIN);
+        });
+    });
+
     it('a start that did not go through is infra before any polling', async () => {
         const clock = new SuiteClock();
         const env = { exec: async () => ({ code: 'cell_unavailable' as const, cellId: 'c' }) };
