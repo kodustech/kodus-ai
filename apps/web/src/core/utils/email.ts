@@ -801,7 +801,6 @@ export const publicDomainsSet = new Set([
     "eastcoast.co.za",
     "eastmail.com",
     "easy.to",
-    "easypost.com",
     "easytrashmail.com",
     "ec.rr.com",
     "ecardmail.com",
