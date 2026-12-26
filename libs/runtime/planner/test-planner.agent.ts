@@ -384,8 +384,12 @@ interface PlannerState {
     finalizing?: boolean;
     /** With only submit_plan left, one more submission after this one still fits: a doubted plan may be fixed once more. */
     roomToFix?: boolean;
-    /** The second reader's turn and the fix after it still fit (challengeTurnTokens): the one rule for asking it; false skips it, told as `no_room`. */
-    roomToChallenge?: boolean;
+    /**
+     * The tokens the second reader's turn may take, once the fix after it and the reserve are kept (0 when late or in the
+     * last step). The one rule for asking it: its turn, counted from its real prompt when the plan is submitted
+     * (challengeTurnTokensOf), fits here; otherwise it is skipped, told as `no_room`. Unset: no step was prepared yet.
+     */
+    challengeRoom?: number;
     /** Commands and rehearsals a live plan used, and the tokens its steps spent so far. */
     execs: number;
     rehearsals: number;
@@ -422,13 +426,20 @@ const CHARS_PER_TOKEN = 3;
 export const tokensForSteps = (next: number, steps: number, growth: number): number => steps * next + (growth * steps * (steps - 1)) / 2;
 
 /**
- * What the second reader's turn may cost, before the plan it reads is known: its prompt carries the diff (and its own
- * instructions), and the plan and what base answered, counted at `CHALLENGE_PLAN_TOKENS` (a plan of about ten probes
- * and their answers, with the reader's short reply). A live plan keeps it until the reader was asked: its turn is
- * spent from the same plan, between the submission and the fix.
+ * What the second reader's turn is kept at while the plan is worked out, before the plan it reads is known: its prompt
+ * carries the diff (and its own instructions), and the plan and what base answered, counted at `CHALLENGE_PLAN_TOKENS`
+ * (a plan of about ten probes and their answers, with the reader's short reply). A live plan keeps it until the reader
+ * was asked: its turn is spent from the same plan, between the submission and the fix. Whether the reader is asked is
+ * decided on its real prompt (challengeTurnTokensOf), which a plan with long answers from base can make several times this.
  */
 export const CHALLENGE_PLAN_TOKENS = 10_000;
 export const challengeTurnTokens = (diff: string): number => Math.ceil((diff.length + PLAN_CHALLENGER_PROMPT.length) / CHARS_PER_TOKEN) + CHALLENGE_PLAN_TOKENS;
+
+/** The reader's reply: at most PLAN_CHALLENGE_LIMITS.gaps gaps of PLAN_CHALLENGE_LIMITS.chars, in JSON, with room for a model that writes more. */
+export const CHALLENGE_REPLY_TOKENS = 2_000;
+
+/** The second reader's turn for the prompt it is about to be sent (planChallengePrompt): what asking it costs. */
+export const challengeTurnTokensOf = (prompt: string): number => Math.ceil((prompt.length + PLAN_CHALLENGER_PROMPT.length) / CHARS_PER_TOKEN) + CHALLENGE_REPLY_TOKENS;
 
 /**
  * Stops the round once a plan stands, once commands are queued for the
@@ -484,7 +495,7 @@ export class TestPlannerStopPolicy implements AgentPolicy {
         // Until it was asked, the second reader's turn comes between the submission and the fix: kept as well.
         const challenge = this.state.challenged ? 0 : this.challengeTurn;
         this.state.roomToFix = !late && stepsLeft > 1 && this.spent(view) + tokensForSteps(next, 2, growth) + reserve <= this.maxTokens;
-        this.state.roomToChallenge = !late && stepsLeft > 1 && this.spent(view) + tokensForSteps(next, 2, growth) + challenge + reserve <= this.maxTokens;
+        this.state.challengeRoom = !late && stepsLeft > 1 ? this.maxTokens - this.spent(view) - tokensForSteps(next, 2, growth) - reserve : 0;
         if (stepsLeft <= FINAL_STEPS) this.state.finalizing = true;
         if (!late && (!next || this.spent(view) + tokensForSteps(next, stepsKept, growth) + challenge + reserve <= this.maxTokens)) return {};
         this.state.finalizing = true;
@@ -1011,8 +1022,9 @@ export function testPlannerTools(
                     }
                 }
                 // As with a doubt: asked while its answer can still be used, even when only submit_plan is left.
-                if (!problems.length && deps.challenge && checked.probes.length && !state.challenged && state.roomToChallenge === false) {
-                    // No room for its turn and the fix after it (the stop policy's one rule): the plan stands, and the skip is told once.
+                const challengeFits = () => state.challengeRoom === undefined || challengeTurnTokensOf(planChallengePrompt(request, checked, answers)) <= state.challengeRoom;
+                if (!problems.length && deps.challenge && checked.probes.length && !state.challenged && !challengeFits()) {
+                    // No room for its turn, counted from the prompt it would be sent, and the fix after it (the one rule): the plan stands, and the skip is told once.
                     state.challenged = true;
                     deps.challengeSkipped?.('no_room');
                 } else if (!problems.length && deps.challenge && checked.probes.length && !state.challenged) {

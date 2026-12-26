@@ -16,7 +16,8 @@ import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-no
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
-import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS, TestPlannerStopPolicy, challengeTurnTokens } from './test-planner.agent';
+import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS, TestPlannerStopPolicy, challengeTurnTokens, challengeTurnTokensOf } from './test-planner.agent';
+import { planChallengePrompt } from './plan-challenger';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -1314,11 +1315,11 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             const policy = new TestPlannerStopPolicy(state, livePlanTokens(), undefined, true, CHALLENGE);
             state.pendingChars = ADDED * 3;
             policy.prepareStep(view(5));
-            expect(state.roomToChallenge).toBe(true);
+            expect(state.challengeRoom).toBeGreaterThanOrEqual(CHALLENGE);
             state.pendingChars = ADDED * 3;
             policy.prepareStep(view(6));
             expect(state.roomToFix).toBe(true);
-            expect(state.roomToChallenge).toBe(false);
+            expect(state.challengeRoom).toBeLessThan(CHALLENGE);
         });
     });
 
@@ -1401,15 +1402,24 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             // 50k tokens left: the policy's projection of the turn and the fix fits, under the 60k the reader once also asked for.
             expect((await submitted(5, [], plan, { maxTokens: 50_000 })).asked).toBe(1);
         });
+        it("counts the reader's turn from the prompt it would get: long answers from base that leave no room skip it", async () => {
+            // The same 50k, but base answered with long bodies: the reader's prompt alone is past what is left after the fix.
+            const long = Array.from({ length: 30 }, (_, i) => ({ probeId: 'orders', request: `POST /orders/${i}`, status: 201, bodyStart: 'x'.repeat(5_000), doubts: [] }));
+            const onTool = jest.fn();
+            expect((await submitted(5, long, plan, { maxTokens: 50_000, onTool })).asked).toBe(0);
+            expect(onTool.mock.calls.filter(([e]) => e.tool === 'challenge_plan')).toEqual([[expect.objectContaining({ reason: 'no_room' })]]);
+            expect(challengeTurnTokensOf(planChallengePrompt(request, plan as any, long))).toBeGreaterThan(50_000);
+        });
         it('logs the second reader it skips for lack of room, and skips it only once', async () => {
             const onTool = jest.fn();
-            const { output, asked } = await submitted(5, [], plan, { maxTokens: 9_000, onTool });
+            // 2k is under the reader's reply alone (CHALLENGE_REPLY_TOKENS): no turn of it fits.
+            const { output, asked } = await submitted(5, [], plan, { maxTokens: 2_000, onTool });
             expect({ output, asked }).toEqual({ output: 'Accepted.', asked: 0 });
             expect(onTool.mock.calls.filter(([e]) => e.tool === 'challenge_plan')).toEqual([[expect.objectContaining({ tool: 'challenge_plan', isError: false, reason: 'no_room' })]]);
         });
         it.each([[true, true], [true, false], [false, true]])('sends its gaps back only while a fix fits, and asks for no search once only submit_plan is left (finalizing %s, room %s)', async (finalizing, roomToFix) => {
             const challenge = jest.fn(async () => [{ probeId: 'orders', risk: 'r', scenario: 'the same order sent twice' }]) as any;
-            const state = { ...plannerState(), finalizing, roomToChallenge: roomToFix };
+            const state = { ...plannerState(), finalizing, challengeRoom: roomToFix ? Infinity : 0 };
             const { output } = await toolOf(testPlannerTools({ ...deps, live: live(), challenge }, request, state), 'submit_plan').execute(plan);
             expect(challenge).toHaveBeenCalledTimes(finalizing && !roomToFix ? 0 : 1);
             if (finalizing && !roomToFix) return expect(output).toBe('Accepted.');
@@ -1426,7 +1436,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             const ended = async (tries: Array<{ what: any; answers?: any[]; room?: boolean }>, over: { plays?: number; first?: any; answers?: any[]; machine?: false } = {}) => {
                 const rehearse = jest.fn().mockResolvedValueOnce(over.answers ?? []);
                 const challenge = async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any;
-                const state: any = { ...plannerState(), finalizing: true, roomToFix: true, roomToChallenge: true, rehearsals: over.plays ?? 0 };
+                const state: any = { ...plannerState(), finalizing: true, roomToFix: true, challengeRoom: Infinity, rehearsals: over.plays ?? 0 };
                 const submit = toolOf(testPlannerTools({ ...deps, ...(over.machine === false ? {} : { live: { ...live(), rehearse } }), challenge }, request, state), 'submit_plan');
                 await submit.execute(over.first ?? plan);
                 for (const t of tries) {
@@ -1464,7 +1474,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             it('keeps its screen check too when the last try drops every probe', async () => {
                 const screen = { entryPoint: 'GET /orders', probe: { id: 'screen', purpose: 'p', expected: 'e', compare: ['dom'], spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'a' }], viewport: { width: 800, height: 600 }, timeoutMs: 30000 } } };
                 const what = { probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] };
-                const state: any = { ...plannerState(), finalizing: true, roomToFix: true, roomToChallenge: true };
+                const state: any = { ...plannerState(), finalizing: true, roomToFix: true, challengeRoom: Infinity };
                 const submit = toolOf(testPlannerTools({ ...deps, live: live(), challenge: async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any }, request, state), 'submit_plan');
                 expect((await submit.execute({ probes: [orders, screen] })).output).toContain('Not final yet');
                 await submit.execute(what);
@@ -1497,7 +1507,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                     const rehearse = jest.fn();
                     for (const t of tries) rehearse.mockResolvedValueOnce(t.answers ?? []);
                     rehearse.mockResolvedValue([]);
-                    const state: any = { ...plannerState(), finalizing: true, roomToFix: true, roomToChallenge: true, rehearsals: over.plays ?? 0 };
+                    const state: any = { ...plannerState(), finalizing: true, roomToFix: true, challengeRoom: Infinity, rehearsals: over.plays ?? 0 };
                     const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse }, challenge: async () => (over.gaps ?? []) as any }, { ...request, entryPoints: ['GET /orders', ...(over.routes ?? [])].map((id) => ({ id, kind: 'http_route' })) }, state), 'submit_plan');
                     for (const [i, t] of tries.entries()) {
                         if (i === tries.length - 1) state.roomToFix = false;

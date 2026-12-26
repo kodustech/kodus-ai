@@ -80,8 +80,9 @@ describe('the second reader of a live plan', () => {
     it('is not asked without a live machine, for a plan with no probe, or with no room left to fix one', async () => {
         const gaps = JSON.stringify({ gaps: [GAP] });
         expect((await play([{ probes: [http('orders')] }], gaps, { live: false })).asked).toEqual([]);
-        // No room by the stop policy's projection of the turn and the fix after it (roomToChallenge): skipped, and told.
-        const tight = await play([{ probes: [http('orders')] }], gaps, { maxTokensPerRun: 9_000 });
+        // No room by the stop policy's projection of the turn and the fix after it (challengeRoom): skipped, and told.
+        // 2k is under the reader's reply alone (CHALLENGE_REPLY_TOKENS): no turn of it fits.
+        const tight = await play([{ probes: [http('orders')] }], gaps, { maxTokensPerRun: 2_000 });
         expect(tight.asked).toEqual([]);
         expect(tight.events.filter((e) => e.tool === 'challenge_plan')).toEqual([expect.objectContaining({ isError: false, reason: 'no_room' })]);
         const none = { probes: [], cannotProve: ['GET /orders: only a job'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'job_only' }] };
