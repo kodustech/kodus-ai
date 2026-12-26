@@ -77,7 +77,10 @@ services:
     # .env that setup writes does not exist yet when compose reads the file,
     # and an env_file the checkout lacks is refused. This one-shot service
     # does what setup did (scripts/preview/neutralize-preview-env.sh over
-    # .env.template): every vault-backed value becomes a placeholder, and the
+    # .env.template): every vault-backed value becomes empty (the script's
+    # placeholder is not empty, so code that checks a token is set calls the
+    # outside service with it and answers 500 on the PR side only: a false
+    # new_endpoint_error on a PR that adds such a route), and the
     # keys the app signs and encrypts with are random per environment, never
     # a value from this public repository. It writes into a volume of the
     # project's own, once: a data reset restarts it and keeps the file, so
@@ -88,7 +91,7 @@ services:
         command:
             - bash
             - -c
-            - '[ -s /out/preview.env ] || { cp .env.template /out/preview.env.tmp && bash neutralize-preview-env.sh /out/preview.env.tmp .env.template && mv /out/preview.env.tmp /out/preview.env; }'
+            - '[ -s /out/preview.env ] || { cp .env.template /out/preview.env.tmp && bash neutralize-preview-env.sh /out/preview.env.tmp .env.template && sed -i "s/=preview-disabled$$/=/" /out/preview.env.tmp && mv /out/preview.env.tmp /out/preview.env; }'
         volumes:
             - ./.env.template:/src/.env.template:ro
             - ./scripts/preview/neutralize-preview-env.sh:/src/neutralize-preview-env.sh:ro
