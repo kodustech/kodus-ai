@@ -156,5 +156,15 @@
                 ]
             }
         ]
+    },
+    {
+        "id": "health-vietnam-default",
+        "name": "Health Vietnam",
+        "category": "documentation",
+        "baseUrl": "https://healthvietnam.com/mcp",
+        "protocol": "http",
+        "logoUrl": "https://healthvietnam.com/favicon.ico",
+        "headers": {},
+        "authMethods": [{ "id": "none", "type": "none", "default": true }]
     }
 ]
