@@ -20,7 +20,7 @@ export interface SkippedTriggerReplyRequest {
     reason: string;
     /** For `environment_not_ready`: where the setup stands. */
     setup?: SkippedSetupState;
-    /** For `base_predates_recipe`: the branch the PR targets, as the Git API gave it. */
+    /** For `base_predates_recipe` and `base_environment_changed`: the branch the PR targets, as the Git API gave it. */
     baseBranch?: string;
 }
 

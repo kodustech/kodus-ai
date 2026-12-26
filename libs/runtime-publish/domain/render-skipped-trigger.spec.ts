@@ -1,4 +1,4 @@
-import { renderSkippedTriggerReply, SKIPPED_TRIGGER_REPLIES, type SkippedSetupState } from './render-skipped-trigger';
+import { isAnsweredSkip, renderSkippedTriggerReply, SKIPPED_TRIGGER_REPLIES, type SkippedSetupState } from './render-skipped-trigger';
 
 const SETUP_STATES: SkippedSetupState[] = ['setting_up', 'blocked', 'not_set_up', 'unknown'];
 
@@ -68,6 +68,14 @@ describe('the answer when the base predates the recipe', () => {
         expect(line.split(/(?<=[.;])\s+/)).toHaveLength(2);
         expect(renderSkippedTriggerReply('base_predates_recipe')).toContain('Once the base branch has the recipe\'s compose files');
         expect(renderSkippedTriggerReply('base_predates_recipe')).not.toContain('default branch');
+    });
+
+    it('base_environment_changed names the base branch and asks to update this branch with it', () => {
+        expect(renderSkippedTriggerReply('base_environment_changed', undefined, {}, { baseBranch: 'release/1.2' })).toBe(
+            "Kody Proof did not run because the environment's compose files changed in `release/1.2` since this branch was made, so the base and this pull request would boot different environments. Update this branch with `release/1.2`, then comment `@kody proof` again.",
+        );
+        expect(renderSkippedTriggerReply('base_environment_changed')).toContain('changed in the base branch since this branch was made');
+        expect(isAnsweredSkip('base_environment_changed')).toBe(true);
     });
 
     it('keeps a branch name the author chose to one code span', () => {

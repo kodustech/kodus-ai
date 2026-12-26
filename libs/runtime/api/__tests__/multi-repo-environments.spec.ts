@@ -7,7 +7,7 @@ import { RuntimeRunRequestedSchema, type RuntimePullRequestObserved } from '@lib
 
 import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
 import { RuntimeRunAccessService } from '../application/run-access.service';
-import { BasePredatesRecipeException, RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
+import { BaseEnvironmentChangedException, BasePredatesRecipeException, RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
 import { CreateRuntimeEnvironmentUseCase } from '../application/use-cases/create-environment.use-case';
@@ -736,7 +736,10 @@ describe('the pull requests screens through membership', () => {
         expect(t.outbox.rows).toHaveLength(2);
     });
 
-    it('Run on this PR in two environments skips the one whose recipe the base predates, after the other was enqueued, instead of answering a conflict', async () => {
+    it.each([
+        ['whose recipe the base predates', () => new BasePredatesRecipeException()],
+        ['whose compose files moved on the base since the branch', () => new BaseEnvironmentChangedException()],
+    ])('Run on this PR in two environments skips the one %s, after the other was enqueued, instead of answering a conflict', async (_, skip) => {
         const t = await requestOf();
         t.environments.rows.push(env({ environmentId: 'env-3' }));
         await t.rows.add(member('env-3', REPO, 'acme/shop', { role: 'primary', triggers: false }));
@@ -744,7 +747,7 @@ describe('the pull requests screens through membership', () => {
         let calls = 0;
         jest.spyOn(t.builder, 'build').mockImplementation(async (input) => {
             calls += 1;
-            if (calls === 2) throw new BasePredatesRecipeException();
+            if (calls === 2) throw skip();
             return build(input);
         });
         const out = await t.uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7 } });
@@ -752,6 +755,19 @@ describe('the pull requests screens through membership', () => {
         expect(out.runs).toBeUndefined();
         expect(t.outbox.rows).toHaveLength(1);
         expect(calls).toBe(2);
+    });
+
+    it('Run on this PR in two environments that are both skipped answers with the reason of the last one skipped', async () => {
+        const t = await requestOf();
+        t.environments.rows.push(env({ environmentId: 'env-3' }));
+        await t.rows.add(member('env-3', REPO, 'acme/shop', { role: 'primary', triggers: false }));
+        let calls = 0;
+        jest.spyOn(t.builder, 'build').mockImplementation(async () => {
+            calls += 1;
+            throw calls === 1 ? new BasePredatesRecipeException() : new BaseEnvironmentChangedException();
+        });
+        await expect(t.uc.execute({ user: user(Role.OWNER), body: { repositoryId: REPO, prNumber: 7 } })).rejects.toBeInstanceOf(BaseEnvironmentChangedException);
+        expect(t.outbox.rows).toHaveLength(0);
     });
 
     it("Run on this PR in an environment follows that environment's mode (its primary's), never a member's own", async () => {

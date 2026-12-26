@@ -106,6 +106,18 @@ export class BasePredatesRecipeException extends ConflictException {
     }
 }
 
+/**
+ * A compose file the environment's recipe names differs between the PR's base commit and its head (or is at one only),
+ * and the PR does not change it: the base branch moved the environment since this branch was made, so the two sides
+ * would boot different environments and the difference would read as the PR's. The trigger answers it with its own
+ * reason (`base_environment_changed`).
+ */
+export class BaseEnvironmentChangedException extends ConflictException {
+    constructor() {
+        super("The base's environment changed since this branch; update the branch");
+    }
+}
+
 /** The environment and the commits of a Run's primary repository, so its download tokens carry the recipe's submodules. */
 export interface RunCheckout {
     environmentId: string;
@@ -223,6 +235,9 @@ export class RuntimeRunRequestBuilder {
         }
         const members = await this.membersOf(env, own.repositoryId);
         const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha, baseSha: head.baseSha }));
+        if (input.trigger !== 'simulate' && own.repositoryId === env.repositoryId && (await this.environmentChangedOnBase({ ...orgTeam, ...repo }, head, diff, environment.servingRecipe?.recipe))) {
+            throw new BaseEnvironmentChangedException();
+        }
         const now = this.now();
         const maxTokens = this.maxTokensFor(head.fork);
         // Every commit is pinned before any token is minted: a repository Kodus cannot read stops the Run with nothing issued.
@@ -539,6 +554,39 @@ export class RuntimeRunRequestBuilder {
             }
         } catch (error) {
             this.logger.warn({ message: 'Runtime: the recipe could not be read at the base commit; the Run goes on', context: RuntimeRunRequestBuilder.name, error: error as Error, metadata: { organizationId: target.organizationId, repositoryId: target.repositoryId } });
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a compose file the serving recipe names differs between the PR's base and head commits (text, or present
+     * at one only) while the PR does not change it. Files the claim lays itself are the same on both sides and are
+     * skipped. False whenever it cannot be told: no recipe, a changed-files list that may be incomplete (a cut diff, or
+     * fewer files than the provider counts), a platform that cannot read a file, a Git failure. The Run goes on as before.
+     */
+    private async environmentChangedOnBase(
+        target: OrgTeam & { repositoryId: string; repositoryName: string },
+        head: Pick<PullRequestHead, 'baseSha' | 'headSha' | 'changedFilesCount'>,
+        diff: PullRequestDiff,
+        recipe: Pick<EnvironmentRecipeRecord, 'state' | 'content' | 'files' | 'buildFiles'> | undefined,
+    ): Promise<boolean> {
+        const parsed = recipe?.content ? parseRecipe(recipe.content) : undefined;
+        if (!parsed?.ok) return false;
+        if (diff.truncated || (head.changedFilesCount !== undefined && head.changedFilesCount > diff.files.length)) return false;
+        const changed = new Set([...diff.files.map((f) => repoPath(f.path)), ...(diff.removedFiles ?? []).map(repoPath)]);
+        const laidFiles = recipe?.state === 'found' ? (recipe.files?.length ? recipe.files : (recipe.buildFiles ?? [])) : [];
+        const laid = new Set(laidFiles.map((f) => repoPath(f.path)));
+        try {
+            for (const file of parsed.recipe.composeFiles) {
+                const path = repoPath(file);
+                if (laid.has(path) || changed.has(path)) continue;
+                const [base, atHead] = await Promise.all([head.baseSha, head.headSha].map((sha) => this.git.readFileAtCommit({ ...target, sha, path, maxBytes: RECIPE_COMPOSE_MAX_BYTES })));
+                if (base === 'unsupported_platform' || atHead === 'unsupported_platform') return false;
+                if (base !== atHead) return true;
+            }
+        } catch (error) {
+            this.logger.warn({ message: "Runtime: the recipe's compose files could not be compared at the base and head; the Run goes on", context: RuntimeRunRequestBuilder.name, error: error as Error, metadata: { organizationId: target.organizationId, repositoryId: target.repositoryId } });
             return false;
         }
         return false;
