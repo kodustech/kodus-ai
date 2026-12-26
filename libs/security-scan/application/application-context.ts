@@ -840,9 +840,19 @@ async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
                 p.ids.slice(0, 8),
             ]),
         );
+        // One the lookup could not ask about is counted as not checked.
+        const left = source.packages.filter(
+            (p) =>
+                !ids.has(
+                    (p.ecosystem ?? 'npm') + ':' + p.name + '@' + p.version,
+                ),
+        ).length;
         return {
             ...source,
             advisoriesChecked: true,
+            ...(left && {
+                uncheckedDeps: (source.uncheckedDeps ?? 0) + left,
+            }),
             packages: source.packages.map((p) => ({
                 ...p,
                 advisories:
@@ -860,11 +870,6 @@ async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
 /** Findings kept per connection on the scan: the rest stay in the account check. */
 export const ACCOUNT_FINDINGS_LIMIT = 100;
 /**
- * What the scan keeps of one account read: worst first and capped, with the
- * provider's recommendation as plain text but never its links or commands. A read that failed, or that the cloud refused
- * in part, says so and is never clean.
- */
-/**
  * The summary feeds the agents: a person's address in an IAM member
  * (user:alice@…) stays in the account check the team sees, never here.
  */
@@ -872,6 +877,12 @@ export function withoutPeople(resource: string) {
     return resource.replace(/\buser:[^\s·,]+/g, 'user:(a person)');
 }
 
+/**
+ * What the scan keeps of one account read: worst first and capped, with the
+ * provider's recommendation as plain text but never its links or commands. A
+ * read that failed, or that the cloud refused in part, says so and is never
+ * clean.
+ */
 export function accountSummary(
     profile: CloudConnection,
     report: AccountReport | undefined,

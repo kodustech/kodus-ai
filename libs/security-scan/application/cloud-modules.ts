@@ -13,6 +13,7 @@ import {
     type CloudConnection,
     type CloudModule,
 } from '../domain/cloud-connection';
+import { notGranted } from '../domain/cloud-sign-in';
 import { authenticateWith, awsCredentials, readStorage } from './cloud-read';
 import { keysGranted } from './leaked-keys';
 import { governanceGranted } from './cloud-governance';
@@ -27,18 +28,33 @@ export type ModuleState = Partial<Record<CloudModule, boolean>>;
 /**
  * Which enabled modules the provider grants, each proven by one read-only call.
  * Posture with listed names needs every name readable; without a list, the
- * account listing (AWS) or the identity (Google Cloud, Azure). A failed call
- * leaves its module off and never blocks the others.
+ * account listing (AWS) or the identity (Google Cloud, Azure). A refused call
+ * leaves its module off and never blocks the others. One that did not answer
+ * (a timeout, a throttled call) is listed in `unanswered`: it proves nothing.
  */
 export async function checkModules(
     profile: CloudConnection,
     /** Named in CloudTrail beside the role session: Test connection passes 'test'. */
     label = 'test',
-): Promise<{ modules: ModuleState; observed: number; signInError?: unknown }> {
+): Promise<{
+    modules: ModuleState;
+    observed: number;
+    signInError?: unknown;
+    unanswered?: CloudModule[];
+}> {
     const enabled = modulesOf(profile);
     const wanted = enabled.length ? enabled : (['posture'] as CloudModule[]);
     let observed = 0;
     const modules: ModuleState = {};
+    const unanswered: CloudModule[] = [];
+    const ask = async (m: CloudModule, granted: () => Promise<boolean>) => {
+        try {
+            modules[m] = await granted();
+        } catch {
+            modules[m] = false;
+            unanswered.push(m);
+        }
+    };
     if (profile.buckets.length) {
         const values = await readStorage(profile, undefined, label);
         observed = [...values.values()].filter((v) => v !== 'unknown').length;
@@ -61,14 +77,18 @@ export async function checkModules(
             modules.posture = proof.ok;
             if ('error' in proof) signInError = proof.error;
         }
-        if (profile.provider === 'gcp' && wanted.includes('governance'))
-            modules.governance = await gcpGovernanceGranted(
-                profile,
-                AbortSignal.timeout(20000),
-            );
+        // A refused sign-in already says why: no module is asked.
+        if (profile.provider === 'gcp' && wanted.includes('governance')) {
+            if (signInError === undefined)
+                await ask('governance', () =>
+                    gcpGovernanceGranted(profile, AbortSignal.timeout(20000)),
+                );
+            else modules.governance = false;
+        }
         return {
             modules,
             observed,
+            ...(unanswered.length && { unanswered }),
             ...(signInError !== undefined && { signInError }),
         };
     }
@@ -88,75 +108,66 @@ export async function checkModules(
             sessionToken: c.SessionToken,
         };
         const probe = async (call: () => Promise<unknown>) =>
-            call().then(
-                () => true,
-                () => false,
-            );
+            call().then(() => true, notGranted);
         const region = profile.region;
         if (!profile.buckets.length && wanted.includes('posture'))
-            modules.posture = await probe(() =>
-                use(
-                    new S3Client({ region, credentials, maxAttempts: 2 }),
-                    (s3) =>
-                        s3.send(new ListBucketsCommand({ MaxBuckets: 1 }), {
-                            abortSignal: signal,
-                        }),
+            await ask('posture', () =>
+                probe(() =>
+                    use(
+                        new S3Client({ region, credentials, maxAttempts: 2 }),
+                        (s3) =>
+                            s3.send(new ListBucketsCommand({ MaxBuckets: 1 }), {
+                                abortSignal: signal,
+                            }),
+                    ),
                 ),
             );
         if (wanted.includes('threats'))
-            modules.threats =
-                (await probe(() =>
+            await ask('threats', async () => {
+                // Either source is enough: one that did not answer matters
+                // only when the other is refused.
+                const hub = await probe(() =>
                     use(
                         new SecurityHubClient({
                             region,
                             credentials,
                             maxAttempts: 2,
                         }),
-                        (hub) =>
-                            hub.send(
+                        (client) =>
+                            client.send(
                                 new GetFindingsCommand({ MaxResults: 1 }),
-                                {
-                                    abortSignal: signal,
-                                },
+                                { abortSignal: signal },
                             ),
                     ),
-                )) ||
-                (await probe(() =>
+                ).catch((error: unknown) => ({ error }));
+                if (hub === true) return true;
+                const duty = await probe(() =>
                     use(
                         new GuardDutyClient({
                             region,
                             credentials,
                             maxAttempts: 2,
                         }),
-                        (gd) =>
-                            gd.send(
+                        (client) =>
+                            client.send(
                                 new ListDetectorsCommand({ MaxResults: 1 }),
-                                {
-                                    abortSignal: signal,
-                                },
+                                { abortSignal: signal },
                             ),
                     ),
-                ));
-        if (wanted.includes('keys'))
-            modules.keys = await keysGranted(credentials, signal);
-        if (wanted.includes('governance'))
-            modules.governance = await governanceGranted(credentials, signal);
-        if (wanted.includes('instances'))
-            modules.instances = await instancesGranted(
-                region,
-                credentials,
-                signal,
-            );
-        if (wanted.includes('activity'))
-            modules.activity = await activityGranted(
-                region,
-                credentials,
-                signal,
-            );
-        if (wanted.includes('network'))
-            modules.network = await networkGranted(region, credentials, signal);
-        if (wanted.includes('access'))
-            modules.access = await accessGranted(region, credentials, signal);
+                );
+                if (!duty && hub !== false) throw hub.error;
+                return duty;
+            });
+        const grants: [CloudModule, () => Promise<boolean>][] = [
+            ['keys', () => keysGranted(credentials, signal)],
+            ['governance', () => governanceGranted(credentials, signal)],
+            ['instances', () => instancesGranted(region, credentials, signal)],
+            ['activity', () => activityGranted(region, credentials, signal)],
+            ['network', () => networkGranted(region, credentials, signal)],
+            ['access', () => accessGranted(region, credentials, signal)],
+        ];
+        for (const [m, granted] of grants)
+            if (wanted.includes(m)) await ask(m, granted);
     } catch {
         for (const m of wanted) modules[m] ??= false;
     } finally {
@@ -166,6 +177,7 @@ export async function checkModules(
     return {
         modules,
         observed,
+        ...(unanswered.length && { unanswered }),
         ...(signInError !== undefined && { signInError }),
     };
 }

@@ -19,7 +19,7 @@ const LIMITS = { cloud: 30, code: 40, secret: 15, agent: 15 };
 // oxlint-disable-next-line no-control-regex -- strip C0 controls from provider and repository text
 const CONTROLS = /[\x00-\x1f\x7f]/g;
 const text = (value: string | undefined, max: number) =>
-    (value ?? '').replace(CONTROLS, ' ').slice(0, max);
+    (value ?? '').replace(CONTROLS, ' ').slice(0, max).toWellFormed();
 const rank = { critical: 0, high: 1, medium: 2, low: 3 } as const;
 /** A bucket-like name or an ARN: nothing a prompt reads as more than a name. */
 const PLAIN =

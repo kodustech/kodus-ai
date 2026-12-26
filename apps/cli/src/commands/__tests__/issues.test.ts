@@ -205,3 +205,10 @@ describe('issues checks', () => {
         expect(plain('a\u001b[31mb\u200Bc\u{E0041}d')).toBe('a[31mbcd');
     });
 });
+
+describe('plain', () => {
+    it('does not leave half an emoji at the cut', () => {
+        expect(plain('ab\u{1F600}', 3)).toBe('ab');
+        expect(plain('ab\u{1F600}', 4)).toBe('ab\u{1F600}');
+    });
+});

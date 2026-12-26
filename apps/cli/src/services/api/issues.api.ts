@@ -65,10 +65,24 @@ export class RealIssuesApi implements IIssuesApi {
         if (filter.keys?.length) {
             query.set('keys', filter.keys.join(','));
         }
-        const qs = query.toString();
-        return this.requester<RepositoryChecks[]>(
-            '/security-scans/checks' + (qs ? '?' + qs : ''),
-            { headers: this.buildAuthHeaders(accessToken) },
-        );
+        // The API answers a page at a time.
+        query.set('envelope', '1');
+        query.set('limit', '50');
+        const all: RepositoryChecks[] = [];
+        for (;;) {
+            query.set('offset', String(all.length));
+            const page = await this.requester<
+                | RepositoryChecks[]
+                | { repositories: RepositoryChecks[]; total: number }
+            >('/security-scans/checks?' + query.toString(), {
+                headers: this.buildAuthHeaders(accessToken),
+            });
+            // An API from before the pages answers the list alone.
+            if (Array.isArray(page)) return page;
+            all.push(...page.repositories);
+            if (!page.repositories.length || all.length >= page.total) {
+                return all;
+            }
+        }
     }
 }

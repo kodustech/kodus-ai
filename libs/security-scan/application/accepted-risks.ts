@@ -241,8 +241,13 @@ export class AcceptedRisks {
             );
         if (
             !history.length &&
-            (await this.histories(organizationId, repository)).size >=
-                MAX_PER_REPOSITORY
+            // Only what is accepted now: an undone or expired one frees its place.
+            [...(await this.histories(organizationId, repository))].filter(
+                ([k, h]) => {
+                    const view = riskView(k, h);
+                    return view && !view.expired;
+                },
+            ).length >= MAX_PER_REPOSITORY
         )
             throw new BadRequestException(
                 'Too many accepted checks on this repository: undo older ones first.',

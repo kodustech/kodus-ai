@@ -252,10 +252,20 @@ describe('the governance read', () => {
         ).toBe(true);
         jest.restoreAllMocks();
         mockAws({});
+        const refused = await checkModules(profile({ governance: true }));
+        expect(refused.modules.governance).toBe(false);
+        expect(refused.unanswered).toBeUndefined();
+    });
+
+    it('is not called refused when the account did not answer', async () => {
+        mockAws({
+            GetAccountSummary: () => {
+                throw named('ThrottlingException');
+            },
+        });
         expect(
-            (await checkModules(profile({ governance: true }))).modules
-                .governance,
-        ).toBe(false);
+            (await checkModules(profile({ governance: true }))).unanswered,
+        ).toEqual(['governance']);
     });
 });
 

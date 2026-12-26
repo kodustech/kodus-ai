@@ -189,6 +189,36 @@ describe('checkFixPlaces', () => {
         });
     });
 
+    it('does not confirm a fix whose attack path left no room to look at the other places', async () => {
+        // The path's steps come first and fill the places it looks at.
+        const check = (steps: number) =>
+            checkFixPlaces(
+                base({
+                    issue: {
+                        filePath: 'a.ts',
+                        startLine: 11,
+                        evidence: {
+                            attackPath: Array.from(
+                                { length: steps },
+                                (_, i) => ({
+                                    file: 'a.ts',
+                                    line: 100 + i,
+                                    located: 'exact' as const,
+                                }),
+                            ),
+                        },
+                        occurrences: [{ filePath: 'b.ts', startLine: 5 }],
+                    },
+                }),
+            );
+        expect(await check(3)).toMatchObject({ verdict: 'not_confirmed' });
+        expect(await check(11)).toMatchObject({
+            verdict: 'not_confirmed',
+            code: 'also-at',
+            reason: 'also at 1 more place',
+        });
+    });
+
     describe('an attack that passes through code the PR left as it was', () => {
         const issue = {
             filePath: 'a.ts',

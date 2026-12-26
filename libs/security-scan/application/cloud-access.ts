@@ -18,7 +18,7 @@ import {
     ListUsersCommand,
 } from '@aws-sdk/client-iam';
 import { observedAdvice } from '../domain/advice-guard';
-import { moduleFailure } from '../domain/cloud-sign-in';
+import { moduleFailure, notGranted } from '../domain/cloud-sign-in';
 import { outsideTrust, type OutsideTrust } from '../domain/role-trust';
 import type { AccountFinding, AccountReport } from './cloud-account';
 
@@ -357,8 +357,8 @@ export async function accessGranted(
             guard.send(new ListDetectorsCommand({ MaxResults: 1 }), send),
         ]);
         return true;
-    } catch {
-        return false;
+    } catch (error) {
+        return notGranted(error);
     } finally {
         iam.destroy();
         trail.destroy();

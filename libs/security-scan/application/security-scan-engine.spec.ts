@@ -1997,6 +1997,34 @@ describe('SecurityScanEngine: a completed lens without a result', () => {
         expect(late).not.toHaveBeenCalled();
     });
 
+    it('starts no lens after waiting for another one past the start limit', async () => {
+        let now = 1000;
+        const meter = new ScanBudgetMeter({ maxUsd: 0.2 }, RATES);
+        const runLens = jest.fn(async () => {
+            await new Promise((r) => setTimeout(r, 5));
+            now = 2500;
+            return complete as any;
+        });
+        const units = [unit, { ...unit, id: 'second', file: 'src/b.ts' }];
+        // Another lens takes the whole limit: the second one waits for it.
+        jest.spyOn(meter, 'headroom').mockImplementation(
+            () => ({ left: now < 2000 ? 0.0001 : 100, unit: 'usd' }) as any,
+        );
+        const result = await scan(
+            runLens,
+            {
+                units,
+                meter,
+                lensCostBasis: { usdPerLensRun: 0.05 },
+                startUntil: 2000,
+                deadlineAt: 9000,
+            },
+            () => now,
+        );
+        expect(runLens).toHaveBeenCalledTimes(1);
+        expect(result.finished).toBe(false);
+    });
+
     it('does not retry once the slice deadline has passed', async () => {
         let now = 1000;
         const runLens = jest.fn(async () => {

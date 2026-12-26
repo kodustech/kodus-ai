@@ -1645,7 +1645,9 @@ export const clean = (value: string, max: number) =>
         .replace(/[<>`]/g, '')
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, max);
+        .slice(0, max)
+        // Half a character makes some model APIs refuse the whole request.
+        .toWellFormed();
 
 /** What a prompt needs from an issue; cloud issues carry code too. */
 export type PromptIssue = {

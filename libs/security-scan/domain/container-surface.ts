@@ -148,6 +148,23 @@ const DROPS_ROOT =
 
 const MAX = 100;
 
+/**
+ * `curl … | sh`, read one pipe stage at a time: a single pattern over a line
+ * full of downloads takes time that grows with its square, and the line is
+ * whatever the repository says.
+ */
+function pipesDownloadToShell(command: string): boolean {
+    return command.split(/[;&]/).some((part) => {
+        const stages = part.split('|');
+        return stages.some(
+            (stage, i) =>
+                i > 0 &&
+                /^\s*(sudo\s+)?(\S*\/)?(ba|z|da|a)?sh\b/.test(stage) &&
+                /\b(curl|wget)\b/.test(stages[i - 1]),
+        );
+    });
+}
+
 export function containerRisks(
     path: string,
     body: string,
@@ -243,11 +260,7 @@ function dockerfile(path: string, body: string, risks: ContainerRisk[]) {
                 if (stage) stages.set(stage, user);
                 break;
             case 'RUN':
-                if (
-                    /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(\S*\/)?(ba|z|da|a)?sh\b/.test(
-                        rest,
-                    )
-                )
+                if (pipesDownloadToShell(rest))
                     risks.push({
                         rule: 'dockerfile-remote-script',
                         severity: 'medium',

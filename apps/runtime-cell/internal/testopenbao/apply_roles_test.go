@@ -1,10 +1,14 @@
 package testopenbao
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -74,5 +78,44 @@ func TestApplyRolesMatchesInitialize(t *testing.T) {
 		if got, want := strings.Count(body, `":`), len(data); got != want {
 			t.Errorf("%s: the script sets %d fields, initialize.hcl %d", path, got, want)
 		}
+	}
+}
+
+// A store initialized before Deep Scan answers 403 on Deep Scan's mount: the
+// Runtime's roles are still applied, and only Deep Scan's part is left out.
+func TestApplyRolesOnAStoreFromBeforeDeepScan(t *testing.T) {
+	for _, tool := range []string{"bash", "curl", "python3"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if strings.Contains(r.URL.Path, "deep-scan") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"keys":[]}}`))
+	}))
+	defer server.Close()
+	cmd := exec.Command("bash", filepath.Join(RepoRoot(), "scripts", "runtime", "openbao-apply-roles.sh"), server.URL, "unused.pem")
+	cmd.Env = append(os.Environ(), "BAO_TOKEN=test")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the script failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "predates Deep Scan") {
+		t.Errorf("the script does not say Deep Scan was left out:\n%s", out)
+	}
+	seen := strings.Join(paths, "\n")
+	if !strings.Contains(seen, "/v1/auth/approle/role/kodus-runtime-hub") {
+		t.Errorf("the hub's role was not applied:\n%s", seen)
+	}
+	if strings.Contains(seen, "/v1/auth/approle/role/kodus-deep-scan") {
+		t.Errorf("Deep Scan's role was written without its mount:\n%s", seen)
 	}
 }

@@ -1962,6 +1962,37 @@ describe('SecurityScanJobProcessor', () => {
     });
 });
 
+it('stores no credential the model copied into the test or the assumption', async () => {
+    const key = 'ghp_' + 'a1B2c3D4e5F6'.repeat(3);
+    const { processor, issuesService } = setup({
+        unitEvents: [
+            [
+                { unitId: 'u1', state: 'done', findings: 1 },
+                [
+                    {
+                        ...finding,
+                        assumption: 'The key ' + key + ' is live.',
+                        reproduction: {
+                            path: 'a.spec.ts',
+                            content: "const token = '" + key + "';",
+                            command: 'TOKEN=' + key + ' npm test',
+                            executed: false,
+                        },
+                    },
+                ],
+            ],
+        ],
+        result: finishedResult(),
+    });
+
+    await processor.process('job-1');
+
+    expect(issuesService.upsertScanFinding).toHaveBeenCalledTimes(1);
+    const saved = JSON.stringify(issuesService.upsertScanFinding.mock.calls);
+    expect(saved).toContain('npm test');
+    expect(saved).not.toContain(key);
+});
+
 describe('buildIssueDescription', () => {
     it('keeps the explanation, the fix and where it was found, not the evidence', () => {
         const text = buildIssueDescription(

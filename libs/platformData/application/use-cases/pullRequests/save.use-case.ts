@@ -313,37 +313,44 @@ export class SavePullRequestUseCase {
                             const { _id, ...data } = job;
                             // A late open or duplicate delivery must not supersede a merge.
                             try {
-                                await this.fixes.updateOne(
-                                    {
-                                        _id,
-                                        state: { $ne: 'merged' },
-                                        ...(job.state === 'merged'
-                                            ? {}
-                                            : job.state === 'closed'
-                                              ? {
-                                                    eventAt: {
-                                                        $lte: job.eventAt,
-                                                    },
-                                                }
-                                              : {
-                                                    eventAt: {
-                                                        $lt: job.eventAt,
-                                                    },
-                                                }),
-                                    },
-                                    {
-                                        $set: data,
-                                        $unset: { claim: 1, cursor: 1 },
-                                    },
-                                    { upsert: true },
-                                );
-                            } catch (error) {
-                                if ((error as { code?: number }).code !== 11000)
-                                    this.logger.warn({
-                                        context: SavePullRequestUseCase.name,
-                                        message:
-                                            'Could not queue scan fix verification',
-                                    });
+                                const queue = (upsert: boolean) =>
+                                    this.fixes!.updateOne(
+                                        {
+                                            _id,
+                                            state: { $ne: 'merged' },
+                                            ...(job.state === 'merged'
+                                                ? {}
+                                                : job.state === 'closed'
+                                                  ? {
+                                                        eventAt: {
+                                                            $lte: job.eventAt,
+                                                        },
+                                                    }
+                                                  : {
+                                                        eventAt: {
+                                                            $lt: job.eventAt,
+                                                        },
+                                                    }),
+                                        },
+                                        {
+                                            $set: data,
+                                            $unset: { claim: 1, cursor: 1 },
+                                        },
+                                        { upsert },
+                                    );
+                                await queue(true).catch((error) => {
+                                    if (error?.code !== 11000) throw error;
+                                    // The row exists: a newer event stays, or
+                                    // two arrived at once and this one lost
+                                    // the insert. The filter tells which.
+                                    return queue(false);
+                                });
+                            } catch {
+                                this.logger.warn({
+                                    context: SavePullRequestUseCase.name,
+                                    message:
+                                        'Could not queue scan fix verification',
+                                });
                             }
                         }
                     }

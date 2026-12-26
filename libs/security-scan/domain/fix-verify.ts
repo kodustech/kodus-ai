@@ -90,6 +90,10 @@ export interface FixIssueFacts {
 
 /** The places of a finding, deduplicated by file:line, at most 12. */
 export function fixPlaces(issue: FixIssueFacts): FixPlace[] {
+    return allPlaces(issue).slice(0, MAX_PLACES);
+}
+
+function allPlaces(issue: FixIssueFacts): FixPlace[] {
     const byKey = new Map<string, FixPlace>();
     const add = (
         file: string,
@@ -118,7 +122,7 @@ export function fixPlaces(issue: FixIssueFacts): FixPlace[] {
             add(step.file, step.line, step.line, 'path');
     for (const o of issue.occurrences ?? [])
         add(o.filePath, o.startLine, o.endLine, 'occurrence');
-    return [...byKey.values()].slice(0, MAX_PLACES);
+    return [...byKey.values()];
 }
 
 export interface Hunk {
@@ -542,6 +546,16 @@ export async function checkFixPlaces(
             const v = outcomes.get(keyOf(p))!.verdict;
             return v !== 'confirmed' && v !== 'untouched';
         });
+    // Places past the cap were not looked at: the fix is not confirmed there.
+    const left = allPlaces(deps.issue).slice(MAX_PLACES).filter(required);
+    if (!failing.length && left.length)
+        return {
+            verdict: 'not_confirmed',
+            code: 'also-at',
+            reason: `also at ${left.length} more place${left.length === 1 ? '' : 's'}`,
+            places: list,
+            evidence,
+        };
     if (!failing.length && !pathUnchecked)
         return { verdict: 'confirmed', places: list, evidence };
     if (!failing.length) {

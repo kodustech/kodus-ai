@@ -300,3 +300,20 @@ it('stops at its deadline without failing the scan, leaving the rest not looked 
     expect(slow.run).toHaveBeenCalledTimes(1);
     expect(s.packages.every((p) => p.reach === undefined)).toBe(true);
 });
+
+it('finds an import quoted with backticks, in JavaScript and in Go', async () => {
+    checkout({
+        'src/a.js': 'const x = await import(`left-pad`);\n',
+        'main.go':
+            'package main\nimport `golang.org/x/net/http2`\nvar _ = http2.Server{}\n',
+    });
+    const s = source([
+        pkg('left-pad'),
+        pkg('golang.org/x/net', { ecosystem: 'Go', path: 'go.mod' }),
+    ]);
+    await packageReach(sandbox(), s);
+    expect(s.packages.map((p) => p.reach?.status)).toEqual([
+        'imported',
+        'imported',
+    ]);
+});

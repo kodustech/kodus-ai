@@ -650,6 +650,29 @@ describe('advisories during the scan', () => {
         expect(on.sources[1].advisoriesChecked).toBeUndefined();
     });
 
+    it('counts a package OSV could not be asked about as not checked', async () => {
+        jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+            Response.json({ results: [{}, {}] }),
+        );
+        const odd = {
+            ...source,
+            packages: [
+                ...source.packages,
+                { ...source.packages[0], name: 'odd', version: 'workspace:*' },
+            ],
+        };
+        const report = await buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [odd],
+            false,
+            undefined,
+            undefined,
+            true,
+        );
+        expect(report.sources[0].advisoriesChecked).toBe(true);
+        expect(report.sources[0].uncheckedDeps).toBe(1);
+    });
+
     it('leaves the packages unchecked, never clean, when OSV fails', async () => {
         jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('down'));
         const report = await buildReport(

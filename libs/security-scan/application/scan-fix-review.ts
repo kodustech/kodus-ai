@@ -530,18 +530,17 @@ export class ScanFixReview {
                     ),
                 ];
                 if (files.some((f) => isDeepScanDeniedPath(f))) continue;
-                const pairs = await Promise.all(
-                    files.map(async (f) => {
-                        const [b, a] = await Promise.all([
-                            read(issue.lastSeenCommitSha, f),
-                            read(sha, f),
-                        ]);
-                        return { b, a };
-                    }),
-                );
-                const wentBack = pairs.some(
-                    (p) => p.b.ok && p.a.ok && p.b.text === p.a.text,
-                );
+                // One file at a time, until one is back: an issue can be in
+                // many files, and the provider limits how fast it is asked.
+                let wentBack = false;
+                for (const f of files) {
+                    const [b, a] = await Promise.all([
+                        read(issue.lastSeenCommitSha, f),
+                        read(sha, f),
+                    ]);
+                    wentBack = b.ok && a.ok && b.text === a.text;
+                    if (wentBack) break;
+                }
                 const last = issue.verifiedFixes?.at(-1);
                 if (
                     wentBack &&

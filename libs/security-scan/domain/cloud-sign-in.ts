@@ -165,6 +165,15 @@ export function moduleFailure(error: unknown): 'denied' | 'failed' {
 }
 
 /**
+ * What a failed probe says of a grant: refused is not granted. A timeout, a
+ * throttled call or a provider's own error says nothing, and is thrown on.
+ */
+export function notGranted(error: unknown): false {
+    if (moduleFailure(error) === 'denied') return false;
+    throw error;
+}
+
+/**
  * Why a cloud account was not read, in a closed set: the sign-in causes
  * above and the ones that happen after it. Never a provider message.
  */

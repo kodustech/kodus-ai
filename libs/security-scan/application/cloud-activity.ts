@@ -10,7 +10,7 @@ import {
 } from '@aws-sdk/client-iam';
 import { observedAdvice } from '../domain/advice-guard';
 import { attackAgentNames, type NamedResource } from '../domain/attack-agents';
-import { moduleFailure } from '../domain/cloud-sign-in';
+import { moduleFailure, notGranted } from '../domain/cloud-sign-in';
 import type { AccountFinding, AccountReport } from './cloud-account';
 
 type Credentials = {
@@ -287,8 +287,8 @@ export async function activityGranted(
             abortSignal,
         });
         return true;
-    } catch {
-        return false;
+    } catch (error) {
+        return notGranted(error);
     } finally {
         iam.destroy();
         trail.destroy();

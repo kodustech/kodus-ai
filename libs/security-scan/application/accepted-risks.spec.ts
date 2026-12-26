@@ -240,3 +240,22 @@ it('mutes nothing by a broad mark and lists it as needing review', async () => {
         'secret:repository-secret',
     ]);
 });
+
+it('counts toward the limit only what is accepted now, not what was undone or expired', async () => {
+    const marks = (n: number, extra: object) =>
+        Array.from({ length: n }, (_, i) => ({
+            key: 'old' + i,
+            reason: 'r',
+            by: who,
+            at: new Date('2026-01-01'),
+            ...extra,
+        }));
+    const full = store({ risks: marks(500, { until: new Date(day(30)) }) });
+    await expect(full.risks.decide('org', repo, accept(), who)).rejects.toThrow(
+        /Too many/,
+    );
+
+    const past = store({ risks: marks(500, { until: new Date(day(-1)) }) });
+    await past.risks.decide('org', repo, accept(), who);
+    expect(past.fake.decisions()).toHaveLength(1);
+});

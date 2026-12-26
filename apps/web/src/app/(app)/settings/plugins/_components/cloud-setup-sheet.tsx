@@ -89,6 +89,8 @@ type TestResult = {
     modules?: Partial<Record<CloudModule, boolean>>;
     /** Requested modules the cloud has not granted yet. */
     waiting?: string[];
+    /** Modules whose check got no answer: granted or not is unknown. */
+    unanswered?: string[];
     /** Why the sign-in was refused, when it was: a closed cause and detail. */
     cause?: AccountCause;
     detail?: SignInDetail;
@@ -744,7 +746,11 @@ export function SetupSheet({
                                             <span className="text-text-secondary text-xs">
                                                 {active
                                                     ? "active"
-                                                    : "not granted yet: check that the deployment finished, then test again"}
+                                                    : test.unanswered?.includes(
+                                                            module,
+                                                        )
+                                                      ? "the cloud did not answer: test again in a minute"
+                                                      : "not granted yet: check that the deployment finished, then test again"}
                                             </span>
                                         </li>
                                     ))}

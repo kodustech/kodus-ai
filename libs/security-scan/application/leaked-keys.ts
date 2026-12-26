@@ -38,7 +38,9 @@ export async function keysGranted(
     credentials: Credentials,
     signal: AbortSignal,
 ): Promise<boolean> {
-    return (await keysState(credentials, signal)) === 'read';
+    const state = await keysState(credentials, signal);
+    if (state === 'failed') throw new Error('The Keys grant did not answer');
+    return state === 'read';
 }
 
 /** The Keys grant as the account read reports it: not granted and a failed call are told apart. */

@@ -5,7 +5,7 @@ import {
 } from '@aws-sdk/client-ec2';
 import { observedAdvice } from '../domain/advice-guard';
 import type { AccountFinding, AccountReport } from './cloud-account';
-import { moduleFailure } from '../domain/cloud-sign-in';
+import { moduleFailure, notGranted } from '../domain/cloud-sign-in';
 
 type Credentials = {
     accessKeyId: string;
@@ -176,8 +176,8 @@ export async function instancesGranted(
             abortSignal,
         });
         return true;
-    } catch {
-        return false;
+    } catch (error) {
+        return notGranted(error);
     } finally {
         ec2.destroy();
     }

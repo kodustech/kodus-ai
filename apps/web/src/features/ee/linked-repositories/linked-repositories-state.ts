@@ -2,13 +2,17 @@
  * Enterprise UI helpers for linked repositories (path under features/ee →
  * Enterprise License; see license_ee.md).
  */
+import {
+    MAX_LINKED_REPOSITORIES,
+    MAX_SCAN_LINKED_REPOSITORIES,
+} from "@libs/ee/linked-repositories/domain/linked-repository.types";
 import type { LinkedRepositoryConfig } from "src/app/(app)/settings/code-review/_types";
 
-/** Most repos one repository can link (backend MAX_SCAN_LINKED_REPOSITORIES). */
-export const MAX_LINKED_REPOSITORIES_UI = 10;
+/** Most repos one repository can link. */
+export const MAX_LINKED_REPOSITORIES_UI = MAX_SCAN_LINKED_REPOSITORIES;
 
-/** How many of them a code review reads, in list order (backend MAX_LINKED_REPOSITORIES). */
-export const REVIEWED_LINKED_REPOSITORIES_UI = 3;
+/** How many of them a code review reads, in list order. */
+export const REVIEWED_LINKED_REPOSITORIES_UI = MAX_LINKED_REPOSITORIES;
 
 export function normalizeLinkedRepositories(
     value: LinkedRepositoryConfig[] | undefined | null,
@@ -33,14 +37,9 @@ export function addLinkedRepository(
     const links = normalizeLinkedRepositories(current);
     if (links.length >= MAX_LINKED_REPOSITORIES_UI) return links;
     if (
-        links.some(
-            (l) => l.repository.toLowerCase() === fullName.toLowerCase(),
-        )
+        links.some((l) => l.repository.toLowerCase() === fullName.toLowerCase())
     ) {
         return links;
     }
-    return [
-        ...links,
-        { repository: fullName, instructions: "", ref: "" },
-    ];
+    return [...links, { repository: fullName, instructions: "", ref: "" }];
 }

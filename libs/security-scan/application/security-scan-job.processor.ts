@@ -1927,10 +1927,26 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                             note: maskCredentials(step.note),
                         })),
                         ...(finding.reproduction
-                            ? { reproduction: finding.reproduction }
+                            ? {
+                                  // The model wrote the test beside the code
+                                  // it read: a key there can be copied here.
+                                  reproduction: {
+                                      ...finding.reproduction,
+                                      content: maskCredentials(
+                                          finding.reproduction.content,
+                                      ),
+                                      command: maskCredentials(
+                                          finding.reproduction.command,
+                                      ),
+                                  },
+                              }
                             : {}),
                         ...(finding.assumption
-                            ? { assumption: finding.assumption }
+                            ? {
+                                  assumption: maskCredentials(
+                                      finding.assumption,
+                                  ),
+                              }
                             : {}),
                         ...(finding.foothold
                             ? { foothold: finding.foothold }

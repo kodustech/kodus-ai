@@ -43,7 +43,9 @@ export const plain = (value: string, max = 200) =>
             /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu,
             '',
         )
-        .slice(0, max);
+        .slice(0, max)
+        // A cut in the middle of an emoji leaves half of it.
+        .replace(/[\uD800-\uDBFF]$/, '');
 
 export type IssuesShowOptions = {
     json?: boolean;

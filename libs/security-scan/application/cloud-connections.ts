@@ -942,10 +942,23 @@ export class CloudConnections {
                 : entry,
         );
         // Posture must hold (every listed name, or the account listing); other modules report on their own.
-        const { modules, observed, signInError } = await checkModules(
-            profile,
-            'test',
-        );
+        const {
+            modules,
+            observed,
+            signInError,
+            unanswered = [],
+        } = await checkModules(profile, 'test');
+        // One that did not answer proves nothing: what is saved for it stays.
+        const active = {
+            ...modules,
+            ...Object.fromEntries(
+                unanswered.flatMap((m) =>
+                    entry.active?.[m] === undefined
+                        ? []
+                        : [[m, entry.active[m]]],
+                ),
+            ),
+        };
         // A verified connection keeps working on its current grants while a
         // change waits, but only while the sign-in itself still works.
         const verified = pending
@@ -975,7 +988,7 @@ export class CloudConnections {
                         },
                     }
                   : {
-                        $set: { active: modules, checkedAt: new Date() },
+                        $set: { active, checkedAt: new Date() },
                         $unset: { signInFailedAt: '' },
                     },
         );
@@ -987,7 +1000,16 @@ export class CloudConnections {
                     verified: false,
                     createdAt: { $gte: cutoff(Date.now()) },
                 },
-                { $set: { verified: true, verifiedAt: new Date(), config } },
+                {
+                    // Only what this test sets: settings saved meanwhile stay.
+                    $set: {
+                        verified: true,
+                        verifiedAt: new Date(),
+                        ...(config.provider === 'azure' && {
+                            'config.clientId': config.clientId,
+                        }),
+                    },
+                },
             );
             if (!result.matchedCount) throw unavailable();
         }
@@ -1003,6 +1025,7 @@ export class CloudConnections {
             observed,
             total: config.buckets.length,
             modules,
+            ...(unanswered.length && { unanswered }),
             ...(why && {
                 cause: why.cause,
                 ...(why.detail && { detail: why.detail }),

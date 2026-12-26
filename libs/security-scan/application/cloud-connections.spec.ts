@@ -591,6 +591,20 @@ describe('a connection that stops signing in', () => {
         expect(working.signInFailedAt).toBeUndefined();
     });
 
+    it('keeps what is saved for a part the cloud did not answer about, and names it', async () => {
+        const entry = connected();
+        const connections = store(entry);
+        jest.mocked(checkModules).mockResolvedValueOnce({
+            modules: { posture: false, threats: false },
+            observed: 0,
+            unanswered: ['threats'],
+        });
+        const result = await connections.test(org, entry.id);
+        expect(result.unanswered).toEqual(['threats']);
+        const [listed] = await connections.list(org);
+        expect(listed.active).toEqual({ posture: false, threats: true });
+    });
+
     it('says so when the last scan was refused', async () => {
         const entry = connected();
         const [listed] = await store(entry, [

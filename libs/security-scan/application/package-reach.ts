@@ -51,10 +51,11 @@ export function importSearch(
     if (ecosystem === 'npm' && NPM_NAME.test(name))
         return {
             search: {
-                patterns: ["'" + name + "'", '"' + name + '"'].flatMap((q) => [
-                    q,
-                    q.slice(0, -1) + '/',
-                ]),
+                patterns: [
+                    "'" + name + "'",
+                    '"' + name + '"',
+                    '`' + name + '`',
+                ].flatMap((q) => [q, q.slice(0, -1) + '/']),
                 files: JS_FILES,
             },
             exact: true,
@@ -62,7 +63,10 @@ export function importSearch(
     if (ecosystem === 'Go' && GO_PATH.test(name) && !name.includes('..'))
         return {
             search: {
-                patterns: ['"' + name + '"', '"' + name + '/'],
+                patterns: ['"', '`'].flatMap((q) => [
+                    q + name + q,
+                    q + name + '/',
+                ]),
                 files: ['*.go'],
             },
             exact: true,

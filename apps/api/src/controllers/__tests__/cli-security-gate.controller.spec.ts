@@ -149,7 +149,7 @@ describe('CliSecurityGateController', () => {
     });
 
     it('refuses a key without the securityGate:read capability', async () => {
-        const { controller, issues } = setup({
+        const { controller, issues, rateLimiter } = setup({
             capabilities: ['runs:read'],
             repositoryIds: ['r1'],
         });
@@ -157,6 +157,8 @@ describe('CliSecurityGateController', () => {
             controller.gate('kodus_good', undefined, 'r1'),
         ).rejects.toBeInstanceOf(ForbiddenException);
         expect(issues.findOpenScanFindingVerdicts).not.toHaveBeenCalled();
+        // It does not use up the requests of the team's own gate either.
+        expect(rateLimiter.checkRateLimit).not.toHaveBeenCalled();
     });
 
     it('refuses an organization without the deep scan alpha', async () => {

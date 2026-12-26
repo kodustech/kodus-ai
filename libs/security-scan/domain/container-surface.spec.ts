@@ -76,6 +76,27 @@ describe('containerRisks', () => {
         });
     });
 
+    describe('a download piped into a shell', () => {
+        const flagged = (run: string) =>
+            containerRisks(
+                'Dockerfile',
+                'FROM alpine\nRUN ' + run + '\nUSER 1000\n',
+            ).risks.some((r) => r.rule === 'dockerfile-remote-script');
+        it.each([
+            ['curl -fsSL https://a.example | sudo /bin/bash -s', true],
+            ['apk add x; wget -qO- https://a.example | sh', true],
+            ['curl https://a.example | tar xz', false],
+            ['curl -o i.sh https://a.example && sh i.sh', false],
+            ['curl https://a.example | sha256sum', false],
+        ])('%s', (run, expected) => expect(flagged(run)).toBe(expected));
+
+        it('reads a very long line in time that grows with its length', () => {
+            const started = performance.now();
+            expect(flagged('curl '.repeat(40_000))).toBe(false);
+            expect(performance.now() - started).toBeLessThan(1000);
+        });
+    });
+
     describe('Compose', () => {
         const body = [
             'services:',

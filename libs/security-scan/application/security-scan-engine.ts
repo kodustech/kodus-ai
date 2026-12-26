@@ -2137,19 +2137,14 @@ export class SecurityScanEngine {
         for (const { classes, pass } of runs) {
             const investigating = classes.length > 1;
             const lens = investigating ? 'investigator' : classes[0];
+            const room = investigating ? INVESTIGATION_ROOM_MS : 0;
             // What this run read to the end: its class, or, for an
             // investigator, only those it concluded on code it opened.
             let concluded: VulnClass[] = [];
             // Past the slice's deadline a lens could run into the job's hard
             // cut, which fails the scan: stop here, and the unit resumes in
             // the next slice from the lenses it has not run.
-            if (
-                signal.aborted ||
-                this.pastStart(
-                    params,
-                    investigating ? INVESTIGATION_ROOM_MS : 0,
-                )
-            ) {
+            if (signal.aborted || this.pastStart(params, room)) {
                 return { findings, aborted: true, ...progressSoFar() };
             }
             // A lens the limit cannot see through would be cut midway, paid
@@ -2163,7 +2158,8 @@ export class SecurityScanEngine {
             ) {
                 await this.lensEnded();
             }
-            if (signal.aborted) {
+            // The wait may have taken the time this lens needed.
+            if (signal.aborted || this.pastStart(params, room)) {
                 return { findings, aborted: true, ...progressSoFar() };
             }
             if (!this.mayStartLens(params, classes.length)) {

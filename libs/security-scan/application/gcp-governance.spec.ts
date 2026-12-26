@@ -286,6 +286,19 @@ describe('Google Cloud governance', () => {
         );
     });
 
+    it.each([429, 503])(
+        'does not call the project refused when Google answers %s',
+        async (status) => {
+            const busy = () => ({ status, body: {} });
+            mockGoogle({ ...granted, '/serviceAccounts?': busy });
+            const report = await readAccount(profile({ governance: true }));
+            expect(report.modules.governance).toBe('failed');
+            expect(
+                (await checkModules(profile({ governance: true }))).unanswered,
+            ).toEqual(['governance']);
+        },
+    );
+
     it('is proven by the reads of the scan when the connection is tested', async () => {
         mockGoogle(granted);
         expect(

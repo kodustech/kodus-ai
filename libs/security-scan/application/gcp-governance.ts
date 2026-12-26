@@ -58,7 +58,11 @@ function caller(token: string, signal: AbortSignal) {
             const disabled = body.error?.details?.some(
                 (d) => d?.reason === 'SERVICE_DISABLED',
             );
-            throw disabled ? new ServiceOff() : new Refused();
+            if (disabled) throw new ServiceOff();
+            // Too many requests or Google's own error: not a missing grant.
+            if (response.status === 429 || response.status >= 500)
+                throw new Error('Google Cloud answered ' + response.status);
+            throw new Refused();
         }
         return (await response.json()) as T;
     };
@@ -260,8 +264,11 @@ export async function gcpGovernance(
         }
         report.findings.push(...findings);
         report.modules.governance = 'read';
-    } catch {
-        report.modules.governance = 'denied';
+    } catch (error) {
+        report.modules.governance =
+            error instanceof Refused || error instanceof ServiceOff
+                ? 'denied'
+                : 'failed';
     }
 }
 
@@ -290,8 +297,15 @@ export async function gcpGovernanceGranted(profile: Gcp, signal: AbortSignal) {
             }),
         ]);
         return true;
-    } catch {
-        return false;
+    } catch (error) {
+        if (
+            error instanceof Refused ||
+            error instanceof ServiceOff ||
+            // The sign-in itself was refused.
+            (error as Error)?.name === 'ProviderRefused'
+        )
+            return false;
+        throw error;
     }
 }
 
@@ -310,5 +324,6 @@ function text(value?: string | null) {
             .replace(/[\u0000-\u001f\u007f]+/g, ' ')
             .trim()
             .slice(0, 300)
+            .toWellFormed()
     );
 }

@@ -1,4 +1,5 @@
 import {
+    clean,
     agentIssues,
     composeUse,
     SECRET_RULES,
@@ -1194,4 +1195,9 @@ describe('static cloud key rows', () => {
             'No workflow in this repository signs in without a stored key yet.',
         );
     });
+});
+
+it('never cuts a character in half', () => {
+    expect(clean('ab\u{1F600}', 3).isWellFormed()).toBe(true);
+    expect(clean('ab\u{1F600}', 4)).toBe('ab\u{1F600}');
 });

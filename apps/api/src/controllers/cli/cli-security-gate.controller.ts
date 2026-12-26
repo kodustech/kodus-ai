@@ -105,6 +105,16 @@ export class CliSecurityGateController {
         @Query('maxAge') maxAge?: string,
     ) {
         const key = await this.resolveKey(teamKey, authHeader);
+        // First, so a key that cannot read the gate never spends its quota.
+        if (
+            !key.capabilities.includes(
+                TEAM_CLI_KEY_CAPABILITIES.SECURITY_GATE_READ,
+            )
+        ) {
+            throw new ForbiddenException(
+                'This team key cannot read the security gate',
+            );
+        }
         // Before any read: the counter is the gate's own, not the review's.
         const limit = await this.rateLimiter.checkRateLimit(
             `gate:${key.teamId}`,
@@ -121,15 +131,6 @@ export class CliSecurityGateController {
                     },
                 },
                 HttpStatus.TOO_MANY_REQUESTS,
-            );
-        }
-        if (
-            !key.capabilities.includes(
-                TEAM_CLI_KEY_CAPABILITIES.SECURITY_GATE_READ,
-            )
-        ) {
-            throw new ForbiddenException(
-                'This team key cannot read the security gate',
             );
         }
         if (!(await this.deepScanGate.isEnabledFor(key.organizationId))) {

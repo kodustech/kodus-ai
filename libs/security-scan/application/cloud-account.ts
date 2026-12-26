@@ -977,5 +977,6 @@ export function untrusted(value?: string | null) {
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 300)
+            .toWellFormed()
     );
 }
