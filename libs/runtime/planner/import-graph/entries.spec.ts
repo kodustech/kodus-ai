@@ -455,6 +455,19 @@ describe('entries reaching a changed function', () => {
             expect(yes).toContain('POST /parameters/other-reach');
         });
 
+        it.each([
+            ['inside an if in the constructor', (c: string) => c.replace('    ) {}', '    ) {\n        if (updateReviewSettingsUseCase) {\n            this.settings = updateReviewSettingsUseCase;\n        }\n    }')],
+            ['inside a try in the constructor', (c: string) => c.replace('    ) {}', '    ) {\n        try {\n            this.settings = this.updateReviewSettingsUseCase;\n        } catch {}\n    }')],
+            ['in a field initializer', (c: string) => c.replace('    private readonly settings: any;', '    private readonly settings = this.updateReviewSettingsUseCase;')],
+            ['outside the constructor', (c: string) => c.replace('    private readonly settings: any;', '    private settings: any;\n    onModuleInit() {\n        this.settings = this.updateReviewSettingsUseCase;\n    }')],
+        ])('an alias made %s cannot be followed: every execute() caller keeps the old answer', async (_, alias) => {
+            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
+            const got = await run(alias(controller(extra)));
+            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
+            // Every handler answers yes (the old answer), so none is cut for a certain no.
+            expect(got).toEqual(got.map(([route]) => [route, 'yes']));
+        });
+
         it('keeps the old answer (every execute() caller) when the instance is not a constructor parameter property', async () => {
             const ctrl = controller([], '        updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,').replace('    ) {}', '    ) {\n        this.update = updateReviewSettingsUseCase;\n    }\n    private readonly update: UpdateReviewSettingsUseCase;').replace('this.updateReviewSettingsUseCase.execute', 'this.update.execute');
             const got = await run(ctrl);

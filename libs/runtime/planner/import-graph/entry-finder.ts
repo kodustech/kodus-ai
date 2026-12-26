@@ -321,32 +321,53 @@ function injectionNames(n: ts.ParameterDeclaration | ts.PropertyDeclaration): st
     return out;
 }
 
-/** The `this.<property>` names a class is given each imported name under; a plain constructor parameter goes to `plain`. */
+/**
+ * The `this.<property>` names a class is given each imported name under; a plain constructor parameter goes to `plain`.
+ * An alias the constructor makes at its top level (`this.alias = service`, `this.alias = this.service`) is followed. Any
+ * other alias of an injected property (inside an if or a try, a field initializer, a method) cannot be told for sure:
+ * its names go to `plain` too, so the old answer (any `.m(`) holds for them.
+ */
 function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, plain: Set<string>) {
+    /** Property to the names it holds; `params`: the constructor's parameter properties, which it reads by their bare name. */
+    const props = new Map<string, string[]>();
+    const params = new Map<string, string[]>();
     const hold = (names: string[], prop: string) => {
         for (const n of names) into.set(n, (into.get(n) ?? new Set()).add(prop));
+        if (names.length) props.set(prop, [...(props.get(prop) ?? []), ...names]);
     };
+    let ctor: ts.ConstructorDeclaration | undefined;
     for (const m of cls.members) {
         if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) hold(injectionNames(m), m.name.text);
         if (!ts.isConstructorDeclaration(m)) continue;
-        const properties = new Map<string, string[]>();
+        ctor = m;
         for (const p of m.parameters) {
             const names = injectionNames(p);
             if (ts.isParameterPropertyDeclaration(p, m) && ts.isIdentifier(p.name)) {
                 hold(names, p.name.text);
-                properties.set(p.name.text, names);
+                params.set(p.name.text, names);
             } else names.forEach((n) => plain.add(n));
         }
-        // An alias the constructor makes of an injected property (`this.alias = service`, `this.alias = this.service`) holds it too.
-        for (const st of m.body?.statements ?? []) {
-            const e = ts.isExpressionStatement(st) ? st.expression : undefined;
-            if (!e || !ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue;
-            if (!ts.isPropertyAccessExpression(e.left) || e.left.expression.kind !== ts.SyntaxKind.ThisKeyword) continue;
-            const from = ts.isIdentifier(e.right) ? e.right.text : ts.isPropertyAccessExpression(e.right) && e.right.expression.kind === ts.SyntaxKind.ThisKeyword ? e.right.name.text : undefined;
-            const names = from === undefined ? undefined : properties.get(from);
-            if (names) hold(names, e.left.name.text);
-        }
     }
+    const isThis = (e: ts.Expression) => e.kind === ts.SyntaxKind.ThisKeyword;
+    /** The names `e` holds when it reads an injected property: `this.<property>`, or a parameter property by name in the constructor. */
+    const heldBy = (e: ts.Expression, inCtor: boolean) =>
+        ts.isPropertyAccessExpression(e) && isThis(e.expression) ? props.get(e.name.text) : inCtor && ts.isIdentifier(e) ? params.get(e.text) : undefined;
+    const aliasOf = (n: ts.Node) => (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && isThis(n.left.expression) ? n : undefined);
+    const followed = new Set<ts.Node>();
+    for (const st of ctor?.body?.statements ?? []) {
+        const a = ts.isExpressionStatement(st) ? aliasOf(st.expression) : undefined;
+        const names = a && heldBy(a.right, true);
+        if (!a || !names) continue;
+        hold(names, (a.left as ts.PropertyAccessExpression).name.text);
+        followed.add(a);
+    }
+    const unfollowed = (n: ts.Node, inCtor: boolean) => {
+        const a = aliasOf(n);
+        if (a && !followed.has(a)) heldBy(a.right, inCtor)?.forEach((x) => plain.add(x));
+        if (ts.isPropertyDeclaration(n) && n.initializer) heldBy(n.initializer, false)?.forEach((x) => plain.add(x));
+        ts.forEachChild(n, (c) => unfollowed(c, inCtor || n === ctor));
+    };
+    for (const m of cls.members) unfollowed(m, false);
 }
 
 const memberNames = (o: ts.ObjectLiteralExpression) => new Set(o.properties.flatMap((p) => (p.name && ts.isIdentifier(p.name) ? [p.name.text] : [])));
