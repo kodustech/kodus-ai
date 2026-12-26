@@ -113,6 +113,11 @@ describe('reads and notes', () => {
                 throw new Error('boom');
             }),
         ).toEqual({ ok: false, why: 'error' });
+        expect(
+            await readForFix(async () => {
+                throw new Error('more than 5000 requests this hour');
+            }),
+        ).toEqual({ ok: false, why: 'error' });
         expect(await readForFix(async () => null)).toEqual({
             ok: false,
             why: 'missing',

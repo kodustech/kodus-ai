@@ -225,9 +225,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
     ) {}
 
     /** Writes each cloud account's outcome to the scan as its read records it. */
-    private recordAccount(uuid: string) {
+    private recordAccount(uuid: string, jobId: string) {
         return (account: AccountSummary) =>
-            this.scans.recordCloudAccount(uuid, {
+            this.scans.recordCloudAccount(uuid, jobId, {
                 connectionId: account.connectionId,
                 name: account.name,
                 status: account.status,
@@ -812,7 +812,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         signal,
                         this.cloudConnections,
                         undefined,
-                        this.recordAccount(scan.uuid),
+                        this.recordAccount(scan.uuid, jobId),
                     )),
             );
         const cloneParams = await this.codeManagementService.getCloneParams(
@@ -938,7 +938,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       signal,
                       this.cloudConnections,
                       inventory ? await this.osvAllowed(scan) : false,
-                      this.recordAccount(scan.uuid),
+                      this.recordAccount(scan.uuid, jobId),
                   )
                 : undefined;
         // What moved since the last completed scan, compared only where both
@@ -1949,7 +1949,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                               }
                             : {}),
                         ...(finding.foothold
-                            ? { foothold: finding.foothold }
+                            ? { foothold: maskCredentials(finding.foothold) }
                             : {}),
                         ...(finding.summary
                             ? { summary: finding.summary }
@@ -2154,7 +2154,9 @@ function toReported(
         ...(finding.assumption
             ? { assumption: maskCredentials(finding.assumption) }
             : {}),
-        ...(finding.foothold ? { foothold: finding.foothold } : {}),
+        ...(finding.foothold
+            ? { foothold: maskCredentials(finding.foothold) }
+            : {}),
     };
 }
 

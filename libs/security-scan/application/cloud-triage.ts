@@ -16,7 +16,7 @@ export const TRIAGE_PRIORITIES = 8;
 // oxlint-disable-next-line no-control-regex -- strip C0 controls from provider and repository text
 const CONTROLS = /[\x00-\x1f\x7f]/g;
 const text = (value: string, max: number) =>
-    value.replace(CONTROLS, ' ').slice(0, max);
+    value.replace(CONTROLS, ' ').slice(0, max).toWellFormed();
 
 export const cloudTriageSchema = z.object({
     priorities: z

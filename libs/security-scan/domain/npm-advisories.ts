@@ -215,13 +215,11 @@ export async function publishedAdvisories(
     }
     // Where each version is used: declared directly, only in development,
     // or pulled in by which packages.
+    const useKey = (p: { name: string; version: string; ecosystem?: string }) =>
+        JSON.stringify([p.ecosystem ?? 'npm', p.name, p.version]);
+    const usesOf = Map.groupBy(entries, useKey);
     for (const pkg of versions.values()) {
-        const uses = entries.filter(
-            (p) =>
-                p.name === pkg.name &&
-                p.version === pkg.version &&
-                (p.ecosystem ?? 'npm') === (pkg.ecosystem ?? 'npm'),
-        );
+        const uses = usesOf.get(useKey(pkg)) ?? [];
         if (uses.some((p) => p.parent === 'root')) pkg.direct = true;
         // Other lockfiles do not say what pulls a package in.
         else if (!pkg.ecosystem) {

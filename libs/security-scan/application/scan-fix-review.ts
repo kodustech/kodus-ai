@@ -99,12 +99,59 @@ export class ScanFixReview {
         filter: Record<string, unknown>,
         entry: FixCheckRecord,
     ) {
-        await this.issues.updateOne(filter, {
-            $pull: { fixChecks: { number: entry.number, sha: entry.sha } },
-        });
-        await this.issues.updateOne(filter, {
-            $push: { fixChecks: { $each: [entry], $slice: -5 } },
-        });
+        // One write: two checks of the same commit at once leave one entry.
+        await this.issues.updateOne(
+            filter,
+            [
+                {
+                    $set: {
+                        fixChecks: {
+                            $slice: [
+                                {
+                                    $concatArrays: [
+                                        {
+                                            $filter: {
+                                                input: {
+                                                    $ifNull: ['$fixChecks', []],
+                                                },
+                                                as: 'c',
+                                                cond: {
+                                                    $not: {
+                                                        $and: [
+                                                            {
+                                                                $eq: [
+                                                                    '$$c.number',
+                                                                    {
+                                                                        $literal:
+                                                                            entry.number,
+                                                                    },
+                                                                ],
+                                                            },
+                                                            {
+                                                                $eq: [
+                                                                    '$$c.sha',
+                                                                    {
+                                                                        $literal:
+                                                                            entry.sha,
+                                                                    },
+                                                                ],
+                                                            },
+                                                        ],
+                                                    },
+                                                },
+                                            },
+                                        },
+                                        [{ $literal: entry }],
+                                    ],
+                                },
+                                -5,
+                            ],
+                        },
+                    },
+                },
+            ],
+            { updatePipeline: true },
+        );
     }
 
     /**

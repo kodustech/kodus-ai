@@ -31,6 +31,7 @@ import { createAgentRunContext } from '@libs/llm/agent-run-context';
 import { extractLastJsonObjectWith } from '@libs/llm/structured-output-repair';
 
 import { FOOTHOLD_MAX } from '../domain/fix-queue';
+import { maskCredentials } from '../domain/credential-shapes';
 import { clean } from '../domain/repository-checks';
 import type { ScanFinding } from '../domain/security-scan.types';
 
@@ -177,7 +178,8 @@ export function readScanVerdict(state: RunState): ScanVerdict {
             assumption: assumption || undefined,
             foothold:
                 (typeof raw.foothold === 'string'
-                    ? clean(raw.foothold, FOOTHOLD_MAX)
+                    ? // Masked before the cut: half a key matches no shape.
+                      clean(maskCredentials(raw.foothold), FOOTHOLD_MAX)
                     : '') || undefined,
             rationale: verdict.rationale ?? '',
             judged: true,

@@ -163,7 +163,7 @@ describe('consolidateOpenIssues by evidence', () => {
         );
         expect(
             got.absorbed.map((x) => [x.issue.fingerprint, x.into.fingerprint]),
-        ).toContainEqual(['b', 'a']);
+        ).toEqual([['b', 'a']]);
         // Only the z.ts pair reached the model.
         expect(call).toHaveBeenCalled();
         for (const [req] of call.mock.calls as any[]) {

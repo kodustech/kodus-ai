@@ -291,6 +291,35 @@ describe('readAccountForScan failures', () => {
         });
     });
 
+    it('keeps the last good report when the cloud refused every module', async () => {
+        const refused = {
+            checkedAt: 'now',
+            modules: { posture: 'denied', threats: 'denied' },
+            findings: [],
+        };
+        (account.readAccount as jest.Mock).mockResolvedValue(refused);
+        const { store, updateOne } = setup();
+        updateOne.mockResolvedValue({ matchedCount: 1 });
+        expect(await store.readAccountForScan(org, profile)).toEqual(refused);
+        const [filter, update] = updateOne.mock.calls.at(-1)!;
+        // Only over a report that read something.
+        expect(filter.$or).toContainEqual({ 'report.modules.posture': 'read' });
+        expect(update.$set).toMatchObject({
+            status: 'failed',
+            failure: { cause: 'all-modules-denied' },
+        });
+        expect(update.$set).not.toHaveProperty('report');
+
+        // With none kept, it is stored: it says what was refused.
+        const first = setup();
+        first.updateOne.mockResolvedValue({ matchedCount: 0 });
+        await first.store.readAccountForScan(org, profile);
+        expect(first.updateOne.mock.calls.at(-1)![1].$set).toMatchObject({
+            status: 'done',
+            report: refused,
+        });
+    });
+
     it('maps other errors to read-error, and database errors to internal', async () => {
         throwing('Error');
         expect(
@@ -659,4 +688,41 @@ describe('a connection that stops signing in', () => {
             ).toEqual(expected);
         },
     );
+});
+
+it('verifies only the settings the test used, not ones saved meanwhile', async () => {
+    const config = {
+        provider: 'azure',
+        name: 'demo',
+        tenantId: uuid,
+        subscriptionId: uuid,
+        resourceGroup: 'demo',
+        buckets: [],
+    };
+    const entry = {
+        ...org,
+        id: shared.id,
+        identity: { signer: 'openbao-transit' },
+        verified: false,
+        createdAt: new Date(),
+        config: structuredClone(config),
+    };
+    const updateOne = jest.fn(async (filter: any) => ({
+        // The settings changed while the test ran.
+        matchedCount: filter.verified === false ? 0 : 1,
+    }));
+    const store = new CloudConnections(
+        {
+            collection: () => ({ findOne: async () => entry, updateOne }),
+        } as never,
+        fakeCloudSigner(),
+    );
+    jest.mocked(checkModules).mockResolvedValueOnce({
+        modules: { posture: true },
+        observed: 0,
+    });
+    await expect(store.test(org, shared.id, uuid)).rejects.toThrow();
+    const [filter] = updateOne.mock.calls.at(-1)!;
+    expect(filter).toMatchObject({ ...org, id: shared.id, verified: false });
+    expect(filter.config).toEqual(config);
 });

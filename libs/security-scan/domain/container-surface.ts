@@ -154,7 +154,12 @@ const MAX = 100;
  * whatever the repository says.
  */
 function pipesDownloadToShell(command: string): boolean {
-    return command.split(/[;&]/).some((part) => {
+    // Text that is only printed runs nothing, unless the print is itself piped.
+    const run = command.replace(
+        /\b(echo|printf)(\s+-\w+)?\s+'[^']*'(?=\s*(?:$|[;&>]))/g,
+        '$1',
+    );
+    return run.split(/[;&]/).some((part) => {
         const stages = part.split('|');
         return stages.some(
             (stage, i) =>
@@ -336,16 +341,24 @@ const withDefaults = (s: string) =>
     s.replace(/\$\{\w+:?-([^}]*)\}/g, '$1').trim();
 
 function openWorkloads(path: string, net: Exposure, risks: ContainerRisk[]) {
+    // By one label each selects: a file may hold thousands of both.
+    const open = new Map<string, any[]>();
+    const labelKey = (namespace: unknown, k: string, v: unknown) =>
+        JSON.stringify([namespace ?? 'default', k, v]);
+    for (const s of net.services) {
+        const [first] = Object.entries(s.spec?.selector ?? {});
+        if (!first || !(s.spec.type === 'NodePort' || publicLoadBalancer(s)))
+            continue;
+        const key = labelKey(s.metadata?.namespace, ...first);
+        open.set(key, [...(open.get(key) ?? []), s]);
+    }
     for (const w of net.workloads) {
-        const reached = net.services.find((s) => {
+        const candidates = Object.entries(w.labels).flatMap(
+            ([k, v]) => open.get(labelKey(w.namespace, k, v)) ?? [],
+        );
+        const reached = candidates.find((s) => {
             const selector = Object.entries(s.spec?.selector ?? {});
-            return (
-                selector.length > 0 &&
-                (s.metadata?.namespace ?? 'default') ===
-                    (w.namespace ?? 'default') &&
-                selector.every(([k, v]) => w.labels[k] === v) &&
-                (s.spec.type === 'NodePort' || publicLoadBalancer(s))
-            );
+            return selector.every(([k, v]) => w.labels[k] === v);
         });
         const balanced = reached?.spec.type === 'LoadBalancer';
         const how = reached

@@ -166,14 +166,18 @@ describe('SecurityScanRepository: one active scan per repository', () => {
 
         await repository.update('id-1', { applicationReport } as any);
 
-        const [, write] = findOneAndUpdate.mock.calls[0] as unknown as [
-            string,
-            any,
-        ];
-        expect(write.$set).toEqual({
-            applicationReport,
-            readGaps: ['cloud', 'alerts-off'],
-        });
+        expect(findOneAndUpdate.mock.calls).toEqual([
+            [
+                { _id: 'id-1' },
+                {
+                    $set: {
+                        applicationReport,
+                        readGaps: ['cloud', 'alerts-off'],
+                    },
+                },
+                { returnDocument: 'after' },
+            ],
+        ]);
     });
 
     it('frees the key when the scan ends and appends what it reported in the same write', async () => {
@@ -493,11 +497,27 @@ describe('SecurityScanRepository.recordUnit', () => {
             'job-1',
             spend(0.2),
         );
-        expect((updateOne.mock.calls as any)[0][1].$max).toMatchObject({
-            'committedSpend.usd': 1.5,
-            'spend.usd': 0.2,
-            'spend.requests': 3,
-        });
+        expect(updateOne.mock.calls).toEqual([
+            [
+                {
+                    _id: 'scan-1',
+                    runningJobId: 'job-1',
+                    status: { $in: ['queued', 'running'] },
+                },
+                {
+                    $max: {
+                        'committedSpend.usd': 1.5,
+                        'committedSpend.inputTokens': 10,
+                        'committedSpend.outputTokens': 2,
+                        'committedSpend.requests': 3,
+                        'spend.usd': 0.2,
+                        'spend.inputTokens': 10,
+                        'spend.outputTokens': 2,
+                        'spend.requests': 3,
+                    },
+                },
+            ],
+        ]);
     });
 });
 
@@ -749,12 +769,17 @@ describe('SecurityScanRepository cloud progress', () => {
             cause: 'expired' as const,
             at: 'now',
         };
-        await repository.recordCloudAccount('scan-1', entry);
-        const [filter, pipeline] = updateOne.mock.calls[0];
+        await repository.recordCloudAccount('scan-1', 'job-1', entry);
+        const [filter, pipeline, options] = updateOne.mock.calls[0];
         expect(filter).toEqual({
             _id: 'scan-1',
             status: { $in: ['queued', 'running'] },
+            // A worker that lost the scan writes over no other's progress.
+            runningJobId: 'job-1',
         });
+        // Mongoose refuses a pipeline update without it, and the caller
+        // swallows the refusal.
+        expect(options).toEqual({ updatePipeline: true });
         // The same connection replaces its entry; the value goes in as data.
         const json = JSON.stringify(pipeline);
         expect(json).toContain('$concatArrays');

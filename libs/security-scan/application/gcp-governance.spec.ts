@@ -197,12 +197,14 @@ describe('Google Cloud governance', () => {
         );
     });
 
-    it('reports a refused read as not read and drops what it half read', async () => {
+    it('reports a refused read as not read and keeps what it had found', async () => {
         const { '/global/firewalls': _firewalls, ...rest } = granted;
         mockGoogle(rest);
         const report = await readAccount(profile({ governance: true }));
         expect(report.modules.governance).toBe('denied');
-        expect(report.findings).toEqual([]);
+        expect(report.findings.map((f) => f.title)).toContain(
+            'Service account holds a basic role',
+        );
     });
 
     it('says the sign-in was refused, not that the reads were', async () => {

@@ -113,17 +113,19 @@ const SYMBOL_STOP = new Set([
     'bytes',
 ]);
 
-const stripStrings = (line: string) =>
-    line
+/** `#` opens a comment except in Go, JavaScript and TypeScript, where it is code. */
+const stripStrings = (line: string, hash: boolean) => {
+    const code = line
         .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""')
-        .replace(/\/\/.*$/, '')
-        .replace(/#.*$/, '');
+        .replace(/\/\/.*$/, '');
+    return hash ? code.replace(/#.*$/, '') : code;
+};
 
-function depthShape(lines: string[], from: number, to: number) {
+function depthShape(lines: string[], from: number, to: number, hash: boolean) {
     let depth = 0;
     let min = 0;
     for (let i = from; i <= to; i++) {
-        for (const ch of stripStrings(lines[i - 1] ?? '')) {
+        for (const ch of stripStrings(lines[i - 1] ?? '', hash)) {
             if ('([{'.includes(ch)) depth++;
             else if (')]}'.includes(ch)) {
                 depth--;
@@ -143,12 +145,14 @@ export function enclosingCall(
     lines: string[],
     start: number,
     end: number,
+    hashComments = true,
 ): { from: number; to: number } {
+    const hash = hashComments;
     const last = Math.min(end, lines.length);
     // A call that is open where the finding starts: its line opens the window.
     const open: { ch: string; line: number }[] = [];
     for (let i = Math.max(1, start - 15); i < start; i++) {
-        for (const ch of stripStrings(lines[i - 1] ?? '')) {
+        for (const ch of stripStrings(lines[i - 1] ?? '', hash)) {
             if ('([{'.includes(ch)) open.push({ ch, line: i });
             else if (')]}'.includes(ch)) open.pop();
         }
@@ -158,7 +162,7 @@ export function enclosingCall(
     for (let from = first; from <= start; from++) {
         for (let down = 0; down <= 25; down++) {
             const to = Math.min(lines.length, last + down);
-            const { depth, min } = depthShape(lines, from, to);
+            const { depth, min } = depthShape(lines, from, to, hash);
             if (depth === 0 && min >= 0) return { from, to };
         }
     }
@@ -352,9 +356,9 @@ async function run(
     const lines = whole.split('\n');
     const start = Math.max(1, finding.startLine);
     const end = Math.max(start, finding.endLine);
-    const call = enclosingCall(lines, start, end);
-    const literals = keyedLiterals(lines, call.from, call.to);
     const lang = langOf(finding.filePath);
+    const call = enclosingCall(lines, start, end, !lang);
+    const literals = keyedLiterals(lines, call.from, call.to);
     const symbols = scopedSymbols(finding.fix, lang, whole);
     if (!literals.length && !symbols.length) {
         const sha = deps.blobs.get(finding.filePath);
@@ -386,6 +390,8 @@ async function run(
         hits.set(key, { file, line, kind: readerKind(file), text, cookie });
     };
 
+    // A search cut short may have left the one client read out.
+    let cut = false;
     const search = async (
         pattern: string,
         path: string,
@@ -396,11 +402,14 @@ async function run(
         });
         if (typeof out !== 'string' || out.trim().startsWith('Error:'))
             throw new Error('search failed');
+        const rows = out.trimEnd().split('\n');
+        if (
+            rows.length > READER_CHECK_LIMITS.maxGrepLines ||
+            /\[output truncated\]$/.test(rows[rows.length - 1])
+        )
+            cut = true;
         return parseRgOutput(
-            out
-                .split('\n')
-                .slice(0, READER_CHECK_LIMITS.maxGrepLines)
-                .join('\n'),
+            rows.slice(0, READER_CHECK_LIMITS.maxGrepLines).join('\n'),
         );
     };
 
@@ -474,7 +483,7 @@ async function run(
         flipsHttpOnly(finding.fix) && places.some((p) => p.clientRead);
     const status: ReaderCheck['status'] = breaks
         ? 'breaks-reader'
-        : judged
+        : judged && !cut
           ? 'clear'
           : 'unchecked';
 

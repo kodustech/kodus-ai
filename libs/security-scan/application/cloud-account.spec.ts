@@ -870,3 +870,48 @@ describe('bucket settings', () => {
         expect(summary.total).toBe(61);
     });
 });
+
+it('calls an account partly read when a refused module had already found a problem', () => {
+    const summary = accountSummary(aws({}), {
+        checkedAt: 'now',
+        modules: { governance: 'denied' },
+        findings: [
+            {
+                module: 'governance',
+                severity: 'critical',
+                kind: 'account',
+                title: 'Root user has no MFA',
+                resource: 'root',
+                source: 'IAM',
+            },
+        ],
+    });
+    expect(summary.status).toBe('partial');
+    expect(summary.findings).toHaveLength(1);
+});
+
+it('keeps no person of a grouped finding in what the agents read', () => {
+    const summary = accountSummary(aws({}), {
+        checkedAt: 'now',
+        modules: { governance: 'read' },
+        findings: [
+            {
+                module: 'governance',
+                severity: 'high',
+                kind: 'account',
+                title: 'Basic role granted to people',
+                resource: '2 members',
+                resources: [
+                    'user:alice@example.com · roles/editor',
+                    'group:ops · roles/editor',
+                ],
+                source: 'Google Cloud',
+            },
+        ],
+    });
+    expect(JSON.stringify(summary)).not.toContain('alice');
+    expect(summary.findings[0].resources).toEqual([
+        'user:(a person) · roles/editor',
+        'group:ops · roles/editor',
+    ]);
+});

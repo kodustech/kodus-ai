@@ -687,6 +687,20 @@ const GROUP_COPY: Record<string, string> = {
  * to Terraform keeps its own row, with its code link. The first bucket's
  * command is dropped: the screen builds one per bucket from the names.
  */
+/**
+ * Every module was refused or failed and nothing was found: the account was
+ * not read. A module that failed midway keeps what it had found, so an
+ * account with findings was read in part.
+ */
+export function readNothing(
+    report: Pick<AccountReport, 'modules' | 'findings'>,
+): boolean {
+    const states = Object.values(report.modules);
+    return (
+        states.length > 0 && !states.includes('read') && !report.findings.length
+    );
+}
+
 export function groupBucketFindings(
     findings: AccountFinding[],
 ): AccountFinding[] {

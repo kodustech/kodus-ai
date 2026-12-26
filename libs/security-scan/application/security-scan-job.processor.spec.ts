@@ -1973,6 +1973,7 @@ it('stores no credential the model copied into the test or the assumption', asyn
                         ...finding,
                         description: 'It returns ' + key,
                         assumption: 'The key ' + key + ' is live.',
+                        foothold: 'Whoever holds ' + key,
                         reproduction: {
                             path: 'a.spec.ts',
                             content: "const token = '" + key + "';",
@@ -1991,10 +1992,12 @@ it('stores no credential the model copied into the test or the assumption', asyn
     expect(issuesService.upsertScanFinding).toHaveBeenCalledTimes(1);
     const saved = JSON.stringify(issuesService.upsertScanFinding.mock.calls);
     expect(saved).toContain('npm test');
+    expect(saved).toContain('Whoever holds');
     expect(saved).not.toContain(key);
     // Nor does the scan's own record of what it found.
     const recorded = JSON.stringify(scans.recordUnit.mock.calls);
     expect(recorded).toContain('It returns');
+    expect(recorded).toContain('Whoever holds');
     expect(recorded).not.toContain(key);
 });
 

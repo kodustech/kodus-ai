@@ -636,6 +636,27 @@ const gate = resolveMongoTestGate('kodus_test', false);
             });
         });
 
+        it('leaves one entry when two checks of the same commit end at once', async () => {
+            const found: any = await issue();
+            const entry = (at: string, n = 7) => ({
+                number: n,
+                url,
+                sha,
+                at,
+                model: '',
+                verdict: 'not_confirmed',
+                places: [],
+            });
+            const record = (e: any) =>
+                (service as any).recordCheck({ _id: found._id }, e);
+            await Promise.all([record(entry('1')), record(entry('2'))]);
+            expect(((await issue()) as any).fixChecks).toHaveLength(1);
+            for (let n = 10; n < 16; n++) await record(entry('3', n));
+            expect(
+                ((await issue()) as any).fixChecks.map((c: any) => c.number),
+            ).toEqual([11, 12, 13, 14, 15]);
+        });
+
         it('sends no model request for a file above the read cap', async () => {
             git.getFileContentAtRef.mockImplementation(async (a: any) => {
                 throw new Error(

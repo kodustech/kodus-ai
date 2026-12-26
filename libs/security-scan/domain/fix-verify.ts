@@ -277,7 +277,8 @@ export type FixRead =
     | { ok: true; text: string }
     | { ok: false; why: 'too-large' | 'missing' | 'error' };
 
-const TOO_LARGE = /more than \d+|larger than \d+/i;
+// The two sentences the git providers refuse a file over `maxBytes` with.
+const TOO_LARGE = /\bis \d+ bytes, more than \d+|\blarger than \d+ bytes\b/i;
 
 /** One read turned into a result; a size refusal is told from a failure. */
 export async function readForFix(

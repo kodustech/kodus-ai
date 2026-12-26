@@ -127,6 +127,36 @@ describe('checkReaders', () => {
         ).toBe(false);
     });
 
+    it('never says clear when the search was cut before the client read', async () => {
+        const server = Array.from(
+            { length: 600 },
+            (_, i) => `const a${i} = 'sso_handoff';`,
+        ).join('\n');
+        const files = {
+            'apps/api/src/controllers/auth.controller.ts': CONTROLLER,
+            'apps/api/src/names.ts': server,
+            'apps/web/page.tsx':
+                SAML['apps/web/src/app/(auth)/sso-callback/page.tsx'],
+        };
+        const fix = 'Set httpOnly: true on the cookie.';
+        const check = await checkReaders(
+            { ...SAML_FINDING, fix },
+            'abc123',
+            repo(files).deps,
+        );
+        expect(check?.status).toBe('unchecked');
+        // The search tool's own cap counts as cut too.
+        const capped = await checkReaders(
+            { ...SAML_FINDING, fix },
+            'abc123',
+            repo(files, {
+                grep: async () =>
+                    "apps/api/src/names.ts:1:const a = 'sso_handoff';\n[output truncated]",
+            }).deps,
+        );
+        expect(capped?.status).toBe('unchecked');
+    });
+
     it('finds the cookie when the finding sits on a line inside the call', async () => {
         const { deps } = repo(SAML);
         const check = await checkReaders(
@@ -500,6 +530,17 @@ describe('helpers', () => {
         const lines = CONTROLLER.split('\n');
         expect(enclosingCall(lines, 5, 5)).toEqual({ from: 4, to: 7 });
         expect(enclosingCall(lines, 4, 4)).toEqual({ from: 4, to: 7 });
+    });
+    it('reads a private field as code, and # as a comment only where it is one', () => {
+        const lines = [
+            'res.cookie(this.#name(), token, {',
+            '    httpOnly: false,',
+            '});',
+            'next();',
+        ];
+        expect(enclosingCall(lines, 1, 1, false)).toEqual({ from: 1, to: 3 });
+        const py = ['set_cookie(  # opens (', '    "sid",', ')', 'x()'];
+        expect(enclosingCall(py, 1, 1)).toEqual({ from: 1, to: 3 });
     });
     it('keeps only keyed literals of length 4+', () => {
         const lines = [

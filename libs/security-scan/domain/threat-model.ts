@@ -87,7 +87,10 @@ const plainReason = (reason: string) => {
         .replace(/\s+/g, ' ')
         .trim();
     return text.length > REASON_CHARS
-        ? text.slice(0, REASON_CHARS - 1).trimEnd() + '…'
+        ? text
+              .slice(0, REASON_CHARS - 1)
+              .replace(/[\uD800-\uDBFF]$/, '')
+              .trimEnd() + '…'
         : text;
 };
 
@@ -174,6 +177,15 @@ const exposureWords: Record<Exposure, string | undefined> = {
     unknown: undefined,
 };
 
+/**
+ * A folder's name is the repository's text, and this sentence is read as the
+ * team's word: a path that could hold a sentence or markup is not repeated.
+ */
+const promptPath = (path: string) =>
+    /^[\w@+()[\].~/-]+$/.test(path)
+        ? path
+        : 'an area of this repository (its name is left out)';
+
 /** The team's marks on one area, in Kodus's words. Empty when it says nothing. */
 export function teamSentence(area: { path: string; team?: TeamMark }) {
     const t = area.team;
@@ -185,7 +197,7 @@ export function teamSentence(area: { path: string; team?: TeamMark }) {
         t.criticality && t.criticality + ' business criticality',
     ].filter((p): p is string => !!p);
     if (!parts.length) return undefined;
-    return `The team marks ${area.path} as ${parts.join('; ')}.`;
+    return `The team marks ${promptPath(area.path)} as ${parts.join('; ')}.`;
 }
 
 /**

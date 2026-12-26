@@ -44,10 +44,19 @@ it.each([
         await repo.update(record._id, { status });
         await repo.update(record._id, { status });
         expect(findOneAndUpdate).toHaveBeenCalledWith(
-            expect.objectContaining({ status: { $in: ['queued', 'running'] } }),
-            expect.anything(),
-            expect.anything(),
+            { _id: record._id, status: { $in: ['queued', 'running'] } },
+            {
+                $set: { status },
+                $unset: {
+                    activeKey: '',
+                    runningJobId: '',
+                    leaseExpiresAt: '',
+                    committedSpend: '',
+                },
+            },
+            { returnDocument: 'after' },
         );
+        expect(findOneAndUpdate).toHaveBeenCalledTimes(2);
         expect(emit).toHaveBeenCalledTimes(1);
         expect(emit).toHaveBeenCalledWith({
             event,

@@ -45,6 +45,7 @@ import { checkModules, type ModuleState } from './cloud-modules';
 import {
     describeSignIn,
     readAccount,
+    readNothing,
     signedWithOf,
     type AccountReport,
 } from './cloud-account';
@@ -334,6 +335,33 @@ export class CloudConnections {
                     { $unset: { report: '' } },
                 );
                 return report;
+            }
+            // No module answered: the last good report stays, as above. With
+            // none kept, this one is stored: it says what the cloud refused.
+            if (readNothing(report)) {
+                const kept = await this.reports.updateOne(
+                    {
+                        ...filter,
+                        $or: cloudModules.map((m) => ({
+                            ['report.modules.' + m]: 'read',
+                        })),
+                    },
+                    {
+                        $set: {
+                            status: 'failed',
+                            finishedAt: new Date(),
+                            failure: {
+                                cause: Object.values(report.modules).every(
+                                    (m) => m === 'denied' || m === 'off',
+                                )
+                                    ? 'all-modules-denied'
+                                    : 'read-error',
+                                ...(report.region && { region: report.region }),
+                            },
+                        },
+                    },
+                );
+                if (kept.matchedCount) return report;
             }
             // Code is a bonus: a failed read leaves the findings untraced.
             const code = await this.terraform
@@ -925,6 +953,8 @@ export class CloudConnections {
     async test(org: Scope, id: string, clientId?: string) {
         const entry = await this.lookup(org, id);
         const { config, identity } = entry;
+        // As stored: the client ID of an Azure test is added below.
+        const tested = structuredClone(config);
         if (!identity) throw unavailable();
         if (!this.signer.configured)
             throw new ServiceUnavailableException(NO_STORE_MESSAGE);
@@ -999,9 +1029,10 @@ export class CloudConnections {
                     id,
                     verified: false,
                     createdAt: { $gte: cutoff(Date.now()) },
+                    // The settings this test proved, not ones saved meanwhile.
+                    config: tested,
                 },
                 {
-                    // Only what this test sets: settings saved meanwhile stay.
                     $set: {
                         verified: true,
                         verifiedAt: new Date(),

@@ -30,7 +30,9 @@ const clean = (text: string, max: number) => {
     const flat = maskCredentials(text.replace(CONTROL, ' '))
         .replace(/\s+/g, ' ')
         .trim();
-    return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+    return flat.length > max
+        ? `${flat.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…`
+        : flat;
 };
 
 const keyOf = (

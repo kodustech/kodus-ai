@@ -616,7 +616,7 @@ describe('secret precision', () => {
                     (n) => `/repo/src/__tests__/${n}.spec.ts:3:${T}`,
                 ),
             );
-            expect(risks.length).toBeGreaterThan(0);
+            expect(risks).toHaveLength(3);
             for (const r of risks)
                 expect(r).toMatchObject({
                     rule: 'repository-secret-sample',

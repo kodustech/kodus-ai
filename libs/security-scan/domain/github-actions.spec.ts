@@ -86,7 +86,9 @@ describe('the actions a workflow uses', () => {
             '          - uses: acme/build@v1.0.0',
             '      - uses: acme/real@v1.0.0',
         ].join('\n');
-        expect(workflowActions(WORKFLOW, body).actions).toHaveLength(1);
+        expect(workflowActions(WORKFLOW, body).actions).toEqual([
+            expect.objectContaining({ name: 'acme/real' }),
+        ]);
     });
 });
 

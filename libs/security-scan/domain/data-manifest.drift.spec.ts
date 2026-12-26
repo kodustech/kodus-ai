@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as ts from 'typescript';
 
 /**
  * Every place the Deep Scan reads a repository, counted per file and kind.
@@ -21,12 +22,33 @@ type Kind =
 
 const PATTERNS: Record<Kind, RegExp> = {
     remoteCommands: /\bremoteCommands\b/g,
-    sandboxRun:
-        /\b(?:sandbox|this\.sandbox)\s*\.run\(|\bsandbox\s*\n\s*\.run\(/g,
+    sandboxRun: /\bsandbox \??\. run \(/g,
     getFileContentAtRef: /getFileContentAtRef/g,
-    runReadingExit: /\brunReadingExit\(/g,
-    runCommand: /\brunCommand\(/g,
+    runReadingExit: /\brunReadingExit \(/g,
+    runCommand: /\brunCommand \(/g,
 };
+
+/**
+ * The file's code, its tokens one space apart: no comments, and strings and
+ * the fixed text of templates left empty. What a template computes stays.
+ */
+function codeOf(text: string): string {
+    const file = ts.createSourceFile('a.ts', text, ts.ScriptTarget.Latest);
+    const out: string[] = [];
+    const visit = (node: ts.Node) => {
+        if (
+            ts.isStringLiteralLike(node) ||
+            ts.isTemplateHead(node) ||
+            ts.isTemplateMiddleOrTemplateTail(node)
+        )
+            return void out.push("''");
+        const parts = node.getChildren(file);
+        if (parts.length) parts.forEach(visit);
+        else if (!ts.isJSDoc(node)) out.push(node.getText(file));
+    };
+    visit(file);
+    return out.join(' ');
+}
 
 const ALLOWED: Record<string, Partial<Record<Kind, number>>> = {
     // local: lockfiles of a merged PR, parsed into packages.
@@ -59,7 +81,7 @@ const ALLOWED: Record<string, Partial<Record<Kind, number>>> = {
     // local: the unit's file parsed by the cookie check (readableCookies);
     // it reaches no prompt, only the finding's cookie name and lines.
     'application/security-scan-engine.ts': {
-        remoteCommands: 11,
+        remoteCommands: 10,
         sandboxRun: 5,
         runReadingExit: 1,
         runCommand: 10,
@@ -81,11 +103,26 @@ function sources(dir: string): string[] {
 }
 
 describe('repository reads of the Deep Scan', () => {
+    it('are counted in the code, not in comments and strings', () => {
+        const code = codeOf(
+            [
+                '// sandbox.run(a)',
+                '/** sandbox.run(b) */',
+                "const s = 'sandbox.run(c)';",
+                'const t = `sandbox.run(d) ${await sandbox.run(e)}`;',
+                'await this.sandbox',
+                '    .run(f);',
+                'await sandbox?.run(g);',
+            ].join('\n'),
+        );
+        expect(code.match(PATTERNS.sandboxRun)).toHaveLength(3);
+    });
+
     it('are all classified: a new read fails until it is', () => {
         const root = path.resolve(__dirname, '..');
         const found: Record<string, Partial<Record<Kind, number>>> = {};
         for (const file of sources(root)) {
-            const text = fs.readFileSync(file, 'utf8');
+            const text = codeOf(fs.readFileSync(file, 'utf8'));
             for (const kind of Object.keys(PATTERNS) as Kind[]) {
                 const count = text.match(PATTERNS[kind])?.length ?? 0;
                 if (!count) continue;

@@ -2025,6 +2025,16 @@ describe('SecurityScanEngine: a completed lens without a result', () => {
         expect(result.finished).toBe(false);
     });
 
+    it('does not retry past the start limit', async () => {
+        let now = 1000;
+        const late = jest.fn(async () => {
+            now = 2500;
+            return missing as any;
+        });
+        await scan(late, { startUntil: 2000, deadlineAt: 9000 }, () => now);
+        expect(late).toHaveBeenCalledTimes(1);
+    });
+
     it('does not retry once the slice deadline has passed', async () => {
         let now = 1000;
         const runLens = jest.fn(async () => {

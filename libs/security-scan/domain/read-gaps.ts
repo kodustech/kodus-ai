@@ -386,7 +386,9 @@ export function agentGapText(report?: {
         (s) => s.agentUnread?.length,
     );
     if (!sources.length) return READ_GAP_TEXT.agents;
-    const total: Record<string, { found: number; read: number }> = {};
+    // No prototype: a class named like an Object method counts as any other.
+    const total: Record<string, { found: number; read: number }> =
+        Object.create(null);
     for (const s of sources)
         for (const [cls, c] of Object.entries(s.agentCoverage ?? {})) {
             const t = (total[cls] ??= { found: 0, read: 0 });
@@ -400,7 +402,7 @@ export function agentGapText(report?: {
         cut
             .map(
                 ([cls, c]) =>
-                    `${AGENT_CLASS_NOUN[cls] ?? cls} ${c.read} of ${c.found}`,
+                    `${Object.hasOwn(AGENT_CLASS_NOUN, cls) ? AGENT_CLASS_NOUN[cls] : cls} ${c.read} of ${c.found}`,
             )
             .join(', ')
     );

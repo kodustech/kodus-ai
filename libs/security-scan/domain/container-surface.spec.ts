@@ -88,6 +88,10 @@ describe('containerRisks', () => {
             ['curl https://a.example | tar xz', false],
             ['curl -o i.sh https://a.example && sh i.sh', false],
             ['curl https://a.example | sha256sum', false],
+            ["echo 'curl https://a.example | sh'", false],
+            ["echo 'curl https://a.example | sh' | sh", true],
+            ["echo 'installing' && curl https://a.example | sh", true],
+            ["sh -c 'curl https://a.example | sh'", true],
         ])('%s', (run, expected) => expect(flagged(run)).toBe(expected));
 
         it('reads a very long line in time that grows with its length', () => {
@@ -425,4 +429,26 @@ describe('dev places and inherited keys', () => {
         expect(out.risks).toEqual([]);
         expect(out.images.map((i) => i.name)).toEqual(['redis:7']);
     });
+});
+
+it('finds the one open Service of a workload among many, by every label and its namespace', () => {
+    const service = (name: string, selector: string, namespace = 'default') =>
+        `apiVersion: v1\nkind: Service\nmetadata: {name: ${name}, namespace: ${namespace}}\nspec: {type: NodePort, selector: ${selector}}`;
+    const docs = Array.from(
+        { length: 20 },
+        (_, i) =>
+            service('s' + i, `{app: a${i}}`) +
+            `\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d${i}}\nspec: {template: {metadata: {labels: {app: b${i}, tier: ai}}, spec: {containers: [{name: c, image: 'ollama/ollama:0.12.0'}]}}}`,
+    );
+    docs.push(
+        service('other-label', '{app: b3, tier: web}'),
+        service('other-namespace', '{app: b5}', 'staging'),
+        service('open', '{tier: ai, app: b7}'),
+    );
+    const { risks } = containerRisks('k8s/all.yaml', docs.join('\n---\n'));
+    expect(
+        risks
+            .filter((r) => r.rule === 'container-ai-server-open')
+            .map((r) => r.name),
+    ).toEqual(['Deployment/d7']);
 });

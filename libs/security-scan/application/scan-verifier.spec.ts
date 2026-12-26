@@ -123,6 +123,20 @@ describe('readScanVerdict foothold', () => {
         expect(verdict.foothold).not.toMatch(/[<>`]/);
     });
 
+    it('masks a credential it quotes, one the length cap cuts included', () => {
+        const key = 'ghp_' + 'a1B2c3D4e5F6'.repeat(3);
+        for (const before of ['Holds ', 'x '.repeat(90)]) {
+            const { foothold } = verdictOf({
+                keep: true,
+                severity: 'high',
+                foothold: before + key,
+                rationale: 'reached',
+            });
+            expect(foothold).toBeDefined();
+            expect(foothold).not.toContain(key.slice(0, 12));
+        }
+    });
+
     it('still reads a verdict without one, and an empty one is none', () => {
         expect(
             verdictOf({ keep: true, severity: 'low', rationale: 'x' }).foothold,

@@ -45,6 +45,7 @@ import { isNonProductionPath } from '../domain/scan-units';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import {
     groupBucketFindings,
+    readNothing,
     untrusted,
     type AccountReport,
 } from './cloud-account';
@@ -930,8 +931,7 @@ export function accountSummary(
         !!report.access?.notRead.length;
     const states = Object.values(report.modules);
     const refused = states.some((m) => m === 'denied' || m === 'failed');
-    // Every module refused: nothing was read, so it is not a partial read.
-    const nothingRead = states.length > 0 && !states.some((m) => m === 'read');
+    const nothingRead = readNothing(report);
     const modules = Object.fromEntries(
         Object.entries(report.modules).filter(([, v]) => v),
     ) as AccountSummary['modules'];
@@ -995,7 +995,9 @@ export function accountSummary(
                 module,
                 title,
                 resource: withoutPeople(resource),
-                ...(resources ? { resources } : {}),
+                ...(resources
+                    ? { resources: resources.map(withoutPeople) }
+                    : {}),
                 source,
                 ...(detail ? { detail: untrusted(detail) } : {}),
                 ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),

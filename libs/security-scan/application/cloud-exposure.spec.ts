@@ -150,7 +150,7 @@ describe('network', () => {
         });
         const r = report();
         await network('us-east-1', credentials, signal(), r);
-        expect(r.network?.notRead).toHaveLength(1);
+        expect(r.network?.notRead).toEqual(['x-1']);
     });
 });
 

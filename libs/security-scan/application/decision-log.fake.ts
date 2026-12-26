@@ -40,12 +40,13 @@ export function fakeConnection(
         connections?: Doc[];
     } = {},
 ) {
-    const stores: Record<string, Doc[]> = {
+    // No prototype: a name such as `toString` is an unknown collection.
+    const stores: Record<string, Doc[]> = Object.assign(Object.create(null), {
         deep_scan_accepted_risks: [...(seed.risks ?? [])],
         deep_scan_cloud_reports: [...(seed.reports ?? [])],
         deep_scan_decisions: [...(seed.decisions ?? [])],
         deep_scan_cloud_connections: [...(seed.connections ?? [])],
-    };
+    });
     const writes = {
         updateOne: jest.fn(),
         deleteOne: jest.fn(),

@@ -610,7 +610,9 @@ export class AdvisoryMonitor {
                         cve,
                         since,
                     })),
-                    ...(catalog ? { exploitedAt: new Date() } : {}),
+                    ...(catalog
+                        ? { exploitedAt: exploitedList.readAt() ?? new Date() }
+                        : {}),
                     withdrawn,
                     fixes,
                     ...(newer ? { refreshed } : {}),

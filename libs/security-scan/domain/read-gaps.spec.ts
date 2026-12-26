@@ -466,3 +466,18 @@ it('never calls packages checked when no lockfile lists them', () => {
     expect(gaps([{}])).toEqual(['packages']);
     expect(READ_GAP_AREAS['no-lockfile']).toEqual(['supply']);
 });
+
+it('counts an agent class named like an Object method', () => {
+    expect(
+        agentGapText({
+            sources: [
+                {
+                    agentUnread: [{}],
+                    agentCoverage: {
+                        constructor: { found: 3, read: 1 },
+                    } as any,
+                },
+            ],
+        }),
+    ).toContain('constructor 1 of 3');
+});

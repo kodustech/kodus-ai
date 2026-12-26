@@ -262,13 +262,15 @@ export async function gcpGovernance(
                 },
             });
         }
-        report.findings.push(...findings);
         report.modules.governance = 'read';
     } catch (error) {
         report.modules.governance =
             error instanceof Refused || error instanceof ServiceOff
                 ? 'denied'
                 : 'failed';
+    } finally {
+        // What the calls before a refused one found still holds.
+        report.findings.push(...findings);
     }
 }
 

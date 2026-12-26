@@ -320,6 +320,8 @@ export interface ISecurityScanRepository {
      */
     recordCloudAccount(
         uuid: string,
+        /** The job that must hold the scan: one that lost it writes nothing. */
+        ownedBy: string,
         entry: CloudAccountProgress,
     ): Promise<void>;
     /** What earlier scans concluded about the repository, per file and class. */
@@ -462,37 +464,42 @@ export class SecurityScanRepository implements ISecurityScanRepository {
 
     async recordCloudAccount(
         uuid: string,
+        ownedBy: string,
         entry: CloudAccountProgress,
     ): Promise<void> {
         await this.model
-            .updateOne({ _id: uuid, status: { $in: ACTIVE } }, [
-                {
-                    $set: {
-                        cloudProgress: {
-                            $concatArrays: [
-                                {
-                                    $filter: {
-                                        input: {
-                                            $ifNull: ['$cloudProgress', []],
-                                        },
-                                        as: 'c',
-                                        cond: {
-                                            $ne: [
-                                                '$$c.connectionId',
-                                                {
-                                                    $literal:
-                                                        entry.connectionId,
-                                                },
-                                            ],
+            .updateOne(
+                { _id: uuid, ...guardFilter({ statuses: ACTIVE, ownedBy }) },
+                [
+                    {
+                        $set: {
+                            cloudProgress: {
+                                $concatArrays: [
+                                    {
+                                        $filter: {
+                                            input: {
+                                                $ifNull: ['$cloudProgress', []],
+                                            },
+                                            as: 'c',
+                                            cond: {
+                                                $ne: [
+                                                    '$$c.connectionId',
+                                                    {
+                                                        $literal:
+                                                            entry.connectionId,
+                                                    },
+                                                ],
+                                            },
                                         },
                                     },
-                                },
-                                [{ $literal: entry }],
-                            ],
+                                    [{ $literal: entry }],
+                                ],
+                            },
                         },
                     },
-                },
-            ])
+                ],
+                { updatePipeline: true },
+            )
             .exec();
     }
 

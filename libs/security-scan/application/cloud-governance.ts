@@ -208,11 +208,12 @@ export async function governance(
                         '?section=entities_attached',
                 },
             });
-        report.findings.push(...findings);
         report.modules.governance = 'read';
     } catch (error) {
         report.modules.governance = moduleFailure(error);
     } finally {
+        // What the calls before a refused one found still holds.
+        report.findings.push(...findings);
         iam.destroy();
     }
 }

@@ -225,7 +225,7 @@ describe('the governance read', () => {
         expect(fix?.text).toContain('get-account-password-policy');
     });
 
-    it('reports a refused read as not read, never as clean, and drops what it half read', async () => {
+    it('reports a refused read as not read, never as clean, and keeps what it had found', async () => {
         mockAws({
             GetAccountSummary: () => ({
                 SummaryMap: { AccountMFAEnabled: 0, AccountPasswordPresent: 1 },
@@ -234,7 +234,9 @@ describe('the governance read', () => {
         });
         const report = await readAccount(profile({ governance: true }));
         expect(report.modules.governance).toBe('denied');
-        expect(report.findings).toEqual([]);
+        expect(report.findings.map((f) => f.title)).toEqual([
+            'Root user has no MFA',
+        ]);
     });
 
     it('reads nothing from IAM when the module is off', async () => {

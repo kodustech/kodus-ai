@@ -2220,8 +2220,9 @@ export class SecurityScanEngine {
                     !output.unverifiedByVerify?.length &&
                     !signal.aborted &&
                     !params.meter.isExhausted() &&
-                    (params.deadlineAt === undefined ||
-                        this.now() < params.deadlineAt)
+                    // The first run spent some of the time that let it
+                    // start; the meter refuses what the money cannot pay.
+                    !this.pastStart(params, room)
                 ) {
                     logger.warn({
                         message:
@@ -2418,7 +2419,11 @@ export class SecurityScanEngine {
                             isDuplicate([c.finding], finding),
                         );
                         if (!twin) break;
-                        await twin.ended;
+                        // An aborted scan does not wait for the other's answer.
+                        await scanAwait(twin.ended, signal).catch(
+                            () => undefined,
+                        );
+                        if (signal.aborted) break;
                     }
                     if (
                         signal.aborted ||
