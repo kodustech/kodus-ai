@@ -323,10 +323,13 @@ function injectionNames(n: ts.ParameterDeclaration | ts.PropertyDeclaration): st
 
 /**
  * The `this.<property>` names a class is given each imported name under; a plain constructor parameter goes to `plain`.
- * An alias the constructor makes at its top level (`this.alias = service`, `this.alias = this.service`) is followed. Any
- * other read of an injected property as a value, meaning anything but the object of a further `.x` (a cast, a local, an
- * argument, `??`, destructuring from `this`), can hand the instance to any name: its names go to `plain`, so the old
- * answer (any `.m(`) holds for them.
+ * An alias assigned exactly once, at the top level of the constructor (`this.alias = service`, `this.alias = this.service`),
+ * is followed. Otherwise the old answer (any `.m(`) holds for a name, which goes to `plain`, when:
+ * - an injected property is read as a value, meaning anything but the object of a further `.x` (a cast, a local, an
+ *   argument, `??`), other than the right side of a followed alias;
+ * - a property is assigned more than once anywhere in the class: every name it held;
+ * - `this` itself is read as a value anywhere (stored, spread, passed, destructured): every name the class holds.
+ * A wrong certain "no" is worse than a lost precise answer.
  */
 function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, plain: Set<string>) {
     /** Property to the names it holds; `params`: the constructor's parameter properties, which it reads by their bare name. */
@@ -336,9 +339,15 @@ function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, 
         for (const n of names) into.set(n, (into.get(n) ?? new Set()).add(prop));
         if (names.length) props.set(prop, [...new Set([...(props.get(prop) ?? []), ...names])]);
     };
+    /** How many times each property is assigned: a parameter property and a field initializer count once. */
+    const writes = new Map<string, number>();
+    const wrote = (prop: string) => writes.set(prop, (writes.get(prop) ?? 0) + 1);
     let ctor: ts.ConstructorDeclaration | undefined;
     for (const m of cls.members) {
-        if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) hold(injectionNames(m), m.name.text);
+        if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) {
+            hold(injectionNames(m), m.name.text);
+            if (m.initializer) wrote(m.name.text);
+        }
         if (!ts.isConstructorDeclaration(m)) continue;
         ctor = m;
         for (const p of m.parameters) {
@@ -346,66 +355,66 @@ function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, 
             if (ts.isParameterPropertyDeclaration(p, m) && ts.isIdentifier(p.name)) {
                 hold(names, p.name.text);
                 params.set(p.name.text, names);
+                wrote(p.name.text);
             } else names.forEach((n) => plain.add(n));
         }
     }
     const isThis = (e: ts.Node) => e.kind === ts.SyntaxKind.ThisKeyword;
-    /** The names `e` holds when it reads an injected property: `this.<property>`, or a parameter property by name in the constructor. */
-    const heldBy = (e: ts.Expression, inCtor: boolean) =>
-        ts.isPropertyAccessExpression(e) && isThis(e.expression) ? props.get(e.name.text) : inCtor && ts.isIdentifier(e) ? params.get(e.text) : undefined;
-    const aliasOf = (n: ts.Node) => (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left) && isThis(n.left.expression) ? n : undefined);
-    /** The right side of each followed alias: the one value read that is not sent to `plain`. */
-    const followed = new Set<ts.Node>();
-    /** Top-level constructor aliases in order: the last assignment of a property is the value its handlers see. */
-    const aliases = new Map<string, string[]>();
-    for (const st of ctor?.body?.statements ?? []) {
-        const a = ts.isExpressionStatement(st) ? aliasOf(st.expression) : undefined;
-        if (!a) continue;
-        const prop = (a.left as ts.PropertyAccessExpression).name.text;
-        const r = a.right;
-        const names = ts.isPropertyAccessExpression(r) && isThis(r.expression) && aliases.has(r.name.text) ? aliases.get(r.name.text) : heldBy(r, true);
-        if (names) {
-            aliases.set(prop, names);
-            followed.add(r);
-        } else aliases.delete(prop);
-    }
-    for (const [prop, names] of aliases) hold(names, prop);
-    const all = () => [...props.values()].flat();
-    /** The names a destructuring of `this` takes out: each named property, or every one when a rest element or a computed key is in it. */
-    const taken = (pattern: ts.ObjectBindingPattern | ts.ObjectLiteralExpression): string[] => {
-        const out: string[] = [];
-        const elements = ts.isObjectBindingPattern(pattern) ? pattern.elements : pattern.properties;
-        for (const e of elements) {
-            const key = ts.isBindingElement(e) ? (e.dotDotDotToken ? undefined : (e.propertyName ?? e.name)) : ts.isSpreadAssignment(e) ? undefined : e.name;
-            if (key && (ts.isIdentifier(key) || ts.isStringLiteral(key))) out.push(...(props.get(key.text) ?? []));
-            else return all();
-        }
-        return out;
-    };
-    /** `this`, under parentheses, casts or `!`. */
-    const isThisValue = (e: ts.Expression | undefined): boolean => {
-        while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e))) e = e.expression;
-        return !!e && isThis(e);
-    };
+    /** The property a `this.p` or `this['p']` node names; `null` for a computed key (it can be any). */
+    const propOf = (n: ts.Node): string | null | undefined =>
+        ts.isPropertyAccessExpression(n) && isThis(n.expression) ? n.name.text : ts.isElementAccessExpression(n) && isThis(n.expression) ? (ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : null) : undefined;
     /** True when `n` is written, not read: the target of an assignment, a `++`/`--`, or a `delete`. */
     const written = (n: ts.Node) => {
         const p = n.parent;
-        return (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) || ts.isDeleteExpression(p);
+        return (
+            (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+            ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) ||
+            ts.isDeleteExpression(p)
+        );
     };
+    const all = () => [...props.values()].flat();
+    let anyWrite = false;
+    let thisRead = false;
+    const count = (n: ts.Node) => {
+        const prop = propOf(n);
+        if (prop !== undefined && written(n)) {
+            if (prop === null) anyWrite = true;
+            else wrote(prop);
+        }
+        // `this` read as a value: anything but the object of `.x` or `[x]`.
+        if (isThis(n) && !((ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent)) && n.parent.expression === n)) thisRead = true;
+        ts.forEachChild(n, count);
+    };
+    for (const m of cls.members) count(m);
+    if (thisRead || anyWrite) {
+        all().forEach((x) => plain.add(x));
+        return;
+    }
+    /** The names `e` holds when it reads an injected property: `this.<property>`, or a parameter property by name in the constructor. */
+    const heldBy = (e: ts.Expression, inCtor: boolean) =>
+        ts.isPropertyAccessExpression(e) && isThis(e.expression) ? props.get(e.name.text) : inCtor && ts.isIdentifier(e) ? params.get(e.text) : undefined;
+    /** The right side of each followed alias: the one value read that is not sent to `plain`. */
+    const followed = new Set<ts.Node>();
+    for (const st of ctor?.body?.statements ?? []) {
+        const a = ts.isExpressionStatement(st) && ts.isBinaryExpression(st.expression) && st.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken ? st.expression : undefined;
+        const prop = a && ts.isPropertyAccessExpression(a.left) && isThis(a.left.expression) ? a.left.name.text : undefined;
+        const names = prop && writes.get(prop) === 1 ? heldBy(a!.right, true) : undefined;
+        if (!prop || !names) continue;
+        hold(names, prop);
+        followed.add(a!.right);
+    }
+    // A property assigned more than once: every name it held, by declaration or by any assignment, gets the old answer.
+    for (const [prop, n] of writes) if (n > 1) props.get(prop)?.forEach((x) => plain.add(x));
     const readAsValue = (n: ts.Node, inCtor: boolean): string[] | undefined => {
         if (followed.has(n)) return undefined;
-        let names: string[] | undefined;
-        if (ts.isPropertyAccessExpression(n) && isThis(n.expression)) names = props.get(n.name.text);
-        else if (ts.isElementAccessExpression(n) && isThis(n.expression)) names = ts.isStringLiteralLike(n.argumentExpression) ? props.get(n.argumentExpression.text) : all();
-        else if (inCtor && ts.isIdentifier(n) && params.has(n.text) && isReference(n)) names = params.get(n.text);
+        const prop = propOf(n);
+        const names = prop === null ? all() : prop !== undefined ? props.get(prop) : inCtor && ts.isIdentifier(n) && params.has(n.text) && isReference(n) ? params.get(n.text) : undefined;
         if (!names?.length || written(n)) return undefined;
         // The object of a further `.x` (a call on the instance, `this.svc?.x` too) is the use the routes follow.
         return ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n ? undefined : names;
     };
     const walk = (n: ts.Node, inCtor: boolean) => {
         readAsValue(n, inCtor)?.forEach((x) => plain.add(x));
-        if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && isThisValue(n.initializer)) taken(n.name).forEach((x) => plain.add(x));
-        if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(n.left) && isThisValue(n.right)) taken(n.left).forEach((x) => plain.add(x));
         ts.forEachChild(n, (c) => walk(c, inCtor || n === ctor));
     };
     for (const m of cls.members) walk(m, false);

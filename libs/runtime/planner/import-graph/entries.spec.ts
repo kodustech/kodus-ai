@@ -472,19 +472,29 @@ describe('entries reaching a changed function', () => {
             expect(got).toEqual(OLD_ANSWER);
         });
 
-        it('an alias the constructor overwrites holds its last value only: its handler answers no for the first', async () => {
-            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
-            const ctrl = controller(extra).replace('    ) {}', '    ) {\n        this.settings = this.updateReviewSettingsUseCase;\n        this.settings = this.findParameterUseCase;\n    }');
-            const got = await run(ctrl);
-            expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
-            expect(got.slice(1).filter(([, calls]) => calls !== 'no')).toEqual([]);
+        // An alias assigned more than once, or a bare `this` read as a value, can hold the instance under any name.
+        it.each([
+            ['an alias defaulted after the first assignment', 'this.settings = this.settings ?? null;', 'this.settings'],
+            ['an alias wrapped after the first assignment', 'this.settings = wrap(this.settings);', 'this.settings'],
+            ['an alias replaced by a call on itself', 'this.settings = this.settings.withRetry();', 'this.settings'],
+            ['this stored on itself', 'this.self = this;', 'this.self.updateReviewSettingsUseCase'],
+            ['this spread into an object', 'this.copy = { ...this };', 'this.copy.updateReviewSettingsUseCase'],
+            ['an alias read into a local before it is overwritten', 'const s = this.settings;\n        this.settings = this.findParameterUseCase;\n        this.kept = s;', 'this.kept'],
+        ])('a constructor with %s gives the class the old answer', async (_, more, via) => {
+            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', `        return ${via}.execute(body);`, '    }', '    private readonly settings: any;'];
+            const ctrl = controller(extra).replace('    ) {}', `    ) {\n        this.settings = this.updateReviewSettingsUseCase;\n        ${more}\n    }`);
+            expect(await run(ctrl)).toEqual(OLD_ANSWER);
         });
 
-        it('a property the constructor assigns to itself many times stays one name', async () => {
+        it('an alias the constructor overwrites is not followed: the class gets the old answer', async () => {
+            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
+            const ctrl = controller(extra).replace('    ) {}', '    ) {\n        this.settings = this.updateReviewSettingsUseCase;\n        this.settings = this.findParameterUseCase;\n    }');
+            expect(await run(ctrl)).toEqual(OLD_ANSWER);
+        });
+
+        it('a property the constructor assigns to itself many times gets the old answer, in one pass', async () => {
             const ctrl = controller().replace('    ) {}', `    ) {\n${'        this.updateReviewSettingsUseCase = this.updateReviewSettingsUseCase;\n'.repeat(64)}    }`);
-            const got = await run(ctrl);
-            expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
-            expectOthers(got.slice(1), 'no', 1);
+            expect(await run(ctrl)).toEqual(OLD_ANSWER);
         });
 
         // Any read of an injected property as a value (not the object of a further `.x`) can hand the instance to any name.
