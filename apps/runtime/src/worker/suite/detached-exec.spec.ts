@@ -120,36 +120,57 @@ describe('a suite command run detached', () => {
     });
 
     describe('when docker cannot start the poll in the container', () => {
-        const full = 'OCI runtime exec failed: exec failed: unable to start container process: nsexec: unable to spawn stage-1: Resource temporarily unavailable';
+        const full = 'nsexec: unable to spawn stage-1: Resource temporarily unavailable';
 
-        it('a container at its task cap keeps its runner: the poll is asked again until it fits', async () => {
-            const w = world({ runMs: 10 * MIN, resultsAt: { 'results/a.xml': 9 * MIN }, refusedPolls: { fromMs: 2 * MIN, toMs: 5 * MIN, stderr: full } });
+        it('a container at its task cap keeps its runner: the poll is asked again until it fits, and the caller keeps its lease meanwhile', async () => {
+            let kept = 0;
+            const w = world({ runMs: 10 * MIN, resultsAt: { 'results/a.xml': 9 * MIN }, refusedPolls: { fromMs: 2 * MIN, toMs: 5 * MIN, exitCode: 128, stderr: full } }, { pollMs: MIN, onRefused: () => void kept++ });
             expect(await w.go()).toMatchObject({ outcome: 'finished', resultFiles: ['results/a.xml'] });
             expect(w.env.commandRuns).toBe(1);
+            expect(kept).toBe(3);
+        });
+
+        it('a poll whose shell could not fork (no task left for it) is the same', async () => {
+            const w = world({ runMs: 10 * MIN, resultsAt: { 'results/a.xml': 9 * MIN }, refusedPolls: { fromMs: 2 * MIN, toMs: 5 * MIN, exitCode: 2, stderr: "sh: can't fork" } });
+            expect(await w.go()).toMatchObject({ outcome: 'finished', resultFiles: ['results/a.xml'] });
         });
 
         it('the start is asked again too, and the command still runs once', async () => {
-            const w = world({ runMs: 2 * MIN, resultsAt: { 'results/a.xml': 1 * MIN }, refusedStarts: 4 });
+            let kept = 0;
+            const w = world({ runMs: 2 * MIN, resultsAt: { 'results/a.xml': 1 * MIN }, refusedStarts: 4 }, { onRefused: () => void kept++ });
             expect(await w.go()).toMatchObject({ outcome: 'finished' });
             expect(w.env.commandRuns).toBe(1);
-            const never = world({ runMs: 2 * MIN, refusedStarts: 1_000 });
-            expect(await never.go()).toMatchObject({ outcome: 'infra', reason: 'start_failed', logTail: expect.stringContaining('unable to spawn stage-1') });
-            expect(never.env.commandRuns).toBe(0);
+            expect(kept).toBe(4);
+        });
+
+        it('a start refused for five minutes is infra, with what docker said', async () => {
+            const w = world({ runMs: 2 * MIN, refusedStarts: 1_000 });
+            expect(await w.go()).toEqual({ outcome: 'infra', reason: 'start_failed', logTail: full, durationMs: 5 * MIN });
+            expect(w.env.commandRuns).toBe(0);
+        });
+
+        it('the starts asked again end with the shard cap: none goes out past it, and the last has only the time left', async () => {
+            const w = world({ runMs: 2 * MIN, refusedStarts: 1_000 }, { timeoutMs: 90_000, pollMs: 40_000 });
+            expect(await w.go()).toEqual({ outcome: 'infra', reason: 'start_failed', logTail: full, durationMs: 90_000 });
+            expect(w.env.calls.map((c) => c.timeoutMs)).toEqual([60_000, 50_000, 10_000]);
+        });
+
+        it('a cancel while the start is asked again is a cancel, not infra', async () => {
+            const stop = new AbortController();
+            const w = world({ runMs: 2 * MIN, refusedStarts: 1_000 }, { signal: stop.signal, onRefused: () => stop.abort() });
+            expect(await w.go()).toMatchObject({ outcome: 'cancelled', resultFiles: [] });
+            expect(w.env.calls).toHaveLength(1);
         });
 
         it('one that never lets it in is infra after five minutes, with what docker said', async () => {
-            const w = world({ runMs: 30 * MIN, refusedPolls: { fromMs: 2 * MIN, toMs: 60 * MIN, stderr: full } });
-            const r = await w.go();
-            expect(r).toMatchObject({ outcome: 'infra', reason: 'exec_refused', logTail: expect.stringContaining('unable to spawn stage-1') });
-            expect(r.durationMs).toBeGreaterThanOrEqual(7 * MIN);
-            expect(r.durationMs).toBeLessThan(8 * MIN);
+            const w = world({ runMs: 30 * MIN, refusedPolls: { fromMs: 2 * MIN, toMs: 60 * MIN, exitCode: 128, stderr: full } });
+            expect(await w.go()).toEqual({ outcome: 'infra', reason: 'exec_refused', logTail: `at 115s\n${full}`, durationMs: 7 * MIN });
         });
 
         it('a container that is gone is not waited for: three polls, as a lost transport', async () => {
-            const w = world({ runMs: 30 * MIN, refusedPolls: { fromMs: 2 * MIN, toMs: 60 * MIN, stderr: 'Error response from daemon: container abc is not running' } });
-            const r = await w.go();
-            expect(r).toMatchObject({ outcome: 'infra', reason: 'transport_lost', logTail: expect.stringContaining('is not running') });
-            expect(r.durationMs).toBeLessThan(3 * MIN);
+            const gone = 'Error response from daemon: container abc is not running';
+            const w = world({ runMs: 30 * MIN, refusedPolls: { fromMs: 2 * MIN, toMs: 60 * MIN, exitCode: 1, stderr: gone } });
+            expect(await w.go()).toEqual({ outcome: 'infra', reason: 'transport_lost', logTail: `at 115s\n${gone}`, durationMs: 2 * MIN + 10_000 });
         });
     });
 

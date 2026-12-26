@@ -37,8 +37,8 @@ export interface FakeSuiteRun {
     survivesKill?: boolean;
     /** Polls (1-based) that answer a lost transport. */
     lostPolls?: number[];
-    /** Polls in this window (ms after the start) that docker could not start in the container, with what it says. */
-    refusedPolls?: { fromMs: number; toMs: number; stderr: string };
+    /** Polls in this window (ms after the start) that docker could not run in the container, with its status and what it says. */
+    refusedPolls?: { fromMs: number; toMs: number; exitCode: number; stderr: string };
     /** The first starts docker could not run in the container. */
     refusedStarts?: number;
 }
@@ -82,7 +82,7 @@ export class FakeSuiteEnvironment {
         if (this.run.lostPolls?.includes(this.polls)) return { stepId: req.stepId, exitCode: -1, stdout: '', stderr: '', truncated: false, durationMs: 0, transport: 'lost' };
         const at = this.clock.now() - (this.startedAt ?? this.clock.now());
         const refusal = this.run.refusedPolls;
-        if (refusal && at >= refusal.fromMs && at < refusal.toMs) return { ...ok(req.stepId, ''), exitCode: 128, stderr: refusal.stderr };
+        if (refusal && at >= refusal.fromMs && at < refusal.toMs) return { ...ok(req.stepId, ''), exitCode: refusal.exitCode, stderr: refusal.stderr };
         const files = Object.entries(this.run.resultsAt ?? {}).filter(([, ms]) => ms <= at).map(([f]) => f);
         const killed = this.killedAt !== undefined;
         const dies = this.run.diesAtMs !== undefined && at >= this.run.diesAtMs;

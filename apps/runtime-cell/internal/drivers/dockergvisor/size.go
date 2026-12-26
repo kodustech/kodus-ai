@@ -137,8 +137,13 @@ func (d *Driver) pidsFor(memMB int) int {
 	return max(minPids, memMB/mbPerPid)
 }
 
-// pidsOf is pidsFor the size the machine's claim asked, else the default's.
-func (d *Driver) pidsOf(machine string) int {
+// pidsOf is the task cap of one container of the machine's claim: the one its
+// limit group holds (read back from the holder, so a restarted cell keeps it),
+// else, without claim limits, pidsFor the size the claim asked.
+func (d *Driver) pidsOf(machine string, g limitGroup) int {
+	if g.limits.Pids > 0 {
+		return int(g.limits.Pids)
+	}
 	mem := d.defaultMemMB
 	if s := d.peek(machine).size; s.MemoryMB > 0 {
 		mem = s.MemoryMB

@@ -18,16 +18,19 @@ export const DEFAULT_POLL_MS = 5_000;
 /** Consecutive polls the transport may lose before the shard is infra. */
 export const MAX_LOST_POLLS = 3;
 /**
- * How long, in a row, the container may refuse the poll itself before the shard is infra. The poll script always exits 0, so
- * another status with the transport ok is docker's: it could not start a process in there (a container at its task cap answers
- * "nsexec: unable to spawn stage-1: Resource temporarily unavailable"). The command is still running and frees tasks as its
- * specs end, so it is asked again for minutes, not three times.
+ * How long, in a row, docker may fail to start the poll in the container before the shard is infra: a container at its task cap
+ * ("unable to spawn stage-1: Resource temporarily unavailable"). The command is still running and frees tasks as its specs end,
+ * so it is asked again for minutes, not three times.
  */
 export const REFUSED_POLLS_MS = 5 * 60_000;
-/** docker's words for a container that is not there to enter: no wait brings it back. Same list as the cell's `containerGone`. */
-const CONTAINER_GONE = /is not running|stopped state|is restarting|No such container/;
-/** What the cell answers for a call past its own time (timeout(1)): the poll did start. */
-const TIMEOUT_EXIT = 124;
+/** `docker exec` could not create the process in a container that is there (seen at the task cap): the script did not run. */
+const EXEC_NOT_CREATED = 128;
+/**
+ * Statuses of a poll that no wait brings back: 1 is the daemon's own no (the container stopped, was removed or is paused), 124
+ * the cell's for a poll past its time, 126 and 127 a shell that is not there to run. The poll script itself always exits 0, so
+ * any other status is a poll that could not run for lack of tasks (EXEC_NOT_CREATED, or its shell that could not fork).
+ */
+const NOT_REFUSALS: readonly number[] = [1, 124, 126, 127];
 const DEFAULT_STATE_DIR = '/tmp/kodus-suite';
 const LOG_TAIL_BYTES = 2_048;
 
@@ -63,6 +66,8 @@ export interface DetachedRunInput {
     signal?: AbortSignal;
     /** Called after every answered poll with what exists now, so the engine can read results as they appear. */
     onPoll?(p: { resultFiles: string[]; logTail: string; elapsedMs: number }): void | Promise<void>;
+    /** Called for every start or poll the container refused: the command is not lost, so the caller keeps what it holds for it (lease, demand). */
+    onRefused?(): void | Promise<void>;
 }
 
 export type InfraReason = 'no_result_file' | 'transport_lost' | 'exec_refused' | 'start_failed' | 'bad_results_glob' | 'bad_input' | 'service_unsupported';
@@ -106,19 +111,30 @@ export async function runDetached(i: DetachedRunInput): Promise<DetachedOutcome>
     if (!/^[A-Za-z0-9._\/-]+$/.test(dir)) return infra('bad_input');
 
     if (i.signal?.aborted) return { outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: took() };
-    const start = (stepId: string) => i.env.exec(i.claimId, { stepId, command: startScript(dir, cwd, i.command, i.envVars ?? {}, i.suiteBindings), ...(i.suiteBindings ? { suiteBindings: true } : {}), timeoutMs: POLL_TIMEOUT_MS, ...where });
+    const deadline = t0 + i.timeoutMs;
+    const pollMs = i.pollMs ?? DEFAULT_POLL_MS;
+    const start = (stepId: string) =>
+        i.env.exec(i.claimId, {
+            stepId,
+            command: startScript(dir, cwd, i.command, i.envVars ?? {}, i.suiteBindings),
+            ...(i.suiteBindings ? { suiteBindings: true } : {}),
+            timeoutMs: Math.max(1, Math.min(POLL_TIMEOUT_MS, deadline - i.now())),
+            ...where,
+        });
     let started = await start(`${i.key}:start`);
-    // docker's own statuses (125 to 128): the script did not run, so asking again starts nothing twice. Its step id is its own: the cell answers a repeated one from memory.
-    for (let again = 1; refused(started) && answered(started) && started.exitCode >= 125 && started.exitCode <= 128 && took() < Math.min(REFUSED_POLLS_MS, i.timeoutMs) && !i.signal?.aborted; again++) {
-        await i.sleep(i.pollMs ?? DEFAULT_POLL_MS);
+    const retryUntil = Math.min(deadline, i.now() + REFUSED_POLLS_MS);
+    // The script did not run, so asking again starts nothing twice. Each ask has its own step id: the cell answers a repeated one from memory.
+    for (let again = 1; answered(started) && started.exitCode === EXEC_NOT_CREATED; again++) {
+        await i.onRefused?.();
+        await i.sleep(Math.min(pollMs, Math.max(0, retryUntil - i.now())));
+        if (i.signal?.aborted) return { outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: took() };
+        if (i.now() >= retryUntil) break;
         started = await start(`${i.key}:again-${again}:start`);
     }
     // A cell that cannot run in a named service ran nothing: the shard is infra with its own reason, never a failed spec.
     if ('code' in started && started.code === 'exec_service_unavailable') return infra('service_unsupported');
     if (!answered(started) || started.exitCode !== 0) return infra('start_failed', 'stderr' in started && started.stderr.trim() ? { logTail: started.stderr.trim() } : {});
 
-    const deadline = t0 + i.timeoutMs;
-    const pollMs = i.pollMs ?? DEFAULT_POLL_MS;
     let lost = 0;
     let refusedSince: number | undefined;
     let n = 0;
@@ -138,6 +154,7 @@ export async function runDetached(i: DetachedRunInput): Promise<DetachedOutcome>
                 refusedSince ??= i.now();
                 lost = 0; // the cell answered: the transport is there
                 if (i.now() - refusedSince >= REFUSED_POLLS_MS) return infra('exec_refused', { ...(logTail ? { logTail } : {}) });
+                await i.onRefused?.();
                 continue;
             }
             if (++lost >= MAX_LOST_POLLS) return infra('transport_lost', { ...(logTail ? { logTail } : {}) });
@@ -166,8 +183,8 @@ export async function runDetached(i: DetachedRunInput): Promise<DetachedOutcome>
 
 const answered = (r: StepResult | EnvError): r is StepResult => 'transport' in r && r.transport === 'ok';
 
-/** The cell answered and the container is there, but the poll never ran in it. */
-const refused = (r: StepResult | EnvError): boolean => answered(r) && r.exitCode > 0 && r.exitCode !== TIMEOUT_EXIT && !CONTAINER_GONE.test(r.stderr);
+/** The cell answered, but the poll could not run in a container that is there. */
+const refused = (r: StepResult | EnvError): boolean => answered(r) && r.exitCode > 0 && !NOT_REFUSALS.includes(r.exitCode);
 
 interface Report {
     state: { kind: 'running' } | { kind: 'dead' } | { kind: 'exited'; code: number };

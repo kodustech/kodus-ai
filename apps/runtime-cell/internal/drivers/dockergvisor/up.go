@@ -331,14 +331,15 @@ func (b *projectBoot) sandbox() error {
 	if b.subnet, err = d.subnetOf(ctx, b.network); err != nil {
 		return err
 	}
-	parent, err := d.parentFor(ctx, ref)
+	group, err := d.groupFromHolder(ctx, ref)
 	if err != nil {
 		return err
 	}
+	parent := group.parent
 	mem, cpus := d.limits(ref.MachineID)
 	b.opts = sandbox.Options{
 		CgroupParent: parent,
-		ProjectDir:   b.projectDir, Root: b.req.WorkspaceRoot, Project: b.name, Runtime: d.workloadRuntime(), PidsLimit: d.pidsOf(ref.MachineID),
+		ProjectDir:   b.projectDir, Root: b.req.WorkspaceRoot, Project: b.name, Runtime: d.workloadRuntime(), PidsLimit: d.pidsOf(ref.MachineID, group),
 		MemLimit: mem, MemShared: parent == "", CPUs: cpus, Network: b.network, Subnet: b.subnet, AddressBlock: b.block, Resolv: b.resolv,
 		HealthStartInterval: d.healthEvery, HostEnv: dockercli.EnvNames(),
 		LogMaxSize: d.cfg.ServiceLogMaxSize, LogMaxFile: d.cfg.ServiceLogMaxFile, DiskSize: d.cfg.ContainerDiskSize,

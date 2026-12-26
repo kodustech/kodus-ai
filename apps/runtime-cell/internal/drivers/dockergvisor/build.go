@@ -520,7 +520,7 @@ func (d *Driver) buildRun(ctx context.Context, ref driver.MachineRef, b sandbox.
 		CgroupParent: parent, DockerfileDir: dockerfileDir,
 		Image: d.cfg.BuilderImage, Runtime: runtime, Network: network, Address: builderAddress(subnet, lane).String(), Resolv: resolv,
 		Context: b.Context, Dockerfile: b.Dockerfile, Target: b.Target, Args: args, Tag: tag, Out: out,
-		PidsLimit: d.pidsOf(ref.MachineID), MemLimit: mem, CPUs: cpus, RegistryMirror: d.cfg.MirrorRegistry, DiskSize: d.cfg.ContainerDiskSize,
+		PidsLimit: d.pidsOf(ref.MachineID, group), MemLimit: mem, CPUs: cpus, RegistryMirror: d.cfg.MirrorRegistry, DiskSize: d.cfg.ContainerDiskSize,
 		Labels: toLabels(map[string]string{driver.TagCell: d.cfg.CellID, driver.TagClaim: ref.Tags[driver.TagClaim], driver.TagHardExpires: ref.Tags[driver.TagHardExpires]}),
 		Push:   push,
 	}
