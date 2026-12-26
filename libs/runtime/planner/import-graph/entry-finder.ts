@@ -376,7 +376,10 @@ function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>, 
         return out;
     };
     /** `this`, under parentheses, casts or `!`. */
-    const isThisValue = (e: ts.Expression | undefined): boolean => !!e && isThis(ts.skipOuterExpressions(e));
+    const isThisValue = (e: ts.Expression | undefined): boolean => {
+        while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e))) e = e.expression;
+        return !!e && isThis(e);
+    };
     /** True when `n` is written, not read: the target of an assignment, a `++`/`--`, or a `delete`. */
     const written = (n: ts.Node) => {
         const p = n.parent;
