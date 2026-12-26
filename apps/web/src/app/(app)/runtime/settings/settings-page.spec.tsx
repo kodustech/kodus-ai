@@ -128,13 +128,18 @@ describe("the Runtime settings page", () => {
     });
 
     describe("Token budget", () => {
-        const section = () => screen.getByRole("region", { name: "Token budget" });
+        const section = () =>
+            screen.getByRole("region", { name: "Token budget" });
 
         it("says the default applies, with its number, when the org set none", () => {
             render(<RuntimeOrgSettingsPage />);
-            expect(within(section()).queryByText(/No limit/)).not.toBeInTheDocument();
             expect(
-                within(section()).getByRole("spinbutton", { name: "Tokens per day" }),
+                within(section()).queryByText(/No limit/),
+            ).not.toBeInTheDocument();
+            expect(
+                within(section()).getByRole("spinbutton", {
+                    name: "Tokens per day",
+                }),
             ).toHaveAttribute("placeholder", "5,000,000 (default)");
             expect(section()).toHaveTextContent(
                 "Empty, the default of 5,000,000 tokens per day applies. You can set up to 25,000,000.",
@@ -145,13 +150,20 @@ describe("the Runtime settings page", () => {
             mockBudget = { ...mockBudget, tokenBudgetPerDay: 20_000_000 };
             render(<RuntimeOrgSettingsPage />);
             expect(
-                within(section()).getByRole("spinbutton", { name: "Tokens per day" }),
+                within(section()).getByRole("spinbutton", {
+                    name: "Tokens per day",
+                }),
             ).toHaveValue(20_000_000);
-            expect(section()).toHaveTextContent("You can set up to 25,000,000.");
+            expect(section()).toHaveTextContent(
+                "You can set up to 25,000,000.",
+            );
         });
 
         it("says the maximum applies to a value stored above it", () => {
-            mockBudget = { ...mockBudget, tokenBudgetPerDay: 1_000_000_000_000 };
+            mockBudget = {
+                ...mockBudget,
+                tokenBudgetPerDay: 1_000_000_000_000,
+            };
             render(<RuntimeOrgSettingsPage />);
             expect(section()).toHaveTextContent(
                 "Above the maximum: 25,000,000 tokens per day apply.",

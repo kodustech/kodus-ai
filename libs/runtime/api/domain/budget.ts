@@ -8,7 +8,14 @@ import { forkDayLimit } from './fork-policy';
 export interface RuntimeLlmBudgetLimits {
     perRun: number;
     perPullRequest: number;
+    /** The org's day when it set no budget of its own (Settings): API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY. */
     perOrgPerDay: number;
+    /**
+     * The most an org may set as its own day (API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX), above
+     * perOrgPerDay: a managed model is paid by Kodus, so the operator bounds what an org may
+     * raise it to. Absent or below perOrgPerDay, perOrgPerDay (an org may only lower it).
+     */
+    maxOrgPerDay?: number;
     /**
      * The ceiling of one setup (Kody's learn loop, the recipe author), in
      * place of perRun: writing a recipe reads far more of a repository than a
@@ -87,10 +94,19 @@ export function planLlmCall(
     return { allowed: true, reserve: input.inputTokens + maxOutputTokens, maxOutputTokens, remaining: decision.remaining };
 }
 
-/** The org's own daily budget (Settings) can only lower the gateway's. */
+/** The most an org may set as its own day: the operator's maximum, never below the default. */
+export function orgDayBudgetMax(limits: Pick<RuntimeLlmBudgetLimits, 'perOrgPerDay' | 'maxOrgPerDay'>): number {
+    return Math.max(limits.perOrgPerDay, limits.maxOrgPerDay ?? 0);
+}
+
+/**
+ * The org's day: its own budget (Settings) when it set one, above or below the
+ * default, bounded by the operator's maximum (a value stored above it, before
+ * the maximum existed, gets the maximum); none, the default.
+ */
 export function withOrgBudget(limits: RuntimeLlmBudgetLimits, tokenBudgetPerDay: number | null | undefined): RuntimeLlmBudgetLimits {
     return tokenBudgetPerDay && tokenBudgetPerDay > 0
-        ? { ...limits, perOrgPerDay: Math.min(limits.perOrgPerDay, tokenBudgetPerDay) }
+        ? { ...limits, perOrgPerDay: Math.min(orgDayBudgetMax(limits), tokenBudgetPerDay) }
         : limits;
 }
 

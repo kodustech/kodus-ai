@@ -359,7 +359,11 @@ export type RuntimeRun = {
     bootFailure?: RunBootFailure;
     bootFailureDetail?: RunBootFailure;
     /** What the cell reported of the Run's workloads (a service OOM-killed or exited, the claim's oom_kill count), whatever the checks failed on; at most 8, redacted. */
-    workloadStates?: Array<{ side: "base" | "pr"; signature: string; message: string }>;
+    workloadStates?: Array<{
+        side: "base" | "pr";
+        signature: string;
+        message: string;
+    }>;
     /** Every repository of a multi-repository environment and its commits on both sides (detail only); absent for one repository. */
     workspace?: RunWorkspaceRef[];
     /** Past the longest its state may last (the hang detector); absent within its bound. Nothing was stopped. */
@@ -881,8 +885,12 @@ export type RuntimeMachineMinutesLimitChange = {
 
 export type RuntimeSettings = {
     stopState?: RuntimeStopState;
-    /** Daily token budget per org, enforced at the LLM gateway (§11). */
+    /** The org's own LLM tokens per UTC day, enforced at the LLM gateway (§11); null: the default below applies. */
     tokenBudgetPerDay?: number | null;
+    /** The deployment's day, what an org that set none gets. Absent from an older API. */
+    tokenBudgetPerDayDefault?: number;
+    /** The most an org may set (never below the default); a value stored above it gets it. Absent from an older API. */
+    tokenBudgetPerDayMax?: number;
     /**
      * The org's own exercised-lines threshold, 0..100 (0: never changes the
      * verdict); null: the default below applies (docs/runtime/exercised-lines.md §7).

@@ -26,18 +26,50 @@ import {
 import { ArrowUpRight, ServerIcon } from "lucide-react";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 
+const tokens = (n: number) => n.toLocaleString("en-US");
+
+/**
+ * What applies, in words: empty is the deployment's default (never "no
+ * limit"), and a value stored above the maximum gets the maximum.
+ */
+const tokenBudgetHint = (
+    value: number | null | undefined,
+    defaultPerDay: number | undefined,
+    maxPerDay: number | undefined,
+) => {
+    if (defaultPerDay === undefined || maxPerDay === undefined) return null;
+    const range =
+        maxPerDay > defaultPerDay
+            ? `You can set up to ${tokens(maxPerDay)}.`
+            : "You can lower it.";
+    const above =
+        value != null && value > maxPerDay
+            ? `Above the maximum: ${tokens(maxPerDay)} tokens per day apply. `
+            : "";
+    return `${above}Empty, the default of ${tokens(defaultPerDay)} tokens per day applies. ${range}`;
+};
+
 const TokenBudget = ({
     value,
+    defaultPerDay,
+    maxPerDay,
     canEdit,
 }: {
     value: number | null | undefined;
+    defaultPerDay: number | undefined;
+    maxPerDay: number | undefined;
     canEdit: boolean;
 }) => {
     // Remounted with a new `key` when the saved value changes.
     const [draft, setDraft] = useState(value != null ? String(value) : "");
     const update = useUpdateRuntimeOrgSettings();
     const parsed = draft.trim() === "" ? null : Number(draft);
-    const valid = parsed === null || (Number.isInteger(parsed) && parsed > 0);
+    const valid =
+        parsed === null ||
+        (Number.isInteger(parsed) &&
+            parsed > 0 &&
+            (maxPerDay === undefined || parsed <= maxPerDay));
+    const hint = tokenBudgetHint(value, defaultPerDay, maxPerDay);
     const dirty = (value ?? null) !== parsed;
 
     const commit = () => {
@@ -63,30 +95,40 @@ const TokenBudget = ({
     };
 
     return (
-        <form
-            className="flex flex-wrap items-center gap-3"
-            onSubmit={(event) => {
-                event.preventDefault();
-                commit();
-            }}>
-            {/* Input's wrapper grows (flex-1): a fixed-width box keeps the field short. */}
-            <div className="w-56">
-                <Input
-                    type="number"
-                    min={1}
-                    step={1}
-                    inputMode="numeric"
-                    aria-label="Tokens per day"
-                    aria-invalid={!valid}
-                    placeholder="No limit"
-                    value={draft}
-                    disabled={!canEdit || update.isPending}
-                    onChange={(event) => setDraft(event.target.value)}
-                    onBlur={commit}
-                />
-            </div>
-            <span className="text-text-tertiary text-sm">tokens per day</span>
-        </form>
+        <div className="flex flex-col gap-2">
+            <form
+                className="flex flex-wrap items-center gap-3"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    commit();
+                }}>
+                {/* Input's wrapper grows (flex-1): a fixed-width box keeps the field short. */}
+                <div className="w-56">
+                    <Input
+                        type="number"
+                        min={1}
+                        step={1}
+                        inputMode="numeric"
+                        aria-label="Tokens per day"
+                        aria-invalid={!valid}
+                        max={maxPerDay}
+                        placeholder={
+                            defaultPerDay !== undefined
+                                ? `${tokens(defaultPerDay)} (default)`
+                                : "Default"
+                        }
+                        value={draft}
+                        disabled={!canEdit || update.isPending}
+                        onChange={(event) => setDraft(event.target.value)}
+                        onBlur={commit}
+                    />
+                </div>
+                <span className="text-text-tertiary text-sm">
+                    tokens per day
+                </span>
+            </form>
+            {hint && <p className="text-text-secondary text-sm">{hint}</p>}
+        </div>
     );
 };
 
@@ -151,6 +193,10 @@ export const RuntimeOrgSettingsPage = () => {
                         <TokenBudget
                             key={String(settings.data.tokenBudgetPerDay ?? "")}
                             value={settings.data.tokenBudgetPerDay}
+                            defaultPerDay={
+                                settings.data.tokenBudgetPerDayDefault
+                            }
+                            maxPerDay={settings.data.tokenBudgetPerDayMax}
                             canEdit={canEditOrg}
                         />
                     ) : (

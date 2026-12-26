@@ -11,6 +11,7 @@ import { PARTLY_TESTED_CHECKS, type PartlyTestedCheck } from '@libs/runtime/cont
 import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contracts/limits';
 import { DEFAULT_MACHINE_MINUTES_PER_ORG_DAY, MAX_ORG_MACHINE_MINUTES_PER_DAY } from '@libs/runtime/environment/machine-minutes';
 
+import { orgDayBudgetMax } from '../../domain/budget';
 import { machineMinutesToday, type RuntimeMachineMinutesToday } from '../../domain/machine-minutes-today';
 import { MAX_USD_PER_HOST_HOUR } from '../../domain/run-cost';
 import {
@@ -57,7 +58,6 @@ export function repositorySettingsView(
 }
 
 export const DEFAULT_WHO_CAN_ASK: RuntimeWhoCanAsk = 'writers';
-const MAX_TOKEN_BUDGET = 1_000_000_000_000;
 
 const orgOf = (user: Partial<IUser>) => {
     const organizationId = user?.organization?.uuid;
@@ -76,7 +76,7 @@ export class GetRuntimeSettingsUseCase {
         @Inject(RUNTIME_ORG_REPOSITORIES)
         private readonly repositories: RuntimeOrgRepositories,
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config: Pick<RuntimeApiConfig, 'exercisedLinesThresholdPercent'>,
+        private readonly config: Pick<RuntimeApiConfig, 'exercisedLinesThresholdPercent' | 'llmBudget'>,
         @Optional()
         @Inject(RUNTIME_EXTERNAL_STOP_READER)
         private readonly stops?: ExternalStopReader,
@@ -94,6 +94,8 @@ export class GetRuntimeSettingsUseCase {
         return {
             ...(stopState ? { stopState } : {}),
             tokenBudgetPerDay: org?.tokenBudgetPerDay ?? null,
+            tokenBudgetPerDayDefault: this.config.llmBudget.perOrgPerDay,
+            tokenBudgetPerDayMax: orgDayBudgetMax(this.config.llmBudget),
             exercisedLinesThresholdPercent: org?.exercisedLinesThresholdPercent ?? null,
             exercisedLinesThresholdDefaultPercent: this.config.exercisedLinesThresholdPercent ?? DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT,
             machineUsdPerHostHour: org?.machineUsdPerHostHour ?? null,
@@ -170,7 +172,7 @@ export class UpdateRuntimeMachineMinutesUseCase {
 }
 
 /**
- * PATCH /runtime/settings { tokenBudgetPerDay?: positive integer | null, exercisedLinesThresholdPercent?: 0..100 | null,
+ * PATCH /runtime/settings { tokenBudgetPerDay?: 1..the operator's maximum (orgDayBudgetMax) | null, exercisedLinesThresholdPercent?: 0..100 | null,
  * machineUsdPerHostHour?: US$ above 0 up to MAX_USD_PER_HOST_HOUR | null, partlyTestedCheck?: action_required | neutral
  * | null } — org admin. A field left out is kept; at least one is required. The threshold and the partly tested check
  * reach a Run in its request (RuntimeRunRequestBuilder), so a Run already asked keeps the values it started with. The
@@ -182,6 +184,8 @@ export class UpdateRuntimeOrgSettingsUseCase {
         @Inject(RUNTIME_SETTINGS_STORE)
         private readonly settings: RuntimeSettingsStore,
         private readonly read: GetRuntimeSettingsUseCase,
+        @Inject(RUNTIME_API_CONFIG)
+        private readonly config: Pick<RuntimeApiConfig, 'llmBudget'>,
     ) {}
 
     async execute(input: { user: Partial<IUser>; body: unknown }): Promise<RuntimeSettingsView> {
@@ -195,8 +199,9 @@ export class UpdateRuntimeOrgSettingsUseCase {
             throw new BadRequestException('tokenBudgetPerDay, exercisedLinesThresholdPercent, machineUsdPerHostHour or partlyTestedCheck is required');
         }
         const budget = body.tokenBudgetPerDay;
-        if (hasBudget && budget !== null && !(typeof budget === 'number' && Number.isInteger(budget) && budget > 0 && budget <= MAX_TOKEN_BUDGET)) {
-            throw new BadRequestException('tokenBudgetPerDay must be a positive integer or null');
+        const maxBudget = orgDayBudgetMax(this.config.llmBudget);
+        if (hasBudget && budget !== null && !(typeof budget === 'number' && Number.isInteger(budget) && budget > 0 && budget <= maxBudget)) {
+            throw new BadRequestException(`tokenBudgetPerDay must be a whole number from 1 to ${maxBudget}, or null for the default (${this.config.llmBudget.perOrgPerDay})`);
         }
         const threshold = body.exercisedLinesThresholdPercent;
         if (hasThreshold && threshold !== null && !(typeof threshold === 'number' && Number.isInteger(threshold) && threshold >= 0 && threshold <= 100)) {

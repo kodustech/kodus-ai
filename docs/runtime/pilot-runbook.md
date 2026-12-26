@@ -46,7 +46,7 @@ The same statement is what `dev-up.sh` runs (`scripts/runtime/dev-up.sh`). Rever
 { "partlyTestedCheck": "neutral" }
 ```
 
-Optional, same body, same route: `"tokenBudgetPerDay": <int>` lowers the org day budget below the deployment's 5,000,000 (`knobs.md:553`).
+Optional, same body, same route: `"tokenBudgetPerDay": <int>` sets the org's day budget in place of the deployment's 5,000,000, below it or above it up to `API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX` (unset: 5,000,000, so only lower); `null` goes back to the default (`knobs.md`, `tokenBudgetPerDay`).
 
 ## 3. Stop switches
 
@@ -66,7 +66,7 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | Limit | Default | Raise with | Process | Hits as |
 | --- | --- | --- | --- | --- |
 | LLM tokens per PR | 600,000 (pilot: 2,000,000) | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (`runtime-api.config.ts:79`) | API | Run `errored`, `scope pull_request`; does not reset by itself (`run-path.md` terminal-state table) |
-| LLM tokens per org per day | 5,000,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`:80`); org can lower via `tokenBudgetPerDay` | API | `scope org_day`; resets 00:00 UTC |
+| LLM tokens per org per day | 5,000,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`:102`) for every org; one org via its `tokenBudgetPerDay`, up to `API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX` (`:104`) | API | `scope org_day`; resets 00:00 UTC |
 | LLM tokens per Run | 200,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_RUN` or `API_RUNTIME_MAX_TOKENS_PER_RUN` on the API, `RUNTIME_MAX_TOKENS_PER_RUN` on the hub and worker (`:78`, `apps/runtime/src/shared/config.ts:350`) | API, hub, worker | `scope run` |
 | LLM tokens per setup | 1,600,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP` (`:83`) | API | recipe author stops |
 | Manual Runs per PR per 24 h (`@kody runtime`, Run again, Run on this PR) | 10 | none: constant `COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY` (`libs/runtime/api/domain/trigger-rules.ts:173`), code change | product worker | skip `comment_runs_per_day_reached` |
