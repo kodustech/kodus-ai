@@ -48,6 +48,7 @@ describe('PipelineChecksService', () => {
 
         checksAdapterFactory = {
             getAdapter: jest.fn().mockReturnValue(checksAdapter),
+            supportsPlatform: jest.fn().mockReturnValue(true),
         } as any;
 
         const module: TestingModule = await Test.createTestingModule({
@@ -193,6 +194,27 @@ describe('PipelineChecksService', () => {
                     message: expect.stringContaining('No checks adapter found'),
                 }),
             );
+        });
+
+        it('skips a platform without checks before reading the repository name', async () => {
+            checksAdapterFactory.supportsPlatform.mockReturnValue(false);
+            const azureContext = {
+                ...mockContext,
+                platformType: PlatformType.AZURE_REPOS,
+                repository: { id: 'repo-1', name: 'api' },
+            };
+
+            await service.startCheck(
+                mockObserverContext,
+                azureContext,
+                '_pipelineStart',
+            );
+
+            expect(checksAdapterFactory.supportsPlatform).toHaveBeenCalledWith(
+                PlatformType.AZURE_REPOS,
+            );
+            expect(loggerMock.warn).not.toHaveBeenCalled();
+            expect(checksAdapter.createCheckRun).not.toHaveBeenCalled();
         });
 
         it('should log error if adapter throws', async () => {
@@ -465,6 +487,27 @@ describe('PipelineChecksService', () => {
                 },
                 written: true,
             });
+        });
+
+        it('skips a platform without checks and returns null', async () => {
+            checksAdapterFactory.supportsPlatform.mockReturnValue(false);
+            mockObserverContext.checkRunId = '123';
+            const azureContext = {
+                ...mockContext,
+                platformType: PlatformType.AZURE_REPOS,
+                repository: { id: 'repo-1', name: 'api' },
+            };
+
+            const result = await service.finalizeCheck(
+                mockObserverContext,
+                azureContext,
+                CheckConclusion.SUCCESS,
+            );
+
+            expect(result).toBeNull();
+            expect(loggerMock.warn).not.toHaveBeenCalled();
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            expect(mockObserverContext.checkRunId).toBe('123');
         });
 
         it('should log warning if missing checkRunId', async () => {
