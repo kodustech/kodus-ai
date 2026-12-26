@@ -7,7 +7,7 @@ import { LlmProviderUnavailableError, RuntimeLlmGatewayUseCase } from '../applic
 import { signRunToken } from '../domain/run-token';
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 
-import { ByokRuntimeAgentRunnerFactory, ByokRuntimeLlmProvider, type RuntimeSlotResolver } from '../infrastructure/byok-runtime-llm.provider';
+import { ByokRuntimeAgentRunnerFactory, ByokRuntimeLlmProvider, slotPayerResolver, type RuntimeSlotResolver } from '../infrastructure/byok-runtime-llm.provider';
 import { clock, config, InMemoryLlmUsage, NOW, ORG, run, SECRET, storeWith, TEAM } from './fixtures';
 
 jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
@@ -199,5 +199,29 @@ describe('Runtime agents on the harness (recipe author, test planner)', () => {
             environmentId: 'env-1',
             agentName: 'RuntimeRecipeAuthor',
         });
+    });
+});
+
+describe('slotPayerResolver: who pays for an org\'s Runtime calls', () => {
+    const resolverWith = (resolveTaskSlot: (...args: any[]) => Promise<any>) => slotPayerResolver({ resolveTaskSlot } as any);
+
+    it('the org, when it has an LLM_TASK.runtime slot; Kodus, when it falls to the managed model', async () => {
+        const asked: any[] = [];
+        const own = resolverWith(async (...args) => {
+            asked.push(args);
+            return { provider: 'openai', model: 'gpt-x', apiKey: 'enc' };
+        });
+        await expect(own.paidBy(ORG)).resolves.toBe('customer');
+        expect(asked[0]).toEqual([{ organizationId: ORG }, LLM_TASK.runtime]);
+        await expect(resolverWith(async () => undefined).paidBy(ORG)).resolves.toBe('kodus');
+        await expect(resolverWith(async () => null).paidBy(ORG)).resolves.toBe('kodus');
+    });
+
+    it('Kodus, when the slot cannot be read', async () => {
+        await expect(
+            resolverWith(async () => {
+                throw new Error('organization parameters unavailable');
+            }).paidBy(ORG),
+        ).resolves.toBe('kodus');
     });
 });

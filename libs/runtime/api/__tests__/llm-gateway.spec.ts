@@ -190,6 +190,52 @@ describe('Runtime LLM gateway', () => {
         await expect(above.execute({ authorization: tokenFor(r), body: body(r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 30_000 } });
     });
 
+    describe('the maximum of who pays for the call', () => {
+        // Default 10,000; Kodus pays up to 15,000; an org on its own key up to 50,000.
+        const cfg = () => config({ llmBudget: { ...config().llmBudget, maxOrgPerDay: 15_000, maxOrgPerDayOwnKey: 50_000 } });
+        const high = { getOrganization: async () => ({ tokenBudgetPerDay: 40_000 }) };
+        const spent = async (tokens: number) => {
+            const usage = new InMemoryLlmUsage();
+            await usage.record({ runId: 'x', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: tokens, outputTokens: 0, at: NOW });
+            return usage;
+        };
+        const gateway = async (usage: InMemoryLlmUsage, payer: { paidBy: (org: string) => Promise<'customer' | 'kodus'> }) => {
+            const r = run({ state: 'testing' });
+            const uc = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), cfg(), clock, high, undefined, payer);
+            return () => uc.execute({ authorization: tokenFor(r), body: body(r.runId) });
+        };
+
+        it("applies an own-key org's value above the managed maximum", async () => {
+            const call = await gateway(await spent(30_000), { paidBy: async () => 'customer' });
+            await expect(call()).resolves.toBeDefined();
+        });
+
+        it('falls to the managed maximum once the slot is removed after a high value was stored', async () => {
+            const call = await gateway(await spent(30_000), { paidBy: async () => 'kodus' });
+            await expect(call()).rejects.toMatchObject({ response: { scope: 'org_day', limit: 15_000 } });
+        });
+
+        it('falls to the managed maximum when the slot lookup fails', async () => {
+            const call = await gateway(await spent(30_000), {
+                paidBy: async () => {
+                    throw new Error('organization parameters unavailable');
+                },
+            });
+            await expect(call()).rejects.toMatchObject({ response: { scope: 'org_day', limit: 15_000 } });
+        });
+
+        it('stops at the managed maximum when the slot falls back to the managed key in the middle of a day', async () => {
+            const usage = await spent(14_000);
+            let payer: 'customer' | 'kodus' = 'customer';
+            const call = await gateway(usage, { paidBy: async () => payer });
+            await expect(call()).resolves.toBeDefined();
+            // The day already spent counts against the managed maximum from the next call on.
+            await usage.record({ runId: 'x', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 6_000, outputTokens: 0, at: NOW });
+            payer = 'kodus';
+            await expect(call()).rejects.toMatchObject({ response: { scope: 'org_day', limit: 15_000 } });
+        });
+    });
+
     it('S-47: parallel calls reserve before the provider, so together they never pass the Run budget', async () => {
         const r = run({ state: 'testing' });
         const usage = new InMemoryLlmUsage();

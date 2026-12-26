@@ -193,7 +193,7 @@ const repoAdmin = user(Role.REPO_ADMIN);
 const contributor = user(Role.CONTRIBUTOR);
 const outsider = user(Role.OWNER, { org: OTHER_ORG, uuid: 'outsider' });
 
-async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachineCapacity) {
+async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachineCapacity, payer?: { paidBy: (organizationId: string) => Promise<'customer' | 'kodus'> }) {
     const runs = await storeWith(
         run({ environmentId: 'env-1', state: 'regression', requestedAt: '2026-10-29T10:00:00.000Z', bootMs: 90_000 }),
         run({ environmentId: 'env-1', state: 'could_not_boot', reason: 'npm ci: ENOTFOUND registry', prNumber: 8, requestedAt: '2026-10-29T09:00:00.000Z', finishedAt: '2026-10-29T09:05:00.000Z' }),
@@ -212,7 +212,7 @@ async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachine
     const reader = new RuntimeEnvironmentsReader(environments, runs, egress, clock, undefined, cfg, undefined, undefined, undefined, undefined, capacity);
     const get = new GetRuntimeEnvironmentUseCase(reader, authorization);
     const create = new CreateRuntimeEnvironmentUseCase(environments, orgRepos, authorization, requester, undefined, settings);
-    const readSettings = new GetRuntimeSettingsUseCase(settings, orgRepos, cfg);
+    const readSettings = new GetRuntimeSettingsUseCase(settings, orgRepos, cfg, undefined, payer);
     return {
         environments,
         settings,
@@ -226,7 +226,7 @@ async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachine
         setupEnv: new RequestEnvironmentSetupUseCase(environments, authorization, requester),
         setupEnvOnce: new RequestEnvironmentSetupUseCase(environments, authorization, requester, undefined, reader, clock),
         readSettings,
-        updateOrg: new UpdateRuntimeOrgSettingsUseCase(settings, readSettings, cfg),
+        updateOrg: new UpdateRuntimeOrgSettingsUseCase(settings, readSettings, cfg, payer),
         updateRepo: new UpdateRuntimeRepositorySettingsUseCase(settings, orgRepos, authorization, create),
     };
 }
@@ -1095,6 +1095,23 @@ describe('Runtime settings', () => {
         await expect(refused).rejects.toBeInstanceOf(BadRequestException);
         await expect(refused).rejects.toThrow('tokenBudgetPerDay must be a whole number from 1 to 25000, or null for the default (10000)');
         expect(s.settings.budgets.get(ORG)).toBe(25_000);
+    });
+
+    it("GET and PATCH use the maximum of who pays: the own-key one for an org on its own key, the managed one otherwise or when the lookup fails", async () => {
+        const cfg = config({ llmBudget: { ...config().llmBudget, maxOrgPerDay: 15_000, maxOrgPerDayOwnKey: 50_000 } });
+        const own = await setup(cfg, undefined, { paidBy: async () => 'customer' });
+        expect(await own.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 40_000 } })).toMatchObject({ tokenBudgetPerDay: 40_000, tokenBudgetPerDayMax: 50_000 });
+
+        const managed = await setup(cfg, undefined, { paidBy: async () => 'kodus' });
+        expect(await managed.readSettings.execute({ user: contributor })).toMatchObject({ tokenBudgetPerDayMax: 15_000 });
+        await expect(managed.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 40_000 } })).rejects.toThrow('from 1 to 15000');
+
+        const failing = await setup(cfg, undefined, {
+            paidBy: async () => {
+                throw new Error('organization parameters unavailable');
+            },
+        });
+        expect(await failing.readSettings.execute({ user: contributor })).toMatchObject({ tokenBudgetPerDayMax: 15_000 });
     });
 
     it("shows the deployment's exercised-lines threshold as the default when the org set none", async () => {

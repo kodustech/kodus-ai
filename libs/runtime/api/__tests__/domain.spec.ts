@@ -201,6 +201,32 @@ describe('Budget', () => {
             expect(forkDayLimit(withOrgBudget({ ...deployment, perForkPerDay: 2_000_000 }, 1_000_000))).toBe(1_000_000);
         });
 
+        describe('who pays', () => {
+            const both = { ...deployment, maxOrgPerDay: 5_000_000, maxOrgPerDayOwnKey: 40_000_000 };
+
+            it('an org on its own key gets the own-key maximum; on the managed model (Kodus pays), the managed one', () => {
+                expect(orgDayBudgetMax(both, 'customer')).toBe(40_000_000);
+                expect(orgDayBudgetMax(both, 'kodus')).toBe(5_000_000);
+                expect(withOrgBudget(both, 25_000_000, 'customer').perOrgPerDay).toBe(25_000_000);
+                expect(withOrgBudget(both, 25_000_000, 'kodus').perOrgPerDay).toBe(5_000_000);
+            });
+
+            it('unknown payer is the managed model', () => {
+                expect(orgDayBudgetMax(both)).toBe(5_000_000);
+                expect(withOrgBudget(both, 25_000_000).perOrgPerDay).toBe(5_000_000);
+            });
+
+            it("an own-key maximum below the default cannot make the default unreachable", () => {
+                expect(orgDayBudgetMax({ ...both, maxOrgPerDayOwnKey: 1_000 }, 'customer')).toBe(5_000_000);
+            });
+
+            it('reads the own-key maximum from API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY; unset, the old ceiling of 1e12', () => {
+                expect(loadRuntimeApiConfig({}).llmBudget.maxOrgPerDayOwnKey).toBe(1_000_000_000_000);
+                expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY: '50000000' }).llmBudget.maxOrgPerDayOwnKey).toBe(50_000_000);
+                expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY: '' }).llmBudget.maxOrgPerDayOwnKey).toBe(1_000_000_000_000);
+            });
+        });
+
         it('reads the maximum from API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX; unset, it is the day default', () => {
             expect(loadRuntimeApiConfig({}).llmBudget).toMatchObject({ perOrgPerDay: 5_000_000, maxOrgPerDay: 5_000_000 });
             expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX: '25000000' }).llmBudget.maxOrgPerDay).toBe(25_000_000);
