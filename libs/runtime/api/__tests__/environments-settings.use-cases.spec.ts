@@ -1104,7 +1104,7 @@ describe('Runtime settings', () => {
 
         const managed = await setup(cfg, undefined, { paidBy: async () => 'kodus' });
         expect(await managed.readSettings.execute({ user: contributor })).toMatchObject({ tokenBudgetPerDayMax: 15_000 });
-        await expect(managed.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 40_000 } })).rejects.toThrow('from 1 to 15000');
+        await expect(managed.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 40_000 } })).rejects.toThrow('tokenBudgetPerDay must be a whole number from 1 to 15000, or null for the default (10000)');
 
         const failing = await setup(cfg, undefined, {
             paidBy: async () => {

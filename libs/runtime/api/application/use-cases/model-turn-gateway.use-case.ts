@@ -373,10 +373,18 @@ export class RuntimeModelTurnGatewayUseCase {
                     reservation.reservationId,
                 );
                 await preflightReleased;
+                // Who pays is read again for every raw attempt: a slot that fell to the managed key
+                // mid-turn takes the managed maximum from this attempt on.
+                const attemptLimits = await orgLlmBudget(
+                    this.config,
+                    this.settings,
+                    claims.organizationId,
+                    this.payer,
+                );
                 let attemptPlan: CallPlan | undefined;
                 const held = await this.usage.reserve(
                     reservationFor(scope, this.now(), (spend) => {
-                        attemptPlan = planLlmCall(spend, limits, {
+                        attemptPlan = planLlmCall(spend, attemptLimits, {
                             runCeiling: claims.maxTokens,
                             inputTokens,
                             requestedOutputTokens: Math.min(

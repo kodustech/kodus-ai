@@ -207,7 +207,7 @@ describe('Runtime LLM gateway', () => {
 
         it("applies an own-key org's value above the managed maximum", async () => {
             const call = await gateway(await spent(30_000), { paidBy: async () => 'customer' });
-            await expect(call()).resolves.toBeDefined();
+            await expect(call()).resolves.toMatchObject({ text: 'plan' });
         });
 
         it('falls to the managed maximum once the slot is removed after a high value was stored', async () => {
@@ -228,7 +228,7 @@ describe('Runtime LLM gateway', () => {
             const usage = await spent(14_000);
             let payer: 'customer' | 'kodus' = 'customer';
             const call = await gateway(usage, { paidBy: async () => payer });
-            await expect(call()).resolves.toBeDefined();
+            await expect(call()).resolves.toMatchObject({ text: 'plan' });
             // The day already spent counts against the managed maximum from the next call on.
             await usage.record({ runId: 'x', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 6_000, outputTokens: 0, at: NOW });
             payer = 'kodus';
