@@ -51,8 +51,8 @@ import { IacFields, ModuleFields, sourceConfig } from "./cloud-source-fields";
 const fields = {
     aws: { region: "Region", accountId: "AWS account ID" },
     gcp: {
-        projectNumber: "Storage project number",
         projectId: "Project ID",
+        projectNumber: "Project number",
     },
     azure: {
         tenantId: "Tenant ID",
@@ -178,7 +178,7 @@ export type Panel = {
         | "issuer"
     >;
 };
-/** How often AWS is asked while the person deploys, and for how long. */
+/** How often the cloud is asked while the person deploys, and for how long. */
 const POLL_MS = 8_000;
 const GIVE_UP_MS = 15 * 60_000;
 
@@ -226,7 +226,7 @@ export function SetupSheet({
     const [clientId, setClientId] = useState("");
     const [activated, setActivated] = useState(connection?.verified === true);
     const [launch, setLaunch] = useState(false);
-    /** Asked AWS for long enough: the person tests by hand from here. */
+    /** Asked the cloud for long enough: the person tests by hand from here. */
     const [gaveUp, setGaveUp] = useState(false);
     const [editing, setEditing] = useState(false);
     const [notice, setNotice] = useState("");
@@ -288,7 +288,7 @@ export function SetupSheet({
             await refresh();
         }
     }
-    /** Asks without a word until AWS says yes: a no only means not yet. */
+    /** Asks without a word until the cloud says yes: a no only means not yet. */
     const checkQuietly = useEffectEvent(async () => {
         if (!id || pending.current || document.hidden) return;
         try {
@@ -298,25 +298,31 @@ export function SetupSheet({
             });
             const done = connected
                 ? result.waiting?.length === 0
-                : result.verified && !result.cause;
+                : result.verified &&
+                  !result.cause &&
+                  // Google Cloud takes a minute to apply a grant it already made.
+                  (provider !== "gcp" ||
+                      Object.values(result.modules ?? {}).every(Boolean));
             if (done) await settle(result);
         } catch {
             // The next one asks again; Test connection shows the error.
         }
     });
     const verifyOnReturn = useEffectEvent(() => verify());
+    /** Pasting one command: the screen finds out by itself. Otherwise, on the way back. */
+    const polls = provider === "aws" || !!setup?.command;
     const awaitingCloud = !activated || waiting.length > 0;
     useEffect(() => {
-        if (!launch || needsId || !awaitingCloud || provider === "aws") return;
+        if (!launch || needsId || !awaitingCloud || polls) return;
         function returned() {
             setLaunch(false);
             verifyOnReturn();
         }
         window.addEventListener("focus", returned, { once: true });
         return () => window.removeEventListener("focus", returned);
-    }, [launch, needsId, awaitingCloud, provider]);
+    }, [launch, needsId, awaitingCloud, polls]);
     useEffect(() => {
-        if (!launch || !awaitingCloud || provider !== "aws") return;
+        if (!launch || !awaitingCloud || !polls) return;
         const ask = () => void checkQuietly();
         const every = setInterval(ask, POLL_MS);
         const stop = setTimeout(() => {
@@ -329,7 +335,7 @@ export function SetupSheet({
             clearTimeout(stop);
             window.removeEventListener("focus", ask);
         };
-    }, [launch, awaitingCloud, provider]);
+    }, [launch, awaitingCloud, polls]);
 
     /** Refused before it ever worked, with no better reason: not created yet. */
     const firstTry = (t: TestResult) =>
@@ -630,7 +636,7 @@ export function SetupSheet({
                                         setLaunch(true);
                                     }}
                                     waiting={
-                                        provider !== "aws" || !awaitingCloud
+                                        !polls || !awaitingCloud
                                             ? undefined
                                             : launch
                                               ? "checking"
@@ -946,11 +952,7 @@ export function SetupSheet({
                     </Button>
                     {removed ? null : id ? (
                         <Button
-                            variant={
-                                settled || provider === "aws"
-                                    ? "helper"
-                                    : "primary"
-                            }
+                            variant={settled || polls ? "helper" : "primary"}
                             size="md"
                             loading={busy}
                             disabled={(needsId && !validClient) || busy}

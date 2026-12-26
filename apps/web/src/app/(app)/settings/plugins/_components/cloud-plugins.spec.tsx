@@ -98,7 +98,7 @@ it("distinguishes saving from testing and shows partial reads", async () => {
     );
     for (const [label, value] of [
         [/Environment name/, "Stage"],
-        [/Storage project number/, "12345"],
+        [/Project number/, "12345"],
         [/Project ID/, "example-project"],
         [/Cloud Storage buckets/, "data-one,data-two"],
     ] as const)

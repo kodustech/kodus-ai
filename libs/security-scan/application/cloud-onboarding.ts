@@ -1,4 +1,8 @@
-import { googleStorageTemplate, googleZip } from './google-storage-template';
+import {
+    googleDeployCommand,
+    googleStorageTemplate,
+    googleZip,
+} from './google-storage-template';
 import { z } from 'zod';
 import {
     cloudConfig,
@@ -144,6 +148,19 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
             pool: name,
             project: p.projectId,
             principal,
+            // A connection from before the project id was asked for has only its number.
+            ...(p.projectId && {
+                command: googleDeployCommand({
+                    project: p.projectId,
+                    projectNumber: p.projectNumber,
+                    pool: name,
+                    issuer,
+                    id,
+                    principal,
+                    buckets: p.buckets,
+                    governance: modulesOf(p).includes('governance'),
+                }),
+            }),
             zip: await googleZip(template),
             consoleUrl:
                 'https://console.cloud.google.com/infra-manager/deployments?project=' +

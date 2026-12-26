@@ -67,3 +67,24 @@ it("shows no Terraform tab for a setup without it", () => {
         screen.queryByRole("tab", { name: "Terraform", hidden: true }),
     ).toBeNull();
 });
+
+it("gives Google Cloud one command, with the ZIP behind a line", () => {
+    show({
+        ...setup,
+        provider: "gcp",
+        project: "acme-prod",
+        zip: "zip",
+        command: "( gcloud )",
+    });
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+    expect(
+        screen
+            .getByRole("link", { name: "Open Google Cloud terminal" })
+            .getAttribute("href"),
+    ).toBe(
+        "https://console.cloud.google.com/?cloudshell=true&project=acme-prod",
+    );
+    const other = screen.getByText("Other ways").closest("details")!;
+    expect(other.open).toBe(false);
+    expect(other.textContent).toContain("Download Terraform ZIP");
+});

@@ -2,7 +2,11 @@ import { useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "@components/ui/button";
 import { Input } from "@components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
-import type { CloudModule, Provider } from "@services/security-scans/cloud";
+import {
+    providers,
+    type CloudModule,
+    type Provider,
+} from "@services/security-scans/cloud";
 import {
     Check,
     ChevronRight,
@@ -31,6 +35,8 @@ export type Setup = {
     /** AWS only: the same role as the template, for people who manage the account with Terraform. */
     terraform?: string;
     zip?: string;
+    /** Google Cloud only: the same access as the ZIP, as one line for Cloud Shell. */
+    command?: string;
     project?: string;
     resourceGroup?: string;
     subscription?: string;
@@ -58,7 +64,7 @@ const deployer = {
 /** The technical names, for whoever has to approve it. */
 const creates = {
     aws: "An IAM OIDC identity provider and one role, capped by the AWS ReadOnlyAccess policy so it can never do more than read. Deploying it needs iam:CreateOpenIDConnectProvider, iam:CreateRole, iam:PutRolePolicy and iam:PutRolePermissionsBoundary.",
-    gcp: "A workload identity pool, a custom role and IAM bindings.",
+    gcp: "A workload identity pool and one or two custom roles with read permissions only, granted to Kodus alone. It turns on the IAM and Resource Manager APIs. Creating it needs Owner, or Workload Identity Pool Admin, Role Administrator, Project IAM Admin and Service Usage Admin.",
     azure: "A managed identity and a role assignment.",
 };
 function templateFile(s: Setup) {
@@ -238,6 +244,81 @@ function CloudFormationSteps({
     );
 }
 
+/** One command to copy, and the cloud's own terminal to paste it in. */
+function CommandSteps({
+    command,
+    terminal,
+    terminalUrl,
+    note,
+    onOpen,
+}: {
+    command: string;
+    terminal: string;
+    terminalUrl: string;
+    note: string;
+    onOpen: () => void;
+}) {
+    return (
+        <ol className="space-y-4">
+            <Step n={1} title="Copy the command.">
+                <CopyText
+                    label="Copy command"
+                    text={command}
+                    variant="primary"
+                    onCopy={onOpen}
+                />
+            </Step>
+            <Step
+                n={2}
+                title={`Open the ${terminal} terminal, paste it and press Enter.`}>
+                <a
+                    href={terminalUrl}
+                    onClick={onOpen}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={linkButton}>
+                    Open {terminal} terminal <ExternalLink aria-hidden />
+                </a>
+                <p className="text-text-secondary text-xs leading-5">{note}</p>
+            </Step>
+        </ol>
+    );
+}
+
+/** One command to paste; the ZIP for Infrastructure Manager is behind a line. */
+function GoogleAuthorization({
+    setup,
+    onOpen,
+}: {
+    setup: Setup;
+    onOpen: () => void;
+}) {
+    const upload = (
+        <ConsoleAuthorization setup={setup} provider="gcp" onOpen={onOpen} />
+    );
+    if (!setup.command) return upload;
+    return (
+        <>
+            <CommandSteps
+                command={setup.command}
+                terminal="Google Cloud"
+                terminalUrl={
+                    "https://console.cloud.google.com/?cloudshell=true&project=" +
+                    setup.project
+                }
+                note="It opens in your browser, already signed in, and may ask you to authorize it. The command takes about a minute and only changes this project."
+                onOpen={onOpen}
+            />
+            <More title="Other ways">
+                <p className="text-text-secondary leading-5">
+                    Terraform, by hand or with Infrastructure Manager:
+                </p>
+                {upload}
+            </More>
+        </>
+    );
+}
+
 /** One command to paste; the console and Terraform are behind a line. */
 function AwsAuthorization({
     setup,
@@ -259,32 +340,13 @@ function AwsAuthorization({
     return (
         <>
             {command ? (
-                <ol className="space-y-4">
-                    <Step n={1} title="Copy the command.">
-                        <CopyText
-                            label="Copy command"
-                            text={command}
-                            variant="primary"
-                            onCopy={onOpen}
-                        />
-                    </Step>
-                    <Step
-                        n={2}
-                        title="Open the AWS terminal, paste it and press Enter.">
-                        <a
-                            href={awsTerminalUrl(setup.region)}
-                            onClick={onOpen}
-                            target="_blank"
-                            rel="noreferrer"
-                            className={linkButton}>
-                            Open AWS terminal <ExternalLink aria-hidden />
-                        </a>
-                        <p className="text-text-secondary text-xs leading-5">
-                            It opens in your browser, already signed in. In any
-                            other account the command does nothing.
-                        </p>
-                    </Step>
-                </ol>
+                <CommandSteps
+                    command={command}
+                    terminal="AWS"
+                    terminalUrl={awsTerminalUrl(setup.region)}
+                    note="It opens in your browser, already signed in. In any other account the command does nothing."
+                    onOpen={onOpen}
+                />
             ) : (
                 upload
             )}
@@ -467,6 +529,7 @@ export function CloudAuthorization({
 }) {
     const { provider, consoleUrl } = setup;
     if (!provider || !consoleUrl) return null;
+    const cloud = providers[provider];
     return (
         <section className="space-y-4">
             <div className="space-y-2">
@@ -502,6 +565,8 @@ export function CloudAuthorization({
                     deployed={deployed}
                     onOpen={onOpen}
                 />
+            ) : provider === "gcp" ? (
+                <GoogleAuthorization setup={setup} onOpen={onOpen} />
             ) : (
                 <ConsoleAuthorization
                     setup={setup}
@@ -540,11 +605,11 @@ export function CloudAuthorization({
                                 aria-hidden
                                 className="text-text-secondary size-4 shrink-0 animate-spin motion-reduce:animate-none"
                             />
-                            Waiting for AWS. This updates by itself, usually
+                            Waiting for {cloud}. This updates by itself, usually
                             within a minute or two.
                         </>
                     ) : (
-                        "Nothing from AWS yet. Use Test connection to see why."
+                        `Nothing from ${cloud} yet. Use Test connection to see why.`
                     )}
                 </p>
             )}

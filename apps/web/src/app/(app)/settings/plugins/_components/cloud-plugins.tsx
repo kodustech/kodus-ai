@@ -25,7 +25,7 @@ const hints = {
 };
 const requirements: Record<Provider, string> = {
     aws: "Enter your AWS account ID and region, then paste one command in the AWS terminal.",
-    gcp: "Enter your Google Cloud project ID and project number. Deploy the generated Terraform ZIP with Infrastructure Manager.",
+    gcp: "Enter your Google Cloud project ID and number, then paste one command in the Google Cloud terminal.",
     azure: "Enter your tenant, subscription and resource group. Deploy the generated template in Azure and paste the client ID from Outputs.",
 };
 export function CloudPlugins() {
@@ -214,7 +214,10 @@ function Connections({ teamId, manage }: { teamId: string; manage: boolean }) {
                                                               (c.count === 1
                                                                   ? " listed resource"
                                                                   : " listed resources")
-                                                            : "Reads every bucket in the account",
+                                                            : c.provider ===
+                                                                "aws"
+                                                              ? "Reads every bucket in the account"
+                                                              : "Reads the storage your repositories declare in Terraform",
                                                     ]
                                                         .filter(Boolean)
                                                         .join(" · ")}
