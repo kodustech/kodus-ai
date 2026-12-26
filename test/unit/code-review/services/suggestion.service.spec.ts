@@ -30,6 +30,7 @@ describe('SuggestionService', () => {
     const mockCodeManagementService = {
         getPullRequestReviewThreads: jest.fn(),
         getPullRequestReviewComments: jest.fn(),
+        getAllCommentsInPullRequest: jest.fn(),
         markReviewCommentAsResolved: jest.fn(),
     };
 
@@ -499,19 +500,19 @@ __new hunk__
             );
 
             // Comment 100 is already resolved, comment 200 is not
-            mockCodeManagementService.getPullRequestReviewComments.mockResolvedValue(
+            mockCodeManagementService.getAllCommentsInPullRequest.mockResolvedValue(
                 [
                     {
                         id: 100,
                         threadId: 't-100',
                         body: 'suggestion 1',
-                        isResolved: true,
+                        resolved: true,
                     },
                     {
                         id: 200,
                         threadId: 't-200',
                         body: 'suggestion 2',
-                        isResolved: false,
+                        resolved: false,
                     },
                 ],
             );

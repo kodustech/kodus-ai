@@ -1615,7 +1615,7 @@ export class SuggestionService implements ISuggestionService {
                 return;
             }
 
-            let reviewComments = [];
+            let reviewComments: PullRequestReviewComment[] = [];
 
             /**
              * Marking comments as resolved in github needs to be done using another API.
@@ -1626,6 +1626,42 @@ export class SuggestionService implements ISuggestionService {
                     await this.codeManagementService.getPullRequestReviewThreads(
                         codeManagementRequestData,
                     );
+            } else if (platformType === PlatformType.GITLAB) {
+                // GitLab's review-comments read drops Kody's own discussions
+                // (hasKodyMarker), so an implemented Kody suggestion was
+                // never found and its discussion stayed open (#2443). All
+                // notes carry the root note id and discussion id this needs.
+                const notes =
+                    await this.codeManagementService.getAllCommentsInPullRequest(
+                        codeManagementRequestData,
+                    );
+                if (!Array.isArray(notes)) {
+                    this.logger.warn({
+                        message: `Could not read the GitLab comments for PR#${prNumber}`,
+                        context: SuggestionService.name,
+                        metadata: {
+                            organizationAndTeamData,
+                            prNumber,
+                            repositoryName: repository.name,
+                        },
+                    });
+                    return;
+                }
+                reviewComments = notes.map((note: any) => ({
+                    id: note.id,
+                    threadId: note.threadId,
+                    isResolved: note.resolved === true,
+                    body: note.body ?? '',
+                    author: note.author
+                        ? {
+                              id: note.author.id,
+                              name: note.author.name,
+                              username: note.author.username,
+                          }
+                        : undefined,
+                    createdAt: note.created_at,
+                    updatedAt: note.updated_at,
+                }));
             } else {
                 reviewComments =
                     await this.codeManagementService.getPullRequestReviewComments(
@@ -1646,20 +1682,17 @@ export class SuggestionService implements ISuggestionService {
                 return;
             }
 
+            const implementedIds = new Set(implementedSuggestionsCommentIds);
             const foundComments = isPlatformTypeGithub
                 ? reviewComments.filter((comment) =>
-                      implementedSuggestionsCommentIds.includes(
-                          Number(comment.fullDatabaseId),
-                      ),
+                      implementedIds.has(Number(comment.fullDatabaseId)),
                   )
                 : platformType === PlatformType.AZURE_REPOS
                   ? reviewComments.filter((comment) =>
-                        implementedSuggestionsCommentIds.includes(
-                            Number(comment.threadId),
-                        ),
+                        implementedIds.has(Number(comment.threadId)),
                     )
                   : reviewComments.filter((comment) =>
-                        implementedSuggestionsCommentIds.includes(comment.id),
+                        implementedIds.has(Number(comment.id)),
                     );
 
             const unresolvedComments = foundComments?.filter(
