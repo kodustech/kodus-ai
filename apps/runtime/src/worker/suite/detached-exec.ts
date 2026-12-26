@@ -132,11 +132,11 @@ export async function runDetached(i: DetachedRunInput): Promise<DetachedOutcome>
         if (i.now() >= retryUntil) return infra('exec_refused', started.stderr.trim() ? { logTail: started.stderr.trim() } : {});
         started = await start(`${i.key}:again-${again}:start`);
     }
-    // A cancel seen while a start was asked: with nothing started there is nothing to stop.
-    if (i.signal?.aborted && !(answered(started) && started.exitCode === 0)) return { outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: took() };
+    // Cancelled with nothing started: there is nothing to stop. Any other start (a lost answer too) may have left the command running, and is stopped below.
+    if (i.signal?.aborted && answered(started) && started.exitCode === EXEC_NOT_CREATED) return { outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: took() };
     // A cell that cannot run in a named service ran nothing: the shard is infra with its own reason, never a failed spec.
     if ('code' in started && started.code === 'exec_service_unavailable') return infra('service_unsupported');
-    if (!answered(started) || started.exitCode !== 0) return infra('start_failed', 'stderr' in started && started.stderr.trim() ? { logTail: started.stderr.trim() } : {});
+    if (!i.signal?.aborted && (!answered(started) || started.exitCode !== 0)) return infra('start_failed', 'stderr' in started && started.stderr.trim() ? { logTail: started.stderr.trim() } : {});
 
     let lost = 0;
     let refusedSince: number | undefined;

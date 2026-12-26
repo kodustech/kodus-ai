@@ -162,12 +162,14 @@ describe('a suite command run detached', () => {
             expect(w.env.calls).toHaveLength(1);
         });
 
-        it('a cancel while a start is out that then fails is a cancel too', async () => {
+        it('a cancel while a start is out whose answer is lost stops what may have started, and says it cannot tell', async () => {
             const stop = new AbortController();
             const clock = new SuiteClock();
-            const env = { exec: async () => (stop.abort(), { code: 'cell_unavailable' as const, cellId: 'c' }) };
+            const asked: string[] = [];
+            const env = { exec: async (_: string, req: { stepId: string }) => (stop.abort(), asked.push(req.stepId), { code: 'cell_unavailable' as const, cellId: 'c' }) };
             const r = await runDetached({ env, claimId: 'c', key, command: 'true', resultsGlob: 'r/*.xml', timeoutMs: MIN, now: clock.now, sleep: clock.sleep, signal: stop.signal });
-            expect(r).toEqual({ outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: 0 });
+            expect(r).toEqual({ outcome: 'cancelled', resultFiles: [], logTail: '', durationMs: 0, survived: true });
+            expect(asked).toEqual([`${key}:start`, `${key}:kill`, `${key}:poll:final`]);
         });
 
         it('one that never lets it in is infra after five minutes, with what docker said', async () => {
